@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{emulator, ok, ACCOUNT_ID, ERROR_DETAIL_TAG, PRINCIPAL_PERMISSIONS_TAG};
+use crate::wire::{call, emulator, ok, ACCOUNT_ID, ERROR_DETAIL_TAG, PRINCIPAL_PERMISSIONS_TAG};
 
 /// How many characters a catalog-assigned `DatabaseId` has, and the alphabet it draws
 /// from: 32 lowercase hexadecimal characters.
@@ -296,16 +296,21 @@ async fn every_table_read_agrees_with_its_database_on_the_catalog_identity() {
     }
 }
 
-/// The catalog-assigned id identifies a database rather than naming it: renaming the
-/// database through `UpdateDatabase` leaves the id alone, and its tables keep reporting
-/// it.
+/// The catalog-assigned id identifies a database rather than naming it: an
+/// `UpdateDatabase` leaves the id alone, and its tables keep reporting it. An update whose
+/// submitted name differs is refused as a rename, so the database keeps its name, its id
+/// and its tables' reference to it.
 #[tokio::test]
-async fn renaming_a_database_does_not_change_its_catalog_assigned_id() {
+async fn updating_a_database_does_not_change_its_catalog_assigned_id() {
     // (case, the name created, the name the update submits)
     let cases: Vec<(&str, &str, &str)> = vec![
-        ("renamed to another name", "ident_rename_before", "ident_rename_after"),
         ("rewritten under the same name", "ident_same_name", "ident_same_name"),
-        ("renamed with mixed casing", "ident_case_before", "Ident_Case_AFTER"),
+        (
+            "the same name in another casing addresses the same database",
+            "ident_case_same",
+            "Ident_Case_SAME",
+        ),
+        ("a rename is refused", "ident_rename_before", "ident_rename_after"),
     ];
 
     for (case, created, submitted) in &cases {
@@ -327,23 +332,30 @@ async fn renaming_a_database_does_not_change_its_catalog_assigned_id() {
             .expect("Database.DatabaseId is a string")
             .to_string();
 
-        ok(
+        let (status, body) = call(
             &router,
             "UpdateDatabase",
             &json!({ "Name": created, "DatabaseInput": { "Name": submitted } }),
         )
         .await;
+        let renaming = !submitted.eq_ignore_ascii_case(created);
+        assert_eq!(
+            status,
+            if renaming { 400 } else { 200 },
+            "case {case}: unexpected status {status} with {body}"
+        );
 
-        let folded = submitted.to_ascii_lowercase();
-        let after = get_database(&router, &folded).await;
+        // The database is read back under its OWN name either way: a served update does not
+        // move it, and a refused rename writes nothing.
+        let after = get_database(&router, created).await;
         assert_eq!(
             after["DatabaseId"],
             json!(before),
-            "case {case}: the catalog-assigned id identifies the database, so a rename must \
+            "case {case}: the catalog-assigned id identifies the database, so an update must \
              not change it; expected {before}, got {:?}",
             after["DatabaseId"]
         );
-        let table = get_table(&router, &folded, "ident_tbl").await;
+        let table = get_table(&router, created, "ident_tbl").await;
         assert_table_identity(case, &table, &before);
     }
 }

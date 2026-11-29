@@ -16,6 +16,12 @@
 //! does not fail the call but is reported in `Errors`, "a column name that failed and the
 //! reason for failure".
 //!
+//! An ADDRESS it cannot resolve is the operation's modelled `EntityNotFoundException`: a
+//! database the catalog holds none of is the database surface's own sentence, and a table
+//! that database does not hold is the templated table miss naming it
+//! ([`crate::state::messages::table_not_found`]), the wording every operation that resolves
+//! a table by name answers with.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -191,12 +197,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .tables
             .get(&crate::state::fold_name(&input.table_name))
         else {
-            // The same miss the catalog's own table READ answers with: the statistics of a
-            // table are addressed through that table, and "the IAM permission required for
-            // this operation is GetTable".
-            return Err(not_found(
-                crate::state::messages::TABLE_ENTITY_NOT_FOUND.to_string(),
-            ));
+            // The statistics of a table are addressed THROUGH that table, so a table this
+            // database does not hold is the templated table miss every operation that
+            // resolves a table by name answers with
+            // ([`crate::state::messages::table_not_found`]) — naming the table that
+            // resolved to nothing — and not `GetTable`'s own fixed sentence, which is that
+            // read's alone.
+            return Err(not_found(crate::state::messages::table_not_found(
+                &input.table_name,
+            )));
         };
 
         // The requested columns are walked in the order the request asked for them, so the

@@ -264,7 +264,7 @@ async fn the_schedule_toggles_refuse_a_crawler_with_no_schedule_and_an_unknown_c
             status,
             &body,
             "SchedulerNotRunningException",
-            &format!("Scheduler for crawler with name {name} is not running"),
+            "Scheduler is already stopped.",
         );
 
         // The crawler is untouched by either refusal: it is still there, still unscheduled.

@@ -8,13 +8,19 @@
 //! ([`crate::state::TableEntry::column_statistics`]) — so a later read of that column
 //! (`GetColumnStatisticsForTable`) reports it in `Errors` again.
 //!
-//! This delete addresses ONE column (`ColumnName`, `@required`), so unlike the read it has
-//! no per-column channel: a column the catalog holds no statistics for is the operation's
-//! own modelled miss (`EntityNotFoundException`, "a specified entity does not exist" — the
-//! only error this operation models for a thing that does not resolve), worded with the
-//! sentence the read reports such a column with. That refusal is NOT recorded for this
-//! operation: what IS recorded is the read's wording, which is reused here rather than a
-//! second sentence being invented for one condition.
+//! This delete addresses ONE column (`ColumnName`, `@required`), and it is IDEMPOTENT over
+//! that column: a column the resolved table holds no statistics for is already in the state
+//! the request asks for, so the call is served and nothing is removed — the second delete of
+//! one column answers exactly as the first. The absence of a column's statistics is reported
+//! where the catalog reports it, in band on the READ
+//! ([`crate::ops::get_column_statistics_for_table`]'s `Errors` list,
+//! [`crate::state::column_statistics_not_found_error`]), and never promoted into a top-level
+//! refusal of this delete.
+//!
+//! What this delete DOES refuse is an address it cannot resolve: a `DatabaseName` the
+//! catalog holds no database under, or a `TableName` that database does not hold, is the
+//! operation's modelled `EntityNotFoundException` — the table is the resource this delete
+//! writes to, and there is nothing to write to.
 //!
 //! ## Shape of an operation
 //!
@@ -193,19 +199,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Taking the entry out IS the delete; a table holding no statistics for that column
-        // held nothing to delete, so the catalog's own wording for a column without
-        // statistics is reported and the table is left exactly as it was.
-        if crate::state::remove_column_statistics(table, &input.column_name).is_none() {
-            return Err(not_found(
-                crate::state::messages::COLUMN_STATISTICS_NOT_FOUND.to_string(),
-            ));
-        }
+        // was already in the state this request asks for, so the call is served and the
+        // table is left exactly as it was.
+        let removed = crate::state::remove_column_statistics(table, &input.column_name).is_some();
         ::tracing::info!(
             operation = "DeleteColumnStatisticsForTable",
             catalog_id = %catalog_id,
             database = %input.database_name,
             table = %input.table_name,
             column = %input.column_name,
+            removed,
             "deleted the column statistics of a Data Catalog table column"
         );
 

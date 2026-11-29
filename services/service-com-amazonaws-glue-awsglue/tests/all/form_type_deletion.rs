@@ -9,9 +9,10 @@
 //! The rule under test: a delete removes the ONE form type its `Identifier` resolves to —
 //! a form type's identifier being the name it was registered under, which is also the `Id`
 //! its put reports — so a later read of that form type misses while every other form type
-//! is untouched; neither an ASSET TYPE whose form list declares it nor an ASSET that carries
-//! a form of it holds the delete up, and each keeps the reference its own put wrote; and it
-//! reports no miss, because the operation models no not-found error
+//! is untouched; an ASSET that carries a form of it holds the delete up with nothing, while
+//! an ASSET TYPE whose form list DECLARES it refuses the delete with the modelled
+//! `ConflictException` until that asset type is gone; and it reports no miss, because the
+//! operation models no not-found error
 //! (`smithy_query operation=DeleteFormType` lists `AccessDeniedException`,
 //! `ConcurrentModificationException`, `ConflictException`,
 //! `InternalServiceException`, `InvalidInputException` and `ThrottlingException` and no
@@ -453,20 +454,19 @@ async fn deleting_a_form_type_an_asset_uses_is_served_while_that_use_stands() {
     }
 }
 
-/// An asset type that DECLARES a form type among its forms references it, and that reference
-/// holds NOTHING up: the delete is served, the form type then resolves to nothing, and every
-/// asset type still reports the forms its own put wrote.
-///
-/// The operation's documentation states "a form type cannot be deleted if it is still
-/// referenced by an asset type", and the recorded contract serves exactly that delete — which
-/// is what these rows are held to.
+/// An asset type that DECLARES a form type among its forms REFERENCES it, and that
+/// reference holds the delete UP: "a form type cannot be deleted if it is still referenced
+/// by an asset type" (the operation's documentation), so the delete is refused with the
+/// modelled `ConflictException`, the form type stays readable with the schema its put
+/// stored, and no asset type is rewritten. Once the referencing asset types are gone the
+/// same call is served and the form type then resolves to nothing.
 ///
 /// The rows differ along how many asset types reference the form type, which form name each
 /// declares it under, how many forms each declares beside it, and whether an asset of that
 /// asset type exists at all — carrying a form of ANOTHER form type, so the asset is there
 /// without using the one being deleted.
 #[tokio::test]
-async fn deleting_a_form_type_an_asset_type_declares_is_served() {
+async fn deleting_a_form_type_an_asset_type_declares_is_refused() {
     let router = emulator();
 
     /// One row: the asset types that reference the form type the delete names.
@@ -565,22 +565,54 @@ async fn deleting_a_form_type_an_asset_type_declares_is_served() {
             }
         }
 
-        // The declaration is a reference the asset type's own put wrote, and it holds
-        // NOTHING up: the delete is served by either address the form type answers to, and
-        // the record is gone afterwards.
+        // The declaration is a reference the asset type's own put wrote, and it holds the
+        // delete UP: either address the form type answers to is refused, and the refusal
+        // names the asset type that holds the reference — the first one the catalog holds,
+        // which keys them by name.
         assert_eq!(
             read_schema(&router, &doomed_id).await,
             doomed_schema,
             "case {case}: the form type must be readable before the delete"
         );
-        delete(&router, case, doomed_name).await;
-        assert_read_misses(&router, case, &doomed_id).await;
-        assert_read_misses(&router, case, doomed_name).await;
-        // A repeat of the same call, by the other address, is served too.
-        delete(&router, case, &doomed_id).await;
+        let holder = row
+            .asset_types
+            .iter()
+            .min()
+            .expect("every row names at least one referencing asset type");
+        for addressed in [doomed_name, doomed_id.as_str()] {
+            let (status, body) = call(
+                &router,
+                "DeleteFormType",
+                &json!({ "Identifier": addressed }),
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case}: a form type an asset type references must not be deleted, got \
+                 {status} with {body}"
+            );
+            assert!(
+                error_code(&body).contains("ConflictException"),
+                "case {case}: expected ConflictException for {addressed:?}, got {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                format!(
+                    "{{\"Message\":\"Metadata form type {addressed} cannot be deleted because \
+                     it is referenced by asset type {holder}.\"}}"
+                ),
+                "case {case}: unexpected refusal wording for {addressed:?}, got {body}"
+            );
+            // Refused, so nothing was removed: the form type still reports its own schema.
+            assert_eq!(
+                read_schema(&router, &doomed_id).await,
+                doomed_schema,
+                "case {case}: a refused delete must remove nothing"
+            );
+        }
 
-        // It rewrote nothing either: every asset type that declared the deleted form type
-        // still reports the forms its put wrote.
+        // It rewrote nothing either: every asset type that declares the form type still
+        // reports the forms its put wrote.
         for (asset_type, before) in row.asset_types.iter().zip(declared.iter()) {
             let read = ok(
                 &router,
@@ -591,11 +623,12 @@ async fn deleting_a_form_type_an_asset_type_declares_is_served() {
             assert_eq!(
                 read.get("Forms"),
                 Some(before),
-                "case {case}: the delete must rewrite no asset type, got {read}"
+                "case {case}: the refused delete must rewrite no asset type, got {read}"
             );
         }
 
-        // And the records that referenced it are still their own to remove.
+        // The records that referenced it are their own to remove, and once they are gone
+        // the very same delete is served — by either address the form type answers to.
         for asset in &assets {
             ok(&router, "DeleteAsset", &json!({ "Identifier": asset })).await;
         }
@@ -607,6 +640,11 @@ async fn deleting_a_form_type_an_asset_type_declares_is_served() {
             )
             .await;
         }
+        delete(&router, case, doomed_name).await;
+        assert_read_misses(&router, case, &doomed_id).await;
+        assert_read_misses(&router, case, doomed_name).await;
+        // A repeat of the same call, by the other address, is served too.
+        delete(&router, case, &doomed_id).await;
     }
 
     // The form type no row ever named is untouched: each delete above removed the one form

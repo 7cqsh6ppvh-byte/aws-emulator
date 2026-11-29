@@ -6,10 +6,11 @@
 //! The rule under test: a write that asks for a name the account already holds is refused
 //! `AlreadyExistsException` (400) with the one sentence this service words that resource
 //! kind's already-exists condition in — fixed text naming the kind, with the requested name
-//! withheld — whichever write ran into it. A create that takes a name and an update that
-//! RENAMES a resource onto a name already held are the same condition on the same kind, so
-//! they answer one sentence rather than two, and the refused write leaves the stored
-//! resource as it was.
+//! withheld — whichever write ran into it. For a DATABASE only the create can run into it: an
+//! update whose submitted name differs from the one it addresses asks for a rename, which
+//! this catalog refuses on the submitted name itself (`InvalidInputException`, "Database
+//! cannot be renamed") before any destination is looked at. Either way the refused write
+//! leaves every stored resource as it was, and neither sentence carries the requested name.
 //!
 //! The axis this suite spans is therefore the OPERATION, which the per-surface suite
 //! ([`crate::catalog_duplicate_create_wording::each_already_exists_surface_keeps_its_own_sentence`],
@@ -34,6 +35,12 @@ const ALREADY_EXISTS: &str = "AlreadyExistsException";
 /// The whole `Message` the DATABASE kind words that condition with, written out here as a
 /// literal so this suite pins the wording rather than restating the service's constant.
 const DATABASE_ALREADY_EXISTS: &str = "Database already exists.";
+
+/// The modelled error, and the whole `Message`, an update that submits another name earns:
+/// the rename refusal, which is decided on the submitted name before any taken destination
+/// is considered.
+const CANNOT_BE_RENAMED_CODE: &str = "InvalidInputException";
+const CANNOT_BE_RENAMED: &str = "Database cannot be renamed";
 
 /// Create the database `name`, with a description the row can tell from another's.
 async fn given_database(router: &MultiServiceRouter, name: &str, description: &str) {
@@ -61,12 +68,13 @@ struct Row {
     creating: bool,
 }
 
-/// RULE: the create that takes a taken name and the update that RENAMES onto one are refused
-/// with the one sentence that resource kind words the condition in, the requested name
-/// withheld, and neither write changes what is stored.
+/// RULE: the create that takes a taken name is refused with the one sentence that resource
+/// kind words the condition in, and the update that would RENAME a database onto one is
+/// refused on the submitted name with the rename sentence — each with the requested name
+/// withheld, and neither write changing what is stored.
 ///
-/// The rows differ along the write that ran into the taken name and along how the second name
-/// is spelled against the first (the same spelling, and the casing the store folds), so the
+/// The rows differ along the write that asked for the taken name and along how that name is
+/// spelled against the first (the same spelling, and the casing the store folds), so each
 /// rule is driven over the condition rather than over one request.
 #[tokio::test]
 async fn one_sentence_answers_a_taken_name_whichever_write_asked_for_it() {
@@ -93,7 +101,6 @@ async fn one_sentence_answers_a_taken_name_whichever_write_asked_for_it() {
             creating: false,
         },
     ];
-
     for Row {
         case,
         asked_for,
@@ -122,13 +129,21 @@ async fn one_sentence_answers_a_taken_name_whichever_write_asked_for_it() {
         } else {
             "UpdateDatabase"
         };
+        // Which refusal the write earns follows the write: a create runs into the taken
+        // name, while an update is stopped by the name it submits before the destination is
+        // ever looked at.
+        let (expected_code, expected_message) = if creating {
+            (ALREADY_EXISTS, DATABASE_ALREADY_EXISTS)
+        } else {
+            (CANNOT_BE_RENAMED_CODE, CANNOT_BE_RENAMED)
+        };
         let answered = assert_refusal(
             &router,
             case,
             operation,
             &request,
-            ALREADY_EXISTS,
-            DATABASE_ALREADY_EXISTS,
+            expected_code,
+            expected_message,
         )
         .await;
         assert_withholds(case, &error_message(&answered), &name);

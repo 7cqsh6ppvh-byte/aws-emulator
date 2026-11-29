@@ -19,7 +19,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{assert_echoed, call, emulator, error_code, ok, table_names};
+use crate::wire::{assert_echoed, call, emulator, error_code, error_message, ok, table_names};
 
 /// Create `name` as a database from the submitted `DatabaseInput`.
 async fn create_database(router: &MultiServiceRouter, database_input: &Value) {
@@ -655,89 +655,107 @@ async fn update_database_writes_the_submitted_definition() {
 }
 
 /// `DatabaseInput` carries the database's own name, so an update that submits a
-/// different one moves the database to that name: the new name reads the updated
-/// definition and the tables it owns (which report the new `DatabaseName`), the old
-/// name is a miss, and a move onto a name already taken is `AlreadyExistsException`
-/// with nothing moved.
+/// different one asks for a RENAME — which the catalog refuses: the call is
+/// `InvalidInputException` with the fixed sentence, the addressed database keeps its name
+/// and its definition, its tables stay under that name, and the submitted name resolves to
+/// no database.
 #[tokio::test]
-async fn update_database_moves_the_database_when_the_submitted_name_differs() {
+async fn update_database_refuses_a_rename_and_leaves_the_database_where_it_is() {
     let router = emulator();
     create_database(
         &router,
-        &json!({ "Name": "old_db", "Description": "before the move" }),
+        &json!({ "Name": "old_db", "Description": "before the refused rename" }),
     )
     .await;
     create_table(&router, "old_db", &json!({ "Name": "events" })).await;
     create_database(&router, &json!({ "Name": "taken_db" })).await;
 
-    ok(
-        &router,
-        "UpdateDatabase",
-        &json!({
-            "Name": "old_db",
-            "DatabaseInput": { "Name": "new_db", "Description": "after the move" }
-        }),
-    )
-    .await;
+    // (case, the name the update submits)
+    let cases: [(&str, &str); 3] = [
+        ("a name nothing holds", "new_db"),
+        ("a name another database holds", "taken_db"),
+        ("the same name in another casing is NOT a rename", "OLD_DB"),
+    ];
 
-    let moved = get_database(&router, "new_db").await;
+    for (case, submitted) in &cases {
+        let (status, body) = call(
+            &router,
+            "UpdateDatabase",
+            &json!({
+                "Name": "old_db",
+                "DatabaseInput": { "Name": submitted, "Description": "after the refused rename" }
+            }),
+        )
+        .await;
+        if submitted.eq_ignore_ascii_case("old_db") {
+            // The catalog folds both names, so another casing of the stored name addresses
+            // the same database and is an ordinary update.
+            assert_eq!(
+                status, 200,
+                "case {case}: an update that keeps the name must be served, got {status} with \
+                 {body}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case}: a rename must be refused, got {status} with {body}"
+        );
+        assert!(
+            error_code(&body).contains("InvalidInputException"),
+            "case {case}: expected InvalidInputException, got {}",
+            error_code(&body)
+        );
+        assert_eq!(
+            error_message(&body),
+            "Database cannot be renamed",
+            "case {case}: expected the fixed rename refusal, got {body}"
+        );
+
+        // Nothing moved: the submitted name resolves to no database (or, where another
+        // database holds it, to that database and not to this one).
+        let (status, body) = call(&router, "GetDatabase", &json!({ "Name": submitted })).await;
+        if *submitted == "taken_db" {
+            assert_eq!(
+                status, 200,
+                "case {case}: the other database must be untouched, got {status} with {body}"
+            );
+            assert!(
+                body["Database"].get("Description").is_none(),
+                "case {case}: a refused rename must not write the destination, got {body}"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {case}: the submitted name must resolve to no database, got {status} \
+                 with {body}"
+            );
+            assert!(
+                error_code(&body).contains("EntityNotFoundException"),
+                "case {case}: expected EntityNotFoundException, got {}",
+                error_code(&body)
+            );
+        }
+    }
+
+    // The addressed database is still there under its own name, with the definition the
+    // last SERVED update wrote, and its tables with it.
+    let kept = get_database(&router, "old_db").await;
     assert_eq!(
-        moved["Description"].as_str(),
-        Some("after the move"),
-        "case moved database: the new name must read the updated definition, got {moved}"
+        kept["Description"].as_str(),
+        Some("after the refused rename"),
+        "case the addressed database: the served update must stand, got {kept}"
     );
-    let table = get_table(&router, "new_db", "events").await;
+    let table = get_table(&router, "old_db", "events").await;
     assert_eq!(
         table["DatabaseName"].as_str(),
-        Some("new_db"),
-        "case moved database: a table moves with its database, got {table}"
+        Some("old_db"),
+        "case the addressed database: its tables must stay under its own name, got {table}"
     );
     assert_eq!(
-        stored_tables(&router, "new_db").await,
+        stored_tables(&router, "old_db").await,
         names(&["events"]),
-        "case moved database: the tables must be readable under the new name"
-    );
-
-    let (status, body) = call(&router, "GetDatabase", &json!({ "Name": "old_db" })).await;
-    assert_eq!(
-        status, 400,
-        "case old name: a moved database must be unreachable by its old name, got {status} \
-         with {body}"
-    );
-    assert!(
-        error_code(&body).contains("EntityNotFoundException"),
-        "case old name: expected EntityNotFoundException, got {}",
-        error_code(&body)
-    );
-
-    let (status, body) = call(
-        &router,
-        "UpdateDatabase",
-        &json!({ "Name": "new_db", "DatabaseInput": { "Name": "taken_db" } }),
-    )
-    .await;
-    assert_eq!(
-        status, 400,
-        "case taken destination: a move onto an existing name must be refused, got {status} \
-         with {body}"
-    );
-    assert!(
-        error_code(&body).contains("AlreadyExistsException"),
-        "case taken destination: expected AlreadyExistsException, got {}",
-        error_code(&body)
-    );
-    let unchanged = get_database(&router, "new_db").await;
-    assert_eq!(
-        unchanged["Description"].as_str(),
-        Some("after the move"),
-        "case taken destination: the refused move must leave the database where it was, \
-         got {unchanged}"
-    );
-    let destination = get_database(&router, "taken_db").await;
-    assert!(
-        destination.get("Description").is_none(),
-        "case taken destination: the refused move must not overwrite the destination, \
-         got {destination}"
+        "case the addressed database: the tables must still be readable under it"
     );
 }
 

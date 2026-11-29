@@ -191,9 +191,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !entry.has_schedule() {
             return Err(StopCrawlerScheduleErrorModeled::SchedulerNotRunningException(
                 SchedulerNotRunningException {
-                    message: Some(crate::state::messages::scheduler_not_running(
-                        &input.crawler_name,
-                    )),
+                    // The fixed sentence this surface answers for a scheduler that is
+                    // already stopped, which interpolates nothing of the request
+                    // ([`crate::state::messages::SCHEDULER_ALREADY_STOPPED`]).
+                    message: Some(
+                        crate::state::messages::SCHEDULER_ALREADY_STOPPED.to_string(),
+                    ),
                 },
             )
             .into());

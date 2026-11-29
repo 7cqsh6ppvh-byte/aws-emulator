@@ -34,7 +34,7 @@ use service_com_amazonaws_glue_awsglue::state::messages::{
 use service_com_amazonaws_glue_awsglue::state::MAX_COLUMN_STATISTICS_PER_TABLE;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID, ERROR_DETAIL_TAG};
+use crate::wire::{call, emulator, error_code, ok, ACCOUNT_ID, ERROR_DETAIL_TAG};
 
 /// The `ErrorDetail$ErrorCode` the catalog reports a column it holds no statistics for
 /// under. Source: the `EntityNotFoundException` this operation models ("a specified entity
@@ -713,7 +713,9 @@ async fn a_requested_column_with_no_statistics_is_reported_in_errors() {
 // ---------------------------------------------------------------------------
 
 /// A delete drops the statistics of the column it names and leaves every other column
-/// alone, and a second delete of the same column is the catalog's own miss.
+/// alone, and a second delete of the same column is SERVED: the column is already in the
+/// state the request asks for, so the delete is idempotent and the absence is reported in
+/// band by the READ's `Errors` list.
 #[tokio::test]
 async fn a_delete_drops_one_columns_statistics() {
     let router = emulator();
@@ -741,22 +743,15 @@ async fn a_delete_drops_one_columns_statistics() {
 
         let (status, body) = delete_statistics(&router, "delete_db", "events", row.column).await;
         assert_eq!(
-            status, 400,
-            "case {:?}: a second delete finds nothing to delete, got {status} with {body}",
+            status, 200,
+            "case {:?}: a second delete of one column is served, got {status} with {body}",
             row.case
         );
-        assert!(
-            error_code(&body).ends_with(NOT_FOUND_CODE),
-            "case {:?}: expected {NOT_FOUND_CODE}, got {} in {body}",
-            row.case,
-            error_code(&body)
-        );
-        assert_eq!(
-            error_message(&body),
-            COLUMN_STATISTICS_NOT_FOUND,
-            "case {:?}: the miss carries the catalog's own wording, got {body}",
-            row.case
-        );
+
+        // Still reported the one way the catalog reports a column with no statistics: in
+        // band on the read, never as a refusal of the delete.
+        let (_, answer) = read_statistics(&router, "delete_db", "events", &[row.column]).await;
+        assert_not_found_error(row.case, row.column, &reported_errors(&answer)[0]);
     }
 }
 

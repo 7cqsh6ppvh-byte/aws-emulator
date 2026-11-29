@@ -552,35 +552,6 @@ impl PartitionIndexStore {
             self.tables.remove(&TableIndexKey::of(table));
         }
     }
-
-    /// Move the records of a renamed database's tables to the name those tables now record.
-    ///
-    /// A renamed database takes its tables with it, and each table records the database it
-    /// belongs to ([`TableIndexKey`] is read off the stored table), so the records have to
-    /// move with them: an index belongs to its table, and renaming the database around it
-    /// changes neither the table nor the indexes registered on it.
-    pub fn rename_database(&mut self, catalog_id: &str, from: &str, to: &str) {
-        if from == to {
-            return;
-        }
-        let moved: Vec<TableIndexKey> = self
-            .tables
-            .keys()
-            .filter(|held| held.catalog_id == catalog_id && held.database_name == from)
-            .cloned()
-            .collect();
-        for key in moved {
-            if let Some(records) = self.tables.remove(&key) {
-                self.tables.insert(
-                    TableIndexKey {
-                        database_name: to.to_string(),
-                        ..key
-                    },
-                    records,
-                );
-            }
-        }
-    }
 }
 
 /// This service's partition-index records on the SHARED engine, or `None` when the engine

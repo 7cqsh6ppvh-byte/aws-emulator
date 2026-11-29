@@ -462,9 +462,9 @@ async fn a_suspend_of_a_schedule_that_is_not_running_is_the_modelled_refusal() {
             );
             assert_eq!(
                 error_message(&body),
-                messages::scheduler_not_running(&name),
-                "case {case} attempt {attempt}: expected the not-running refusal for {name}, \
-                 got {body}"
+                messages::SCHEDULER_ALREADY_STOPPED,
+                "case {case} attempt {attempt}: expected the already-stopped refusal, got \
+                 {body}"
             );
 
             let after = get_crawler(&router, &name).await;

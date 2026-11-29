@@ -715,20 +715,21 @@ async fn indexes_belong_to_the_table_they_were_registered_on() {
 // ---------------------------------------------------------------------------
 
 /// A database update leaves the indexes of the tables it holds exactly where they are: an
-/// index belongs to its TABLE, so moving the database around it — including renaming it,
-/// which moves its tables to the new name — changes neither the table nor its indexes.
+/// index belongs to its TABLE, so updating the database around it changes neither the table
+/// nor its indexes — and an update that would RENAME the database is refused, so the
+/// indexes stay reachable under the name they were registered under.
 ///
-/// The rows differ along whether the update renames the database, and so along the name the
-/// indexes are reachable under afterwards.
+/// The rows differ along whether the update submits the database's own name or another one,
+/// and so along whether it is served at all.
 #[tokio::test]
 async fn an_update_of_the_database_keeps_its_tables_indexes() {
-    // (case, the name the update submits, the database the indexes read back under)
-    let cases: [(&str, &str, &str); 2] = [
-        ("an update that renames the database", "renamed_db", "renamed_db"),
-        ("an update that keeps the name", "updated_db", "updated_db"),
+    // (case, the name the update submits, whether that update is served)
+    let cases: [(&str, &str, bool); 2] = [
+        ("an update that keeps the name", "updated_db", true),
+        ("an update that would rename the database", "renamed_db", false),
     ];
 
-    for (case, submitted, reachable) in &cases {
+    for (case, submitted, served) in &cases {
         let router = emulator();
         create_indexed_table(
             &router,
@@ -739,7 +740,7 @@ async fn an_update_of_the_database_keeps_its_tables_indexes() {
         )
         .await;
 
-        ok(
+        let (status, body) = call(
             &router,
             "UpdateDatabase",
             &json!({
@@ -748,8 +749,14 @@ async fn an_update_of_the_database_keeps_its_tables_indexes() {
             }),
         )
         .await;
+        assert_eq!(
+            status,
+            if *served { 200 } else { 400 },
+            "case {case}: unexpected status {status} with {body}"
+        );
 
-        let (status, read) = get_indexes(&router, reachable, "events", None).await;
+        // Either way the indexes answer under the name the table was registered in.
+        let (status, read) = get_indexes(&router, "updated_db", "events", None).await;
         assert_eq!(
             status, 200,
             "case {case}: the table must still answer its indexes, got {status} with {read}"
@@ -757,7 +764,7 @@ async fn an_update_of_the_database_keeps_its_tables_indexes() {
         assert_eq!(
             reported_names(&read),
             vec!["dt_idx".to_string()],
-            "case {case}: expected the registered index under {reachable}, got {:?}",
+            "case {case}: expected the registered index under updated_db, got {:?}",
             reported_names(&read)
         );
     }

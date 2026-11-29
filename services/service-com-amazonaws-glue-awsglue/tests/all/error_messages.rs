@@ -237,8 +237,9 @@ async fn a_duplicate_database_create_withholds_the_name() {
         assert_withholds(case, &error_message(&body), name);
     }
 
-    // `UpdateDatabase` collides the same way when its rename lands on a taken name, and
-    // answers the same constant.
+    // `UpdateDatabase` never collides this way: a submitted name that is not the one the
+    // request addresses is refused as a rename, with its own fixed sentence, before any
+    // destination is looked at.
     create_database(&router, "rename_source").await;
     create_database(&router, "rename_destination").await;
     let body = assert_refusal(
@@ -249,8 +250,8 @@ async fn a_duplicate_database_create_withholds_the_name() {
             "Name": "rename_source",
             "DatabaseInput": { "Name": "rename_destination" },
         }),
-        "AlreadyExistsException",
-        "Database already exists.",
+        "InvalidInputException",
+        "Database cannot be renamed",
     )
     .await;
     assert_withholds(

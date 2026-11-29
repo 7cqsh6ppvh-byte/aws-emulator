@@ -120,13 +120,13 @@ pub fn crawler_stopping(name: &str) -> String {
 /// is no scheduler for the call to stop. A crawler whose schedule is merely suspended is
 /// SERVED, because the state that call writes is the state it is in.
 ///
-/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
-/// `SchedulerNotRunningException`, the only class it declares for a crawler with no
-/// schedule — and, like the crawler-running refusal above, a sentence carrying only the
-/// requested `CrawlerName`.
-pub fn scheduler_not_running(name: &str) -> String {
-    format!("Scheduler for crawler with name {name} is not running")
-}
+/// RECORDED constant, and the whole message: the schedule-suspension surface states that
+/// the scheduler it was asked to stop is already stopped and echoes back NOTHING of the
+/// request — not the crawler the request addressed, not the state its schedule is in — so
+/// the sentence is fixed and carries no variable part, exactly as the resume of a crawler
+/// with no cron expression answers its own constant ([`NO_SCHEDULE_FOUND`]). The refusal is
+/// the operation's modelled `SchedulerNotRunningException`.
+pub const SCHEDULER_ALREADY_STOPPED: &str = "Scheduler is already stopped.";
 
 /// A request to put the schedule of a crawler that carries NO cron expression back in
 /// force ([`super::CrawlerEntry::has_schedule`]): there is no schedule to start.
@@ -1259,10 +1259,20 @@ pub fn database_not_found(name: &str) -> String {
     format!("Database {} not found.", super::fold_name(name))
 }
 
-/// `CreateDatabase` (and `UpdateDatabase`, whose rename collides the same way) for
-/// a `DatabaseInput$Name` already taken. Recorded constant: the requested name is
-/// deliberately withheld.
+/// `CreateDatabase` for a `DatabaseInput$Name` already taken. Recorded constant: the
+/// requested name is deliberately withheld. `UpdateDatabase` never reaches it, because a
+/// submitted name that differs from the database being updated is refused as a rename
+/// ([`DATABASE_CANNOT_BE_RENAMED`]) before any destination is looked at.
 pub const DATABASE_ALREADY_EXISTS: &str = "Database already exists.";
+
+/// `UpdateDatabase` whose `DatabaseInput$Name` is not the `Name` the request addresses: the
+/// catalog does not move a database to another name, so the update is refused with the
+/// operation's modelled `InvalidInputException` and nothing is written.
+///
+/// RECORDED constant, and the whole message: the refusal states the rule and echoes back
+/// neither the name the database has nor the one the request submitted, and the sentence
+/// carries no trailing period.
+pub const DATABASE_CANNOT_BE_RENAMED: &str = "Database cannot be renamed";
 
 /// A Data Catalog metadata read of a DATABASE the caller holds no Lake Formation
 /// permission on ([`super::lake_formation`]), refused as unauthorized rather than
