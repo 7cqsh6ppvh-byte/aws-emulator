@@ -98,12 +98,21 @@ pub(super) const VERSION_ID_ZERO_DIGIT: char = 'A';
 /// where a version id belongs has named no version of any object — which is what S3 reports
 /// by refusing the ARGUMENT instead of the version.
 ///
+/// And a token written in the form THIS service's own issuer mints an id in
+/// (`super::version_id_is_in_minted_form`) is read as one of ITS ids: an issued id carries
+/// the check the mint wrote over it (`super::version_id_carries_its_mint_check`), so one of
+/// that form without it has been ALTERED — a character of an issued id changed, or one of the
+/// form invented — and names no version of anything, however much it looks like one. That is
+/// what keeps a mutated id apart from an issued one whose version is gone: the first is a bad
+/// argument, the second the absent version. A token of any OTHER issuer's form is not this
+/// service's to read, so nothing of the sort is asked of it.
+///
 /// Anything outside that is not a version id of any object in any bucket either, so all of
 /// them are a malformed ARGUMENT rather than an absent version: S3 answers the former
 /// [`INVALID_ARGUMENT_CODE`] with HTTP 400 and reserves [`NO_SUCH_VERSION_CODE`] with HTTP
-/// 404 for a well-formed id that names no stored version — which is why an id of the
-/// published shape that this store never minted is a 404 and not a 400. Checked by every
-/// operation that takes one `versionId` as an argument, so one id is well-formed or
+/// 404 for a well-formed id that names no stored version — which is why an id of ANOTHER
+/// issuer's published shape that this store never minted is a 404 and not a 400. Checked by
+/// every operation that takes one `versionId` as an argument, so one id is well-formed or
 /// malformed everywhere; the batch delete reports per identifier what it could not do with
 /// that pair instead (`ops/delete_objects.rs`).
 ///
@@ -126,6 +135,8 @@ pub fn version_id_is_well_formed(version_id: &str) -> bool {
             .chars()
             .any(|character| character != VERSION_ID_ZERO_DIGIT)
         && !super::is_entity_tag_shaped(version_id)
+        && (!super::version_id_is_in_minted_form(version_id)
+            || super::version_id_carries_its_mint_check(version_id))
 }
 
 /// The request field a malformed `versionId` is reported against — the `versionId` query

@@ -2070,6 +2070,14 @@ fn principal_display_name(principal_arn: &str) -> Option<String> {
 /// indistinguishable wherever one is judged — and it is not the digit the ZERO token is written
 /// in either, so every id handed out is one the shared rule accepts
 /// ([`super::version_id_is_well_formed`], which the unit tests hold this against).
+///
+/// The last [`VERSION_ID_CHECK_CHARS`] characters are the CHECK the mint writes over the
+/// characters before them ([`version_id_check`]), which is what makes an id of this form
+/// READABLE by the issuer that wrote it: a token of the same form carrying any other tail was
+/// not minted here ([`version_id_carries_its_mint_check`]), so an id that has been altered is
+/// told apart from one this store issued without keeping a record of every id ever handed out.
+/// It costs the id nothing: the characters before the check still carry the digest of the
+/// bucket, the key and the mint sequence, so two versions never collide.
 pub fn mint_version_id(bucket: &str, key: &str, sequence: u64) -> String {
     let digest = minted_digest(VERSION_ID_LABEL, bucket, key, sequence);
     let lead = digest
@@ -2077,11 +2085,76 @@ pub fn mint_version_id(bucket: &str, key: &str, sequence: u64) -> String {
         .map_or(VERSION_ID_LEAD_CHARS[0], |byte| {
             VERSION_ID_LEAD_CHARS[usize::from(*byte) % VERSION_ID_LEAD_CHARS.len()]
         });
-    let rest: String = alphanumeric_token(&digest)
+    let drawn: String = alphanumeric_token(&digest)
         .chars()
-        .take(VERSION_ID_CHARS - 1)
+        .take(VERSION_ID_CHARS - 1 - VERSION_ID_CHECK_CHARS)
         .collect();
-    format!("{lead}{rest}")
+    let stem = format!("{lead}{drawn}");
+    let check = version_id_check(&stem);
+    format!("{stem}{check}")
+}
+
+/// How many of a minted version id's characters carry the CHECK the mint wrote over the rest
+/// of it ([`version_id_check`]).
+///
+/// An opaque id is READ by the issuer that wrote it: S3's own ids carry what the service needs
+/// to tell a token it issued from a token that has been altered, which is why it answers a
+/// mutated id as a bad ARGUMENT and keeps the absent-version answer for an id it can still
+/// read. These characters are what gives an id of this issuer's own form that property: they
+/// are derived from the characters before them, so no altered token of the same form carries
+/// them — a width of 8 characters of the token's alphabet leaves a forged tail one chance in
+/// 62^8.
+const VERSION_ID_CHECK_CHARS: usize = 8;
+
+/// Which kind of derivation the check of a minted version id is ([`minted_digest`]'s `label`
+/// plays the same part): its own, so the check over a stem is never the same draw as any other
+/// id derived from it.
+const VERSION_ID_CHECK_LABEL: &[u8] = b"version-id-check";
+
+/// The [`VERSION_ID_CHECK_CHARS`] characters a minted version id ENDS in, over the `stem` it
+/// begins with: the SHA-256 of the two, rendered in the token's own alphabet
+/// ([`alphanumeric_token`]) so the whole id stays written in one class of characters.
+fn version_id_check(stem: &str) -> String {
+    use ::sha2::Digest;
+    let mut digest = ::sha2::Sha256::new();
+    digest.update(VERSION_ID_CHECK_LABEL);
+    digest.update([0u8]);
+    digest.update(stem.as_bytes());
+    alphanumeric_token(&digest.finalize())
+        .chars()
+        .take(VERSION_ID_CHECK_CHARS)
+        .collect()
+}
+
+/// Whether `version_id` is written in the FORM this issuer mints an id in — and so is a token
+/// this service reads as one of its own rather than as a token some other issuer wrote.
+///
+/// The form is what [`mint_version_id`] renders: [`VERSION_ID_CHARS`] characters of the ASCII
+/// alphanumerics, led by one of [`VERSION_ID_LEAD_CHARS`]. A token outside it — another
+/// width, a character of the wider published class such as `-`, `_` or `.`, or any other lead
+/// character — is not of this issuer's making, and this service has nothing to read it with.
+pub(super) fn version_id_is_in_minted_form(version_id: &str) -> bool {
+    version_id.chars().count() == VERSION_ID_CHARS
+        && version_id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric())
+        && version_id
+            .chars()
+            .next()
+            .is_some_and(|lead| VERSION_ID_LEAD_CHARS.contains(&lead))
+}
+
+/// Whether `version_id`, read as a token of this issuer's own form
+/// ([`version_id_is_in_minted_form`]), carries the check the mint wrote over its stem
+/// ([`version_id_check`]) — which every id [`mint_version_id`] hands out does, and an ALTERED
+/// one does not.
+pub(super) fn version_id_carries_its_mint_check(version_id: &str) -> bool {
+    if !version_id_is_in_minted_form(version_id) {
+        return false;
+    }
+    // Every character is ASCII here, so the split by characters is a split by bytes.
+    let (stem, check) = version_id.split_at(VERSION_ID_CHARS - VERSION_ID_CHECK_CHARS);
+    check == version_id_check(stem)
 }
 
 /// The characters a minted version id's FIRST one is drawn from: the upper-case letters past

@@ -630,24 +630,30 @@ async fn a_version_id_the_bucket_holds_no_version_for_is_not_found() {
         .expect("an enabled bucket mints a version id");
 
     // Ids that are SHAPED like a version id and name no stored version, differing in how:
-    // one of the minted shape this store never minted, one differing from the stored id in
-    // its last character, and `null` — which names the version a write makes while the bucket
-    // is NOT enabled, and this key has none, every write to it having been versioned. An id
-    // that is not shaped like one at all is a different answer; the table below this one
-    // covers it.
-    let mut almost = minted.clone();
-    let last = almost.pop().expect("a minted version id is not empty");
-    // Another character of the alphabet a minted id is drawn from, so the id stays shaped
-    // like one the store could have minted.
-    almost.push(if last == 'Z' { 'y' } else { 'Z' });
+    // one of ANOTHER issuer's published shape this store never minted, one this store DID
+    // issue whose version has since been deleted, and `null` — which names the version a
+    // write makes while the bucket is NOT enabled, and this key has none, every write to it
+    // having been versioned. An id that is not shaped like one at all — including a token of
+    // this store's OWN minted form that it never minted — is a different answer; the table
+    // below this one covers it.
+    let gone = write_version(&router, name, "object.txt", "a version to delete", b"going")
+        .await
+        .expect("an enabled bucket mints a version id");
+    let removed = delete_object(&router, name, "object.txt", &format!("?versionId={gone}")).await;
+    assert_eq!(
+        removed.status, 204,
+        "the version to be deleted must be deleted, got {} with body {:?}",
+        removed.status,
+        text(&removed)
+    );
     let rows: [(&str, String); 3] = [
         (
-            "an id of the minted shape that was never minted",
+            "an id of another issuer's shape that was never minted",
             // Amazon S3's own published example of a version id: the issued form, which is
             // not the hexadecimal digest an entity tag is written in.
             "3HL4kqtJlcpXroDTDmJ_RGrmHJ1PyFCY".to_string(),
         ),
-        ("an id differing in one character", almost),
+        ("an issued id whose version was deleted", gone),
         ("the null version of a key that has none", "null".to_string()),
     ];
 

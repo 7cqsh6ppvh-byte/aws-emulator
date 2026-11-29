@@ -1204,6 +1204,50 @@ fn every_minted_version_id_is_a_token_the_shared_rule_accepts() {
     }
 }
 
+/// And no token of that same FORM which the mint did not write is: an id of this store's own
+/// making is readable as one, so one altered anywhere in it — or invented in the form — is not
+/// a version id at all, which is what keeps a mutated token apart from a version that is gone.
+///
+/// Over every position of the id rather than one: what the check generalises over is WHERE the
+/// token was altered.
+#[test]
+fn no_token_of_the_minted_form_the_mint_did_not_write_is_accepted() {
+    let issued = mint_version_id("one", "key", 1);
+    let characters: Vec<char> = issued.chars().collect();
+    for index in 0..characters.len() {
+        // The character after the one there in the alphabet the mint draws from, wrapping
+        // inside the class that character belongs to, so the altered token stays in the
+        // minted form: the lead character's own class for the first one, the digits and the
+        // letters for the rest.
+        let replacement = match (index, characters[index]) {
+            (0, lead) => match lead {
+                'Z' => 'G',
+                other => char::from(u8::try_from(other).expect("an ASCII lead character") + 1),
+            },
+            (_, '9') => '0',
+            (_, 'z') => 'a',
+            (_, 'Z') => 'A',
+            (_, other) => char::from(u8::try_from(other).expect("an ASCII character") + 1),
+        };
+        let mut altered = characters.clone();
+        altered[index] = replacement;
+        let token: String = altered.into_iter().collect();
+        assert_ne!(
+            token, issued,
+            "case {index}: the altered token must differ from the issued id"
+        );
+        assert!(
+            !version_id_is_well_formed(&token),
+            "case {index}: a token of the minted form the mint did not write names no version, \
+             got {token:?} accepted"
+        );
+    }
+    assert!(
+        version_id_is_well_formed(&issued),
+        "the issued id itself stays acceptable, got {issued:?} refused"
+    );
+}
+
 /// An object's entity tag is read as one WHEREVER it is written: the digest of a single write's
 /// object, the composite of a multipart one with its part count, and with or without the quotes
 /// the tag is reported inside — while a token of the version id's own form is not one.
