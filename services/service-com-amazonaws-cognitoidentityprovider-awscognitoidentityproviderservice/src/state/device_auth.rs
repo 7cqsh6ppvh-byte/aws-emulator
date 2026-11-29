@@ -297,8 +297,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     ///
     /// The exchanges of sessions this service no longer holds are dropped first:
     /// a challenge is answerable exactly while its session lasts, so an exchange
-    /// outlives nothing and this map stays inside the bound on the stored
-    /// sessions themselves ([`Self::start_session`]).
+    /// outlives nothing and this map is held inside the bound on the stored
+    /// sessions themselves — at most one entry per stored session, so at most
+    /// the `super::MAX_AUTH_SESSIONS` that [`Self::start_session`] evicts them
+    /// down to, and a repeated challenge cannot grow this map past them.
     pub fn start_device_auth_exchange(&mut self, session: &str, exchange: DeviceSrpExchange) {
         let sessions = &self.auth_sessions;
         self.device_auth_exchanges

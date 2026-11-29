@@ -221,14 +221,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The pool the domain attaches to is resolved FIRST: a request naming a
         // pool that does not exist names no resource to configure, whatever else
-        // it carries. Its Region is what the domain's static files are served
-        // from.
-        let Some(region) = guard
-            .pool(&input.user_pool_id)
-            .map(|pool| pool.region.clone())
-        else {
+        // it carries.
+        if guard.pool(&input.user_pool_id).is_none() {
             return Err(user_pool_not_found(&input.user_pool_id));
-        };
+        }
 
         // "A value of `1` indicates hosted UI (classic) and a version of `2`
         // indicates managed login" (`ManagedLoginVersion`): those are the only
@@ -312,17 +308,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The record to store, built before the pool is borrowed mutably; it is
+        // The record to store, built from the POOL it attaches to — its Region
+        // and the distribution that fronts its hosted UI assets are where the
+        // domain is served from — and before the pool is borrowed mutably; it is
         // also what says which of the pool's two domain slots this create fills.
-        let record = crate::state::UserPoolDomain::new(
-            input.domain.clone(),
-            input.user_pool_id.clone(),
-            &region,
-            input.custom_domain_config.clone(),
-            managed_login_version,
-            input.routing.clone(),
-            now,
-        );
+        let Some(record) = guard.pool(&input.user_pool_id).map(|pool| {
+            crate::state::UserPoolDomain::new(
+                input.domain.clone(),
+                pool,
+                input.custom_domain_config.clone(),
+                managed_login_version,
+                input.routing.clone(),
+                now,
+            )
+        }) else {
+            return Err(user_pool_not_found(&input.user_pool_id));
+        };
         let custom = record.is_custom();
         let Some(pool) = guard.pool_mut(&input.user_pool_id) else {
             return Err(user_pool_not_found(&input.user_pool_id));

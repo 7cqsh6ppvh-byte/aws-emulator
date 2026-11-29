@@ -2,7 +2,7 @@
 
 //! Classic hosted UI branding over the wire: `SetUICustomization` stores the
 //! branding of one level of a user pool, `GetUICustomization` renders the STORED
-//! branding, and the logo image it reports is FETCHED back from the URL it
+//! branding, and the logo image it reports is FETCHED back from the path it
 //! reports — all driven through the router exactly as an SDK and a browser drive
 //! them (`POST /` with `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`,
 //! and an anonymous `GET` of the reported `ImageUrl`).
@@ -13,8 +13,8 @@
 //! `SetUICustomization` stores the style sheet and the logo image at that level,
 //! keeping the stored value of every member the request leaves out; the set and
 //! every later read of that level render the STORED configuration, with the
-//! stored logo located on the endpoint the request arrived at and served there
-//! byte for byte; a read of an app client with no branding of its own falls back
+//! stored logo located under the pool's hosted UI asset domain and served byte
+//! for byte; a read of an app client with no branding of its own falls back
 //! to the pool-level default, a read of a pool with no branding at either level
 //! answers an empty object, and a level named for a pool or an app client that
 //! does not exist is a 400.
@@ -35,8 +35,10 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// The region the credential scope above signs for.
 const REGION: &str = "us-east-1";
 
-/// The endpoint every request of this suite arrives at, which is the endpoint a
-/// locator this service hands out has to name.
+/// The endpoint every request of this suite arrives at. A locator this service
+/// hands out is NOT rooted here — the pool's hosted UI asset domain is what it
+/// names ([`asset_domain`]) — but the path it publishes is served to a browser
+/// that reaches this emulator.
 const ENDPOINT: &str = "cognito-idp.us-east-1.amazonaws.com";
 
 /// The `ClientId` that names a pool's POOL-LEVEL branding: "Set the default
@@ -104,21 +106,14 @@ async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value
     payload
 }
 
-/// An ANONYMOUS `GET` of `url` on `host`, as a browser rendering the hosted UI
-/// fetches a logo: no credential and no `X-Amz-Target`, only the path. Answers
-/// the status, the body and the `Content-Type`.
-async fn fetch(
-    router: &MultiServiceRouter,
-    host: &str,
-    url: &str,
-) -> (u16, Vec<u8>, Option<String>) {
-    let path = url
-        .strip_prefix(&format!("https://{host}"))
-        .unwrap_or_else(|| panic!("{url} must be a locator on {host}"));
+/// An ANONYMOUS `GET` of `path`, as a browser rendering the hosted UI fetches a
+/// logo: no credential and no `X-Amz-Target`, only the path this service
+/// published. Answers the status, the body and the `Content-Type`.
+async fn fetch_path(router: &MultiServiceRouter, path: &str) -> (u16, Vec<u8>, Option<String>) {
     let request = http::Request::builder()
         .method("GET")
         .uri(path)
-        .header("host", host)
+        .header("host", ENDPOINT)
         .body(Bytes::new())
         .expect("the request is well formed");
     let response = router.dispatch(request).await;
@@ -132,6 +127,19 @@ async fn fetch(
         response.body().to_vec(),
         media_type,
     )
+}
+
+/// An ANONYMOUS `GET` of the path of the locator `url`: the authority a locator
+/// carries is the pool's hosted UI asset domain, and the path is what the
+/// browser asks this emulator for.
+async fn fetch(router: &MultiServiceRouter, url: &str) -> (u16, Vec<u8>, Option<String>) {
+    let rest = url
+        .strip_prefix("https://")
+        .unwrap_or_else(|| panic!("{url} must be an https locator"));
+    let at = rest
+        .find('/')
+        .unwrap_or_else(|| panic!("{url} must carry a path"));
+    fetch_path(router, &rest[at..]).await
 }
 
 /// The `__type` of an error body, which is the wire error code.
@@ -173,6 +181,30 @@ async fn client(router: &MultiServiceRouter, user_pool_id: &str, name: &str) -> 
         .to_string()
 }
 
+/// Give `user_pool_id` an Amazon Cognito prefix domain named `prefix` and answer
+/// the `CloudFrontDistribution` a read of that domain reports: the domain the
+/// pool's hosted UI is served through, which is where this service publishes the
+/// pool's logo image. Read over the wire, so this suite names no value of its
+/// own.
+async fn asset_domain(router: &MultiServiceRouter, user_pool_id: &str, prefix: &str) -> String {
+    ok(
+        router,
+        "CreateUserPoolDomain",
+        &json!({ "UserPoolId": user_pool_id, "Domain": prefix }),
+    )
+    .await;
+    let described = ok(
+        router,
+        "DescribeUserPoolDomain",
+        &json!({ "Domain": prefix }),
+    )
+    .await;
+    described["DomainDescription"]["CloudFrontDistribution"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a created domain reports its distribution, got {described}"))
+        .to_string()
+}
+
 /// A `SetUICustomization` request body: a member the caller leaves `None` is left
 /// out of the request entirely, which is what asks for the stored value to stay.
 /// `ImageFile` is a blob, so it travels base64-encoded.
@@ -209,9 +241,10 @@ fn get_request(user_pool_id: &str, client_id: Option<&str>) -> Value {
     Value::Object(body)
 }
 
-/// Where the logo stored for `client_id` of `user_pool_id` is located on `host`.
-fn logo_url(host: &str, user_pool_id: &str, client_id: &str) -> String {
-    format!("https://{host}/{user_pool_id}/{client_id}/assets/login_logo.png")
+/// Where the logo stored for `client_id` of `user_pool_id` is published: under
+/// the pool's hosted UI asset domain `assets`.
+fn logo_url(assets: &str, user_pool_id: &str, client_id: &str) -> String {
+    format!("https://{assets}/{user_pool_id}/{client_id}/assets/login_logo.png")
 }
 
 /// One row of the `SetUICustomization` table: the style sheet and the logo image
@@ -323,12 +356,13 @@ fn customization_cases() -> Vec<CustomizationCase> {
 }
 
 /// Assert `rendered` is the branding `case` asked for at `client_id` of
-/// `user_pool_id`.
+/// `user_pool_id`, whose hosted UI assets are published under `assets`.
 fn assert_rendered(
     rendered: &Value,
     case: &CustomizationCase,
     user_pool_id: &str,
     client_id: &str,
+    assets: &str,
 ) {
     let label = case.case;
     assert_eq!(
@@ -361,7 +395,7 @@ fn assert_rendered(
     );
     let expected_logo = case
         .stored_logo()
-        .map(|_| logo_url(ENDPOINT, user_pool_id, client_id));
+        .map(|_| logo_url(assets, user_pool_id, client_id));
     assert_eq!(
         rendered.get("ImageUrl").and_then(Value::as_str),
         expected_logo.as_deref(),
@@ -379,10 +413,12 @@ fn assert_rendered(
 async fn set_branding_round_trips_through_stored_state() {
     let router = router();
 
-    for case in customization_cases() {
+    for (index, case) in customization_cases().into_iter().enumerate() {
         let label = case.case;
-        // A pool per row, so each row reads back only what it stored.
+        // A pool per row, so each row reads back only what it stored, with the
+        // hosted UI domain its assets are published under.
         let user_pool_id = pool(&router, "ui-pool").await;
+        let assets = asset_domain(&router, &user_pool_id, &format!("ui-pool-{index}")).await;
 
         let stored = ok(
             &router,
@@ -396,7 +432,7 @@ async fn set_branding_round_trips_through_stored_state() {
         )
         .await;
         let stored = &stored["UICustomization"];
-        assert_rendered(stored, &case, &user_pool_id, ALL_CLIENTS);
+        assert_rendered(stored, &case, &user_pool_id, ALL_CLIENTS, &assets);
 
         // The read renders the SAME stored record, member for member —
         // including the timestamps, since a read writes nothing.
@@ -425,7 +461,7 @@ async fn set_branding_round_trips_through_stored_state() {
         // The logo the branding locates serves the stored bytes, byte for byte.
         if let Some(submitted) = case.stored_logo() {
             let url = stored["ImageUrl"].as_str().expect("a located logo");
-            let (status, served, media_type) = fetch(&router, ENDPOINT, url).await;
+            let (status, served, media_type) = fetch(&router, url).await;
             assert_eq!(
                 status, 200,
                 "case {label:?}: {url} must serve the stored logo, got {status}"
@@ -446,37 +482,17 @@ async fn set_branding_round_trips_through_stored_state() {
 }
 
 #[tokio::test]
-async fn a_located_logo_is_fetchable_on_the_endpoint_the_request_arrived_at() {
+async fn a_located_logo_is_published_under_the_pools_asset_domain_whatever_endpoint_was_reached() {
     let router = router();
-    // A caller that reaches the emulator by its own host gets a locator on THAT
-    // host, which is the locator it can fetch: an SDK pointed at the emulator
-    // never resolves the public service hostname.
-    for host in ["cognito-idp.us-east-1.amazonaws.com", "127.0.0.1:9297"] {
-        let created = {
-            let request = http::Request::builder()
-                .method("POST")
-                .uri("/")
-                .header("host", host)
-                .header("content-type", "application/x-amz-json-1.1")
-                .header(
-                    "x-amz-target",
-                    "AWSCognitoIdentityProviderService.CreateUserPool",
-                )
-                .header("authorization", AUTHORIZATION)
-                .body(Bytes::from(json!({ "PoolName": "ui-host-pool" }).to_string()))
-                .expect("the request is well formed");
-            let response = router.dispatch(request).await;
-            assert_eq!(
-                response.status().as_u16(),
-                200,
-                "case {host:?}: CreateUserPool must succeed, got {:?}",
-                String::from_utf8_lossy(response.body())
-            );
-            serde_json::from_slice::<Value>(response.body()).expect("a JSON body")
-        };
-        let user_pool_id = created["UserPool"]["Id"].as_str().expect("a pool id");
-        let image = format!("logo bytes for {host}").into_bytes();
+    let user_pool_id = pool(&router, "ui-host-pool").await;
+    let assets = asset_domain(&router, &user_pool_id, "ui-host-pool").await;
 
+    // The rows differ along the endpoint the write is addressed to, a public
+    // service hostname and a bare address and port: the locator names the pool's
+    // hosted UI asset domain either way, since the asset domain is the POOL's
+    // and not a property of the request.
+    for host in ["cognito-idp.us-east-1.amazonaws.com", "127.0.0.1:9297"] {
+        let image = format!("logo bytes for {host}").into_bytes();
         let request = http::Request::builder()
             .method("POST")
             .uri("/")
@@ -488,7 +504,7 @@ async fn a_located_logo_is_fetchable_on_the_endpoint_the_request_arrived_at() {
             )
             .header("authorization", AUTHORIZATION)
             .body(Bytes::from(
-                set_request(user_pool_id, None, None, Some(&image)).to_string(),
+                set_request(&user_pool_id, None, None, Some(&image)).to_string(),
             ))
             .expect("the request is well formed");
         let response = router.dispatch(request).await;
@@ -498,11 +514,13 @@ async fn a_located_logo_is_fetchable_on_the_endpoint_the_request_arrived_at() {
             .unwrap_or_else(|| panic!("case {host:?}: a located logo, got {payload}"));
         assert_eq!(
             url,
-            logo_url(host, user_pool_id, ALL_CLIENTS),
-            "case {host:?}: the logo is located on the endpoint the request arrived at"
+            logo_url(&assets, &user_pool_id, ALL_CLIENTS),
+            "case {host:?}: the logo is published under the pool's asset domain, got {url}"
         );
 
-        let (status, served, _) = fetch(&router, host, url).await;
+        // The published path serves the stored bytes to a browser that reaches
+        // this emulator.
+        let (status, served, _) = fetch(&router, url).await;
         assert_eq!(
             status, 200,
             "case {host:?}: {url} must serve the stored logo, got {status}"
@@ -519,7 +537,8 @@ async fn a_located_logo_is_fetchable_on_the_endpoint_the_request_arrived_at() {
 async fn a_member_the_request_omits_keeps_its_stored_value() {
     let router = router();
     let user_pool_id = pool(&router, "ui-preserve-pool").await;
-    let logo = logo_url(ENDPOINT, &user_pool_id, ALL_CLIENTS);
+    let assets = asset_domain(&router, &user_pool_id, "ui-preserve-pool").await;
+    let logo = logo_url(&assets, &user_pool_id, ALL_CLIENTS);
     let first_image = b"\x89PNG\r\n\x1a\n first logo".to_vec();
     let second_image = vec![0u8, 255, 128, 7, 7, 0];
 
@@ -589,7 +608,7 @@ async fn a_member_the_request_omits_keeps_its_stored_value() {
                     json!(logo),
                     "case {case:?}: expected the logo in force to be located, got {answered}"
                 );
-                let (status, served, _) = fetch(&router, ENDPOINT, &logo).await;
+                let (status, served, _) = fetch(&router, &logo).await;
                 assert_eq!(
                     status, 200,
                     "case {case:?}: the located logo must be served, got {status}"
@@ -604,7 +623,7 @@ async fn a_member_the_request_omits_keeps_its_stored_value() {
                     answered.get("ImageUrl").is_none(),
                     "case {case:?}: a level with no image locates none, got {answered}"
                 );
-                let (status, _, _) = fetch(&router, ENDPOINT, &logo).await;
+                let (status, _, _) = fetch(&router, &logo).await;
                 assert_ne!(
                     status, 200,
                     "case {case:?}: a level with no image serves none"
@@ -630,6 +649,7 @@ async fn a_member_the_request_omits_keeps_its_stored_value() {
 async fn client_level_branding_overrides_the_pool_level_default() {
     let router = router();
     let user_pool_id = pool(&router, "ui-levels-pool").await;
+    let assets = asset_domain(&router, &user_pool_id, "ui-levels-pool").await;
     let customized = client(&router, &user_pool_id, "customized").await;
     let plain = client(&router, &user_pool_id, "plain").await;
     let pool_logo = b"pool logo bytes".to_vec();
@@ -678,7 +698,7 @@ async fn client_level_branding_overrides_the_pool_level_default() {
         );
         assert_eq!(
             rendered["ImageUrl"],
-            json!(logo_url(ENDPOINT, &user_pool_id, ALL_CLIENTS)),
+            json!(logo_url(&assets, &user_pool_id, ALL_CLIENTS)),
             "case {case:?}: the pool-level logo answers, got {rendered}"
         );
     }
@@ -714,7 +734,7 @@ async fn client_level_branding_overrides_the_pool_level_default() {
     );
     assert_eq!(
         rendered["ImageUrl"],
-        json!(logo_url(ENDPOINT, &user_pool_id, &customized)),
+        json!(logo_url(&assets, &user_pool_id, &customized)),
         "the customized app client's logo is located under its own level, got {rendered}"
     );
 
@@ -723,8 +743,8 @@ async fn client_level_branding_overrides_the_pool_level_default() {
         ("the pool-level default", ALL_CLIENTS, &pool_logo),
         ("the customized app client", &customized, &client_logo),
     ] {
-        let url = logo_url(ENDPOINT, &user_pool_id, level);
-        let (status, served, _) = fetch(&router, ENDPOINT, &url).await;
+        let url = logo_url(&assets, &user_pool_id, level);
+        let (status, served, _) = fetch(&router, &url).await;
         assert_eq!(
             status, 200,
             "case {case:?}: {url} must serve that level's logo, got {status}"
@@ -739,8 +759,7 @@ async fn client_level_branding_overrides_the_pool_level_default() {
     // serves no image even though the default has one.
     let (status, _, _) = fetch(
         &router,
-        ENDPOINT,
-        &logo_url(ENDPOINT, &user_pool_id, &plain),
+        &logo_url(&assets, &user_pool_id, &plain),
     )
     .await;
     assert_ne!(
@@ -793,9 +812,9 @@ async fn a_pool_with_no_branding_reports_an_empty_object() {
 
     // Nothing is stored, so no level of the pool serves a logo.
     for level in [ALL_CLIENTS, &app_client] {
-        let url = logo_url(ENDPOINT, &user_pool_id, level);
-        let (status, _, _) = fetch(&router, ENDPOINT, &url).await;
-        assert_ne!(status, 200, "{url} must serve nothing while nothing is stored");
+        let path = format!("/{user_pool_id}/{level}/assets/login_logo.png");
+        let (status, _, _) = fetch_path(&router, &path).await;
+        assert_ne!(status, 200, "{path} must serve nothing while nothing is stored");
     }
 }
 
@@ -886,10 +905,9 @@ async fn only_a_stored_logo_path_is_served() {
         200,
         "a PUT of the logo path is not served"
     );
-    let (status, served, _) = fetch(
+    let (status, served, _) = fetch_path(
         &router,
-        ENDPOINT,
-        &logo_url(ENDPOINT, &user_pool_id, ALL_CLIENTS),
+        &format!("/{user_pool_id}/{ALL_CLIENTS}/assets/login_logo.png"),
     )
     .await;
     assert_eq!(status, 200, "the stored logo is still served, got {status}");

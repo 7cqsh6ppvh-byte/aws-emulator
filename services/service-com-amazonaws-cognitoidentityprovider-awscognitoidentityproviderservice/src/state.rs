@@ -1656,6 +1656,13 @@ pub struct ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceS
     /// against the session rather than against the device
     /// ([`Self::start_device_auth_exchange`] drops the ones whose session is
     /// gone).
+    ///
+    /// BOUNDED, like every store a caller can grow: that drop leaves at most one
+    /// entry per STORED session, so this map is held inside the sessions' own
+    /// ceiling `MAX_AUTH_SESSIONS` — a repeated challenge cannot grow it past
+    /// the sessions it belongs to, which `start_session` evicts down to that
+    /// ceiling. The enforcement is at the growth site in
+    /// `crate::state::device_auth`.
     pub device_auth_exchanges: HashMap<String, DeviceSrpExchange>,
     /// The user SRP exchanges in flight ([`UserSrpExchange`]), keyed by the
     /// `SECRET_BLOCK` the `PASSWORD_VERIFIER` challenge each was served in: the
@@ -1664,6 +1671,12 @@ pub struct ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceS
     /// session token or the user
     /// ([`Self::start_user_srp_exchange`] drops the ones whose window has
     /// closed).
+    ///
+    /// BOUNDED, like every store a caller can grow: that same writer evicts the
+    /// oldest past its ceiling (`MAX_USER_SRP_EXCHANGES`, which is
+    /// `MAX_AUTH_SESSIONS` — one sign-in starts one of either), so a repeated
+    /// sign-in cannot grow it without limit. The ceiling and the eviction are at
+    /// the growth site in `crate::state::user_srp_auth`.
     pub user_srp_exchanges: HashMap<String, UserSrpExchange>,
     /// Every token this emulator issued, keyed by the token string, so a later
     /// operation can resolve a token back to the stored user.
@@ -4101,11 +4114,15 @@ pub fn user_pool_arn_parts(arn: &str) -> Option<(&str, &str)> {
     Some((region, user_pool_id))
 }
 
-/// A fresh CloudFront endpoint for a custom domain: `<distribution>.cloudfront.net`,
-/// the form AWS reports as "The fully-qualified domain name (FQDN) of the Amazon
-/// CloudFront distribution" (`CreateUserPoolDomain.CloudFrontDomain`) and the
-/// value a caller's alias record has to point at. A CloudFront distribution
-/// domain is `d` followed by 13 lowercase alphanumerics.
+/// A fresh CloudFront endpoint: `<distribution>.cloudfront.net`, the form AWS
+/// reports as "The fully-qualified domain name (FQDN) of the Amazon CloudFront
+/// distribution" (`CreateUserPoolDomain.CloudFrontDomain`) and the value a
+/// caller's alias record has to point at. A CloudFront distribution domain is
+/// `d` followed by 13 lowercase alphanumerics.
+///
+/// Minted for each distribution this service reports: the one that fronts a
+/// pool's hosted UI assets ([`UserPool::hosted_ui_asset_distribution`]), and the
+/// one a CUSTOM domain provisions of its own.
 fn new_cloud_front_domain() -> String {
     format!("d{}.cloudfront.net", random_token(13))
 }
@@ -4175,18 +4192,21 @@ pub const HOSTED_LOGO_FILE: &str = "assets/login_logo.png";
 /// `user_pool_id`: `UICustomizationType.ImageUrl`, "A URL path to the hosted
 /// logo image of your UI customization".
 ///
-/// AWS serves it from the content delivery network that fronts the classic
-/// hosted UI. This emulator provisions none, so the locator names the image on
-/// the endpoint THIS REQUEST ARRIVED AT, which this service serves itself (see
-/// `crate::service`) — a URL a caller can fetch the stored bytes from, rather
-/// than one pointing at the real service. A request that names no host of its
-/// own gets no locator at all.
+/// The classic hosted UI serves its static assets from the content delivery
+/// network that fronts them, so the locator is rooted at the CloudFront
+/// distribution that fronts the POOL's hosted UI assets
+/// ([`UserPool::hosted_ui_asset_distribution`]) — held in state, and the asset
+/// domain a read of the pool's Amazon Cognito domain reports — and never at the
+/// endpoint the API request happened to arrive at, which names no asset of this
+/// service. This emulator serves the stored bytes on that same path itself (see
+/// `crate::service`).
 ///
-/// `host` is taken only when it LOOKS like a `host[:port]`, so a caller cannot
-/// get a string of its own into the value this service reports.
-pub fn hosted_logo_url(host: &str, user_pool_id: &str, client_id: &str) -> Option<String> {
-    is_host_shaped(host)
-        .then(|| format!("https://{host}/{user_pool_id}/{client_id}/{HOSTED_LOGO_FILE}"))
+/// `asset_domain` is taken only when it LOOKS like a `host[:port]`, so a pool
+/// holding no asset domain publishes no locator rather than one with an empty
+/// authority.
+pub fn hosted_logo_url(asset_domain: &str, user_pool_id: &str, client_id: &str) -> Option<String> {
+    is_host_shaped(asset_domain)
+        .then(|| format!("https://{asset_domain}/{user_pool_id}/{client_id}/{HOSTED_LOGO_FILE}"))
 }
 
 /// The path segment under a level's CSS VERSION that the classic hosted UI
@@ -4200,26 +4220,29 @@ pub const HOSTED_CSS_FILE: &str = "assets/CSS/custom-css.css";
 /// hosted UI customization reports beside the `CSSVersion` it is published
 /// under.
 ///
-/// AWS publishes the stylesheet under the asset host that fronts the classic
-/// hosted UI, per pool, per app client and per CSS version. This emulator
-/// provisions no such host, so — exactly as the logo locator does
-/// ([`hosted_logo_url`]) — the URL names the document on the endpoint THIS
-/// REQUEST ARRIVED AT, which this service serves itself (see `crate::service`),
-/// and the version it names is the one the stored document was minted under, so
-/// a locator handed out before a later write still names the document it was
-/// handed out for. A request that names no host of its own gets no locator at
-/// all.
+/// The stylesheet is published under the asset host that fronts the classic
+/// hosted UI, per pool, per app client and per CSS version, so — exactly as the
+/// logo locator does ([`hosted_logo_url`]) — the URL is rooted at the CloudFront
+/// distribution that fronts the POOL's hosted UI assets
+/// ([`UserPool::hosted_ui_asset_distribution`]) rather than at the endpoint the
+/// API request arrived at. The version it names is the one the stored document
+/// was minted under, so a locator handed out before a later write still names
+/// the document it was handed out for, and this emulator serves that document on
+/// the same path itself (see `crate::service`).
 ///
-/// `host` is taken only when it LOOKS like a `host[:port]`, so a caller cannot
-/// get a string of its own into the value this service reports.
+/// `asset_domain` is taken only when it LOOKS like a `host[:port]`, so a pool
+/// holding no asset domain publishes no locator rather than one with an empty
+/// authority.
 pub fn hosted_css_url(
-    host: &str,
+    asset_domain: &str,
     user_pool_id: &str,
     client_id: &str,
     css_version: &str,
 ) -> Option<String> {
-    (is_host_shaped(host) && is_css_version_shaped(css_version)).then(|| {
-        format!("https://{host}/{user_pool_id}/{client_id}/{css_version}/{HOSTED_CSS_FILE}")
+    (is_host_shaped(asset_domain) && is_css_version_shaped(css_version)).then(|| {
+        format!(
+            "https://{asset_domain}/{user_pool_id}/{client_id}/{css_version}/{HOSTED_CSS_FILE}"
+        )
     })
 }
 

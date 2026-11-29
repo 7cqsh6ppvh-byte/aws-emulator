@@ -164,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
@@ -180,9 +180,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .unwrap_or_else(|| crate::state::UI_CUSTOMIZATION_ALL_CLIENTS.to_string());
         let now = ::std::time::SystemTime::now();
-        // The endpoint this request arrived at, which is where the stored logo
-        // image is located for the caller.
-        let host = crate::state::request_host(ctx);
 
         let mut guard = state.lock();
         // Every refusal is decided on a SHARED borrow of the store, because the
@@ -227,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&client_id)
             .ok_or_else(internal_error)?;
         Ok(SetUICustomizationOutput {
-            ui_customization: pool.to_ui_customization_type(stored, host.as_deref()),
+            ui_customization: pool.to_ui_customization_type(stored),
         })
     }
 }

@@ -153,14 +153,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
-        // The endpoint this request arrived at, which is where the stored logo
-        // image is located for the caller.
-        let host = crate::state::request_host(ctx);
 
         let guard = state.lock();
         let pool = guard
@@ -192,7 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // This read changes nothing.
         let ui_customization = pool
             .ui_customization(input.client_id.as_deref())
-            .map(|stored| pool.to_ui_customization_type(stored, host.as_deref()))
+            .map(|stored| pool.to_ui_customization_type(stored))
             .unwrap_or_default();
         Ok(GetUICustomizationOutput { ui_customization })
     }

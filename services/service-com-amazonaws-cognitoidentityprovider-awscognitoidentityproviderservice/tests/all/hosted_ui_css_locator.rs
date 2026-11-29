@@ -10,9 +10,9 @@
 //! The rule under test: a hosted UI customization that holds a style sheet
 //! publishes it, so every answer that renders that customization — the write's
 //! own and every later read's — reports one `CSSUrl` locating the STORED
-//! document of that level under the `CSSVersion` the answer reports for it, and
-//! that URL serves the stored document; a level that holds no style sheet
-//! publishes none.
+//! document of that level under the `CSSVersion` the answer reports for it, on
+//! the asset domain that fronts the pool's hosted UI, and that URL serves the
+//! stored document; a level that holds no style sheet publishes none.
 //!
 //! Each table row names the case it asserts and every assertion reports the
 //! value it actually saw.
@@ -23,9 +23,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::managed_login_branding::{call, client, ok, pool, router};
 
-/// The endpoint every request of this suite arrives at, which is the endpoint a
-/// locator this service hands out has to name: the host the shared harness
-/// addresses.
+/// The endpoint every request of this suite arrives at. A locator this service
+/// hands out is NOT rooted here — the pool's hosted UI asset domain is what it
+/// names ([`asset_domain`]) — but the path it publishes is served to a browser
+/// that reaches this emulator.
 const ENDPOINT: &str = "cognito-idp.us-east-1.amazonaws.com";
 
 /// The `ClientId` that names a pool's POOL-LEVEL branding: "Set the default
@@ -38,17 +39,20 @@ const ALL_CLIENTS: &str = "ALL";
 /// minimum is 0.
 const MAX_CSS: usize = 131_072;
 
-/// An ANONYMOUS `GET` of `url` on [`ENDPOINT`], as a browser rendering the
-/// hosted UI fetches a stylesheet: no credential and no `X-Amz-Target`, only the
-/// path this service published. Answers the status, the body as text and the
+/// An ANONYMOUS `GET` of the path of `url`, as a browser rendering the hosted UI
+/// fetches a stylesheet: no credential and no `X-Amz-Target`, only the path this
+/// service published. Answers the status, the body as text and the
 /// `Content-Type`.
 async fn fetch(router: &MultiServiceRouter, url: &str) -> (u16, String, Option<String>) {
-    let path = url
-        .strip_prefix(&format!("https://{ENDPOINT}"))
-        .unwrap_or_else(|| panic!("{url} must be a locator on {ENDPOINT}"));
+    let rest = url
+        .strip_prefix("https://")
+        .unwrap_or_else(|| panic!("{url} must be an https locator"));
+    let at = rest
+        .find('/')
+        .unwrap_or_else(|| panic!("{url} must carry a path"));
     let request = http::Request::builder()
         .method("GET")
-        .uri(path)
+        .uri(&rest[at..])
         .header("host", ENDPOINT)
         .body(Bytes::new())
         .expect("the request is well formed");
@@ -88,6 +92,34 @@ fn set_request(
         );
     }
     Value::Object(body)
+}
+
+/// Give `user_pool_id` an Amazon Cognito prefix domain named `prefix` and answer
+/// the `CloudFrontDistribution` a read of that domain reports: the domain the
+/// pool's hosted UI is served through, which is where this service publishes the
+/// pool's style sheet. Read over the wire, so this suite names no value of its
+/// own.
+async fn asset_domain(
+    router: &MultiServiceRouter,
+    user_pool_id: &str,
+    prefix: &str,
+) -> String {
+    ok(
+        router,
+        "CreateUserPoolDomain",
+        &json!({ "UserPoolId": user_pool_id, "Domain": prefix }),
+    )
+    .await;
+    let described = ok(
+        router,
+        "DescribeUserPoolDomain",
+        &json!({ "Domain": prefix }),
+    )
+    .await;
+    described["DomainDescription"]["CloudFrontDistribution"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a created domain reports its distribution, got {described}"))
+        .to_string()
 }
 
 /// The `CSSUrl` a rendered customization carries, or `None` when it carries
@@ -181,6 +213,9 @@ async fn every_stored_style_sheet_is_published_at_the_url_the_answers_report() {
         let case = row.case;
         let user_pool_id = pool(&router, &format!("css-locator-{index}-pool")).await;
         let client_id = client(&router, &user_pool_id, &format!("css-locator-{index}")).await;
+        // The pool's hosted UI, and so the asset domain its style sheet is
+        // published under.
+        let assets = asset_domain(&router, &user_pool_id, &format!("css-locator-{index}")).await;
         let level = if row.client_level {
             client_id.clone()
         } else {
@@ -222,7 +257,7 @@ async fn every_stored_style_sheet_is_published_at_the_url_the_answers_report() {
         // same answer reports for it.
         let version = css_version(case, written);
         let expected =
-            format!("https://{ENDPOINT}/{user_pool_id}/{level}/{version}/assets/CSS/custom-css.css");
+            format!("https://{assets}/{user_pool_id}/{level}/{version}/assets/CSS/custom-css.css");
         assert_eq!(
             css_url(written),
             Some(expected.as_str()),
@@ -255,7 +290,7 @@ async fn every_stored_style_sheet_is_published_at_the_url_the_answers_report() {
         // A version this level never stored its document at is not published,
         // so nothing is served for it.
         let stale = format!(
-            "https://{ENDPOINT}/{user_pool_id}/{level}/1/assets/CSS/custom-css.css"
+            "https://{assets}/{user_pool_id}/{level}/1/assets/CSS/custom-css.css"
         );
         let (status, _, _) = fetch(&router, &stale).await;
         assert_ne!(
@@ -270,6 +305,7 @@ async fn a_rewritten_style_sheet_is_published_as_the_document_in_force() {
     let router = router();
     let user_pool_id = pool(&router, "css-rewrite-pool").await;
     let client_id = client(&router, &user_pool_id, "css-rewrite-client").await;
+    let assets = asset_domain(&router, &user_pool_id, "css-rewrite").await;
 
     // The rows differ along the document stored by each successive write of the
     // same level, including one that leaves the stored document in place by
@@ -307,7 +343,7 @@ async fn a_rewritten_style_sheet_is_published_as_the_document_in_force() {
         let written = &written["UICustomization"];
         let version = css_version(case, written);
         let expected = format!(
-            "https://{ENDPOINT}/{user_pool_id}/{client_id}/{version}/assets/CSS/custom-css.css"
+            "https://{assets}/{user_pool_id}/{client_id}/{version}/assets/CSS/custom-css.css"
         );
         assert_eq!(
             css_url(written),
@@ -329,6 +365,7 @@ async fn an_app_client_without_its_own_style_sheet_is_published_the_pool_level_d
     let router = router();
     let user_pool_id = pool(&router, "css-fallback-pool").await;
     let client_id = client(&router, &user_pool_id, "css-fallback-client").await;
+    let assets = asset_domain(&router, &user_pool_id, "css-fallback").await;
     let pool_level = ".pool-level { color: #123456; }";
     let written = ok(
         &router,
@@ -348,7 +385,7 @@ async fn an_app_client_without_its_own_style_sheet_is_published_the_pool_level_d
     )
     .await;
     let expected = format!(
-        "https://{ENDPOINT}/{user_pool_id}/{ALL_CLIENTS}/{version}/assets/CSS/custom-css.css"
+        "https://{assets}/{user_pool_id}/{ALL_CLIENTS}/{version}/assets/CSS/custom-css.css"
     );
     assert_eq!(
         css_url(&read["UICustomization"]),

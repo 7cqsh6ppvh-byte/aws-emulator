@@ -193,6 +193,21 @@ pub struct UserPool {
     /// reports it answers its modelled server error for rather than reporting a
     /// certificate nothing signed.
     pub saml_signing_certificate: Option<String>,
+    /// The CloudFront distribution that fronts this pool's classic hosted UI
+    /// static assets — the style sheet and the logo image a
+    /// `SetUICustomization` stores — minted with the pool and kept for its
+    /// lifetime, so every answer that renders a UI customization of this pool
+    /// publishes its documents under one asset domain and a locator handed out
+    /// now still names it later.
+    ///
+    /// The hosted UI assets of a pool are served by the managed login
+    /// infrastructure that is already running when the pool is created, which is
+    /// why an Amazon Cognito PREFIX domain of this pool is served through this
+    /// very distribution and reports it as its
+    /// `DomainDescriptionType.CloudFrontDistribution`
+    /// ([`UserPoolDomain::new`]); only a CUSTOM domain provisions a distribution
+    /// of its own.
+    pub hosted_ui_asset_distribution: String,
     /// The `DeviceGroupKey` every device of this pool is reported under:
     /// "an identifier used in generating the `DEVICE_PASSWORD_VERIFIER` for
     /// device SRP authentication" (`NewDeviceMetadataType.DeviceGroupKey`).
@@ -1868,20 +1883,25 @@ impl UserPool {
 
     /// The modelled view of the stored classic hosted UI branding
     /// `customization` of this pool, rendered from what is stored, with its
-    /// stored logo image and its stored stylesheet located on the endpoint
-    /// `host` the reading request arrived at.
+    /// stored logo image and its stored style sheet located under the CloudFront
+    /// distribution that fronts this pool's hosted UI assets
+    /// ([`UserPool::hosted_ui_asset_distribution`]) — the asset domain a read of
+    /// this pool's Amazon Cognito domain reports as its
+    /// `DomainDescriptionType.CloudFrontDistribution`.
+    ///
+    /// Both locators are rendered from STATE alone, so the write's own answer
+    /// and every later read of the same level publish one URL for the same
+    /// stored document.
     pub fn to_ui_customization_type(
         &self,
         customization: &UiCustomization,
-        host: Option<&str>,
     ) -> crate::ops::types::UICustomizationType {
+        let assets = self.hosted_ui_asset_distribution.as_str();
         crate::ops::types::UICustomizationType {
             user_pool_id: Some(self.id.clone()),
             client_id: Some(customization.client_id.clone()),
             image_url: customization.image_file.as_ref().and_then(|_| {
-                host.and_then(|host| {
-                    hosted_logo_url(host, &self.id, &customization.client_id)
-                })
+                hosted_logo_url(assets, &self.id, &customization.client_id)
             }),
             css: customization.css.clone(),
             css_version: Some(customization.css_version.clone()),
@@ -1891,14 +1911,12 @@ impl UserPool {
             // under the version it is stored at, so a level holding no
             // stylesheet publishes none to fetch.
             css_url: customization.css.as_ref().and_then(|_| {
-                host.and_then(|host| {
-                    hosted_css_url(
-                        host,
-                        &self.id,
-                        &customization.client_id,
-                        &customization.css_version,
-                    )
-                })
+                hosted_css_url(
+                    assets,
+                    &self.id,
+                    &customization.client_id,
+                    &customization.css_version,
+                )
             }),
         }
     }
@@ -2387,6 +2405,11 @@ pub fn new_user_pool(
         // Issued below, once the pool's id — the name the certificate is issued
         // to — is settled.
         saml_signing_certificate: None,
+        // The distribution that fronts the pool's hosted UI assets exists from
+        // the moment the pool does, as the managed login infrastructure serving
+        // them does, so a customization stored at any time is published under
+        // it.
+        hosted_ui_asset_distribution: new_cloud_front_domain(),
         device_group_key: new_device_group_key(),
         risk_configuration: None,
     };
