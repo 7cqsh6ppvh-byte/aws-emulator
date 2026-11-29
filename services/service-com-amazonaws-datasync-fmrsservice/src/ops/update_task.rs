@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Changes the configuration of a task this service already holds: every member this
+//! request declares replaces what the task held, and the members it leaves out keep the
+//! values the create (or an earlier update) gave them — so the next `DescribeTask` and
+//! the next run of the task report what this call set. `Options` is overlaid member by
+//! member on the options the task holds, the way `CreateTask` overlays a request's
+//! options on the modelled defaults. An unknown `TaskArn` is `InvalidRequestException`
+//! (HTTP 400), and so is a set of options this service refuses as contradictory or a
+//! role the configuration names that DataSync cannot assume — each checked before
+//! anything is stored.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +174,115 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTask"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateTaskErrorModeled::InternalException(InternalException {
+                message: Some(
+                    "the DataSync emulator could not reach its state store".to_string(),
+                ),
+                error_code: None,
+            })
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        // Every bucket access role THIS request names is one DataSync has to take on for
+        // the task it configures, so each is resolved before anything is stored — the
+        // same pre-flight `CreateTask` makes for the roles a task's configuration names.
+        if let Some(refusal) = crate::state::bucket_access_role::unassumable_role_refusal(
+            ctx.callback(),
+            &crate::state::request_region(ctx),
+            &crate::state::bucket_access_role::task_configuration_roles(
+                input.manifest_config.as_ref(),
+                input.task_report_config.as_ref(),
+            ),
+        )
+        .await
+        {
+            return Err(UpdateTaskErrorModeled::InvalidRequestException(refusal).into());
+        }
+
+        let mut store = state.lock();
+        store.advance_clock(crate::state::clock_now(&*self.engine));
+
+        let Some(task) = store.tasks.get_mut(&input.task_arn) else {
+            return Err(UpdateTaskErrorModeled::InvalidRequestException(
+                crate::state::task_not_found(&input.task_arn),
+            )
+            .into());
+        };
+
+        // The options the task ends up with: the ones it holds, with each member this
+        // request declared replacing it. An update changes the options it names and
+        // leaves the rest where they are — the model documents one default per option,
+        // not one default per update.
+        let options = crate::state::overlay_options(&task.options, input.options.as_ref());
+
+        // The options in effect after this update are the ones every later run of the
+        // task is judged by, so a combination this service refuses is refused here for
+        // the same reason `CreateTask` refuses one: the task would hold two options that
+        // cancel out. Nothing has been written yet, so a refused update changes nothing.
+        if let Some(message) = crate::state::conflicting_options(&options, &task.task_mode) {
+            let code = Some(crate::state::INVALID_PARAMETER_CODE.to_string());
+            return Err(UpdateTaskErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                    error_code: code.clone(),
+                    datasync_error_code: code,
+                },
+            )
+            .into());
+        }
+
+        task.options = options;
+        if input.name.is_some() {
+            task.name = input.name;
+        }
+        if input.cloud_watch_log_group_arn.is_some() {
+            task.cloud_watch_log_group_arn = input.cloud_watch_log_group_arn;
+        }
+        // A filter list the request declared is the whole of that filter: the rules this
+        // task now transfers by are the ones the request carried, and a declared EMPTY
+        // list leaves the task filtering by nothing.
+        if let Some(includes) = input.includes {
+            task.includes = includes;
+        }
+        if let Some(excludes) = input.excludes {
+            task.excludes = excludes;
+        }
+        if let Some(schedule) = input.schedule {
+            task.schedule = Some(schedule);
+            // The schedule's status is what this call just set, so this is the instant
+            // its details report it last changed.
+            task.schedule_status_updated_at = Some(now);
+        }
+        // "To remove a manifest configuration, specify this parameter as empty"
+        // (`UpdateTaskRequest$ManifestConfig`), and the same for the task report
+        // configuration — so a declared configuration with nothing in it takes the one
+        // the task held away rather than storing an empty structure.
+        if let Some(manifest_config) = input.manifest_config {
+            task.manifest_config = (!manifest_is_empty(&manifest_config)).then_some(manifest_config);
+        }
+        if let Some(task_report_config) = input.task_report_config {
+            task.task_report_config =
+                (!task_report_is_empty(&task_report_config)).then_some(task_report_config);
+        }
+
+        Ok(UpdateTaskOutput {})
     }
+}
+
+/// Whether a `ManifestConfig` this request carried is the EMPTY one that removes the
+/// manifest the task was configured with: a structure that names no member at all.
+fn manifest_is_empty(config: &ManifestConfig) -> bool {
+    config.action.is_none() && config.format.is_none() && config.source.is_none()
+}
+
+/// Whether a `TaskReportConfig` this request carried is the EMPTY one that removes the
+/// task report the task was configured with: a structure that names no member at all.
+fn task_report_is_empty(config: &TaskReportConfig) -> bool {
+    config.destination.is_none()
+        && config.output_type.is_none()
+        && config.report_level.is_none()
+        && config.object_version_ids.is_none()
+        && config.overrides.is_none()
 }

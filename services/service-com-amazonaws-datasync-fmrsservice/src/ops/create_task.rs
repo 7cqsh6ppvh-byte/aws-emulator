@@ -299,6 +299,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 options,
                 includes: input.includes.unwrap_or_default(),
                 excludes: input.excludes.unwrap_or_default(),
+                schedule_status_updated_at: input.schedule.is_some().then_some(now),
                 schedule: input.schedule,
                 manifest_config: input.manifest_config,
                 task_report_config: input.task_report_config,

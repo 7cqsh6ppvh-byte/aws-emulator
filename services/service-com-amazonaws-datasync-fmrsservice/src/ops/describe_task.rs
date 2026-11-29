@@ -212,6 +212,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The options the task is CONFIGURED with, resolved against what the two
+        // locations it joins can actually carry — the resolution a run of the task
+        // reports for the same reason (`crate::state::applied_options`): a metadata
+        // option neither end of the transfer keeps is not in force for this task.
+        let location_kind =
+            |arn: &str| store.locations.get(arn).map(|location| location.config.kind());
+        let options = match (
+            location_kind(&task.source_location_arn),
+            location_kind(&task.destination_location_arn),
+        ) {
+            (Some(source), Some(destination)) => {
+                crate::state::applied_options(&task.options, source, destination)
+            }
+            // A location this task names and this service no longer holds says nothing
+            // about what the task can carry, so its configuration stands.
+            _ => task.options.clone(),
+        };
+
         Ok(DescribeTaskOutput {
             task_arn: Some(task.arn.clone()),
             status: Some(task.status.as_str().to_string()),
@@ -220,12 +238,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             source_location_arn: Some(task.source_location_arn.clone()),
             destination_location_arn: Some(task.destination_location_arn.clone()),
             cloud_watch_log_group_arn: task.cloud_watch_log_group_arn.clone(),
-            // The network interfaces DataSync reports belong to an agent-backed
-            // transfer; no implemented operation creates an agent yet, so there are
-            // none to report rather than an invented ARN.
-            source_network_interface_arns: None,
-            destination_network_interface_arns: None,
-            options: Some(task.options.clone()),
+            // The network interfaces DataSync reports are the ones it created in the
+            // caller's VPC for an agent-backed transfer, and they are lists DataSync
+            // always reports: a transfer that needs no interface of its own has an
+            // EMPTY list of them rather than an absent member.
+            source_network_interface_arns: Some(Vec::new()),
+            destination_network_interface_arns: Some(Vec::new()),
+            options: Some(options),
             // `Excludes` and `Includes` are lists DataSync always reports: a task
             // configured with no filter rules of that kind has an EMPTY list of them,
             // not an absent member, so a caller iterating either one never has to tell
@@ -239,9 +258,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             includes: Some(task.includes.clone()),
             manifest_config: task.manifest_config.clone(),
             task_report_config: task.task_report_config.clone(),
-            // `ScheduleDetails` reports when and why a schedule was disabled; no
-            // implemented operation disables one (`UpdateTask` is still scaffolded).
-            schedule_details: None,
+            // `ScheduleDetails` describes a schedule that is not running: a task whose
+            // schedule the caller turned off reports when it was turned off and why.
+            schedule_details: crate::state::schedule_details(task),
             task_mode: Some(task.task_mode.clone()),
         })
     }

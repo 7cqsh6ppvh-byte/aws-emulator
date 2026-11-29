@@ -401,7 +401,7 @@ fn phase_result(execution: &crate::state::TaskExecution) -> TaskExecutionResultD
     let failed = status == crate::state::TaskExecutionStatus::Error;
 
     TaskExecutionResultDetail {
-        prepare_duration: duration(0, |s| s.launched_at, |s| s.transfer_at),
+        prepare_duration: duration(0, |s| s.prepare_at, |s| s.transfer_at),
         prepare_status: Some(reported(0).as_str().to_string()),
         total_duration: execution
             .end_time

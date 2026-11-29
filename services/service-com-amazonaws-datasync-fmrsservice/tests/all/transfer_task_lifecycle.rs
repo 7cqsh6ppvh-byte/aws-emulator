@@ -962,7 +962,9 @@ async fn list_tasks_applies_modelled_filters() {
 
 /// The task options a request leaves out take the default the model documents, and the
 /// ones it declares survive to both `DescribeTask` and the execution's effective
-/// options.
+/// options. A read reports them as they are IN FORCE between the two locations the task
+/// joins, so a metadata option neither end of this transfer carries reads `NONE`
+/// whatever its own default is.
 ///
 /// The rows span the two task modes (whose documented `VerifyMode` defaults differ) and
 /// declaring none, some and an overriding subset of the options.
@@ -983,21 +985,24 @@ async fn task_options_resolve_to_the_modelled_defaults_and_overlays() {
             task_mode: None,
             options: serde_json::json!(null),
             override_options: serde_json::json!(null),
-            // Every value here is the default the member's own documentation names.
+            // Every value here is the default the member's own documentation names,
+            // except where the two object stores this task joins carry no metadata of
+            // the kind the member names at all: the POSIX owner, group and mode of a
+            // file, and the components of an SMB security descriptor.
             expected_task_options: &[
                 ("VerifyMode", "POINT_IN_TIME_CONSISTENT"),
                 ("OverwriteMode", "ALWAYS"),
                 ("Atime", "BEST_EFFORT"),
                 ("Mtime", "PRESERVE"),
-                ("Uid", "INT_VALUE"),
-                ("Gid", "INT_VALUE"),
+                ("Uid", "NONE"),
+                ("Gid", "NONE"),
                 ("PreserveDeletedFiles", "PRESERVE"),
                 ("PreserveDevices", "NONE"),
-                ("PosixPermissions", "PRESERVE"),
+                ("PosixPermissions", "NONE"),
                 ("TaskQueueing", "ENABLED"),
                 ("LogLevel", "OFF"),
                 ("TransferMode", "CHANGED"),
-                ("SecurityDescriptorCopyFlags", "OWNER_DACL"),
+                ("SecurityDescriptorCopyFlags", "NONE"),
                 ("ObjectTags", "PRESERVE"),
                 ("ObjectMetadata", "PRESERVE"),
             ],
@@ -1250,8 +1255,9 @@ async fn await_execution_status(
 
 /// An execution reports the options the run it performed APPLIED: the task's options
 /// overlaid with that run's overrides, with every metadata option neither end of the
-/// transfer carries reported as `NONE`. The task itself goes on reporting its own
-/// configuration.
+/// transfer carries reported as `NONE`. The task itself reports the same resolution of
+/// its own configuration, which is what is in force between the two locations it joins,
+/// without any one run's overrides.
 ///
 /// The rows span the kinds of location a transfer can run between — two object stores,
 /// and pairs with a file system on one or both ends — and both configurations of the
@@ -1265,7 +1271,8 @@ async fn an_execution_reports_the_metadata_options_its_locations_can_carry() {
         destination: Endpoint,
         /// The task's `Options`, or `null` to configure none.
         options: serde_json::Value,
-        /// What `DescribeTask` must report: the configuration, whatever the locations.
+        /// What `DescribeTask` must report: the configuration as it stands between this
+        /// task's own two locations.
         expected_task: &'static [(&'static str, &'static str)],
         /// What `DescribeTaskExecution` must report for the run.
         expected_execution: &'static [(&'static str, &'static str)],
@@ -1277,12 +1284,13 @@ async fn an_execution_reports_the_metadata_options_its_locations_can_carry() {
             source: Endpoint::S3,
             destination: Endpoint::S3,
             options: serde_json::json!(null),
-            // The defaults the members' own documentation names.
+            // Neither end has a POSIX owner, group or mode, and neither keeps an SMB
+            // security descriptor, so none of those options is in force for this task.
             expected_task: &[
-                ("Uid", "INT_VALUE"),
-                ("Gid", "INT_VALUE"),
-                ("PosixPermissions", "PRESERVE"),
-                ("SecurityDescriptorCopyFlags", "OWNER_DACL"),
+                ("Uid", "NONE"),
+                ("Gid", "NONE"),
+                ("PosixPermissions", "NONE"),
+                ("SecurityDescriptorCopyFlags", "NONE"),
                 ("PreserveNfsAcls", "NONE"),
                 ("Atime", "BEST_EFFORT"),
                 ("Mtime", "PRESERVE"),
@@ -1316,10 +1324,12 @@ async fn an_execution_reports_the_metadata_options_its_locations_can_carry() {
                 "ObjectTags": "NONE",
             }),
             expected_task: &[
-                ("Uid", "INT_VALUE"),
-                ("Gid", "INT_VALUE"),
-                ("PosixPermissions", "PRESERVE"),
-                ("SecurityDescriptorCopyFlags", "OWNER_DACL_SACL"),
+                // Asked for or not, there is no such metadata at either end of this
+                // task to move.
+                ("Uid", "NONE"),
+                ("Gid", "NONE"),
+                ("PosixPermissions", "NONE"),
+                ("SecurityDescriptorCopyFlags", "NONE"),
                 ("ObjectTags", "NONE"),
             ],
             expected_execution: &[

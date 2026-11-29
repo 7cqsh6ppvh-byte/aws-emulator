@@ -255,10 +255,10 @@ async fn a_run_stays_where_the_clock_left_it_however_often_it_is_read() {
     }
 }
 
-/// The run queued behind another is scheduled from the instant that run ENDED: it launches
-/// one span after the end of the run ahead of it, whenever anybody looks.
+/// The run queued behind another is scheduled from the instant that run ENDED: it begins
+/// where the run ahead of it ended and walks its phases from there, whenever anybody looks.
 #[tokio::test]
-async fn a_queued_run_launches_one_span_after_the_run_ahead_of_it_ended() {
+async fn a_queued_run_begins_where_the_run_ahead_of_it_ended() {
     let case = "two runs of one task";
     let (router, engine) = service();
     let task_arn = create_task(&router, "clock-queue").await;
@@ -339,11 +339,10 @@ async fn a_queued_run_launches_one_span_after_the_run_ahead_of_it_ended() {
     .await;
     let launch_time = timestamp(&launched, "LaunchTime", case);
     let ahead_end = timestamp(&finished, "EndTime", case);
-    let expected = ahead_end + TRANSITION_SPAN.as_secs_f64();
     assert!(
-        (launch_time - expected).abs() <= TIMESTAMP_SLACK,
-        "case {case:?}: the queued run launches one span after {ahead_end}, expected \
-         {expected} but got {launch_time}"
+        (launch_time - ahead_end).abs() <= TIMESTAMP_SLACK,
+        "case {case:?}: the queued run begins where the run ahead of it ended, expected \
+         {ahead_end} but got {launch_time}"
     );
     // "For queued tasks, LaunchTime is typically later than StartTime because previously
     // queued tasks must finish running before newer tasks can begin"

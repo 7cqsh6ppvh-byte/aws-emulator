@@ -352,6 +352,7 @@ fn filler_task(arn: &str, seq: u64) -> state::Task {
         includes: Vec::new(),
         excludes: Vec::new(),
         schedule: None,
+        schedule_status_updated_at: None,
         manifest_config: None,
         task_report_config: None,
         task_mode: "BASIC".to_string(),

@@ -54,16 +54,16 @@ use crate::ops::types::{
     AzureFederatedIdentityConfig, CmkSecretConfig, CustomSecretConfig, Ec2Config, FilterRule,
     HdfsNameNode, InvalidRequestException, ManagedSecretConfig, ManifestConfig, NfsMountOptions,
     ObjectStorageFederatedIdentityConfig, Options, QopConfiguration, S3Config, SmbMountOptions,
-    TagListEntry, TaskReportConfig, TaskSchedule,
+    TagListEntry, TaskReportConfig, TaskSchedule, TaskScheduleDetails,
 };
 
 /// How long each clock-owed transition of a task execution takes.
 ///
-/// One span per phase of a run: `LAUNCHING` -> `PREPARING` -> `TRANSFERRING` ->
-/// `VERIFYING` -> the terminal status, and the span a queued run waits before it
-/// launches once the run ahead of it has ended. It is never zero, so a caller acting
-/// immediately after a start still observes the transient phase, and nothing sleeps:
-/// the instants are stored and every phase is a function of the clock.
+/// One span per phase of a run, counted from the moment the run BEGAN: `LAUNCHING` ->
+/// `PREPARING` -> `TRANSFERRING` -> `VERIFYING` -> the terminal status. It is never
+/// zero, so a caller acting immediately after a start still observes the transient
+/// phase, and nothing sleeps: the instants are stored and every phase is a function of
+/// the clock.
 ///
 /// A transfer TASK owes no such transition. `CreateTask` does the whole of this
 /// service's task validation before it answers — it resolves both locations, assumes
@@ -655,6 +655,9 @@ pub struct Task {
     pub includes: Vec<FilterRule>,
     pub excludes: Vec<FilterRule>,
     pub schedule: Option<TaskSchedule>,
+    /// When the status of this task's schedule was last set, which is what the schedule's
+    /// own details report. `None` for a task that holds no schedule.
+    pub schedule_status_updated_at: Option<SystemTime>,
     pub manifest_config: Option<ManifestConfig>,
     pub task_report_config: Option<TaskReportConfig>,
     pub task_mode: String,
@@ -663,6 +666,34 @@ pub struct Task {
     pub current_task_execution_arn: Option<String>,
     /// Execution ARNs in creation order, for `ListTaskExecutions` later.
     pub execution_arns: Vec<String>,
+}
+
+/// The `ScheduleStatus` value that turns a task's schedule off.
+const SCHEDULE_STATUS_DISABLED: &str = "DISABLED";
+
+/// How a schedule turned off through the task surface was disabled, as the modelled
+/// `ScheduleDisabledBy` spells it: "`USER` - Your schedule was manually disabled by using
+/// the UpdateTask operation or DataSync console".
+const SCHEDULE_DISABLED_BY_USER: &str = "USER";
+
+/// The reason reported for a schedule its owner turned off: "If your schedule is disabled
+/// by `USER`, you see a `Manually disabled by user.` message"
+/// (`TaskScheduleDetails$DisabledReason`).
+const SCHEDULE_DISABLED_BY_USER_REASON: &str = "Manually disabled by user.";
+
+/// The `ScheduleDetails` a task reports for the schedule it holds.
+///
+/// The details describe a schedule that is NOT running: they say when its status last
+/// changed, how it was disabled and why. A task holding no schedule, or holding one that
+/// is enabled, has no disabled schedule to describe — and a schedule this service's own
+/// task surface turned off was turned off by the caller that asked for it.
+pub fn schedule_details(task: &Task) -> Option<TaskScheduleDetails> {
+    let schedule = task.schedule.as_ref()?;
+    (schedule.status.as_deref() == Some(SCHEDULE_STATUS_DISABLED)).then(|| TaskScheduleDetails {
+        status_update_time: task.schedule_status_updated_at.map(as_timestamp),
+        disabled_reason: Some(SCHEDULE_DISABLED_BY_USER_REASON.to_string()),
+        disabled_by: Some(SCHEDULE_DISABLED_BY_USER.to_string()),
+    })
 }
 
 /// A task execution's status, as the modelled `TaskExecutionStatus` enum spells it.
@@ -808,8 +839,11 @@ impl ExecutionProgress {
 /// of the clock and nothing has to sleep or run in the background.
 #[derive(Debug, Clone, Copy)]
 pub struct ExecutionSchedule {
-    /// `LAUNCHING` -> `PREPARING`; also the execution's `LaunchTime`.
+    /// The moment the execution actually BEGINS, which is where its first phase
+    /// (`LAUNCHING`) starts and what it reports as its `LaunchTime`.
     pub launched_at: Moment,
+    /// `LAUNCHING` -> `PREPARING`.
+    pub prepare_at: Moment,
     /// `PREPARING` -> `TRANSFERRING`.
     pub transfer_at: Moment,
     /// `TRANSFERRING` -> `VERIFYING`.
@@ -819,13 +853,21 @@ pub struct ExecutionSchedule {
 }
 
 impl ExecutionSchedule {
-    /// The schedule for an execution started at `start`, one [`TRANSITION_SPAN`] per phase.
-    pub fn starting_at(start: Moment) -> Self {
+    /// The schedule for an execution that BEGINS at `begins`, one [`TRANSITION_SPAN`] per
+    /// phase from there.
+    ///
+    /// `begins` is the moment the execution left whatever held it back: the moment it was
+    /// asked for when nothing did, and the moment the run ahead of it in its task's queue
+    /// ended when one did. So the execution's `LaunchTime` is that moment, and its first
+    /// phase runs for a span from it — a caller that reads the run straight after starting
+    /// it still sees it `LAUNCHING`.
+    pub fn starting_at(begins: Moment) -> Self {
         Self {
-            launched_at: start.after(TRANSITION_SPAN),
-            transfer_at: start.after(2 * TRANSITION_SPAN),
-            verify_at: start.after(3 * TRANSITION_SPAN),
-            finished_at: start.after(4 * TRANSITION_SPAN),
+            launched_at: begins,
+            prepare_at: begins.after(TRANSITION_SPAN),
+            transfer_at: begins.after(2 * TRANSITION_SPAN),
+            verify_at: begins.after(3 * TRANSITION_SPAN),
+            finished_at: begins.after(4 * TRANSITION_SPAN),
         }
     }
 }
@@ -926,7 +968,7 @@ impl TaskExecution {
             3
         } else if now >= schedule.transfer_at.instant {
             2
-        } else if now >= schedule.launched_at.instant {
+        } else if now >= schedule.prepare_at.instant {
             1
         } else {
             0
@@ -1397,11 +1439,18 @@ pub fn carries_credential(token: Option<&str>) -> bool {
 }
 
 /// A `SystemTime` as the modelled `Time` timestamp.
+///
+/// Truncated to whole milliseconds, which is the finest granularity DataSync reports a
+/// timestamp at: a reported instant carries no digit the service would not have reported,
+/// so a client that formats an epoch-seconds timestamp reads the same value back whatever
+/// resolution the host clock happens to have.
 pub fn as_timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
     let since_epoch = at
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64())
+    ::aws_smithy_types::DateTime::from_millis(
+        i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX),
+    )
 }
 
 /// Whole milliseconds from `from` to `to`, or 0 when `to` precedes `from`.
