@@ -13542,6 +13542,7 @@ dependencies = [
  "rustrict",
  "serde_json",
  "service-com-amazonaws-s3-amazons3",
+ "service-common",
  "sha2 0.10.9",
  "stop-words 0.8.1",
  "tar",

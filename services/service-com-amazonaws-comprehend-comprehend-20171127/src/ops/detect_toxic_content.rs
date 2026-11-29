@@ -796,17 +796,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.text_segments.len() > MAX_SEGMENTS {
             return Err(DetectToxicContentErrorModeled::InvalidRequestException(
                 InvalidRequestException {
-                    message: Some(format!(
-                        "TextSegments carries {} text strings, which exceeds the limit of \
-                         {MAX_SEGMENTS} for DetectToxicContent.",
-                        input.text_segments.len()
-                    )),
+                    message: Some(crate::state::segment_count_limit_refusal(MAX_SEGMENTS)),
                     // No `Reason` or `Detail` is claimed: the modelled
                     // `InvalidRequestReason` has the single value `INVALID_DOCUMENT`
                     // and every `InvalidRequestDetailReason` value describes a
                     // document this service could not read (size, type, page count,
                     // Textract access) — none of them states that the list carried
-                    // too many strings, which the message says instead.
+                    // too many strings, which the message's own ceiling states
+                    // instead.
                     reason: None,
                     detail: None,
                 },

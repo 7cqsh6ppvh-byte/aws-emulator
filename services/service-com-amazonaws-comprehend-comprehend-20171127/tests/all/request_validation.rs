@@ -4,14 +4,14 @@
 //!
 //! The refusal is a `ValidationException` (HTTP 400) carrying the
 //! `<N> validation error(s) detected: ` envelope over one clause per violated
-//! member. Which member is named, and whether the rejected value is echoed,
-//! follows the violation's CLASS: a value outside a numeric `@range`, and a value
-//! longer than a member's `@length` MAXIMUM, are reported WITHOUT it, naming only
-//! the member and the bound; every other class (an absent required member, a
-//! `@length` MINIMUM, a `@pattern`, an enumerated value set) echoes the value the
-//! request sent.
+//! member. Every clause names the MEMBER and the REQUIREMENT and interpolates no
+//! value the request carried, whichever constraint class failed; an absent member is
+//! the one class that states a value, `null`, because that is the condition itself.
+//! `validation_message_wording.rs` asserts that rule across the constraint classes;
+//! this file asserts it over the `@range` and `@length`-maximum members the model
+//! declares.
 //!
-//! Each suite asserts that rule over a SET of members and operations rather than
+//! Each suite asserts the rule over a SET of members and operations rather than
 //! one request: both `@range` members the model declares, both bound directions,
 //! values at each published bound and past it, and every `@length` maximum a
 //! top-level input member of an implemented operation carries.
@@ -203,20 +203,21 @@ async fn a_value_inside_a_published_range_bound_is_not_refused() {
 }
 
 #[tokio::test]
-async fn a_violation_of_another_class_still_echoes_the_rejected_value() {
+async fn a_violation_of_another_class_names_the_member_and_the_requirement() {
     let comprehend = Comprehend::new();
 
-    // A `@length` MINIMUM and an absent required member: both state the value the
-    // request held, exactly as the framework's validator renders them. The maximum
-    // direction is the one class that echoes nothing — see
-    // [`a_length_maximum_violation_names_the_member_and_the_limit_and_echoes_no_value`].
+    // A `@length` MINIMUM and an absent required member. The minimum direction reads
+    // like the maximum one — the member and the bound, no value — see
+    // [`a_length_maximum_violation_names_the_member_and_the_limit_and_echoes_no_value`];
+    // an absent member states `null`, which is the condition rather than something the
+    // request sent.
     for (case, operation, body, expected) in [
         (
             "NextToken shorter than its @length minimum",
             "ListSentimentDetectionJobs",
             json!({ "NextToken": "" }),
             one_error(
-                "Value '' at 'nextToken' failed to satisfy constraint: Member must have \
+                "Value at 'nextToken' failed to satisfy constraint: Member must have \
                  length greater than or equal to 1",
             ),
         ),
@@ -247,12 +248,14 @@ async fn a_violation_of_another_class_still_echoes_the_rejected_value() {
         );
     }
 
-    // A `@pattern` violation echoes the value too; the pattern it names is the
-    // model's own, so only the echoed prefix is pinned here.
+    // A `@pattern` violation names the member and the expression and no value; the
+    // expression itself is `validation_message_wording.rs`'s subject, so only the
+    // prefix is pinned here.
+    let rejected = "not a valid name!!";
     let (status, response) = comprehend
         .call(
             "CreateEndpoint",
-            &json!({ "EndpointName": "not a valid name!!", "DesiredInferenceUnits": 1 }),
+            &json!({ "EndpointName": rejected, "DesiredInferenceUnits": 1 }),
         )
         .await;
     assert_eq!(
@@ -262,11 +265,11 @@ async fn a_violation_of_another_class_still_echoes_the_rejected_value() {
     let message = error_message(&response);
     assert!(
         message.starts_with(&one_error(
-            "Value 'not a valid name!!' at 'endpointName' failed to satisfy constraint: \
-             Member must satisfy regular expression pattern: "
-        )),
-        "case \"EndpointName outside its @pattern\": expected the rejected value to be \
-         echoed, got {message:?}"
+            "Value at 'endpointName' failed to satisfy constraint: Member must satisfy \
+             regular expression pattern: "
+        )) && !message.contains(rejected),
+        "case \"EndpointName outside its @pattern\": expected the member and the \
+         expression with no value echoed, got {message:?}"
     );
 }
 

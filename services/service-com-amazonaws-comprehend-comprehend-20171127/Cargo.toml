@@ -8,6 +8,12 @@ build = "build.rs"
 
 [dependencies]
 engine = { workspace = true }
+# The fleet's shared validation-message renderers: the `N validation error(s)
+# detected:` envelope, the requirement sentences, the element-constraint set a clause
+# stated at a collection member nests, and the two renderings this service chooses (a
+# `@pattern` without its whole-value anchors, an enum value set in this service's own
+# order). Used by `service.rs`'s `override_refusal`.
+service-common = { path = "../common" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }

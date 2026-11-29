@@ -3270,6 +3270,23 @@ pub fn batch_size_limit_refusal() -> String {
     )
 }
 
+/// The message a request carrying more text strings than the per-request ceiling is
+/// refused with, for an operation whose input is a LIST OF SEGMENTS rather than a
+/// batch of documents.
+///
+/// The same shape of sentence as [`batch_size_limit_refusal`], and for the same
+/// reason: the service states the ceiling that was broken and instructs the caller to
+/// send fewer, and states nothing about the request that broke it — neither the count
+/// it carried nor the operation it called — so a batching client reads one condition
+/// however it was reached. The only substitution is the ceiling, which the calling
+/// operation owns.
+pub fn segment_count_limit_refusal(max_segments: usize) -> String {
+    format!(
+        "Please use a smaller number of segments in a single request. Maximum \
+         segments is {max_segments}."
+    )
+}
+
 /// The request-level size refusal for a batch: `Some(message)` when ANY submitted
 /// document is past `quota_bytes`, `None` when every one of them fits.
 ///
