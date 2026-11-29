@@ -20,18 +20,23 @@
 //!   the zero-ETL integration (`CreateIntegration`) — which between them spell the member
 //!   both ways the model spells it (`KmsKeyId` and `KMSKeyId`);
 //! * crossed with every form the member accepts ("the key ARN, key ID, alias ARN, or alias
-//!   name for the KMS key") naming no key of this account, and a key KMS HOLDS but has
-//!   disabled, named both by its key id and by its ARN.
+//!   name for the KMS key") naming no key of this account, and with ALL FOUR of those forms
+//!   naming one key KMS HOLDS but has disabled: its key id, its key ARN, an alias name that
+//!   resolves to it, and that alias's ARN — the two alias forms reaching the key through
+//!   KMS's own alias resolution rather than by the key's own name.
 //!
 //! Each row's `<Message>` is asserted in full: a create is refused with the sentence that
 //! opens "The specified KMS key [", `CopyDBClusterSnapshot` with the one that opens
 //! "Specified KMS key [", and `CopyDBSnapshot` with the one that opens "The target KMS
 //! key [" — one wording per path, pinned here as well as by
-//! `copy_snapshot_kms_key_sentence.rs`.
+//! `copy_snapshot_kms_key_sentence.rs`. The one variable part of every sentence is the key
+//! reference echoed exactly as the request SPELLED it, never the ARN it resolves to.
 //!
 //! A control suite then pins the other side: under a key KMS holds ENABLED, not one of the
 //! same calls is refused with that fault, and an encrypted DB instance and an encrypted
-//! snapshot copy created under it are readable back through their own describes.
+//! snapshot copy created under it are readable back through their own describes. A last one
+//! closes the loop on the echo: the copy an alias form was refused for is served, under the
+//! key's own ARN, once KMS re-enables the key that alias points at.
 //!
 //! Every call goes over the wire as a real awsQuery form POST, and KMS is mounted beside
 //! this service on ONE engine exactly as the assembled router mounts them, so the key each
@@ -88,6 +93,14 @@ fn copy_key_not_accessible(key_id: &str) -> String {
 /// The ARN form of a key this emulator's own KMS holds.
 fn key_arn(key_id: &str) -> String {
     format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/{key_id}")
+}
+
+/// The alias the rows that name the disabled key by an alias use for it.
+const DISABLED_KEY_ALIAS: &str = "alias/emu-disabled-encryption-key";
+
+/// The ARN form of an alias of this account, the fourth form the member accepts.
+fn alias_arn(alias_name: &str) -> String {
+    format!("arn:aws:kms:{REGION}:{ACCOUNT}:{alias_name}")
 }
 
 /// Assert the status, the wire error `<Code>`, the exact `<Message>` and the `Sender` class
@@ -163,16 +176,40 @@ async fn fixture() -> Fixture {
 
     let enabled_key = created_key(&router, "the encryption key this account holds").await;
     let disabled_key = created_key(&router, "the encryption key this account disabled").await;
+    // The alias the two alias-form rows name that key by, created while it is still enabled
+    // so the alias itself cannot be what a row below is refused for.
     kms(&router)
-        .disable_key()
-        .key_id(&disabled_key)
+        .create_alias()
+        .alias_name(DISABLED_KEY_ALIAS)
+        .target_key_id(&disabled_key)
         .send()
         .await
-        .expect("the emulated KMS disables the key");
+        .expect("the emulated KMS creates the alias for that key");
+    set_key_enabled(&router, &disabled_key, false).await;
     Fixture {
         router,
         enabled_key,
         disabled_key,
+    }
+}
+
+/// Turn `key_id` on or off at the KMS mounted beside this service, so the key either
+/// performs cryptographic operations or performs none.
+async fn set_key_enabled(router: &MultiServiceRouter, key_id: &str, enabled: bool) {
+    if enabled {
+        kms(router)
+            .enable_key()
+            .key_id(key_id)
+            .send()
+            .await
+            .expect("the emulated KMS enables the key");
+    } else {
+        kms(router)
+            .disable_key()
+            .key_id(key_id)
+            .send()
+            .await
+            .expect("the emulated KMS disables the key");
     }
 }
 
@@ -206,6 +243,24 @@ fn inaccessible_keys(fixture: &Fixture) -> Vec<KeyRow> {
         KeyRow {
             case: "the same disabled key, by its ARN".to_string(),
             key_id: key_arn(&fixture.disabled_key),
+        },
+    ]
+    .into_iter()
+    .chain(alias_keys())
+    .collect()
+}
+
+/// The two forms that name the disabled key through the ALIAS pointing at it rather than by
+/// the key's own name — the other two of the four spellings the member accepts.
+fn alias_keys() -> Vec<KeyRow> {
+    vec![
+        KeyRow {
+            case: "an alias name resolving to the disabled key".to_string(),
+            key_id: DISABLED_KEY_ALIAS.to_string(),
+        },
+        KeyRow {
+            case: "that alias's ARN".to_string(),
+            key_id: alias_arn(DISABLED_KEY_ALIAS),
         },
     ]
 }
@@ -524,4 +579,76 @@ async fn a_resource_encrypted_under_an_enabled_key_reports_that_key_when_read_ba
         Some(named.as_str()),
         "the copy reports the key it was encrypted under: {copied}"
     );
+}
+
+#[tokio::test]
+async fn an_alias_named_key_is_echoed_in_the_refusal_and_resolved_in_the_copy() {
+    let fixture = fixture().await;
+    // What the alias points at: the key itself, which is what a resource encrypted under it
+    // reports, whichever of the four spellings the request carried.
+    let resolved = key_arn(&fixture.disabled_key);
+
+    for (index, key_row) in alias_keys().into_iter().enumerate() {
+        let target = format!("emu-kms-alias-copy-{index}");
+        let params = [
+            ("SourceDBSnapshotIdentifier", SOURCE_SNAPSHOT.to_string()),
+            ("TargetDBSnapshotIdentifier", target.clone()),
+            ("KmsKeyId", key_row.key_id.clone()),
+        ];
+        // While the key the alias resolves to is disabled, the copy is refused with this
+        // path's own sentence, around the ALIAS the request spelled.
+        expect_refusal(
+            &key_row.case,
+            call(&fixture.router, "CopyDBSnapshot", &params).await,
+            400,
+            "KMSKeyNotAccessibleFault",
+            &target_key_not_accessible(&key_row.key_id),
+        );
+
+        // The identical call, once that key performs cryptographic operations again.
+        set_key_enabled(&fixture.router, &fixture.disabled_key, true).await;
+        let copied = expect_ok(
+            &key_row.case,
+            call(&fixture.router, "CopyDBSnapshot", &params).await,
+        );
+        assert_eq!(
+            text(&copied, "Encrypted"),
+            "true",
+            "case {:?}: a copy under a named key is encrypted: {copied}",
+            key_row.case
+        );
+        assert_eq!(
+            optional_text(&copied, "KmsKeyId").as_deref(),
+            Some(resolved.as_str()),
+            "case {:?}: expected the copy to report {resolved:?}: {copied}",
+            key_row.case
+        );
+
+        // And the copy is a fact of state, not of the response the call happened to build.
+        let described = expect_ok(
+            "DescribeDBSnapshots",
+            call(
+                &fixture.router,
+                "DescribeDBSnapshots",
+                &[("DBSnapshotIdentifier", target.as_str())],
+            )
+            .await,
+        );
+        assert_eq!(
+            text(&described, "DBSnapshotIdentifier"),
+            target,
+            "case {:?}: the stored copy is reported under the identifier asked for: \
+             {described}",
+            key_row.case
+        );
+        assert_eq!(
+            optional_text(&described, "KmsKeyId").as_deref(),
+            Some(resolved.as_str()),
+            "case {:?}: the stored copy reports its key: {described}",
+            key_row.case
+        );
+
+        // Leave the key off again, so the next row starts from the refusal.
+        set_key_enabled(&fixture.router, &fixture.disabled_key, false).await;
+    }
 }
