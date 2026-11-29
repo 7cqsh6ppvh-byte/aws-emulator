@@ -1633,7 +1633,8 @@ impl ApprovalTeam {
 
     /// Record the approvers' approval of the requested change: from here the change waits
     /// only on its activation ([`UPDATE_ACTIVATION_DELAY`]), and each approver who
-    /// answered has voting as their last activity.
+    /// answered has voting as their last activity on every record the team holds
+    /// ([`ApprovalTeam::record_votes`]).
     pub fn record_update_approval(&mut self, at: SystemTime, answered: &[String]) {
         let Some(update) = self.pending_update.as_mut() else {
             return;
@@ -1642,7 +1643,19 @@ impl ApprovalTeam {
         update.status_code = Some(TeamStatusCode::UpdatePendingActivation);
         update.activation_due = at.checked_add(UPDATE_ACTIVATION_DELAY);
         self.status_code = Some(TeamStatusCode::UpdatePendingActivation);
-        for approver in &mut self.approvers {
+        self.record_votes(at, answered);
+    }
+
+    /// Stamp voting as the last activity of every approver record whose approver is among
+    /// `answered`, at `at`.
+    ///
+    /// An answer is given by the approver's IDENTITY, not by one version of the team, so
+    /// the records of both sets the team holds
+    /// ([`ApprovalTeam::approver_records_mut`]) are stamped: an approver the team carries
+    /// live and in the version it has been asked to approve cannot be reported with one
+    /// last activity under the first and another under the second.
+    fn record_votes(&mut self, at: SystemTime, answered: &[String]) {
+        for approver in self.approver_records_mut() {
             if answered.iter().any(|id| id == &approver.approver_id) {
                 approver.last_activity = Some(ApproverLastActivity::Voted);
                 approver.last_activity_time = Some(at);
@@ -1747,7 +1760,8 @@ impl ApprovalTeam {
 
     /// Record the approvers' approval of the requested deletion: from here the pending
     /// window runs, so the removal is owed at its end, and each approver who answered has
-    /// voting as their last activity.
+    /// voting as their last activity on every record the team holds
+    /// ([`ApprovalTeam::record_votes`]).
     ///
     /// Nothing is pending the team's approval afterwards, so the team reports `DELETING`
     /// with no status code: `ApprovalTeamStatusCode` carries no token for an approved
@@ -1759,12 +1773,7 @@ impl ApprovalTeam {
         deletion.approval_due = None;
         deletion.approval_time = Some(at);
         self.status_code = None;
-        for approver in &mut self.approvers {
-            if answered.iter().any(|id| id == &approver.approver_id) {
-                approver.last_activity = Some(ApproverLastActivity::Voted);
-                approver.last_activity_time = Some(at);
-            }
-        }
+        self.record_votes(at, answered);
     }
 
     /// Record that the requested deletion was NOT approved: the session it was put in
