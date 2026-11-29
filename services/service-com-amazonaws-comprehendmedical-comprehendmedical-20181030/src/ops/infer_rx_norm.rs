@@ -1143,9 +1143,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = (ctx, &self.engine);
 
         // `Text` carries the modelled 1..10000 length, which the boundary validator
-        // enforces before this handler runs — reaching here means the text is present,
-        // non-empty and within the size limit — and it arrives as a Rust `String`, so
-        // it is valid UTF-8 and the modelled `InvalidEncodingException` is unreachable.
+        // enforces before this handler runs — reaching here means the text is present and
+        // non-empty. The SIZE this operation accepts is its own
+        // (`crate::service::text_limit`), asked here because the modelled maximum of the
+        // member's shape is the widest value any operation sharing it accepts. Text in no
+        // valid encoding never reaches this handler: it is refused with the modelled
+        // `InvalidEncodingException` by `crate::service`'s own layer, before the body is
+        // deserialized into the Rust `String` this analyses.
+        if let Some(refusal) =
+            crate::service::text_limit::refuse_over_limit(Self::NAME, input.text.as_str())
+        {
+            return Err(refusal);
+        }
         let entities = infer_rx_norm(input.text.as_str());
 
         Ok(InferRxNormOutput {

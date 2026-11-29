@@ -17,10 +17,15 @@
 //! parameters is a submission of its own and starts an independent job, leaving the first
 //! untouched.
 //!
+//! The third is where the input IS: `InputDataConfig$S3Key` is the path to the input data
+//! FILES, so a submission is resolved against that FOLDER before a job id is minted, and
+//! a location this account's object storage holds no document under starts no job at all.
+//!
 //! The tables span what those rules generalise over: how many documents an input holds
-//! and how they are keyed, whether the input prefix names a directory or one object,
-//! whether input and output share a bucket, whether an output prefix was given at all,
-//! what the documents say, and which parameter a reused token changes.
+//! and how they are keyed, how deep the input folder is, whether input and output share a
+//! bucket, whether an output prefix was given at all, what the documents say, which
+//! parameter a reused token changes, and how a submission writes the location of its
+//! input.
 //!
 //! Object storage is mounted beside this service on ONE engine and every document is
 //! staged through S3's own `PutObject`, so a run reads only what the object store
@@ -338,13 +343,13 @@ async fn a_completed_phi_job_wrote_the_analysis_of_every_input_document() {
             ],
         },
         RunCase {
-            case: "an input prefix naming one document rather than a directory",
+            case: "a nested input folder holding one document",
             input_bucket: "phi-run-single",
-            input_prefix: "only/one.txt",
+            input_prefix: "only/deeper/",
             output_bucket: "phi-run-single",
             output_key: Some("out"),
             documents: vec![Document {
-                key: "only/one.txt",
+                key: "only/deeper/one.txt",
                 text: "Mr. Okonkwo was seen today.",
                 expected: vec![("NAME", "Okonkwo")],
             }],
@@ -518,62 +523,61 @@ struct FailureCase {
     case: &'static str,
     input_bucket: &'static str,
     input_prefix: &'static str,
-    /// The document staged for the row, if any.
-    document: Option<(&'static str, &'static [u8])>,
+    /// The document staged for the row.
+    document: (&'static str, &'static [u8]),
+    /// The bucket the row's output goes to, which a row may point at one this account
+    /// does not hold.
+    output_bucket: &'static str,
     /// A fragment the reported `Message` must name.
     names: &'static str,
 }
 
 /// A run that could not be carried out leaves the job in the modelled failure state,
 /// saying why — and writes nothing under the output prefix, so no manifest is reported.
+///
+/// Every row here is a submission that was ACCEPTED: the input folder it names holds a
+/// document, which is what the start operation resolves before it mints a job id (an
+/// input folder holding nothing is refused synchronously instead, which
+/// `the_submitted_input_folder_is_resolved_before_a_job_is_started` is what pins). What
+/// defeats each run is therefore the work itself: a document the analysis cannot read,
+/// and an output location the run cannot write.
 #[tokio::test]
 async fn a_run_that_could_not_be_carried_out_reports_the_modelled_failure() {
     let rows = vec![
         FailureCase {
-            case: "an input prefix holding no document",
-            input_bucket: "phi-fail-empty",
-            input_prefix: "nothing/",
-            document: Some(("elsewhere/doc.txt", b"Patient Jane Doe was seen today.")),
-            names: "No input documents were found at s3://phi-fail-empty/nothing/",
-        },
-        FailureCase {
-            case: "a bucket this account holds no documents in",
-            input_bucket: "phi-fail-absent",
-            input_prefix: "input/",
-            document: None,
-            names: "s3://phi-fail-absent/input/",
-        },
-        FailureCase {
             case: "a document that is not UTF-8 text",
             input_bucket: "phi-fail-binary",
             input_prefix: "input/",
-            document: Some(("input/scan.bin", &[0xff, 0xfe, 0x00, 0x01])),
+            document: ("input/scan.bin", &[0xff, 0xfe, 0x00, 0x01]),
+            output_bucket: "phi-fail-out",
             names: "s3://phi-fail-binary/input/scan.bin",
+        },
+        FailureCase {
+            case: "an output bucket this account does not hold",
+            input_bucket: "phi-fail-output",
+            input_prefix: "input/",
+            document: ("input/note.txt", b"Patient Jane Doe was seen today."),
+            output_bucket: "phi-fail-absent-out",
+            names: "s3://phi-fail-absent-out/",
         },
     ];
 
     let emulator = Emulator::new();
-    // The output bucket exists for every row, so a row that writes nothing does so
-    // because its run never got that far.
+    // The output bucket of the first row exists, so a row that writes nothing does so
+    // because its run never got that far; the second row's deliberately does not.
     emulator.create_bucket("the output bucket", "phi-fail-out").await;
     for row in &rows {
         let case = row.case;
-        // The absent-bucket row is the one bucket that is deliberately never created.
-        if row.document.is_some() {
-            emulator.create_bucket(case, row.input_bucket).await;
-        }
-        if let Some((key, body)) = row.document {
-            emulator
-                .put_object(case, row.input_bucket, key, body)
-                .await;
-        }
+        emulator.create_bucket(case, row.input_bucket).await;
+        let (key, body) = row.document;
+        emulator.put_object(case, row.input_bucket, key, body).await;
 
         let job_id = emulator
             .start_phi_job(
                 case,
                 &start_body(
                     json!({"S3Bucket": row.input_bucket, "S3Key": row.input_prefix}),
-                    json!({"S3Bucket": "phi-fail-out", "S3Key": "out/"}),
+                    json!({"S3Bucket": row.output_bucket, "S3Key": "out/"}),
                     vec![("JobName", json!(job_name(case)))],
                 ),
             )
@@ -598,12 +602,193 @@ async fn a_run_that_could_not_be_carried_out_reports_the_modelled_failure() {
              {properties}"
         );
         let written = emulator
-            .keys_under("phi-fail-out", &output_directory(Some("out/"), &job_id))
+            .keys_under(row.output_bucket, &output_directory(Some("out/"), &job_id))
             .await;
         assert!(
             written.is_empty(),
             "case {case:?}: a failed run writes no output, got {written:?}"
         );
+    }
+}
+
+/// One row of the input-location table: what the submission names as its input folder,
+/// and whether the object storage beside this service holds a document under it.
+struct InputLocationCase {
+    case: &'static str,
+    /// The bucket the row submits, which a row may point at one this account does not
+    /// hold.
+    bucket: &'static str,
+    /// The `S3Key` the row submits, or `None` for a submission that names no path at all.
+    s3_key: Option<&'static str>,
+    /// Whether the submission must be accepted.
+    accepted: bool,
+}
+
+/// RULE: `InputDataConfig$S3Key` is the path to the input data FILES — a folder — so a
+/// submission is resolved against that folder before a `JobId` is minted: a location this
+/// account's object storage holds no document under is refused with the modelled
+/// `ResourceNotFoundException`, nothing is recorded for it, and the folder that DOES hold
+/// the documents starts a job.
+///
+/// The rows span what the rule generalises over: a folder holding a document, the folder
+/// of a nested document, the KEY of an existing document (nothing is under it), a sibling
+/// prefix holding nothing, a prefix that is a stem of a key rather than a folder, a
+/// bucket this account does not hold, and a submission naming no path at all. Both job
+/// families are driven through every row, because the resolution is the same for each.
+#[tokio::test]
+async fn the_submitted_input_folder_is_resolved_before_a_job_is_started() {
+    let rows = vec![
+        InputLocationCase {
+            case: "the folder holding the document",
+            bucket: "phi-input-held",
+            s3_key: Some("visits/2024/"),
+            accepted: true,
+        },
+        InputLocationCase {
+            case: "the folder written without its trailing delimiter",
+            bucket: "phi-input-held",
+            s3_key: Some("visits/2024"),
+            accepted: true,
+        },
+        InputLocationCase {
+            case: "a parent folder of the document",
+            bucket: "phi-input-held",
+            s3_key: Some("visits/"),
+            accepted: true,
+        },
+        InputLocationCase {
+            case: "no path at all, which is the whole bucket",
+            bucket: "phi-input-held",
+            s3_key: None,
+            accepted: true,
+        },
+        InputLocationCase {
+            case: "the key of the existing document, which holds nothing under it",
+            bucket: "phi-input-held",
+            s3_key: Some("visits/2024/visit.txt"),
+            accepted: false,
+        },
+        InputLocationCase {
+            case: "a sibling folder holding no document",
+            bucket: "phi-input-held",
+            s3_key: Some("pending/"),
+            accepted: false,
+        },
+        InputLocationCase {
+            case: "a stem of the document's key rather than a folder",
+            bucket: "phi-input-held",
+            s3_key: Some("visits/20"),
+            accepted: false,
+        },
+        InputLocationCase {
+            case: "a folder holding only a directory marker",
+            bucket: "phi-input-held",
+            s3_key: Some("empty/"),
+            accepted: false,
+        },
+        InputLocationCase {
+            case: "a bucket this account does not hold",
+            bucket: "phi-input-absent",
+            s3_key: Some("visits/"),
+            accepted: false,
+        },
+    ];
+
+    let emulator = Emulator::new();
+    emulator.create_bucket("the input bucket", "phi-input-held").await;
+    emulator.create_bucket("the output bucket", "phi-input-out").await;
+    emulator
+        .put_object(
+            "the staged document",
+            "phi-input-held",
+            "visits/2024/visit.txt",
+            b"Patient Jane Doe was seen on 03/09/2023.",
+        )
+        .await;
+    // A directory marker is not a document: a folder holding only one holds nothing to
+    // analyse.
+    emulator
+        .put_object("the directory marker", "phi-input-held", "empty/", b"")
+        .await;
+
+    for row in &rows {
+        for (operation, list, listed) in [
+            (
+                "StartPHIDetectionJob",
+                "ListPHIDetectionJobs",
+                "ComprehendMedicalAsyncJobPropertiesList",
+            ),
+            (
+                "StartEntitiesDetectionV2Job",
+                "ListEntitiesDetectionV2Jobs",
+                "ComprehendMedicalAsyncJobPropertiesList",
+            ),
+        ] {
+            let case = format!("{operation}: {}", row.case);
+            let name = job_name(&case);
+            let mut input = json!({"S3Bucket": row.bucket});
+            if let Some(s3_key) = row.s3_key {
+                input["S3Key"] = json!(s3_key);
+            }
+            let body = start_body(
+                input,
+                json!({"S3Bucket": "phi-input-out", "S3Key": "out/"}),
+                vec![("JobName", json!(name))],
+            );
+            let (status, answer) = emulator.call(operation, &body).await;
+            if row.accepted {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: a folder holding a document starts a job, got {status} \
+                     {answer}"
+                );
+                assert!(
+                    answer["JobId"].as_str().is_some_and(|id| !id.is_empty()),
+                    "case {case:?}: an accepted submission answers with a JobId, got {answer}"
+                );
+            } else {
+                assert_eq!(
+                    status, 404,
+                    "case {case:?}: an input folder holding no document is refused, got \
+                     {status} {answer}"
+                );
+                assert_eq!(
+                    answer["__type"].as_str(),
+                    Some("ResourceNotFoundException"),
+                    "case {case:?}: expected the modelled not-found error, got {answer}"
+                );
+                assert_eq!(
+                    answer["Message"].as_str(),
+                    Some("The input S3 folder specified does not exist"),
+                    "case {case:?}: expected the fixed sentence, got {answer}"
+                );
+                assert!(
+                    answer["JobId"].is_null(),
+                    "case {case:?}: a refused submission mints no job id, got {answer}"
+                );
+            }
+
+            // NOTHING is recorded for a refused submission: its job name appears in no
+            // page of the family's list, while an accepted one is listed.
+            let (status, listing) = emulator
+                .call(list, &json!({"Filter": {"JobName": name}}))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: listing the family must answer 200, got {status} {listing}"
+            );
+            let recorded = listing[listed]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .any(|job| job["JobName"].as_str() == Some(name.as_str()));
+            assert_eq!(
+                recorded, row.accepted,
+                "case {case:?}: expected listed={}, got {listing}",
+                row.accepted
+            );
+        }
     }
 }
 

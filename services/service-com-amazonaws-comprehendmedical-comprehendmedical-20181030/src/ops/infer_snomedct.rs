@@ -2803,9 +2803,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = (ctx, &self.engine);
 
         // `Text` carries the modelled 1..10000 length, which the boundary validator
-        // enforces before this handler runs — reaching here means the text is present,
-        // non-empty and within the size limit — and it arrives as a Rust `String`, so
-        // it is valid UTF-8 and the modelled `InvalidEncodingException` is unreachable.
+        // enforces before this handler runs — reaching here means the text is present and
+        // non-empty. The SIZE this operation accepts is NARROWER than that modelled
+        // maximum (`crate::service::text_limit`), so the boundary admits text this
+        // operation refuses: that refusal is the modelled
+        // `TextSizeLimitExceededException`, answered here before anything is analysed.
+        // Text in no valid encoding never reaches this handler: it is refused with the
+        // modelled `InvalidEncodingException` by `crate::service`'s own layer, before the
+        // body is deserialized into the Rust `String` this analyses.
+        if let Some(refusal) =
+            crate::service::text_limit::refuse_over_limit(Self::NAME, input.text.as_str())
+        {
+            return Err(refusal);
+        }
         let entities = infer_snomedct(input.text.as_str());
 
         Ok(InferSNOMEDCTOutput {
@@ -2819,12 +2829,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 language: Some(DETAILS_LANGUAGE.to_string()),
                 version_date: Some(DETAILS_VERSION_DATE.to_string()),
             }),
-            // "The number of characters in the input request documentation": the
-            // characters of the submitted text, counted as characters rather than bytes.
+            // "The number of characters present in the input text document as processed
+            // by Amazon Comprehend Medical": the characters of the submitted text,
+            // counted as this service counts a character everywhere else it reports one —
+            // in UTF-16 code units, the same unit the offsets of every reported span are
+            // in (`character_offset`).
             characters: Some(Characters {
-                original_text_characters: Some(
-                    i32::try_from(input.text.chars().count()).unwrap_or(i32::MAX),
-                ),
+                original_text_characters: Some(crate::ops::infer_icd10_cm::text_characters(
+                    input.text.as_str(),
+                )),
             }),
         })
     }

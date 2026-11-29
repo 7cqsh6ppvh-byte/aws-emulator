@@ -29,6 +29,10 @@
 //!   modelled length maximum is this service's own `TextSizeLimitExceededException`,
 //!   which every text-inference operation declares for exactly that, and everything else
 //!   is the `InvalidRequestException` every operation declares for a bad value;
+//! * one clause is stated per OPERATION rather than per shape: the length maximum a
+//!   text clause names is the limit the served operation enforces
+//!   ([`crate::service::text_limit`]), which for one of them is narrower than the
+//!   `@length` maximum of the member's shared shape;
 //! * one member this service validates ITSELF rather than at the request boundary: a
 //!   data-access role ARN that was provided and does not fit the modelled IAM role ARN
 //!   shape is refused with the service's own reason tag
@@ -107,16 +111,58 @@ fn code_for(violations: &[Violation]) -> &'static str {
     }
 }
 
+/// The constraint a clause states: the one the framework reported, except for text past a
+/// length maximum, where it is the limit the SERVED operation enforces.
+///
+/// The boundary walks the `@length` trait of the member's own shape, which is the widest
+/// value that member can hold and is shared by several operations; what a caller is
+/// refused against is the limit of the operation it called
+/// ([`crate::service::text_limit`]). The operation is the one this request was routed to —
+/// the refusal seam is handed no request, so it is read from the scope the served-operation
+/// layer opens — and outside a served request (this module's own tests) the framework's
+/// bound stands.
+fn constraint_of(violation: &Violation) -> ViolationKind {
+    if matches!(violation.kind, ViolationKind::MaxLength(_))
+        && member_of(&violation.path).eq_ignore_ascii_case(TEXT_MEMBER)
+    {
+        if let Some(limit) = ::service_common::restated_refusal::served_operation()
+            .as_deref()
+            .and_then(super::text_limit::text_limit)
+        {
+            return ViolationKind::MaxLength(i64::from(limit));
+        }
+    }
+    violation.kind.clone()
+}
+
+/// The whole message for text longer than the limit the operation enforces ITSELF, past a
+/// modelled maximum the boundary admitted.
+///
+/// The same envelope and the same clause as a boundary refusal of text past its length
+/// maximum — one formatter for both, so a caller cannot tell from the words which side of
+/// the request walk noticed. The value is withheld as every clause of this dialect
+/// withholds it.
+pub(crate) fn text_over_limit(limit: i32) -> String {
+    envelope(&[Violation {
+        path: TEXT_MEMBER.to_string(),
+        kind: ViolationKind::MaxLength(i64::from(limit)),
+        value: None,
+        sensitive: true,
+    }])
+    .unwrap_or_default()
+}
+
 /// One violation as a clause of the envelope.
 ///
 /// The requirement sentence and the member path are the framework's own
 /// ([`Violation::message`]), so this service cannot drift from them; what this chooses is
-/// that the submitted value is withheld.
+/// that the submitted value is withheld, and which limit a text-length clause names
+/// ([`constraint_of`]).
 fn clause(violation: &Violation) -> String {
     let withhold = violation.value.is_some() || violation.sensitive;
     let restated = Violation {
         path: violation.path.clone(),
-        kind: violation.kind.clone(),
+        kind: constraint_of(violation),
         value: None,
         sensitive: violation.sensitive,
     };

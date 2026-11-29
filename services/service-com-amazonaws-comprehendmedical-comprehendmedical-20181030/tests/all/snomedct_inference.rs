@@ -26,6 +26,22 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The `X-Amz-Target` prefix from the service's wire protocol.
 const TARGET_PREFIX: &str = "ComprehendMedical_20181030";
 
+/// The most characters this operation analyses: the limit it publishes, which is NARROWER
+/// than the 10000 maximum of the `OntologyLinkingBoundedLengthString` its `Text` member
+/// targets (`smithy_query(query="operation",operation="InferSNOMEDCT")`) — the recorded
+/// wire analyses a note of this length and refuses one character more.
+const TEXT_LIMIT: usize = 5_000;
+
+/// The whole message a text past [`TEXT_LIMIT`] is refused with: the envelope this service
+/// states every refused value in, naming the member and the limit of the operation asked
+/// and echoing nothing of the submitted text.
+fn over_the_limit_message() -> String {
+    format!(
+        "1 validation error detected: Value at 'text' failed to satisfy constraint: Member must \
+         have length less than or equal to {TEXT_LIMIT}"
+    )
+}
+
 /// A router carrying only this service, over its own engine.
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -83,12 +99,14 @@ fn entity_of<'a>(case: &str, answer: &'a Value, found: &'a [Value], mention: &st
 }
 
 /// The characters `begin..end` of `text`, which is what a reported offset pair
-/// delimits: the modelled `BeginOffset`/`EndOffset` are 0-based CHARACTER offsets.
+/// delimits: the modelled `BeginOffset`/`EndOffset` are 0-based character offsets, and a
+/// character of this service's offsets is a UTF-16 code unit, so a character outside the
+/// Basic Multilingual Plane advances an offset by two.
 fn by_characters(text: &str, begin: usize, end: usize) -> String {
-    text.chars()
-        .skip(begin)
-        .take(end.saturating_sub(begin))
-        .collect()
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let begin = begin.min(units.len());
+    let end = end.clamp(begin, units.len());
+    String::from_utf16_lossy(units.get(begin..end).unwrap_or_default())
 }
 
 /// Every offset pair in `answer` delimits exactly the `Text` it is reported with, on
@@ -374,10 +392,12 @@ async fn concept_candidates_are_well_formed_ranked_and_bounded() {
 /// the ontology it linked against, and the version of the model it ran — whatever the
 /// text contains.
 ///
-/// The rows differ in length, in alphabet and in whether anything was found at all, and
-/// they include both ends of the modelled 1..10000 length, so a count taken from
-/// anything other than the submitted text (its bytes, its tokens, a recorded number)
-/// fails here.
+/// A character of this service's accounting is a UTF-16 code unit — the unit the offsets
+/// of every reported span are in — so a character outside the Basic Multilingual Plane
+/// counts as two. The rows differ in length, in alphabet, in whether they carry such a
+/// character and in whether anything was found at all, and they include both ends of the
+/// accepted length, so a count taken from anything other than the submitted text (its
+/// bytes, its code points, its tokens, a recorded number) fails here.
 #[tokio::test]
 async fn the_response_counts_the_characters_of_the_submitted_text() {
     let router = router();
@@ -386,13 +406,15 @@ async fn the_response_counts_the_characters_of_the_submitted_text() {
         "Patient has diabetes.".to_string(),
         "Patiënt — naïve to treatment — reports fever.".to_string(),
         "\u{1f321} 39°C: fever and chills.".to_string(),
+        "\u{1f3e5}\u{1f4c5} Patient has a high fever today.".to_string(),
         "Follow up in two weeks with a repeat A1c.".to_string(),
-        format!("{} diabetes", "a".repeat(10_000 - " diabetes".len())),
+        format!("{} diabetes", "a".repeat(TEXT_LIMIT - " diabetes".len())),
     ];
     for text in cases {
         let answer = infer(&router, &text).await;
         let case = &text[..text.len().min(40)];
-        let expected = i64::try_from(text.chars().count()).expect("a character count fits an i64");
+        let expected =
+            i64::try_from(text.encode_utf16().count()).expect("a character count fits an i64");
         assert_eq!(
             answer["Characters"]["OriginalTextCharacters"].as_i64(),
             Some(expected),
@@ -675,7 +697,7 @@ async fn a_text_with_no_clinical_concept_reports_no_entity() {
         "The weather is fine today.",
         "Patient is 44 years old and lives alone.",
         "a",
-        &"a".repeat(10_000),
+        &"a".repeat(TEXT_LIMIT),
     ];
     for text in cases {
         let answer = infer(&router, text).await;
@@ -769,33 +791,70 @@ async fn the_same_text_always_gets_the_same_answer() {
     );
 }
 
-/// A text outside the modelled length is refused with this service's own client error,
-/// and the longest accepted text is still served.
+/// A text outside the length THIS operation accepts is refused with the modelled error
+/// for its class, and the longest accepted text is still served.
+///
+/// The limit is the operation's own ([`TEXT_LIMIT`]), narrower than the maximum the
+/// `Text` member's shared shape carries, so the rows walk both ends of it and one past
+/// each: a bound taken from the modelled maximum accepts text this operation refuses.
 #[tokio::test]
-async fn a_text_outside_the_modelled_length_is_refused() {
+async fn a_text_outside_the_accepted_length_is_refused() {
     let router = router();
-    let cases: Vec<(&str, String, u16, &str)> = vec![
-        ("empty text", String::new(), 400, "InvalidRequestException"),
+    // (case, the text, the status expected, the code expected, the whole message)
+    let cases: Vec<(&str, String, u16, &str, String)> = vec![
+        (
+            "empty text, one under the length minimum",
+            String::new(),
+            400,
+            "InvalidRequestException",
+            "1 validation error detected: Value at 'text' failed to satisfy constraint: Member \
+             must have length greater than or equal to 1"
+                .to_string(),
+        ),
         (
             "one character, the shortest accepted text",
             "a".to_string(),
             200,
             "",
+            String::new(),
         ),
         (
-            "10000 characters, the longest accepted text",
-            format!("{} diabetes", "a".repeat(10_000 - " diabetes".len())),
+            "the longest accepted text",
+            format!("{} diabetes", "a".repeat(TEXT_LIMIT - " diabetes".len())),
             200,
             "",
+            String::new(),
         ),
         (
-            "10001 characters, one past the limit",
+            "one character past the limit",
+            "a".repeat(TEXT_LIMIT + 1),
+            400,
+            "TextSizeLimitExceededException",
+            over_the_limit_message(),
+        ),
+        (
+            "one astral character past the limit, which counts as two",
+            format!("{}\u{1f321}", "a".repeat(TEXT_LIMIT - 1)),
+            400,
+            "TextSizeLimitExceededException",
+            over_the_limit_message(),
+        ),
+        (
+            "the maximum the member's shared shape carries, far past this limit",
+            "a".repeat(10_000),
+            400,
+            "TextSizeLimitExceededException",
+            over_the_limit_message(),
+        ),
+        (
+            "one past that shared maximum, refused at the request boundary",
             "a".repeat(10_001),
             400,
             "TextSizeLimitExceededException",
+            over_the_limit_message(),
         ),
     ];
-    for (name, text, expected_status, expected_code) in cases {
+    for (name, text, expected_status, expected_code, expected_message) in cases {
         let (status, answer) = call(&router, "InferSNOMEDCT", &json!({"Text": text})).await;
         assert_eq!(
             status, expected_status,
@@ -806,6 +865,11 @@ async fn a_text_outside_the_modelled_length_is_refused() {
                 answer["__type"].as_str(),
                 Some(expected_code),
                 "case {name:?}: expected {expected_code}, got {answer}"
+            );
+            assert_eq!(
+                answer["Message"].as_str(),
+                Some(expected_message.as_str()),
+                "case {name:?}: expected {expected_message:?}, got {answer}"
             );
         } else {
             assert!(

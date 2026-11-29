@@ -50,6 +50,16 @@ use std::sync::Arc;
 /// constrained member of every operation is stated by ONE formatter.
 pub(crate) mod validation;
 
+/// The most clinical text each synchronous operation analyses, and the refusal of text
+/// past it. One table, so the limit a handler enforces and the limit a boundary refusal
+/// names cannot drift apart.
+pub(crate) mod text_limit;
+
+/// How this service refuses clinical text that is not valid UTF-8: the one question asked
+/// of a request body before the framework's walk, and the modelled error it is answered
+/// with.
+mod text_encoding;
+
 /// How this service refuses a request that names an asynchronous job it cannot find:
 /// the modelled error shape, its one fixed sentence, and the status this service answers
 /// that refusal with. One place, so no per-id job operation words it on its own.
@@ -112,8 +122,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The routing decision itself is NOT overridden — the key is resolved by the
         // model's own protocol — and a request the table cannot serve is declined here, so
         // the framework's routing-error path stays exactly as it was.
+        //
+        // The layer named here wraps that one with the ONE question that has to be asked
+        // of the request BEFORE the walk: whether the body escapes an unpaired UTF-16
+        // surrogate, which is text in no valid encoding and is the modelled
+        // `InvalidEncodingException` of every synchronous text operation rather than a
+        // codec failure (see `text_encoding`). Every other request it hands straight on.
         ::service_common::restated_refusal::routes(self.definition(), req).then_some(
-            &error_message_member::SERVED_OPERATION_LAYER as &dyn ErasedOperation,
+            &text_encoding::TEXT_ENCODING_CHECKED_OPERATION as &dyn ErasedOperation,
         )
     }
 

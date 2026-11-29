@@ -25,6 +25,12 @@ use crate::ops::types::{
 mod job_run;
 pub use job_run::*;
 
+// Where a submission's INPUT is, and whether this account's object storage holds it: the
+// resolution every start operation puts the submitted `InputDataConfig` through before a
+// `JobId` is minted.
+mod job_input;
+pub use job_input::*;
+
 /// The version this emulator reports for the model behind an asynchronous job.
 /// The model documents the shape of the value ("The version number looks like X.X.X"),
 /// not a particular version, so one constant is the single source for every job record

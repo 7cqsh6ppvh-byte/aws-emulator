@@ -1781,18 +1781,54 @@ impl Span {
     }
 }
 
-/// The 0-based CHARACTER offset of every character of `text`, as its BYTE offset.
+/// The number of CHARACTERS of `text` as Amazon Comprehend Medical counts them: its
+/// length in UTF-16 code units, so a character outside the Basic Multilingual Plane
+/// counts as two.
+///
+/// The modelled members that report a character offset or a character count say only
+/// that an offset is "the 0-based character offset in the input text" and that it
+/// "returns the UTF-8 code point in the string"
+/// (`smithy_query(query="shape",shape="Entity,Characters")`), which names no concrete
+/// unit; the recorded wire does: slicing the UTF-16 encoding of the submitted text
+/// between a reported `BeginOffset` and `EndOffset` reproduces that span's `Text`, so a
+/// character every SDK runtime indexes as two code units advances both by two.
+///
+/// The ONE counting rule of this service, so the character offsets of a span
+/// ([`character_offset`]) and the character count a response reports cannot disagree
+/// about what one character is.
+pub(crate) fn text_characters(text: &str) -> i32 {
+    i32::try_from(text.encode_utf16().count()).unwrap_or(i32::MAX)
+}
+
+/// Every character of `text`, as its BYTE offset paired with the number of characters
+/// ([`text_characters`]) that precede it, and a final entry for the end of the text.
 ///
 /// The passes work in byte offsets; both modelled offset members report character
 /// offsets, so the two are converted through this table once per request.
-pub(crate) fn character_starts(text: &str) -> Vec<usize> {
-    text.char_indices().map(|(index, _)| index).collect()
+pub(crate) fn character_starts(text: &str) -> Vec<(usize, i32)> {
+    let mut starts: Vec<(usize, i32)> = Vec::with_capacity(text.len() + 1);
+    let mut preceding: i32 = 0;
+    for (index, character) in text.char_indices() {
+        starts.push((index, preceding));
+        preceding = preceding.saturating_add(i32::try_from(character.len_utf16()).unwrap_or(2));
+    }
+    // The end of the text is an offset a span may report (an entity that runs to the last
+    // character ends there), so the table carries it too.
+    starts.push((text.len(), preceding));
+    starts
 }
 
 /// The 0-based CHARACTER offset of the position `byte` bytes into the text whose
-/// character starts are `starts`.
-pub(crate) fn character_offset(starts: &[usize], byte: usize) -> i32 {
-    i32::try_from(starts.partition_point(|&start| start < byte)).unwrap_or(i32::MAX)
+/// character table is `starts`: the number of characters that precede that position.
+pub(crate) fn character_offset(starts: &[(usize, i32)], byte: usize) -> i32 {
+    // The first entry at or after `byte` — the spans the passes place are delimited at
+    // character boundaries, so that entry is the position itself — carries the count of
+    // the characters written before it, which is the offset.
+    let at = starts.partition_point(|&(start, _)| start < byte);
+    starts
+        .get(at)
+        .or_else(|| starts.last())
+        .map_or(0, |&(_, preceding)| preceding)
 }
 
 /// One attribute of a condition mention: a stretch of text beside the mention that says
@@ -2559,9 +2595,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = (ctx, &self.engine);
 
         // `Text` carries the modelled 1..10000 length, which the boundary validator
-        // enforces before this handler runs — reaching here means the text is present,
-        // non-empty and within the size limit — and it arrives as a Rust `String`, so
-        // it is valid UTF-8 and the modelled `InvalidEncodingException` is unreachable.
+        // enforces before this handler runs — reaching here means the text is present and
+        // non-empty. The SIZE this operation accepts is its own
+        // (`crate::service::text_limit`), asked here because the modelled maximum of the
+        // member's shape is the widest value any operation sharing it accepts. Text in no
+        // valid encoding never reaches this handler: it is refused with the modelled
+        // `InvalidEncodingException` by `crate::service`'s own layer, before the body is
+        // deserialized into the Rust `String` this analyses.
+        if let Some(refusal) =
+            crate::service::text_limit::refuse_over_limit(Self::NAME, input.text.as_str())
+        {
+            return Err(refusal);
+        }
         let entities = infer_icd10_cm(input.text.as_str());
 
         Ok(InferICD10CMOutput {

@@ -21,7 +21,10 @@
 //! * a measured amount beside a medication is the amount ordered unless the sig also
 //!   counts the dose units, in which case the amount is the strength of each of them;
 //! * a cue that places a mention in time reaches the mention it introduces and no
-//!   further.
+//!   further;
+//! * every offset of every reported span counts the characters of the submitted text in
+//!   UTF-16 code units, so slicing the text's UTF-16 encoding between a span's offsets
+//!   reproduces its `Text`.
 //!
 //! Each table spans a CLASS of input — several written forms, several ontologies, both
 //! polarities of each rule — rather than one document, so a handler that answered for one
@@ -107,12 +110,14 @@ fn mention_entity(case: &str, answer: &Value, mention: &str) -> Value {
 }
 
 /// The characters `begin..end` of `text`, which is what a reported offset pair delimits:
-/// both modelled offset members are 0-based CHARACTER offsets.
+/// both modelled offset members are 0-based character offsets, and a character of this
+/// service's offsets is a UTF-16 code unit, so a character outside the Basic Multilingual
+/// Plane advances an offset by two.
 fn by_characters(text: &str, begin: usize, end: usize) -> String {
-    text.chars()
-        .skip(begin)
-        .take(end.saturating_sub(begin))
-        .collect()
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let begin = begin.min(units.len());
+    let end = end.clamp(begin, units.len());
+    String::from_utf16_lossy(units.get(begin..end).unwrap_or_default())
 }
 
 /// The offsets of `span` delimit exactly the `Text` it reports.
@@ -660,6 +665,99 @@ async fn a_time_cue_scopes_only_the_mention_it_introduces() {
                 "case {case:?}: the trait {licensed} must be {}, got {names:?}",
                 if wanted { "reported" } else { "absent" }
             );
+        }
+    }
+}
+
+/// Every span of `answer` — entities and their attributes — as
+/// `(BeginOffset, EndOffset, Text)`.
+fn reported_spans(case: &str, answer: &Value) -> Vec<(usize, usize, String)> {
+    let mut spans: Vec<(usize, usize, String)> = Vec::new();
+    for entity in entities(case, answer) {
+        let mut each = vec![entity.clone()];
+        each.extend(attributes(&entity));
+        for span in each {
+            spans.push((
+                span["BeginOffset"].as_u64().unwrap_or_default() as usize,
+                span["EndOffset"].as_u64().unwrap_or_default() as usize,
+                span["Text"].as_str().unwrap_or_default().to_string(),
+            ));
+        }
+    }
+    spans.sort();
+    spans
+}
+
+/// RULE: both modelled offset members count the CHARACTERS of the submitted text in
+/// UTF-16 code units — the unit every SDK runtime these offsets are documented for
+/// indexes a string in — so slicing the UTF-16 encoding of the text between a span's
+/// `BeginOffset` and `EndOffset` reproduces that span's `Text`, and a character outside
+/// the Basic Multilingual Plane written ahead of a span advances both of its offsets by
+/// TWO.
+///
+/// The rows are the prefixes a note is written with, and they span what the rule
+/// generalises over: how many code points the prefix holds against how many code units it
+/// encodes to — none, a pure-ASCII prefix, a multi-byte prefix inside the Basic
+/// Multilingual Plane (one unit each), one astral character (two units) and several. Each
+/// prefix is submitted to all four synchronous operations, and every span of the answer is
+/// checked, so an offset counted in code points, in bytes or in anything else is a
+/// different number for at least one row.
+#[tokio::test]
+async fn every_reported_offset_counts_the_characters_in_utf16_code_units() {
+    let router = router();
+    // (case, the prefix written in front of the note)
+    let prefixes: &[(&str, &str)] = &[
+        ("no prefix at all", ""),
+        ("an ASCII prefix", "-- "),
+        ("a multi-byte prefix inside the basic plane", "°± — "),
+        ("one astral character", "\u{1f321} "),
+        ("two astral characters", "\u{1f3e5}\u{1f4c5} "),
+        (
+            "astral characters around a multi-byte one",
+            "\u{1f4cb} ° \u{1f321} — ",
+        ),
+    ];
+    for operation in ["DetectPHI", "InferICD10CM", "InferRxNorm", "InferSNOMEDCT"] {
+        let plain = infer(&router, operation, SHARED_NOTE).await;
+        let plain_spans = reported_spans(operation, &plain);
+        assert!(
+            !plain_spans.is_empty(),
+            "case {operation}: the note names spans of this operation, got {plain}"
+        );
+        for (case, prefix) in prefixes {
+            let case = format!("{operation}: {case}");
+            let text = format!("{prefix}{SHARED_NOTE}");
+            let answer = infer(&router, operation, &text).await;
+            let spans = reported_spans(&case, &answer);
+
+            // Every reported pair delimits exactly the text it was reported with, in the
+            // UTF-16 encoding of the submitted note.
+            for (begin, end, reported) in &spans {
+                let written = by_characters(&text, *begin, *end);
+                assert_eq!(
+                    &written, reported,
+                    "case {case:?}: the offsets {begin}..{end} must delimit the reported \
+                     text, got {written:?} for {reported:?}"
+                );
+            }
+
+            // And the prefix moved every span of the plain note by the number of code
+            // UNITS it encodes to, not by the number of characters it is written with. A
+            // prefix may hold spans of its own, so what is required is that each span of
+            // the plain note is reported again, moved.
+            let shift = prefix.encode_utf16().count();
+            for (begin, end, reported) in &plain_spans {
+                let moved = (begin + shift, end + shift, reported.clone());
+                assert!(
+                    spans.contains(&moved),
+                    "case {case:?}: a prefix of {shift} UTF-16 code units (written with {} \
+                     characters) must move the span {reported:?} from {begin}..{end} to \
+                     {}..{}, got {spans:?}",
+                    prefix.chars().count(),
+                    moved.0,
+                    moved.1,
+                );
+            }
         }
     }
 }

@@ -28,7 +28,11 @@
 //!   its constraint report;
 //! * a job RUNS AS the role its submission names, so no run happens until this account's
 //!   own IAM has answered that this service may assume that role: a role IAM holds nothing
-//!   under, or one whose trust policy admits another service, backs no job at all.
+//!   under, or one whose trust policy admits another service, backs no job at all;
+//! * a job reads the documents under the input FOLDER its submission names, so no job
+//!   exists until the object store has answered that it holds a document under it: a
+//!   location holding none — the key of a single document among them — backs no job
+//!   either.
 //!
 //! This suite lives here rather than in the service's own crate because the rules only hold
 //! with THREE services on one engine: the submission's `DataAccessRoleArn` is resolved
@@ -39,10 +43,11 @@
 //! service produces them.
 //!
 //! The rows span what the rules generalise over: how many documents an input holds and how
-//! they are keyed, whether the input prefix names a directory or one object, whether an
-//! output prefix was given at all, whether the input holds a document to analyse at all,
-//! which parameter a reused token changes, the form of an id that names no job, and whether
-//! IAM answers for the role a submission names.
+//! they are keyed, how the submission writes the location of its input (a folder, a parent
+//! folder, the key of one document), whether an output prefix was given at all, whether the
+//! input holds a document to analyse at all, which parameter a reused token changes, the
+//! form of an id that names no job, and whether IAM answers for the role a submission
+//! names.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -81,6 +86,10 @@ const OTHER_PRINCIPAL: &str = "lambda.amazonaws.com";
 const ROLE_NOT_TRUSTED: &str =
     "The provided IAM role does not trust Comprehend Medical service principle. See: \
      https://docs.aws.amazon.com/comprehend-medical/latest/dev/textanalysis-batchapi.html#batch-iam";
+
+/// What a submission is refused with when the object store holds no document under the
+/// input location it names: fixed text, naming no part of the request.
+const INPUT_FOLDER_ABSENT: &str = "The input S3 folder specified does not exist";
 
 /// The statuses the model's `JobStatus` enum calls finished, for the polls below.
 const TERMINAL_STATUSES: &[&str] = &["COMPLETED", "PARTIAL_SUCCESS", "FAILED", "STOPPED"];
@@ -524,9 +533,10 @@ struct Row {
     input_key: &'static str,
     /// `OutputDataConfig.S3Key`, or `None` for a submission that omits the member.
     output_key: Option<&'static str>,
-    /// Whether the run can be carried out at all: an input the object store holds no
-    /// document under analyses nothing.
-    runs: bool,
+    /// Whether the submission is accepted at all: `InputDataConfig$S3Key` is the path to
+    /// the input data FILES, so a location the object store holds no document under — the
+    /// key of one document among them, since nothing is under it — starts no job.
+    starts: bool,
 }
 
 fn rows() -> Vec<Row> {
@@ -542,7 +552,7 @@ fn rows() -> Vec<Row> {
             }],
             input_key: "input/",
             output_key: Some("output/"),
-            runs: true,
+            starts: true,
         },
         Row {
             case: "several documents, one of them under a nested key, into a nested output \
@@ -567,23 +577,22 @@ fn rows() -> Vec<Row> {
             ],
             input_key: "corpus/",
             output_key: Some("results/phi/"),
-            runs: true,
+            starts: true,
         },
         Row {
-            case: "an input prefix naming one document rather than a directory, and no \
-                   output prefix at all",
+            case: "the folder of one document, and no output prefix at all",
             bucket: "phi-batch-single",
             documents: vec![Document {
                 key: "only/one.txt",
                 text: "Dr. Alice Nguyen signed the note for the patient.",
                 name: Some("Alice Nguyen"),
             }],
-            input_key: "only/one.txt",
+            input_key: "only/",
             output_key: None,
-            runs: true,
+            starts: true,
         },
         Row {
-            case: "an input prefix the bucket holds no document under",
+            case: "an input folder the bucket holds no document under",
             bucket: "phi-batch-empty",
             documents: vec![Document {
                 key: "elsewhere/doc.txt",
@@ -592,7 +601,19 @@ fn rows() -> Vec<Row> {
             }],
             input_key: "input/",
             output_key: Some("output/"),
-            runs: false,
+            starts: false,
+        },
+        Row {
+            case: "the key of a staged document, which is no folder at all",
+            bucket: "phi-batch-key",
+            documents: vec![Document {
+                key: "visits/2024/visit.txt",
+                text: "Patient Jane Doe was seen today.",
+                name: Some("Jane Doe"),
+            }],
+            input_key: "visits/2024/visit.txt",
+            output_key: Some("output/"),
+            starts: false,
         },
     ]
 }
@@ -600,8 +621,8 @@ fn rows() -> Vec<Row> {
 /// A PHI job submitted with a role IAM answers for runs: it reads the documents under the
 /// submitted input, writes one output file per document — the entities the synchronous
 /// detector reports for that document's text — beside the file describing the results, and
-/// only then reports `COMPLETED`. An input that holds no document to analyse reaches the
-/// modelled failure state instead and writes nothing.
+/// only then reports `COMPLETED`. An input location that holds no document to analyse is
+/// refused when it is submitted, so no job exists for it and nothing is written.
 #[tokio::test]
 async fn a_phi_detection_job_writes_the_analysis_of_its_documents_into_object_storage() {
     let router = emulator();
@@ -618,35 +639,36 @@ async fn a_phi_detection_job_writes_the_analysis_of_its_documents_into_object_st
         if let Some(output_key) = row.output_key {
             output["S3Key"] = json!(output_key);
         }
-        let job_id = start_phi_job(
-            &router,
-            case,
-            &start_body(
-                &role_arn,
-                json!({"S3Bucket": row.bucket, "S3Key": row.input_key}),
-                output,
-                &[("JobName", json!("phi-batch-job"))],
-            ),
-        )
-        .await;
+        let body = start_body(
+            &role_arn,
+            json!({"S3Bucket": row.bucket, "S3Key": row.input_key}),
+            output,
+            &[("JobName", json!("phi-batch-job"))],
+        );
 
-        let properties = poll_until_terminal(&router, case, &job_id).await;
-        let reported = properties["JobStatus"].as_str().unwrap_or_default();
-
-        if !row.runs {
+        if !row.starts {
+            // The input location is resolved where the object store holds it BEFORE a job
+            // id is minted, so a location holding no document is refused with the
+            // modelled not-found error and nothing at all is recorded or written.
+            let (status, answer) = comprehend_medical(&router, "StartPHIDetectionJob", &body).await;
             assert_eq!(
-                reported, "FAILED",
-                "case {case:?}: a run that could not be carried out reaches the modelled \
-                 failure state, got {properties}"
+                status, 404,
+                "case {case:?}: an input location holding no document is refused, got \
+                 {status} with {answer}"
             );
-            let reason = properties["Message"].as_str().unwrap_or_default();
-            assert!(
-                reason.contains(&format!("s3://{}/{}", row.bucket, row.input_key)),
-                "case {case:?}: the failure names the input it is about, got {reason:?}"
+            assert_eq!(
+                answer["__type"].as_str(),
+                Some("ResourceNotFoundException"),
+                "case {case:?}: expected the modelled not-found error, got {answer}"
+            );
+            assert_eq!(
+                answer["Message"].as_str(),
+                Some(INPUT_FOLDER_ABSENT),
+                "case {case:?}: expected {INPUT_FOLDER_ABSENT:?}, got {answer}"
             );
             assert!(
-                properties["ManifestFilePath"].is_null(),
-                "case {case:?}: a run that produced no results describes none, got {properties}"
+                answer["JobId"].is_null(),
+                "case {case:?}: a refused submission mints no job id, got {answer}"
             );
             // Nothing was written: under a submitted output prefix the bucket holds
             // nothing at all, and where no prefix was submitted the bucket still holds
@@ -668,11 +690,16 @@ async fn a_phi_detection_job_writes_the_analysis_of_its_documents_into_object_st
             };
             assert_eq!(
                 written, staged,
-                "case {case:?}: a run that analysed nothing writes nothing, expected \
-                 {staged:?}, got {written:?}"
+                "case {case:?}: a refused submission writes nothing, expected {staged:?}, \
+                 got {written:?}"
             );
             continue;
         }
+
+        let job_id = start_phi_job(&router, case, &body).await;
+
+        let properties = poll_until_terminal(&router, case, &job_id).await;
+        let reported = properties["JobStatus"].as_str().unwrap_or_default();
 
         assert_eq!(
             reported, "COMPLETED",
@@ -1017,14 +1044,26 @@ async fn an_id_naming_no_batch_job_is_refused_with_one_fixed_sentence() {
     let role_arn = given_role(&router).await;
 
     // A job that DOES exist, so the refusals below cannot be explained by a store that
-    // answers nothing. Its run has no documents to read, which is beside the point here.
+    // answers nothing. Its input location holds a document, which is what a submission
+    // needs to be accepted at all.
+    let setup = "a job of this family";
+    let bucket = "phi-batch-existing";
+    given_bucket(&router, setup, bucket).await;
+    given_document(
+        &router,
+        setup,
+        bucket,
+        "input/doc.txt",
+        "Patient Jane Doe was seen today.",
+    )
+    .await;
     let existing = start_phi_job(
         &router,
-        "a job of this family",
+        setup,
         &start_body(
             &role_arn,
-            json!({"S3Bucket": "phi-batch-absent", "S3Key": "input/"}),
-            json!({"S3Bucket": "phi-batch-absent", "S3Key": "output/"}),
+            json!({"S3Bucket": bucket, "S3Key": "input/"}),
+            json!({"S3Bucket": bucket, "S3Key": "output/"}),
             &[],
         ),
     )

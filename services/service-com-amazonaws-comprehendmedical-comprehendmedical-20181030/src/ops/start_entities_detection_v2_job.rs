@@ -14,6 +14,12 @@
 //! client error and the store is left exactly as it was (see
 //! [`crate::state::data_access_role_is_unassumable`]).
 //!
+//! The documents it analyses are the ones under the submitted `InputDataConfig` FOLDER, so
+//! that location is resolved the same way and at the same point: an input folder this
+//! account's object storage holds no document under backs no job either, and the
+//! submission is refused with the modelled not-found error (see
+//! [`crate::state::input_folder_is_absent`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -199,6 +205,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 StartEntitiesDetectionV2JobErrorModeled::InvalidRequestException(
                     InvalidRequestException {
                         message: Some(crate::state::DATA_ACCESS_ROLE_NOT_TRUSTED.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+        // And the documents the job analyses are the ones under the submitted input
+        // FOLDER, so that location is resolved where this account's object storage holds
+        // it before anything is minted or stored: a folder holding no document backs no
+        // job, so the submission is refused with the modelled not-found error and NOTHING
+        // is persisted (see [`crate::state::input_folder_is_absent`], which refuses only
+        // what the object store ANSWERED). Awaited before the store is locked.
+        if crate::state::input_folder_is_absent(ctx, &region, &input.input_data_config).await {
+            return Err(
+                StartEntitiesDetectionV2JobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::INPUT_FOLDER_ABSENT.to_string()),
                     },
                 )
                 .into(),

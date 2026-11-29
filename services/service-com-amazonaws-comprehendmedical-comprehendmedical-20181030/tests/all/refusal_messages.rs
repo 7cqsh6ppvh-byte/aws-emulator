@@ -17,7 +17,11 @@
 //!   shape is refused with the service's own reason tag, which is what tells a caller to
 //!   correct the string rather than the role;
 //! * a stop naming a job in a terminal status is refused with `InvalidRequestException`
-//!   and leaves the stored job exactly as it was.
+//!   and leaves the stored job exactly as it was;
+//! * a submitted document whose JSON escapes a UTF-16 surrogate outside a pair is text in
+//!   no valid encoding, and is refused by the OPERATION with the modelled
+//!   `InvalidEncodingException` rather than by the codec with a code this service does not
+//!   declare.
 //!
 //! Each table spans the class the rule generalises over — the constraint kind, the member
 //! and its nesting, the operation and job family, both ends of each published bound, each
@@ -84,6 +88,22 @@ async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u1
         .body(bytes::Bytes::from(
             serde_json::to_vec(body).expect("serialize the request body"),
         ))
+        .expect("build the request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    (status, parsed)
+}
+
+/// Call `operation` with `body` sent as the BYTES of the request, which is what a text
+/// carrying an escape no Rust `String` can hold has to be submitted as.
+async fn call_raw(router: &MultiServiceRouter, operation: &str, body: &str) -> (u16, Value) {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
+        .header("content-type", "application/x-amz-json-1.1")
+        .body(bytes::Bytes::from(body.to_string()))
         .expect("build the request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
@@ -264,6 +284,13 @@ async fn a_constraint_refusal_names_the_member_path_and_the_constraint() {
             json!({"Text": "a".repeat(10_001)}),
             "TextSizeLimitExceededException",
             one_error("text", "Member must have length less than or equal to 10000"),
+        ),
+        (
+            "text past the narrower limit of the operation that was called",
+            "InferSNOMEDCT",
+            json!({"Text": "a".repeat(10_001)}),
+            "TextSizeLimitExceededException",
+            one_error("text", "Member must have length less than or equal to 5000"),
         ),
         (
             "text below its length minimum",
@@ -822,5 +849,115 @@ async fn stopping_a_job_in_a_terminal_status_is_refused() {
         error_message(&answer),
         Some(ALREADY_TERMINAL),
         "case an unknown job: expected its own message, got {answer}"
+    );
+}
+
+/// What a text operation answers for a document whose JSON escapes a UTF-16 surrogate
+/// outside a pair: the modelled `InvalidEncodingException` and its one fixed sentence.
+const INVALID_ENCODING: &str = "Please provide a valid utf-8 encoded text.";
+
+/// A body whose `Text` is `note`, written as the bytes of the request so an escape no
+/// Rust `String` can hold still reaches the service.
+fn text_body(note: &str) -> String {
+    format!(r#"{{"Text":"{note}"}}"#)
+}
+
+/// RULE: a submitted document whose JSON escapes a UTF-16 surrogate that is not part of a
+/// pair denotes no character, so there is no valid UTF-8 encoding of it: every operation
+/// that takes clinical text refuses it with the modelled `InvalidEncodingException`
+/// (HTTP 400) and its one fixed sentence, which echoes nothing of the document — and the
+/// same document with the COMPLETE pair in that position is analysed, before and after.
+///
+/// The rows span the class: both halves of the pair alone, a half at the end of the
+/// document, two halves in the wrong order, and every operation of this model that
+/// declares the error. The error is not the codec's: `ValidationException` is not in this
+/// service's error set, and a message carrying the decoder's own diagnostic would quote a
+/// fragment of a patient's note back to the caller.
+#[tokio::test]
+async fn text_escaping_an_unpaired_surrogate_is_refused_as_an_encoding_failure() {
+    let router = router();
+    // (case, the `Text` as the request writes it)
+    let unpaired: &[(&str, &str)] = &[
+        ("an unpaired high half", r"Admission note \ud83d: John Doe was seen."),
+        ("an unpaired low half", r"Admission note \udccb: John Doe was seen."),
+        ("a high half at the end of the note", r"Admission note \ud83d"),
+        ("the halves in the wrong order", r"Admission \udccb\ud83d note"),
+        ("a high half beside a complete pair", r"Note \ud83d\udccb and \ud83d here"),
+    ];
+    // Every operation of this model that takes clinical text and declares the error
+    // (`smithy_query(query="operation",operation="DetectEntities,DetectEntitiesV2,DetectPHI,InferICD10CM,InferRxNorm,InferSNOMEDCT")`).
+    let operations = [
+        "DetectEntities",
+        "DetectEntitiesV2",
+        "DetectPHI",
+        "InferICD10CM",
+        "InferRxNorm",
+        "InferSNOMEDCT",
+    ];
+    // The same note with the COMPLETE pair, which is a document the service can read.
+    let paired = text_body(r"Admission note \ud83d\udccb: John Doe was seen.");
+
+    for operation in operations {
+        let (before, answered) = call_raw(&router, operation, &paired).await;
+        assert_ne!(
+            answered["__type"].as_str(),
+            Some("InvalidEncodingException"),
+            "case {operation}: the complete pair is a document the service can read, got \
+             {before} {answered}"
+        );
+        for (case, note) in unpaired {
+            let case = format!("{operation}: {case}");
+            let (status, answer) = call_raw(&router, operation, &text_body(note)).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} {answer}"
+            );
+            assert_eq!(
+                answer["__type"].as_str(),
+                Some("InvalidEncodingException"),
+                "case {case:?}: expected the modelled encoding error, got {answer}"
+            );
+            assert_eq!(
+                error_message(&answer),
+                Some(INVALID_ENCODING),
+                "case {case:?}: expected {INVALID_ENCODING:?}, got {answer}"
+            );
+            let message = error_message(&answer).unwrap_or_default();
+            assert!(
+                !message.contains("John"),
+                "case {case:?}: a refusal echoes nothing of the document, got {message:?}"
+            );
+        }
+        // The refusals changed nothing: the same complete-pair document is answered
+        // exactly as it was before them.
+        let (after, again) = call_raw(&router, operation, &paired).await;
+        assert_eq!(
+            (after, &again),
+            (before, &answered),
+            "case {operation}: the document with the complete pair must be answered as it \
+             was before the refusals"
+        );
+    }
+
+    // An operation that takes no document declares no encoding error, and one is not
+    // invented for it: a job submission carrying such an escape is refused as the bad
+    // request it is, under its own code.
+    let (status, answer) = call_raw(
+        &router,
+        "StartEntitiesDetectionV2Job",
+        &format!(
+            r#"{{"InputDataConfig":{{"S3Bucket":"in-bucket","S3Key":"docs/"}},"OutputDataConfig":{{"S3Bucket":"out-bucket"}},"DataAccessRoleArn":"{ROLE_ARN}","LanguageCode":"en","JobName":"note \ud83d"}}"#
+        ),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case a job submission: expected 400, got {status} {answer}"
+    );
+    assert_ne!(
+        answer["__type"].as_str(),
+        Some("InvalidEncodingException"),
+        "case a job submission: an operation that takes no document declares no encoding \
+         error, got {answer}"
     );
 }

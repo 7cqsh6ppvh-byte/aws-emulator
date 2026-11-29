@@ -99,12 +99,14 @@ fn mention_entity(case: &str, answer: &Value, mention: &str) -> Value {
 }
 
 /// The characters `begin..end` of `text`, which is what a reported offset pair
-/// delimits: the modelled `BeginOffset`/`EndOffset` are 0-based CHARACTER offsets.
+/// delimits: the modelled `BeginOffset`/`EndOffset` are 0-based character offsets, and a
+/// character of this service's offsets is a UTF-16 code unit, so a character outside the
+/// Basic Multilingual Plane advances an offset by two.
 fn by_characters(text: &str, begin: usize, end: usize) -> String {
-    text.chars()
-        .skip(begin)
-        .take(end.saturating_sub(begin))
-        .collect()
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let begin = begin.min(units.len());
+    let end = end.clamp(begin, units.len());
+    String::from_utf16_lossy(units.get(begin..end).unwrap_or_default())
 }
 
 /// The names of an entity's or attribute's traits.
