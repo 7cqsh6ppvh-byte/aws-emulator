@@ -24,10 +24,11 @@
 //! 2. An access operation addressed at a server whose `IdentityProviderType` is not the
 //!    directory-backed one answers a text fixed for THAT OPERATION and that server's
 //!    modelled type, carrying nothing the caller sent — so two requests refused for the
-//!    same condition read identically, and the three operations are told apart by the
-//!    action the text names. The rows span the whole non-directory half of the
-//!    `IdentityProviderType` value set, the three implemented access operations, and two
-//!    differently shaped `ExternalId`s.
+//!    same condition read identically, and the operations are told apart by the action
+//!    the text names: the operation's own verb and the object its own name carries, in
+//!    the plural for the one operation that addresses the whole set of grants. The rows
+//!    span the whole non-directory half of the `IdentityProviderType` value set, every
+//!    access operation, and two differently shaped `ExternalId`s.
 //! 3. A `NextToken` this service did not issue answers ONE fixed text, whatever was
 //!    being listed: the diagnostic belongs to the shared pagination-token codec, not to
 //!    a listing. The rows span ten `@paginated` operations and a table of forged tokens
@@ -346,33 +347,51 @@ fn non_directory_servers() -> Vec<(&'static str, Value, &'static str)> {
     ]
 }
 
+/// Every access operation, with the action its refusal names: the operation's own verb
+/// and the object its own name carries — `ListAccesses` addresses the whole set of
+/// grants on the server and so names them in the plural, while `CreateAccess`,
+/// `DescribeAccess`, `UpdateAccess` and `DeleteAccess` each address ONE grant and name
+/// it in the singular. The operation set is the five access operations the service
+/// binds (`smithy_query(query="list_operations")`).
+const ACCESS_OPERATIONS: [(&str, &str); 5] = [
+    ("CreateAccess", "create access"),
+    ("DescribeAccess", "describe access"),
+    ("UpdateAccess", "update access"),
+    ("DeleteAccess", "delete access"),
+    ("ListAccesses", "list accesses"),
+];
+
 /// RULE: an access operation addressed at a server with no directory is refused 400
 /// `InvalidRequestException` whose `Message` is fixed for that OPERATION and the server's
 /// modelled `IdentityProviderType` — carrying neither the `ServerId` nor the `ExternalId`
-/// the request sent, so the same condition always reads the same.
+/// the request sent, so the same condition always reads the same. The action the text
+/// names is the operation's own verb and the object its own name carries, so the
+/// operation that addresses the whole set of grants names them in the plural.
 ///
-/// The rows differ along the operation (the three implemented access operations), the
-/// server's identity-provider type (the whole non-directory half of the value set,
-/// including the absent member that resolves to the default), the shape of the
-/// `ExternalId`, and whether that `ExternalId` was ever granted anywhere.
+/// The rows differ along the operation (every access operation, the one that addresses
+/// the whole set included), the server's identity-provider type (the whole non-directory
+/// half of the value set, including the absent member that resolves to the default), the
+/// shape of the `ExternalId`, and whether that `ExternalId` was ever granted anywhere.
 #[tokio::test]
 async fn the_access_directory_refusal_is_fixed_per_operation_and_server_type() {
     let emulator = Emulator::new();
 
     // (operation, the action its text names)
-    let operations: [(&str, &str); 3] = [
-        ("CreateAccess", "create"),
-        ("DescribeAccess", "describe"),
-        ("DeleteAccess", "delete"),
-    ];
+    let operations = ACCESS_OPERATIONS;
 
     for (configuration, server_request, idp_type) in non_directory_servers() {
         let server_id = emulator.create_server(server_request).await;
         for (op, action) in operations {
             let mut seen: Vec<String> = Vec::new();
             for external_id in EXTERNAL_IDS {
-                let mut request = json!({"ServerId": &server_id, "ExternalId": external_id});
-                if op == "CreateAccess" {
+                // The listing addresses every grant on the server, so it carries no
+                // `ExternalId` at all; the two rows of it are the same request twice,
+                // which is what shows the text is fixed rather than built per call.
+                let mut request = json!({"ServerId": &server_id});
+                if op != "ListAccesses" {
+                    request["ExternalId"] = json!(external_id);
+                }
+                if op == "CreateAccess" || op == "UpdateAccess" {
                     request["Role"] = json!(ROLE);
                 }
                 let case = format!("{op} on {configuration} for {external_id}");
@@ -382,7 +401,7 @@ async fn the_access_directory_refusal_is_fixed_per_operation_and_server_type() {
                     &answer,
                     400,
                     "InvalidRequestException",
-                    &format!("Cannot {action} access on server with IdP type: {idp_type}"),
+                    &format!("Cannot {action} on server with IdP type: {idp_type}"),
                     &[server_id.as_str(), external_id, ROLE],
                 ));
             }
@@ -400,12 +419,15 @@ async fn the_access_directory_refusal_is_fixed_per_operation_and_server_type() {
         );
     }
 
-    // The three operations are told APART by the action their text names.
+    // The operations are told APART by the action their text names.
     let server_id = emulator.create_server(json!({})).await;
     let mut texts: Vec<String> = Vec::new();
     for (op, _) in operations {
-        let mut request = json!({"ServerId": &server_id, "ExternalId": EXTERNAL_IDS[0]});
-        if op == "CreateAccess" {
+        let mut request = json!({"ServerId": &server_id});
+        if op != "ListAccesses" {
+            request["ExternalId"] = json!(EXTERNAL_IDS[0]);
+        }
+        if op == "CreateAccess" || op == "UpdateAccess" {
             request["Role"] = json!(ROLE);
         }
         texts.push(message_of(&emulator.call(op, request).await));
@@ -421,7 +443,7 @@ async fn the_access_directory_refusal_is_fixed_per_operation_and_server_type() {
     }
 
     // And the gate refuses only the servers that have no directory: on the
-    // directory-backed one all three operations are served, so the grant round-trips.
+    // directory-backed one every access operation is served, so the grant round-trips.
     let directory_server = emulator
         .create_server(json!({
             "IdentityProviderType": "AWS_DIRECTORY_SERVICE",
@@ -438,6 +460,11 @@ async fn the_access_directory_refusal_is_fixed_per_operation_and_server_type() {
                 "DescribeAccess",
                 json!({"ServerId": &directory_server, "ExternalId": external_id}),
             ),
+            (
+                "UpdateAccess",
+                json!({"ServerId": &directory_server, "ExternalId": external_id, "Role": ROLE}),
+            ),
+            ("ListAccesses", json!({"ServerId": &directory_server})),
             (
                 "DeleteAccess",
                 json!({"ServerId": &directory_server, "ExternalId": external_id}),

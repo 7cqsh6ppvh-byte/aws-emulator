@@ -1127,7 +1127,7 @@ async fn list_accesses_refuses_a_server_or_token_it_cannot_resolve() {
             .to_string();
         assert_eq!(
             message,
-            format!("Cannot list access on server with IdP type: {idp_type}"),
+            format!("Cannot list accesses on server with IdP type: {idp_type}"),
             "case {case:?}: expected the fixed directory-provider refusal, got {message:?}"
         );
         assert!(

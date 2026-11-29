@@ -916,15 +916,17 @@ pub fn identity_provider_test_message(server: &Server) -> &'static str {
     IDENTITY_PROVIDER_NOT_INVOKED
 }
 
-/// What an access operation DOES to the grant it addresses, as that operation's
-/// directory-provider refusal names the action: one word per operation, taken from the
-/// operation's own name, so the refusal text is fixed for the operation rather than
-/// built from anything the caller sent.
-pub const ACCESS_ACTION_CREATE: &str = "create";
-pub const ACCESS_ACTION_DESCRIBE: &str = "describe";
-pub const ACCESS_ACTION_LIST: &str = "list";
-pub const ACCESS_ACTION_UPDATE: &str = "update";
-pub const ACCESS_ACTION_DELETE: &str = "delete";
+/// What an access operation DOES, and to WHICH grants, as that operation's
+/// directory-provider refusal names it: the operation's own verb followed by the object
+/// its own name carries, so the four operations that address a single grant
+/// (`CreateAccess`, `DescribeAccess`, `UpdateAccess`, `DeleteAccess`) name it in the
+/// singular and the one that addresses the whole set (`ListAccesses`) names it in the
+/// plural. The phrase is fixed per operation and carries nothing the caller sent.
+pub const ACCESS_ACTION_CREATE: &str = "create access";
+pub const ACCESS_ACTION_DESCRIBE: &str = "describe access";
+pub const ACCESS_ACTION_LIST: &str = "list accesses";
+pub const ACCESS_ACTION_UPDATE: &str = "update access";
+pub const ACCESS_ACTION_DELETE: &str = "delete access";
 
 /// The refusal for an access-grant request addressed at a server that has no
 /// directory to hold groups.
@@ -936,10 +938,10 @@ pub const ACCESS_ACTION_DELETE: &str = "delete";
 /// directory, so on any other server there is no group an `ExternalId` could name —
 /// which is a malformed request, not a missing grant.
 ///
-/// The text is fixed for the operation and the server's configuration: `action` is the
-/// operation's own verb (one of [`ACCESS_ACTION_CREATE`], [`ACCESS_ACTION_DESCRIBE`],
-/// [`ACCESS_ACTION_UPDATE`], [`ACCESS_ACTION_DELETE`]) and `identity_provider_type` is
-/// a value of the
+/// The text is fixed for the operation and the server's configuration: `action` is what
+/// the operation does, as its own name words it (one of [`ACCESS_ACTION_CREATE`],
+/// [`ACCESS_ACTION_DESCRIBE`], [`ACCESS_ACTION_LIST`], [`ACCESS_ACTION_UPDATE`],
+/// [`ACCESS_ACTION_DELETE`]) and `identity_provider_type` is a value of the
 /// `IdentityProviderType` enum's closed set, read off the STORED server. Nothing the
 /// caller sent — no `ServerId`, no `ExternalId` — reaches it, so two requests refused
 /// for the same condition on equally configured servers read identically.
@@ -948,7 +950,7 @@ pub fn accesses_require_directory_provider(
     identity_provider_type: &str,
 ) -> InvalidRequestException {
     InvalidRequestException {
-        message: format!("Cannot {action} access on server with IdP type: {identity_provider_type}"),
+        message: format!("Cannot {action} on server with IdP type: {identity_provider_type}"),
     }
 }
 
