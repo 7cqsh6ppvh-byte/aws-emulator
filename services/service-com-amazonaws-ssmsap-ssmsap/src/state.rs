@@ -826,7 +826,10 @@ pub struct StoredApplication {
     /// This is the landscape the service's discovery of this application has to find, NOT
     /// what the application already has: a component is the application's only once
     /// discovery has produced it, which is what [`Self::components`] answers and what
-    /// every reader goes through. Nothing else reads this field.
+    /// every reader of a COMPONENT goes through. The one other reader is the one that
+    /// asks what the registration DECLARED rather than what the application has — the
+    /// Amazon EC2 instances the registration associated with it
+    /// ([`Self::ec2_instance_ids`]).
     pub described_components: Vec<StoredComponent>,
     /// Whether the service's discovery of this application has completed successfully.
     ///
@@ -1128,12 +1131,22 @@ impl StoredApplication {
     /// component runs on. Both are instances of this application, so both are what a
     /// call that acts on "the associated Amazon EC2 instance" acts on; an id named twice
     /// is one instance, so it is answered once.
+    ///
+    /// Read off the DECLARATION ([`Self::described_components`]) and not off the
+    /// components discovery produced ([`Self::components`]): the registration is what
+    /// associates an instance with the application, so the association holds from the
+    /// instant the registration named it — including while that registration is still
+    /// running, which is a state a call acting on these instances is served in
+    /// ([`application_control_available`]). Reading the discovered set instead would make
+    /// the answer depend on whether discovery had completed, so the same call would reach
+    /// a different set of instances before and after it did.
     pub fn ec2_instance_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = Vec::new();
-        let declared = self
-            .instances
-            .iter()
-            .chain(self.components().iter().map(|c| &c.ec2_instance_id));
+        let declared = self.instances.iter().chain(
+            self.described_components
+                .iter()
+                .map(|component| &component.ec2_instance_id),
+        );
         for id in declared {
             if id.is_empty() || ids.iter().any(|known| known == id) {
                 continue;
