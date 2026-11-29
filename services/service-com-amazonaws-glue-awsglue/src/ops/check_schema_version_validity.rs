@@ -13,8 +13,10 @@
 //! The question — is this text a schema document of this data format? — is the same one a
 //! registration asks of the definition it stores, so it is answered by the same reading
 //! ([`crate::state::schema_definition_fault`]): that format's own parser either accepts the
-//! text or names what the document was required to carry and where. A definition the parser
-//! accepts is reported `Valid` with no `Error`; one it does not is reported invalid carrying
+//! text or names what the document was required to carry and where, and a `JSON` definition
+//! that IS JSON is then judged against the META-SCHEMA of the JSON Schema dialect it
+//! declares, whose findings are what the report carries. A definition the reading accepts is
+//! reported `Valid` with no `Error`; one it does not is reported invalid carrying
 //! that reading as its `Error` — the reading alone, because this call refuses nothing: the
 //! sentence a WRITE of the same definition is refused with states the same reading inside
 //! its own frame ([`crate::state::messages::schema_definition_invalid`]), which a report

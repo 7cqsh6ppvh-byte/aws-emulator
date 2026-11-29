@@ -257,9 +257,11 @@ pub fn schema_definition_fault(data_format: &str, definition: &str) -> Option<St
                 return Some(fault);
             }
             // Whether a document that IS JSON describes a schema of the format is the
-            // format's own question, which only Avro's rules are decided by here.
+            // format's own question: Avro's rules are the `apache-avro` reader's, and a
+            // JSON Schema document's are its dialect's META-SCHEMA applied to it
+            // ([`super::definition_is_no_json_schema`]).
             if data_format != DATA_FORMAT_AVRO {
-                return None;
+                return super::definition_is_no_json_schema(definition);
             }
             ::apache_avro::Schema::parse_str(definition)
                 .err()

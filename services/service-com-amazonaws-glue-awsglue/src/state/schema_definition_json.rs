@@ -11,6 +11,11 @@
 //! that was — the only reading a caller holding a 170000-character definition has — and it
 //! names nothing of the definition itself, which this service does not echo back.
 //!
+//! A definition that IS JSON reaches that second question, and it is not asked here: for a
+//! `JSON` definition it is the dialect's META-SCHEMA applied to the document
+//! ([`super::schema_definition_json_meta`]), and for an `AVRO` one it is Avro's own reader
+//! ([`super::schema_definition_fault`]).
+//!
 //! The READINGS are not this service's: where a parse stopped, and what it stopped on, are
 //! the same questions about the same document wherever a service takes an opaque JSON member,
 //! so they come from [`::service_common::json_parse_fault`]. A fault class worded wrongly is
@@ -26,7 +31,8 @@ use ::service_common::json_parse_fault as fault;
 
 /// Why `definition` is not JSON, as the registry's refusal states it, or `None` when it
 /// parses — a definition that IS JSON and describes no schema of its format breaks a rule
-/// about the SCHEMA, which that format's own parser words rather than this reading.
+/// about the SCHEMA, which that format's own reading words rather than this one (for the
+/// `JSON` format, [`super::definition_is_no_json_schema`]).
 #[must_use]
 pub fn unreadable_definition_json(definition: &str) -> Option<String> {
     let error = ::serde_json::from_str::<::serde_json::Value>(definition).err()?;

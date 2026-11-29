@@ -167,9 +167,11 @@ fn definitions() -> Vec<Row> {
         ("an Avro document submitted as PROTOBUF", "PROTOBUF", AVRO, false),
         ("a protobuf document submitted as AVRO", "AVRO", PROTOBUF, false),
         ("a protobuf document submitted as JSON", "JSON", PROTOBUF, false),
-        // An Avro document IS JSON, so the JSON format's reading admits it: what a JSON
-        // document says about a schema is that format's own question and not this reading's.
-        ("an Avro document submitted as JSON", "JSON", AVRO, true),
+        // An Avro document IS JSON, so it reaches the JSON format's second question — is
+        // this document a JSON SCHEMA? — and `"type":"record"` names no instance type the
+        // JSON Schema vocabulary has, so the document describes no schema of that format
+        // (the whole reading is pinned in `tests/all/schema_definition_json_meta_schema.rs`).
+        ("an Avro document submitted as JSON", "JSON", AVRO, false),
     ]
 }
 

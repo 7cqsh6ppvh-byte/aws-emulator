@@ -101,6 +101,11 @@ apache-avro = { version = "0.17", default-features = false }
 # parser rather than by scanning the text (`state::schema_definition_protobuf`). Pure Rust
 # and in-memory: it takes the definition as a string and compiles no native code.
 protox-parse = "0.10"
+# Validates a JSON `SchemaDefinition` against the JSON Schema meta-schema of the dialect it
+# declares, so whether such a definition describes a schema at all is answered by a JSON
+# Schema validator rather than by inspecting keywords by hand
+# (`state::schema_definition_json_meta`).
+boon = "0.6"
 # Reads the source SPAN a protobuf parse error carries (the diagnostic interface
 # `protox-parse` reports one through), so a definition fault is reported at the position in
 # the submitted definition the parse stopped at.
