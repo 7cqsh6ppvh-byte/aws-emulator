@@ -438,6 +438,28 @@ pub fn published_image(reference: &GalleryReference) -> Option<PublishedImage> {
     })
 }
 
+/// The repository name one of these entries carries for `repository_path` as the registry the
+/// gallery MIRRORS those images from spells it: the bare `<name>` of a Docker Official Image,
+/// or its full [`OFFICIAL_IMAGES_NAMESPACE`] path. `None` for a path under another namespace
+/// of that registry, which names somebody else's repository there.
+///
+/// The ONE reading of that spelling, so what a reference through the mirrored registry names
+/// and the release it resolves to cannot disagree ([`official_image`],
+/// [`official_image_digest`]).
+fn official_repository_name(repository_path: &str) -> Option<String> {
+    match repository_path.split_once('/') {
+        // The official images live in ONE namespace of that registry; a path under any other
+        // namespace names somebody else's repository there.
+        Some((namespace, name)) if namespace == OFFICIAL_IMAGES_NAMESPACE => {
+            Some(format!("{OFFICIAL_IMAGES_NAMESPACE}/{name}"))
+        }
+        Some(_) => None,
+        // A reference may name an official image without its namespace, which is the form a
+        // container runtime completes with that namespace.
+        None => Some(format!("{OFFICIAL_IMAGES_NAMESPACE}/{repository_path}")),
+    }
+}
+
 /// Whether the same catalogue publishes the image a reference into the registry the gallery
 /// MIRRORS those images from names: `repository_path` as that registry spells it (the bare
 /// `<name>` of a Docker Official Image, or its full [`OFFICIAL_IMAGES_NAMESPACE`] path) under
@@ -456,17 +478,7 @@ pub fn published_image(reference: &GalleryReference) -> Option<PublishedImage> {
 /// ([`unheld_repository`]).
 #[must_use]
 pub fn official_image(repository_path: &str, image_tag: &str) -> Option<PublishedImage> {
-    let repository_name = match repository_path.split_once('/') {
-        // The official images live in ONE namespace of that registry; a path under any other
-        // namespace names somebody else's repository there.
-        Some((namespace, name)) if namespace == OFFICIAL_IMAGES_NAMESPACE => {
-            format!("{OFFICIAL_IMAGES_NAMESPACE}/{name}")
-        }
-        Some(_) => return None,
-        // A reference may name an official image without its namespace, which is the form a
-        // container runtime completes with that namespace.
-        None => format!("{OFFICIAL_IMAGES_NAMESPACE}/{repository_path}"),
-    };
+    let repository_name = official_repository_name(repository_path)?;
     let Some(published) = published_repository(DOCKER_OFFICIAL_IMAGES_ALIAS, &repository_name)
     else {
         return unheld_repository(&repository_name);
@@ -476,6 +488,97 @@ pub fn official_image(repository_path: &str, image_tag: &str) -> Option<Publishe
     } else {
         PublishedImage::NotPublished
     })
+}
+
+/// The media type of the MANIFEST a release of one of these repositories is published as: the
+/// OCI spelling, which is what an image manifest carries in its own `mediaType`.
+const OCI_IMAGE_MANIFEST_MEDIA_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
+
+/// The media type of the CONFIGURATION document that manifest's `config` descriptor addresses,
+/// in the same OCI spelling as [`OCI_IMAGE_MANIFEST_MEDIA_TYPE`].
+const OCI_IMAGE_CONFIG_MEDIA_TYPE: &str = "application/vnd.oci.image.config.v1+json";
+
+/// The MANIFEST of one release this gallery publishes — the document a pull of that release
+/// resolves to, which the release is identified by the digest of
+/// ([`published_image_digest`]).
+///
+/// An OCI image manifest over ONE configuration document, whose descriptor's digest and size
+/// are computed over the bytes beside it, so the manifest references nothing this emulator
+/// does not hold. The upstream image's own bytes are not reachable from this process — this
+/// emulator makes no outbound connection — so what the manifest states is what the catalogue
+/// above holds for the release: WHICH release it is (in the annotation an OCI image carries
+/// its reference name in) and the PROGRAM that image declares
+/// ([`PublishedRepository::image_program`]), which is what a container of it runs. The same
+/// derivation the private registry makes for an image it caches for an upstream reference.
+///
+/// Built from the ENTRY and the tag rather than from a reference as written, so the two
+/// spellings of one mirrored release — through the gallery's own alias and through the registry
+/// it mirrors from — resolve to ONE manifest and therefore one digest.
+fn release_manifest(published: &PublishedRepository, image_tag: &str) -> String {
+    let config = ::serde_json::json!({
+        "mediaType": OCI_IMAGE_CONFIG_MEDIA_TYPE,
+        "config": { "Entrypoint": published.image_program },
+        "annotations": {
+            "org.opencontainers.image.ref.name": format!(
+                "{}/{}:{image_tag}",
+                published.registry_alias, published.repository_name
+            ),
+        },
+    })
+    .to_string();
+    ::serde_json::json!({
+        "schemaVersion": 2,
+        "mediaType": OCI_IMAGE_MANIFEST_MEDIA_TYPE,
+        "config": {
+            "mediaType": OCI_IMAGE_CONFIG_MEDIA_TYPE,
+            "digest": super::layer_digest(config.as_bytes()),
+            "size": config.len(),
+        },
+        "layers": [],
+    })
+    .to_string()
+}
+
+/// The MANIFEST DIGEST of the release `reference` names, for a reference into a repository of
+/// this gallery whose image this emulator holds and under a tag that repository publishes.
+///
+/// A pull resolves a reference to a manifest, and the digest of that manifest is what
+/// identifies the image the puller got — which is why a compute service reports it for the
+/// image a container ran. It is the `sha256` of the manifest's bytes
+/// ([`super::manifest_digest`], the digest a pushed image of this registry is keyed by), taken
+/// over the manifest this gallery publishes for the release ([`release_manifest`]): stable
+/// across reads, distinct between releases, and the same whichever spelling of a mirrored
+/// release a reference addresses it through ([`official_image_digest`]).
+///
+/// `None` for every reference this gallery states no image of — another alias, a repository
+/// whose releases are not held here, a release it does not publish, and a reference addressing
+/// a DIGEST rather than a tag — exactly as [`published_image_program`] is.
+///
+/// A READ of the published catalogue alone: it takes no store and changes nothing.
+#[must_use]
+pub fn published_image_digest(reference: &GalleryReference) -> Option<String> {
+    let tag = reference.image_tag.as_deref()?;
+    let published = published_repository(&reference.registry_alias, &reference.repository_name)?;
+    published
+        .image_tags
+        .contains(&tag)
+        .then(|| super::manifest_digest(&release_manifest(published, tag)))
+}
+
+/// The same digest for a reference into the registry the gallery MIRRORS those images from
+/// ([`official_image`] for the two spellings one such repository carries).
+///
+/// One release, one manifest: the digest is taken over the entry's own manifest, so a reference
+/// that names the mirrored repository with or without that registry's namespace — and the
+/// gallery reference to the same release — all report the one digest.
+#[must_use]
+pub fn official_image_digest(repository_path: &str, image_tag: &str) -> Option<String> {
+    let repository_name = official_repository_name(repository_path)?;
+    let published = published_repository(DOCKER_OFFICIAL_IMAGES_ALIAS, &repository_name)?;
+    published
+        .image_tags
+        .contains(&image_tag)
+        .then(|| super::manifest_digest(&release_manifest(published, image_tag)))
 }
 
 #[cfg(test)]

@@ -20,6 +20,28 @@ Issue-Commit: 02c6380a70f664dba771786c55045481408bc4cc
 
 > _Note: this issue was identified against the code base at commit `02c6380a70f664dba771786c55045481408bc4cc`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+- Cause 3 (`DescribeTasks` omits `containers[].imageDigest`): FIXED. The public gallery now
+  publishes a manifest for each release it holds and states its `sha256` digest, and the image
+  fetch records it on the container that ran the image.
+- Cause 4 (`DescribeDaemonDeployments` accepts an invalid request): FIXED. A read whose required
+  member is a list of ARNs of resources below a daemon is refused with `InvalidParameterException`
+  when an entry names a daemon this account does not hold; only an unknown id under a daemon that
+  exists stays on the `failures` channel.
+- Cause 5 (`UpdateService` blank task-definition family): already fixed by drift before this
+  change; its step replays clean with no edit.
+- Causes 1 and 2 (`availabilityZoneRebalancing` reported `ENABLED` where these two steps expect
+  `DISABLED`): DECLINED, and their two keys still diverge on these steps. The member's own
+  documentation states the create default with no condition on it ("For create service requests,
+  when no value is specified for AvailabilityZoneRebalancing, Amazon ECS defaults the value to
+  `ENABLED`") and an update with no value keeps the service's value, which is what the emulator
+  implements. Other recorded steps in the same corpus carry these very keys and require `ENABLED`
+  for the identical scenario (see `20261116T130854Z-ecs-service-records-drop-configuration-the-emulator-was.md`
+  and `20261120T005727Z-ecs-service-records-report-the-wrong-availabilityzonerebalancing-default.md`,
+  both resolved that way), and nothing in the requests distinguishes the two sets, so no rule
+  satisfies both; the emulator keeps the documented one.
+
 ## Operation
 UpdateService
 

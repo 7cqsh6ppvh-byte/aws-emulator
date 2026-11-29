@@ -22,9 +22,11 @@
 //! stays absent, and `Container$imageDigest` ("the container image manifest digest") stays
 //! absent because no manifest was fetched to digest. A reference naming a registry this
 //! emulator does not hold — an alias the gallery was not assigned, which names another public
-//! registry, or a bare name a container runtime resolves against Docker Hub — is nobody's here
-//! to answer, so nothing is decided against it and the task reaches the end a placed task
-//! reaches here, with no digest known for its image.
+//! registry — is nobody's here to answer, so nothing is decided against it and the task reaches
+//! the end a placed task reaches here, with no digest known for its image; a BARE name, which a
+//! container runtime resolves against the registry that gallery mirrors the Docker Official
+//! Images from, is answered by the releases that gallery publishes, so such a task runs and its
+//! container reports the digest of the manifest published for the release.
 //!
 //! Sources: `smithy_query(query="operation",operation="DescribeTasks")` for `Task`'s
 //! `stopCode`, `stoppedReason`, `startedAt` and `containers`;
@@ -90,8 +92,11 @@ const ABSENT_DIGEST: &str =
 /// registry it can say nothing about.
 const FOREIGN_ALIAS_IMAGE: &str = "public.ecr.aws/third-party-alias/app:1";
 
-/// A bare name, which a container runtime resolves against a public registry this emulator
-/// does not hold either.
+/// A bare name, which a container runtime resolves against the public registry the gallery
+/// this emulator serves MIRRORS the Docker Official Images from — a release of one of the
+/// repositories that gallery publishes itself, which it therefore answers for: the task runs
+/// and the container reports the digest of the manifest that gallery publishes for the
+/// release. Its value is the gallery's own, so the row asserts the digest's FORM.
 const BARE_NAME_IMAGE: &str = "busybox:latest";
 
 /// A Docker image manifest V2 schema 2 referencing no blob: what is under test is whether a
@@ -432,6 +437,11 @@ enum Expected {
     /// A registry this emulator holds resolved the reference to nothing, so the task never
     /// started.
     FailedToStart,
+    /// The gallery this emulator serves PUBLISHES the release the reference names (through the
+    /// registry it mirrors those images from), so the task ran and the container reports the
+    /// digest of the manifest that gallery publishes for it. The digest is the registry's own
+    /// to compute, so what a row asserts of it is its form.
+    RanFromThePublishedCatalogue,
 }
 
 /// One row of the table: the revision it registers and what the task it places must report.
@@ -628,10 +638,11 @@ async fn the_registry_a_reference_names_decides_a_launched_tasks_image_fetch() {
             expected: Expected::Ran { image_digest: None },
         },
         Row {
-            case: "a bare name a container runtime resolves against another registry",
+            case: "a bare name a container runtime resolves against the registry the gallery \
+                   mirrors",
             family: "fetchbarename",
             image: BARE_NAME_IMAGE.to_string(),
-            expected: Expected::Ran { image_digest: None },
+            expected: Expected::RanFromThePublishedCatalogue,
         },
     ];
 
@@ -711,6 +722,30 @@ async fn the_registry_a_reference_names_decides_a_launched_tasks_image_fetch() {
                     digest, None,
                     "case {case:?}: expected no imageDigest for an image no manifest was \
                      fetched for, got {digest:?}"
+                );
+            }
+            Expected::RanFromThePublishedCatalogue => {
+                assert_eq!(
+                    task["stopCode"].as_str(),
+                    Some(ESSENTIAL_CONTAINER_EXITED),
+                    "case {case:?}: expected a task that fetched {image} to end with \
+                     {ESSENTIAL_CONTAINER_EXITED}, got {task}"
+                );
+                assert!(
+                    !task["startedAt"].is_null(),
+                    "case {case:?}: expected a startedAt on a task that ran, got {task}"
+                );
+                // The manifest the gallery publishes for the release is what was fetched, so
+                // its `sha256` digest is what the container reports for the image it ran.
+                let reported = digest.unwrap_or_default();
+                assert!(
+                    reported
+                        .strip_prefix("sha256:")
+                        .is_some_and(|hex| hex.len() == 64
+                            && hex.chars().all(|digit| digit.is_ascii_hexdigit()
+                                && !digit.is_ascii_uppercase())),
+                    "case {case:?}: expected the sha256 manifest digest the gallery publishes \
+                     for {image}, got {reported:?}"
                 );
             }
         }

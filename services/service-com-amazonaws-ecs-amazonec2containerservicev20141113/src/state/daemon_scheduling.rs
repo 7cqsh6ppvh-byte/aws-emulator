@@ -309,8 +309,11 @@ impl DaemonArnListRead {
         unusable_message: DAEMON_REVISION_ARN_INVALID_MESSAGE,
     };
 
-    /// `InvalidParameterException$message` for the `entries` this member was given, and
-    /// `None` when every one of them identifies a resource of this read's type.
+    /// `InvalidParameterException$message` for the `entries` this member was given as far as
+    /// their SHAPE settles it, and `None` when every one of them is shaped like an ARN of this
+    /// read's resource type. The whole question is
+    /// [`ComAmazonawsEcsAmazonec2containerservicev20141113State::daemon_arn_list_refusal`],
+    /// which asks this first.
     ///
     /// A required list of resource ARNs is WHAT the read is asked about, so a member that
     /// holds no usable ARN asks about nothing and is refused before any lookup. It holds
@@ -319,11 +322,6 @@ impl DaemonArnListRead {
     /// member present and empty names no resource either. A member holding more entries
     /// than one call may ask about is refused for that count instead, since it is the
     /// number rather than any one entry that is wrong with it.
-    ///
-    /// What an entry of the right shape fails to RESOLVE to is none of this: an ARN that
-    /// could name a resource of this account and names none here is that entry's own
-    /// `MISSING` report on the modelled `failures` channel ([`missing_failure`]), with the
-    /// resources the request did resolve answered beside it.
     #[must_use]
     pub fn refusal(&self, entries: &[String]) -> Option<String> {
         if entries.len() > self.max_entries {
@@ -335,6 +333,31 @@ impl DaemonArnListRead {
                 .any(|entry| !is_daemon_scoped_arn(entry, self.resource_type));
         holds_no_usable_arn.then(|| self.unusable_message.to_string())
     }
+
+    /// The ARN of the DAEMON `entry` sits under, for an entry of this read's own shape.
+    fn owning_daemon_arn(&self, entry: &str) -> Option<String> {
+        owning_daemon_arn(entry, self.resource_type)
+    }
+}
+
+/// The ARN of the DAEMON the resource `arn` sits under — `daemon/<cluster>/<name>` of the
+/// same partition, Region and account — and `None` for a value that is not shaped like the
+/// ARN of a `resource_type` resource below a daemon ([`is_daemon_scoped_arn`]).
+///
+/// A resource below a daemon is NAMED under it, so its own ARN carries the daemon it belongs
+/// to: reading that daemon out of the entry is how a read of such resources resolves the
+/// daemon they are of without being given one.
+fn owning_daemon_arn(arn: &str, resource_type: &str) -> Option<String> {
+    let arn = arn.trim();
+    let parsed = ::service_common::arn::parse(arn)?;
+    let segments = daemon_scoped_arn_path(arn, resource_type)?;
+    let [cluster_name, daemon_name, _] = segments.as_slice() else {
+        return None;
+    };
+    Some(format!(
+        "arn:{}:{}:{}:{}:{DAEMON_RESOURCE_TYPE}/{cluster_name}/{daemon_name}",
+        parsed.partition, parsed.vendor, parsed.region, parsed.account
+    ))
 }
 
 /// How many deployments this emulator keeps for ONE daemon, and how many revisions with
@@ -672,6 +695,47 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let reference = reference.trim();
         Self::daemon_arn_parts(reference)?;
         self.daemons.values().find(|daemon| daemon.arn == reference)
+    }
+
+    /// `InvalidParameterException$message` for the `entries` a read whose required member is a
+    /// LIST OF RESOURCE ARNS below a daemon was given, and `None` when the read can answer
+    /// about every one of them.
+    ///
+    /// Such a member carries the resources to describe and NOTHING else, so a member that
+    /// holds an entry the read cannot be asked about asks about nothing usable and is refused
+    /// before any resource is reported. Two things make an entry unusable, and the member is
+    /// refused in the sentence that read words for its own member either way
+    /// ([`DaemonArnListRead`]):
+    ///
+    /// * its SHAPE: a value that is not spelled like the ARN of such a resource could name
+    ///   none of ANY account ([`DaemonArnListRead::refusal`], which also answers an empty
+    ///   member and one carrying more entries than a call may ask about);
+    /// * the DAEMON it names: a resource below a daemon is named under it
+    ///   ([`owning_daemon_arn`]), so an entry whose daemon this account does not hold — a
+    ///   cluster this endpoint never created, a cluster that holds no such daemon, a daemon of
+    ///   another Region or another account — identifies no resource this read could describe,
+    ///   exactly as a cluster-scoped call naming a cluster that is not there is refused about
+    ///   that cluster rather than answered.
+    ///
+    /// What is left to the per-entry `failures` channel is the resource's own ID: it is MINTED
+    /// by the service under a daemon this account holds, so an id of the form it hands out
+    /// that this store holds nothing under names a resource of that daemon which is not there,
+    /// and the read reports it as the `MISSING` resource it is ([`missing_failure`]) with the
+    /// resources the request did resolve answered beside it.
+    pub fn daemon_arn_list_refusal(
+        &self,
+        read: DaemonArnListRead,
+        entries: &[String],
+    ) -> Option<String> {
+        if let Some(message) = read.refusal(entries) {
+            return Some(message);
+        }
+        entries.iter().find_map(|entry| {
+            let daemon_arn = read.owning_daemon_arn(entry)?;
+            self.daemon_from_arn(&daemon_arn)
+                .is_none()
+                .then(|| read.unusable_message.to_string())
+        })
     }
 
     /// WHERE the DELETE of the daemon `reference` names has got to, and `None` when this

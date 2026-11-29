@@ -8,14 +8,16 @@
 //!
 //! A daemon-deployment ARN carries the daemon whose rollout it is
 //! (`daemon-deployment/<cluster>/<daemon>/<id>`), so what the required member can identify is
-//! settled before anything is looked up: a member that holds no usable ARN — an entry that is
-//! not shaped like such an ARN and could name no rollout of any account, or no entry at all —
-//! asks about no rollout and is refused as the unusable parameter the member was given
-//! (`InvalidParameterException`). An entry that IS shaped like one names a rollout of this
-//! account, so whatever leaves it unresolved here — a cluster this store never created, a
-//! cluster that holds no such daemon, an id nothing is stored under — is reported on the
-//! modelled `failures` channel as that entry's own `MISSING` report, with the rollouts the
-//! request did resolve still answered beside it.
+//! settled before any rollout is reported: a member that holds no usable ARN — an entry that is
+//! not shaped like such an ARN and could name no rollout of any account, one whose DAEMON this
+//! account does not hold (a cluster this endpoint never created, a cluster that holds no such
+//! daemon, a daemon of another Region or account), or no entry at all — asks about no rollout
+//! and is refused as the unusable parameter the member was given
+//! (`InvalidParameterException`). The id in the last segment is this service's own to mint, so
+//! an entry under a daemon this account DOES hold whose id nothing is stored under names a
+//! rollout of that daemon which is not there, and is reported on the modelled `failures`
+//! channel as that entry's own `MISSING` report, with the rollouts the request did resolve
+//! answered beside it.
 //!
 //! ## Shape of an operation
 //!
@@ -169,26 +171,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // Each entry is "the ARN of the daemon deployment" and nothing else, so what this
-        // member can identify is settled before any state is consulted: a member that holds
-        // no usable ARN — an entry that could name no rollout of ANY account, or no entry at
-        // all — asks about nothing and is refused for what it IS, as is one that names more
-        // rollouts than a call may ask about ([`crate::state::DaemonArnListRead`]). What an
-        // entry of that shape fails to RESOLVE to is left to the per-entry `failures`
-        // channel below.
-        if let Some(message) =
-            crate::state::DaemonArnListRead::DEPLOYMENTS.refusal(&input.daemon_deployment_arns)
-        {
-            return Err(
-                DescribeDaemonDeploymentsErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(message),
-                    },
-                )
-                .into(),
-            );
-        }
-
         // Everything the CLOCK owes this read, materialised before the rollouts are
         // reported: the rollout that starts or ends, the daemon tasks its placements and
         // stops move, and the launch steps the START of such a task waits on — the whole
@@ -199,6 +181,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut guard = state.lock();
         guard.advance_clock(now);
+
+        // Each entry is "the ARN of the daemon deployment" and nothing else, so what this
+        // member can identify is settled before any rollout is reported: a member that holds
+        // no usable ARN — an entry that could name no rollout of ANY account, one naming a
+        // DAEMON this account does not hold, or no entry at all — asks about nothing and is
+        // refused for what it IS, as is one that names more rollouts than a call may ask about
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::daemon_arn_list_refusal`]).
+        // What an entry under a daemon this account DOES hold fails to RESOLVE to is left to
+        // the per-entry `failures` channel below.
+        if let Some(message) = guard.daemon_arn_list_refusal(
+            crate::state::DaemonArnListRead::DEPLOYMENTS,
+            &input.daemon_deployment_arns,
+        ) {
+            return Err(
+                DescribeDaemonDeploymentsErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
 
         let mut daemon_deployments = Vec::new();
         let mut failures = Vec::new();

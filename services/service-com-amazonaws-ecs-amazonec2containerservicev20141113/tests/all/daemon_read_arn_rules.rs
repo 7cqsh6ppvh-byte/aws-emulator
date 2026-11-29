@@ -13,12 +13,13 @@
 //!   daemon of any account;
 //! * a read whose required member is a LIST OF RESOURCE ARNS refuses a member that holds no
 //!   usable ARN — an entry that is not shaped like that resource's ARN, and so could identify
-//!   no resource of ANY account, or no entry at all — as the invalid parameter it is
-//!   (`InvalidParameterException`, with the sentence the member's own read words), and keeps
-//!   the `failures` channel for every entry that IS shaped like one and resolves to nothing
-//!   here — a cluster this account never created, a cluster that holds no such daemon, an id
-//!   nothing is stored under — answering HTTP 200 with one `MISSING` failure per such entry
-//!   beside the resources the request did resolve;
+//!   no resource of ANY account, an entry whose DAEMON this account does not hold (a cluster
+//!   this endpoint never created, a cluster that holds no such daemon), or no entry at all —
+//!   as the invalid parameter it is (`InvalidParameterException`, with the sentence the
+//!   member's own read words), and keeps the `failures` channel for the resource's own ID:
+//!   an entry under a daemon this account DOES hold whose id nothing is stored under is
+//!   answered HTTP 200 with one `MISSING` failure of its own, beside the resources the
+//!   request did resolve;
 //! * the ID in the last segment of such an ARN is MINTED by the service, so what a client is
 //!   asked for is an id of the FORM it hands out rather than one this store holds: an id of
 //!   that form the store holds nothing under is one `MISSING` failure of its own entry, while
@@ -287,11 +288,10 @@ async fn a_daemon_read_refuses_an_arn_that_could_identify_no_resource_of_any_acc
         // The rows differ along WHAT about the member makes it hold no usable ARN: its being
         // empty, an entry's not being an ARN, its partition/vendor fields, its resource type,
         // how many segments its resource path carries, the character set of the names in it,
-        // and the form of the id it ends in. What an entry RESOLVES to here is NOT one of them
-        // — neither the daemon it sits under nor which id of that form it carries — since an
-        // entry of this shape names a resource of this account and is reported on the
-        // `failures` channel when this store holds none
-        // ([`a_daemon_read_reports_an_entry_under_a_daemon_it_does_not_hold_as_a_failure`]).
+        // and the form of the id it ends in. Which ID of the right form an entry carries is
+        // NOT one of them — an entry under a daemon this account holds whose id is not stored
+        // is that entry's own `MISSING` report
+        // ([`a_daemon_read_reads_an_unheld_id_of_the_form_it_mints_and_refuses_a_value_outside_it`]).
         // The last row pairs an unusable entry with a usable one, so the refusal is of the
         // REQUEST and not of one entry's own report.
         let rows: [(&str, Value); 11] = [
@@ -791,7 +791,7 @@ fn is_uuid(value: &str) -> bool {
 }
 
 #[tokio::test]
-async fn a_daemon_read_reports_an_entry_under_a_daemon_it_does_not_hold_as_a_failure() {
+async fn a_daemon_read_refuses_an_entry_whose_daemon_this_account_does_not_hold() {
     let router = service();
     const CLUSTER: &str = "daemon-unheld-daemons";
     // A second cluster of this account that holds no daemon at all, so a row can differ
@@ -805,7 +805,7 @@ async fn a_daemon_read_reports_an_entry_under_a_daemon_it_does_not_hold_as_a_fai
     let (deployment, revision) =
         minted_daemon_arns(&router, CLUSTER, &provider, &definition, CASE).await;
 
-    for (operation, member, resource_type, _) in ARN_LIST_READS {
+    for (operation, member, resource_type, expected) in ARN_LIST_READS {
         // The ARNs this service MINTED for the daemon it holds, so every row below is
         // answered against a store that does hold such resources.
         let held = if resource_type == "daemon-deployment" {
@@ -822,9 +822,10 @@ async fn a_daemon_read_reports_an_entry_under_a_daemon_it_does_not_hold_as_a_fai
         // The rows differ along WHY this account holds no such daemon: the cluster was
         // never created, the cluster exists but holds no daemon, the cluster holds a
         // daemon under another name, and the name it holds is a PREFIX of the name the
-        // entry carries. Each entry is still shaped like the ARN of a resource of this
-        // account, so each is reported on its own `failures` entry at HTTP 200 rather than
-        // refusing the read — the not-found convention the other ECS batch reads follow.
+        // entry carries. A resource below a daemon is named under it, so none of these
+        // entries identifies a resource this read could describe: the member holds no usable
+        // ARN and the read is refused in the sentence it words for one, whether such an entry
+        // comes alone or beside an entry that does resolve.
         let rows: [(&str, String); 4] = [
             (
                 "a cluster this account never created",
@@ -845,28 +846,19 @@ async fn a_daemon_read_reports_an_entry_under_a_daemon_it_does_not_hold_as_a_fai
         ];
         for (row, entry) in rows {
             let case = format!("{operation} given an entry under {row}");
-            let body = ok(&router, operation, json!({ member: [entry.clone()] }), &case).await;
-            assert!(
-                list(&body, reported.0, &case).is_empty(),
-                "case {case:?}: expected no resource reported for an entry that resolves to \
-                 none, got {body}"
-            );
+            let (code, message) =
+                refusal(&router, operation, json!({ member: [entry.clone()] }), &case).await;
             assert_eq!(
-                list(&body, "failures", &case)
-                    .iter()
-                    .map(|failure| (
-                        string(failure, "arn", &case),
-                        string(failure, "reason", &case)
-                    ))
-                    .collect::<Vec<(String, String)>>(),
-                vec![(entry.clone(), "MISSING".to_string())],
-                "case {case:?}: expected the entry echoed as MISSING, got {body}"
+                (code.as_str(), message.as_str()),
+                (INVALID_PARAMETER, expected),
+                "case {case:?}: expected the sentence this read words for an unusable \
+                 {member} entry, got {code:?} with {message:?}"
             );
 
-            // The same entry BESIDE the one that resolves: the entry that names nothing is
-            // its own failure, so the answer the caller could have had is not lost.
+            // The same entry BESIDE one that resolves: the member is what the read is asked
+            // about, so one entry it cannot be asked about refuses the request.
             let case = format!("{case}, beside a usable entry");
-            let body = ok(
+            let (code, message) = refusal(
                 &router,
                 operation,
                 json!({ member: [held.clone(), entry.clone()] }),
@@ -874,24 +866,10 @@ async fn a_daemon_read_reports_an_entry_under_a_daemon_it_does_not_hold_as_a_fai
             )
             .await;
             assert_eq!(
-                list(&body, reported.0, &case)
-                    .iter()
-                    .map(|resolved| string(resolved, reported.1, &case))
-                    .collect::<Vec<String>>(),
-                vec![held.clone()],
-                "case {case:?}: expected the resource that resolves to still be reported, \
-                 got {body}"
-            );
-            assert_eq!(
-                list(&body, "failures", &case)
-                    .iter()
-                    .map(|failure| (
-                        string(failure, "arn", &case),
-                        string(failure, "reason", &case)
-                    ))
-                    .collect::<Vec<(String, String)>>(),
-                vec![(entry, "MISSING".to_string())],
-                "case {case:?}: expected the unresolved entry echoed as MISSING, got {body}"
+                (code.as_str(), message.as_str()),
+                (INVALID_PARAMETER, expected),
+                "case {case:?}: expected the whole request to be refused for the entry this \
+                 read cannot be asked about, got {code:?} with {message:?}"
             );
         }
 
@@ -943,12 +921,8 @@ type BatchRow = (&'static str, Vec<String>, Vec<String>, Vec<String>);
 async fn a_daemon_read_answers_every_entry_it_resolves_beside_the_ones_it_does_not() {
     let router = service();
     const CLUSTER: &str = "daemon-arn-batches";
-    // A second cluster of this account that holds no daemon, so a row can differ along the
-    // DAEMON while the cluster it names is one this account created.
-    const EMPTY_CLUSTER: &str = "daemon-arn-batches-empty";
     const CASE: &str = "setup";
     create_cluster(&router, CLUSTER, CASE).await;
-    create_cluster(&router, EMPTY_CLUSTER, CASE).await;
     let provider = managed_provider(&router, CLUSTER, "mi-batches", CASE).await;
     let definition = daemon_definition(&router, "daemonarnbatches", CASE).await;
     let (deployment, revision) =
@@ -968,74 +942,71 @@ async fn a_daemon_read_answers_every_entry_it_resolves_beside_the_ones_it_does_n
             ("daemonRevisions", "daemonRevisionArn")
         };
 
-        // Entries of the ARN's own shape that this store resolves nothing for, one per part
-        // of the identifier it holds nothing for.
-        let unknown_cluster =
-            below_daemon(resource_type, "daemon-nowhere", "agents", &sequence_id(17));
-        let empty_cluster = below_daemon(resource_type, EMPTY_CLUSTER, "agents", &sequence_id(17));
-        let unknown_daemon = below_daemon(resource_type, CLUSTER, "nosuchdaemon", &sequence_id(17));
+        // Entries under the daemon this account holds whose ID this store holds nothing
+        // under: each of them names a resource of that daemon which is not there, so each is
+        // its own `MISSING` report rather than a refusal of the request
+        // ([`a_daemon_read_refuses_an_entry_whose_daemon_this_account_does_not_hold`] for the
+        // entries that ARE refused).
         let unknown_id = below_daemon(
             resource_type,
             CLUSTER,
             "agents",
             "00000000-0000-0000-0000-000000000000",
         );
+        let second_unknown_id =
+            below_daemon(resource_type, CLUSTER, "agents", &sequence_id(17));
+        let third_unknown_id =
+            below_daemon(resource_type, CLUSTER, "agents", &sequence_id(4_711));
 
         // The rows differ along how many unresolved entries the batch carries, where they sit
-        // relative to the entry that resolves, which part of the identifier each of them
-        // resolves nothing for, whether the batch resolves anything at all, and whether an
-        // entry is repeated — none of which may cost the caller the answers it could have had.
+        // relative to the entry that resolves, which id each of them resolves nothing for,
+        // whether the batch resolves anything at all, and whether an entry is repeated — none
+        // of which may cost the caller the answers it could have had.
         let rows: [BatchRow; 6] = [
             (
                 "one unresolved entry after the resource it holds",
-                vec![held.clone(), unknown_cluster.clone()],
+                vec![held.clone(), unknown_id.clone()],
                 vec![held.clone()],
-                vec![unknown_cluster.clone()],
+                vec![unknown_id.clone()],
             ),
             (
                 "one unresolved entry before the resource it holds",
-                vec![unknown_cluster.clone(), held.clone()],
+                vec![unknown_id.clone(), held.clone()],
                 vec![held.clone()],
-                vec![unknown_cluster.clone()],
+                vec![unknown_id.clone()],
             ),
             (
-                "one unresolved entry per part of the identifier",
+                "three unresolved entries around the resource it holds",
                 vec![
-                    unknown_cluster.clone(),
-                    empty_cluster.clone(),
-                    held.clone(),
-                    unknown_daemon.clone(),
                     unknown_id.clone(),
+                    second_unknown_id.clone(),
+                    held.clone(),
+                    third_unknown_id.clone(),
                 ],
                 vec![held.clone()],
                 vec![
-                    unknown_cluster.clone(),
-                    empty_cluster.clone(),
-                    unknown_daemon.clone(),
                     unknown_id.clone(),
+                    second_unknown_id.clone(),
+                    third_unknown_id.clone(),
                 ],
             ),
             (
                 "nothing but unresolved entries",
-                vec![unknown_cluster.clone(), unknown_id.clone()],
+                vec![unknown_id.clone(), second_unknown_id.clone()],
                 Vec::new(),
-                vec![unknown_cluster.clone(), unknown_id.clone()],
+                vec![unknown_id.clone(), second_unknown_id.clone()],
             ),
             (
                 "the same unresolved entry named twice",
-                vec![
-                    held.clone(),
-                    unknown_cluster.clone(),
-                    unknown_cluster.clone(),
-                ],
+                vec![held.clone(), unknown_id.clone(), unknown_id.clone()],
                 vec![held.clone()],
-                vec![unknown_cluster.clone()],
+                vec![unknown_id.clone()],
             ),
             (
                 "the resource it holds named twice beside one unresolved entry",
-                vec![held.clone(), held.clone(), unknown_daemon.clone()],
+                vec![held.clone(), held.clone(), third_unknown_id.clone()],
                 vec![held.clone()],
-                vec![unknown_daemon.clone()],
+                vec![third_unknown_id.clone()],
             ),
         ];
 

@@ -864,12 +864,15 @@ fn fetch_image<Eng: Send + Sync + 'static>(
     let Some(reference) = gallery_pull::parse_gallery_reference(image) else {
         // The repository one of the gallery's MIRRORED images is carried from is the same
         // repository under another registry's spelling, so the releases this emulator holds
-        // of that image decide a reference through it too ([`mirrored_image_reference`]).
-        return match mirrored_image_reference(image)
-            .and_then(|(path, tag)| published_images::official_image(&path, &tag))
-        {
+        // of that image decide a reference through it too ([`mirrored_image_reference`]), and
+        // the manifest digest of the release it resolves is that one release's
+        // ([`published_images::official_image_digest`]).
+        let Some((path, tag)) = mirrored_image_reference(image) else {
+            return ImageFetch::Undecided;
+        };
+        return match published_images::official_image(&path, &tag) {
             Some(published_images::PublishedImage::Published) => ImageFetch::Served {
-                digest: None,
+                digest: published_images::official_image_digest(&path, &tag),
                 cached_from: None,
             },
             Some(published_images::PublishedImage::NotPublished) => {
@@ -894,11 +897,12 @@ fn fetch_image<Eng: Send + Sync + 'static>(
     }
     // A repository that gallery publishes ITSELF, whose image this emulator holds: what the
     // gallery publishes decides the reference, so a tag it publishes no release under resolves
-    // to no image ([`published_images`]). No digest is stated for such an image: the
-    // repository's published tags name releases, not the content a digest addresses.
+    // to no image ([`published_images`]). A release it DOES publish resolves to the manifest
+    // the gallery publishes for it, and that manifest's digest is what the puller got
+    // ([`published_images::published_image_digest`]).
     match published_images::published_image(&reference) {
         Some(published_images::PublishedImage::Published) => ImageFetch::Served {
-            digest: None,
+            digest: published_images::published_image_digest(&reference),
             cached_from: None,
         },
         Some(published_images::PublishedImage::NotPublished) => {
