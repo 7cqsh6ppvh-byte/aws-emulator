@@ -37,6 +37,7 @@ pub mod invoke_plane_transport;
 pub mod invoke_transport;
 pub mod jwt_issuer;
 pub mod listener_registry;
+pub mod model_reference;
 pub mod model_template;
 mod network;
 pub mod paging;
@@ -3416,6 +3417,11 @@ pub use rest_endpoint::*;
 /// from it lives in [`model_template`], re-exported in full like every other part of this
 /// module.
 pub use model_template::{unsupported_template_data_type, unsupported_template_data_type_message};
+
+/// Which of an api's routes still reference one of its models — the question a delete of a
+/// model is answered by — lives in [`model_reference`], re-exported in full like every
+/// other part of this module.
+pub use model_reference::{model_in_use_message, ModelReference};
 
 /// The PORTAL record itself — what a create resolved, how a reader projects it, and the
 /// order the account's portals are reported in — lives in [`portal`], re-exported in full

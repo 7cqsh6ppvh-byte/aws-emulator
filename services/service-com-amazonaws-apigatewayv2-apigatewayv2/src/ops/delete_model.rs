@@ -2,7 +2,8 @@
 
 //! @op DeleteModel
 //! IMPLEMENTED: removes the [`crate::state::Model`] record its api holds under the
-//! requested `ModelId`. This is the ONLY file to touch for this operation.
+//! requested `ModelId`, unless a route of that api still references it. This is the ONLY
+//! file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -55,6 +56,11 @@
 //!   See the message field for more information.
 //! * `TooManyRequestsException` (HTTP 429) — A limit has been exceeded. See the accompanying
 //!   error message for details.
+//! * `ConflictException` (HTTP 409) — widened in through `extra_errors` (see below): the
+//!   shape this SERVICE models for "the requested operation would cause a conflict with
+//!   the current state of a service resource associated with the request", which is what a
+//!   route (or a route response of one) still referencing the model is. This operation's
+//!   own modelled `errors` list omits it.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -94,9 +100,17 @@ impl ::aws_smithy_schema::serde::SerializableStruct for DeleteModelOutput {
 // here — hence the `DeleteModelError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.apigatewayv2#DeleteModel")]
+// `ConflictException` — a shape this SERVICE models, and one `CreateModel` on the very same
+// resource lists — is widened in through `extra_errors`: a model a route of the api still
+// references cannot be removed, and that refusal is a conflict with the current state of the
+// api's resources, not a missing resource (404) or a rate limit (429).
+#[smithy_macros::operation_error(
+    "com.amazonaws.apigatewayv2#DeleteModel",
+    extra_errors = ["ConflictException"]
+)]
 #[derive(Debug)]
 pub enum DeleteModelErrorModeled {
+    ConflictException(ConflictException),
     NotFoundException(NotFoundException),
     TooManyRequestsException(TooManyRequestsException),
 }
@@ -167,20 +181,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
 
-        // Taking the entry out IS the whole delete: the api OWNS its models, so a later
-        // `GetModel`, `GetModels` or `GetModelTemplate` of this id finds nothing, while
-        // every other model of the api is untouched. A model is referenced by NAME where
-        // it is referenced at all (a route's `RequestModels`, a route response's
-        // `ResponseModels`), never by this id, so the delete has no stored reference to
-        // this record to refuse over. A model is addressed by the api that owns it AND
-        // its own id, so an id naming a model of ANOTHER api resolves to nothing here —
-        // which is also what a SECOND delete of the same id meets, so that one refuses
-        // instead of removing anything again.
-        if api.models.remove(&input.model_id).is_none() {
+        // A model is addressed by the api that owns it AND its own id, so an id naming a
+        // model of ANOTHER api resolves to nothing here — which is also what a SECOND
+        // delete of the same id meets, so that one refuses instead of removing anything
+        // again.
+        let Some(model) = api.models.get(&input.model_id) else {
             return Err(not_found(crate::state::invalid_model_identifier_message(
                 &input.model_id,
             )));
+        };
+        // The refusal below names the model the way its caller named it, so the name is read
+        // off the record before the reference scan borrows the api again.
+        let name = model.name.clone();
+
+        // A model is referenced by NAME, by a route of its own api: through the route's own
+        // `RequestModels`, or through the `ResponseModels` of a route response the route
+        // carries. Removing the model would leave that map selecting a model the api no
+        // longer holds, so the delete is refused while any such reference exists and the
+        // store is left exactly as it was: the caller detaches the reference (or deletes its
+        // holder) first. The refusal is BUILT FROM STATE — it names the model and the holder
+        // of the reference, which is the only thing that tells the caller WHAT to detach.
+        if let Some(reference) = api.model_reference(&name) {
+            return Err(DeleteModelErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::model_in_use_message(&name, &reference)),
+            })
+            .into());
         }
+
+        // Taking the entry out IS the whole delete: the api OWNS its models, so a later
+        // `GetModel`, `GetModels` or `GetModelTemplate` of this id finds nothing, while
+        // every other model of the api is untouched.
+        api.models.remove(&input.model_id);
         // A model is part of the configuration the api's routes are served under (a route
         // selects one through its `RequestModels`), so removing one changes that
         // configuration: every stage of the api that auto-deploys has the new one released
