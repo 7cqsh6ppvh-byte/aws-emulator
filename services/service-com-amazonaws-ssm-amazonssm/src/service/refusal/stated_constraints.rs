@@ -108,6 +108,11 @@ const PREVIEW_DOCUMENT_NAME_PATTERN: &str = r"^[a-zA-Z0-9_\-.:/]{3,200}$";
 /// (`smithy_query(query="shape",shape="DocumentName")`).
 const DOCUMENT_NAME_PATTERN: &str = r"^[a-zA-Z0-9_\-.]{3,128}$";
 
+/// `com.amazonaws.ssm#AccountId`'s expression as the model declares it
+/// (`smithy_query(query="shape",shape="AccountId")`), which is the only constraint this
+/// checkout's model carries on an account id.
+const ACCOUNT_ID_PATTERN: &str = "^(?i)all|[0-9]{12}$";
+
 /// The id of a MAINTENANCE WINDOW, as the model declares it
 /// (`smithy_query(query="shape",shape="MaintenanceWindowId")`: `length 20..20`,
 /// `pattern ^mw-[0-9a-f]{17}$`) and as this service publishes it — the whole-value pair
@@ -963,6 +968,26 @@ const STATED_ELEMENTS: &[StatedElements] = &[
         shape: "com.amazonaws.ssm#CloudConnectorFilterValue",
         constraints: CLOUD_CONNECTOR_FILTER_VALUE,
     },
+    StatedElements {
+        // `AccountIdList`, whose elements this model constrains by their expression alone
+        // while the live service states a length band beside it ([`ACCOUNT_ID`]). One row per
+        // account list, because a row is keyed by the member path a clause is stated at;
+        // neither names the operations it holds for, because each name keys ONE list of this
+        // model and that list holds these elements
+        // (`smithy_query(query="operation",operation="ModifyDocumentPermission")`).
+        operations: &[],
+        collection: "accountIdsToAdd",
+        shape: "com.amazonaws.ssm#AccountId",
+        constraints: ACCOUNT_ID,
+    },
+    StatedElements {
+        // The other half of the same rule: removing a share states the same set as granting
+        // one, because the set belongs to the account id rather than to either member.
+        operations: &[],
+        collection: "accountIdsToRemove",
+        shape: "com.amazonaws.ssm#AccountId",
+        constraints: ACCOUNT_ID,
+    },
 ];
 
 /// `com.amazonaws.ssm#MaintenanceWindowFilterValue`: the band the model declares for the
@@ -1012,6 +1037,27 @@ const NOTIFICATION_EVENT: &[Constraint] = &[Constraint::EnumValues(&[
     "Cancelled",
     "Failed",
 ])];
+
+/// `com.amazonaws.ssm#AccountId`: the length band the live service holds an account id to,
+/// then the expression the model declares, stated at the LIST member that holds the ids
+/// rather than at the element that broke the set.
+///
+/// This checkout's model constrains the shape by its expression alone
+/// (`smithy_query(query="shape",shape="AccountId")`), while the live service holds an
+/// account id to a band as well — at most the twelve characters the twelve digits of the
+/// expression spell, and at least none — and states all three requirements, the ceiling, the
+/// floor and the expression, in that order. The band admits every id the expression does:
+/// twelve digits is twelve characters and the public alternative is three.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, check
+/// `ssm.modify-document-permission-validation-rejected`): a `ModifyDocumentPermission` whose
+/// account list carries a value that is neither form is refused with ONE clause at that
+/// member, nesting those three requirements in that order.
+const ACCOUNT_ID: &[Constraint] = &[
+    Constraint::MaxLength(12),
+    Constraint::MinLength(0),
+    Constraint::Pattern(ACCOUNT_ID_PATTERN),
+];
 
 /// Every expression a row states, compiled once.
 ///

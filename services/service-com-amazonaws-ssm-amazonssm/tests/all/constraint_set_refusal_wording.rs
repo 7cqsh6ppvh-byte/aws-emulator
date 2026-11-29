@@ -67,19 +67,21 @@ pub(crate) fn pattern(expression: &str) -> String {
     format!("Member must satisfy regular expression pattern: {expression}")
 }
 
-/// The requirement clause for a value shorter than its member's floor.
-fn at_least(length: usize) -> String {
+/// The requirement clause for a value shorter than its member's floor. Shared, as
+/// [`detected`] is.
+pub(crate) fn at_least(length: usize) -> String {
     format!("Member must have length greater than or equal to {length}")
 }
 
-/// The requirement clause for a value longer than its member's ceiling.
-fn at_most(length: usize) -> String {
+/// The requirement clause for a value longer than its member's ceiling. Shared, as
+/// [`detected`] is.
+pub(crate) fn at_most(length: usize) -> String {
     format!("Member must have length less than or equal to {length}")
 }
 
 /// The requirement a clause stated at a COLLECTION member nests: the element shape's whole
-/// set.
-fn element_set(requirements: &[String]) -> String {
+/// set. Shared, as [`detected`] is.
+pub(crate) fn element_set(requirements: &[String]) -> String {
     format!(
         "Member must satisfy constraint: [{}]",
         requirements.join(", ")
@@ -102,8 +104,8 @@ fn node_id_element_set() -> String {
 }
 
 /// Refuse `body` under `operation` and return the message, asserting the status and the
-/// error code every one of these refusals carries.
-async fn refusal(case: &str, operation: &str, body: &Value) -> String {
+/// error code every one of these refusals carries. Shared, as [`detected`] is.
+pub(crate) async fn refusal(case: &str, operation: &str, body: &Value) -> String {
     let router = router();
     let (status, response) = call(&router, operation, body).await;
     assert_eq!(
