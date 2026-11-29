@@ -877,6 +877,38 @@ impl AuditedResource {
 /// told from an ARN.
 const ARN_PREFIX: &str = "arn:";
 
+/// One entry of a record's `resources`: the resource the call acted on, as CloudTrail names
+/// it there.
+///
+/// The TYPE and the ARN are what a reader joins the record to the resource by, so both are
+/// always written. The OWNING ACCOUNT is written only where the resource's own ARN names an
+/// account: an ARN whose account field is EMPTY names a resource that belongs to no account
+/// as far as its name is concerned — the Amazon S3 form `arn:aws:s3:::<bucket>[/<key>]`,
+/// which omits the Region and the account because a bucket name is globally unique — and
+/// CloudTrail's record of a call on such a resource carries the type and the ARN alone
+/// (the object entry of the S3 object data-event record AWS documents is exactly
+/// `{"type": "AWS::S3::Object", "ARN": "arn:aws:s3:::<bucket>/<key>"}`), while a record of a
+/// call on a resource whose ARN DOES name an account — an identity pool, a function, a
+/// table, a state machine — carries that account beside them.
+///
+/// `account_id` is the account the call was served for, which is the account that owns the
+/// resource the call acted on; it is reported only when the ARN form admits an account at
+/// all, never invented for one that does not.
+#[must_use]
+fn recorded_resource(
+    resource_type: &str,
+    resource_arn: &str,
+    account_id: &str,
+) -> serde_json::Value {
+    let mut entry = serde_json::Map::new();
+    if crate::arn::parse(resource_arn).is_some_and(|arn| !arn.account.is_empty()) {
+        entry.insert("accountId".to_string(), account_id.into());
+    }
+    entry.insert("type".to_string(), resource_type.into());
+    entry.insert("ARN".to_string(), resource_arn.into());
+    serde_json::Value::Object(entry)
+}
+
 // ---------------------------------------------------------------------------
 // The session a temporary credential belongs to
 // ---------------------------------------------------------------------------
@@ -1353,11 +1385,11 @@ impl ManagementEvent {
             .iter()
             .filter(|resource| resource.resource_name.starts_with(ARN_PREFIX))
             .map(|resource| {
-                serde_json::json!({
-                    "accountId": call.account_id,
-                    "type": resource.resource_type,
-                    "ARN": resource.resource_name,
-                })
+                recorded_resource(
+                    &resource.resource_type,
+                    &resource.resource_name,
+                    &call.account_id,
+                )
             })
             .collect();
         if !resources.is_empty() {
