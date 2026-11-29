@@ -145,9 +145,13 @@ pub fn analyzer_building(metadata_key: &str) -> String {
 /// The `ValidationException` message for a query that names neither a `queryVector` nor
 /// `queryTexts`: this operation "returns matching vector keys from a vector index ranked
 /// by vector similarity, full-text relevance, or both", so one of the two has to be
-/// there. See [`EXACTLY_ONE_UPDATE`].
-pub const QUERY_SUBJECT_REQUIRED: &str =
-    "Specify queryVector, queryTexts, or both, to query a vector index";
+/// there, and the service states the one it was built around.
+///
+/// AWS's own sentence for a query with no subject, word for word: it names the
+/// `queryVector` the query has to provide and nothing else, interpolating no value from
+/// the request and naming no member path (which is why the body carries no `fieldList`).
+/// See [`EXACTLY_ONE_UPDATE`] for what is and is not a requirement in the text.
+pub const QUERY_SUBJECT_REQUIRED: &str = "Query must provide a queryVector";
 
 /// The `fieldList` path a refusal about a query text names: the input member as the model
 /// spells it, which is how this service names a member a handler's own rule is about.

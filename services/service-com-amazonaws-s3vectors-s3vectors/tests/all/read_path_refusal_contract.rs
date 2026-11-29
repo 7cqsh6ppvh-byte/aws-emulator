@@ -70,8 +70,9 @@ const INVALID_BUCKET_NAME: &str = "Invalid vector bucket name";
 const INVALID_INDEX_NAME: &str = "Invalid index name";
 /// The fixed sentence a query that names neither a `queryVector` nor `queryTexts` is
 /// refused with: with both members optional in the model, naming one of them is a rule
-/// about the whole request.
-const QUERY_SUBJECT_REQUIRED: &str = "Specify queryVector, queryTexts, or both, to query a vector index";
+/// about the whole request, and the sentence names the `queryVector` such a request has
+/// to provide.
+const QUERY_SUBJECT_REQUIRED: &str = "Query must provide a queryVector";
 /// The fixed sentence every metadata-filter defect is refused with.
 const INVALID_FILTER: &str = "Invalid filter";
 /// The opaque sentence a query vector the index cannot be searched with is refused with.
@@ -529,6 +530,16 @@ async fn a_query_with_no_subject_reports_the_services_own_sentence() {
             json!({
                 "indexArn": crate::vector_lifecycle::expected_index_arn(BUCKET, INDEX),
                 "topK": 1,
+            }),
+        ),
+        (
+            "a request resuming a page of a ranking it never named",
+            json!({
+                "vectorBucketName": BUCKET,
+                "indexName": INDEX,
+                "topK": 2,
+                "nextToken": "1",
+                "returnDistance": true,
             }),
         ),
     ];

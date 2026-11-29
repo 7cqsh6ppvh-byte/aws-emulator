@@ -3070,6 +3070,53 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
         .then_some(IdentityAccessRefusal::LoginsDontMatch)
     }
 
+    /// Why the `Logins` a MINT of an OpenID Connect token for `identity` presents authorize
+    /// nothing, if so — the decision [`Self::refuse_identity_access`] takes for every
+    /// login-authorized call, plus the one the mint takes for the logins it would LINK.
+    ///
+    /// A mint is authorized by "at least one valid login for this identity or identity pool"
+    /// ([`UNMATCHED_LOGINS_MESSAGE`], the refusal it is answered with), and the two halves of
+    /// that sentence are two states of the identity named. An identity a login has ever been
+    /// linked to is reached THROUGH a login of it, which is what
+    /// [`Self::refuse_identity_access`] decides. An identity no login has ever reached — an
+    /// unauthenticated (guest) one — is named by its id alone, so the logins presented with it
+    /// are the "additional logins for the identity" the mint links to it ("Supplying multiple
+    /// logins creates an implicit link", `GetOpenIdToken`, this service's model): each has to
+    /// be a login of THIS POOL, a credential of an identity provider its stored configuration
+    /// declares ([`IdentityPool::names_federated_provider`]) — the only logins a pool can
+    /// link, since a pool federates the users of the providers it was configured with and
+    /// nobody else's. A map carrying none of either kind proves nothing about the identity and
+    /// links nothing to it, so it mints no token.
+    ///
+    /// A value presented under this service's OWN provider name is no login to link: it is a
+    /// token an issuance of this service recorded, and the identity it is a login of is the
+    /// one that issuance names ([`Self::identities_proven_by`]), already decided above.
+    pub fn refuse_mint_logins(
+        &self,
+        pool: &IdentityPool,
+        identity: &Identity,
+        logins: &HashMap<String, String>,
+        now: SystemTime,
+    ) -> Option<IdentityAccessRefusal> {
+        if let Some(refusal) = self.refuse_identity_access(identity, logins, now) {
+            return Some(refusal);
+        }
+        if logins.is_empty()
+            || self.logins_name_identity(
+                &identity.identity_pool_id,
+                &identity.identity_id,
+                logins,
+                now,
+            )
+        {
+            return None;
+        }
+        (!logins
+            .keys()
+            .any(|provider| pool.names_federated_provider(provider)))
+        .then_some(IdentityAccessRefusal::LoginsDontMatch)
+    }
+
     /// The authentication methods an exchange presenting `logins` is made under: the values
     /// the `...:amr` condition key publishes to the trust policy the exchange is decided
     /// against ([`web_identity_condition_context`]).

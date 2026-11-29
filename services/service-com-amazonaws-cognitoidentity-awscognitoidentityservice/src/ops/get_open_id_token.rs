@@ -25,6 +25,12 @@
 //! its logins, and the unauthenticated mint — the call presenting no login at all — is served
 //! only by a pool whose `AllowUnauthenticatedIdentities` admits one.
 //!
+//! An identity no login has ever reached is named by its id alone, so what the mint asks of
+//! the logins presented WITH such an id is that they be logins of the POOL — credentials of
+//! an identity provider its configuration declares, the only logins a pool can link — since
+//! a map of logins the pool federates nobody of has nothing to link and proves nothing
+//! ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_mint_logins`]).
+//!
 //! Which authentication methods the token names is decided by the logins THIS call
 //! presented ([`crate::state::authentication_methods`]), exactly as the flow of a vend is:
 //! a call presenting a login is an authenticated one, a call presenting none is an
@@ -344,7 +350,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
         // identity ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_identity_access`]),
         // so one identity is reachable by one set of logins whichever flow asks for it, and
         // the refusal is taken before anything is linked or minted.
-        if let Some(refusal) = store.refuse_identity_access(identity, &logins, now) {
+        //
+        // An identity no login has ever reached is named by its id alone, so what the mint
+        // asks of the logins presented with it is that they be logins of this POOL — the
+        // credentials of a provider its configuration declares, the only logins it can link
+        // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_mint_logins`]).
+        if let Some(refusal) = store.refuse_mint_logins(pool, identity, &logins, now) {
             return Err(GetOpenIdTokenErrorModeled::NotAuthorizedException(
                 NotAuthorizedException {
                     message: Some(refusal.message(&input.identity_id)),
