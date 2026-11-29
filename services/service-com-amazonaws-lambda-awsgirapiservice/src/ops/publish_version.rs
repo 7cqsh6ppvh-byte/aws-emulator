@@ -420,6 +420,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .description
             .clone()
             .or_else(|| record.config.description.clone());
+        // What the REQUEST itself asks the snapshot to carry, which is the only description
+        // the "nothing changed, nothing published" rule below has anything to compare: a
+        // request that overrides none asks for the function's own configuration, whatever
+        // description the version already holding it froze.
+        let overridden_description = input.description.clone();
 
         // "Lambda doesn't publish a version if the function's configuration and code
         // haven't changed since the LAST version." A new revision id is minted on every
@@ -427,19 +432,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // unpublished configuration at one of its own, so the unpublished configuration
         // STILL STANDING at the revision the last publish left it at
         // (`FunctionVersionRecord::unpublished_revision_id`) says exactly that nothing has
-        // changed since that version was published — and then this call has nothing to add,
-        // as long as it would freeze the same (possibly overridden) description. The
-        // comparison is against the newest version only, as that sentence says: a
+        // changed since that version was published — and then this call has nothing to add.
+        // The comparison is against the newest version only, as that sentence says: a
         // configuration an OLDER version froze has changed since the last one, so publishing
         // it again is a change and gets its own number. The ceiling below is what bounds the
         // store, not this rule.
+        //
+        // What the rule compares is the function's CODE AND CONFIGURATION, and a
+        // `Description` is neither until the request states one: an override the request
+        // CARRIES is part of the snapshot it asks to freeze, so it is compared against the
+        // description the last version holds, while a request that states none asks for
+        // nothing the existing version does not already hold and is answered with it.
         let already_published = record
             .versions
             .values()
             .next_back()
             .filter(|published| {
                 published.unpublished_revision_id == record.config.revision_id
-                    && published.config.description == description
+                    && overridden_description.as_deref().is_none_or(|stated| {
+                        published.config.description.as_deref() == Some(stated)
+                    })
             })
             .map(|published| (published.version.to_string(), published.config.clone()));
         if let Some((label, config)) = already_published {

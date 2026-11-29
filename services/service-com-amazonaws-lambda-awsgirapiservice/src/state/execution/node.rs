@@ -108,6 +108,12 @@ mod compress;
 /// The WHATWG globals a managed runtime defines beside the language's own.
 mod web_globals;
 
+/// The WebAssembly engine the `WebAssembly` global stands on.
+mod wasm;
+
+/// The `WebAssembly` namespace a managed runtime defines, over that engine.
+mod wasm_global;
+
 /// The symmetric ciphers that same core module is served by.
 mod cipher;
 
@@ -156,6 +162,12 @@ const ENGINE_OUT_OF_MEMORY: &str = "out of memory";
 /// The error type the engine itself raises under, as against one of the language's own.
 const ENGINE_INTERNAL_ERROR: &str = "InternalError";
 
+/// What the runtime reports for a raised value that is NO ERROR AT ALL: the `typeof` word for
+/// it, and the value as text ([`runtime`]'s `raised`). The pair below is the NULL VALUE, which
+/// is what the engine raises for an allocation it could not even build its own error for.
+const RAISED_OBJECT: &str = "object";
+const RAISED_NULL: &str = "null";
+
 /// The unit the RUNTIME's own entry source is compiled as, which is the name every stack
 /// frame taken inside it carries.
 ///
@@ -177,6 +189,10 @@ const RUNTIME_INTL_UNIT: &str = "node:internal/intl";
 /// which node likewise holds under its internal module namespace rather than in any file of the
 /// deployment package.
 const RUNTIME_WEB_UNIT: &str = "node:internal/webglobals";
+
+/// The unit the source of the `WebAssembly` namespace is compiled as ([`wasm_global`]), held
+/// under the same internal module namespace for the same reason.
+const RUNTIME_WASM_UNIT: &str = "node:internal/wasm";
 
 /// One invocation to run: the package, the handler, and everything the runtime reports to
 /// it.
@@ -311,7 +327,11 @@ impl Standing {
     /// with; no environment is kept in that case.
     pub(super) fn stand_up(request: &Run<'_>, clock: &Clock) -> Result<Self, Box<Finished>> {
         let capture = Arc::new(Mutex::new(Capture::new(request.budget.log_bytes)));
-        let bounds = Arc::new(Bounds::new(&request.budget, clock.clone()));
+        let bounds = Arc::new(Bounds::new(
+            &request.budget,
+            clock.clone(),
+            u64::try_from(request.heap_bytes).unwrap_or(u64::MAX),
+        ));
         let session = Arc::new(Session::default());
         session.bind(&capture, &bounds, request.aws);
         // From here until the engine stands with this emulator's own runtime on it, what is in
@@ -368,7 +388,11 @@ impl Standing {
             // The WHATWG globals the runtime defines beside the language's own
             // ([`web_globals`]), installed before a line of the package is loaded — which is
             // where a managed runtime has them, so a module BODY that reads one reads it.
-            evaluate_runtime_unit(&ctx, RUNTIME_WEB_UNIT, web_globals::WEB_GLOBALS_SOURCE)
+            evaluate_runtime_unit(&ctx, RUNTIME_WEB_UNIT, web_globals::WEB_GLOBALS_SOURCE)?;
+            // The `WebAssembly` namespace ([`wasm_global`]), over the engine installed above:
+            // a managed runtime holds that name on the global object too, so a module BODY
+            // that compiles a WebAssembly module compiles it.
+            evaluate_runtime_unit(&ctx, RUNTIME_WASM_UNIT, wasm_global::WASM_GLOBAL_SOURCE)
         });
         if let Err(error) = prepared {
             return Err(failed(error));
@@ -394,7 +418,11 @@ impl Standing {
         let (capture, bounds) = initializing.unwrap_or_else(|| {
             (
                 Arc::new(Mutex::new(Capture::new(request.budget.log_bytes))),
-                Arc::new(Bounds::new(&request.budget, clock.clone())),
+                Arc::new(Bounds::new(
+                    &request.budget,
+                    clock.clone(),
+                    u64::try_from(request.heap_bytes).unwrap_or(u64::MAX),
+                )),
             )
         });
         let input = match runtime_input(request) {
@@ -712,6 +740,9 @@ fn milliseconds(delay: f64) -> Duration {
 /// reported to have used is that sampling's greatest reading.
 fn memory_exhausted(engine: &Runtime, bounds: &Arc<Bounds>) -> bool {
     bounds.sample_memory();
+    if bounds.past_run_ceiling() {
+        return true;
+    }
     let usage = engine.memory_usage();
     let limit = usage.malloc_limit;
     if limit <= 0 {
@@ -785,6 +816,75 @@ fn install_host(
             Func::from(|name: String| core_module_source(&name).map(str::to_string)),
         )
         .map_err(|error| format!("the core modules could not be installed: {error}"))?;
+    // WHICH core modules this runtime supplies, which is the list `module.builtinModules`
+    // reports ([`core_modules`]'s `module`): the names of the modules above and no others, so
+    // a program reading that list is told exactly what it can import.
+    globals
+        .set(
+            "__hostCoreNames",
+            Func::from(|| {
+                core_modules::CORE_MODULES
+                    .iter()
+                    .map(|(name, _)| (*name).to_string())
+                    .collect::<Vec<String>>()
+            }),
+        )
+        .map_err(|error| format!("the core modules could not be installed: {error}"))?;
+    // The WebAssembly engine the `WebAssembly` global stands on ([`wasm`]): one engine per
+    // execution environment, holding the modules this run compiled and the instances it
+    // stood up. Bytes and values cross as text, exactly as the digest and compression
+    // computations above do, and the engine reaches nothing of the host.
+    let workshop = wasm::shared();
+    let validating = Arc::clone(&workshop);
+    globals
+        .set(
+            "__hostWasmValidate",
+            Func::from(move |hex: String| wasm::validate(&validating, &hex)),
+        )
+        .map_err(|error| format!("the WebAssembly engine could not be installed: {error}"))?;
+    let compiling = Arc::clone(&workshop);
+    globals
+        .set(
+            "__hostWasmCompile",
+            Func::from(move |entry: String, hex: String| {
+                wasm::compile(&compiling, &entry, &hex)
+            }),
+        )
+        .map_err(|error| format!("the WebAssembly engine could not be installed: {error}"))?;
+    let standing = Arc::clone(&workshop);
+    globals
+        .set(
+            "__hostWasmInstantiate",
+            Func::from(move |handle: f64| wasm::instantiate(&standing, handle_of(handle))),
+        )
+        .map_err(|error| format!("the WebAssembly engine could not be installed: {error}"))?;
+    let calling = Arc::clone(&workshop);
+    globals
+        .set(
+            "__hostWasmCall",
+            Func::from(move |handle: f64, name: String, args: Vec<String>| {
+                wasm::call(&calling, handle_of(handle), &name, args)
+            }),
+        )
+        .map_err(|error| format!("the WebAssembly engine could not be installed: {error}"))?;
+    let reading = Arc::clone(&workshop);
+    globals
+        .set(
+            "__hostWasmGlobal",
+            Func::from(move |handle: f64, name: String| {
+                wasm::global(&reading, handle_of(handle), &name)
+            }),
+        )
+        .map_err(|error| format!("the WebAssembly engine could not be installed: {error}"))?;
+    let writing = Arc::clone(&workshop);
+    globals
+        .set(
+            "__hostWasmSetGlobal",
+            Func::from(move |handle: f64, name: String, written: String| {
+                wasm::set_global(&writing, handle_of(handle), &name, &written)
+            }),
+        )
+        .map_err(|error| format!("the WebAssembly engine could not be installed: {error}"))?;
     // How large the `/tmp` of this execution environment is: the function's own
     // `EphemeralStorage.Size` ("the size of the function's /tmp directory in MB"), which is
     // what the filesystem module writes into and reports ([`core_modules`]'s `fs`). The figure
@@ -1171,6 +1271,20 @@ fn install_host(
     Ok(())
 }
 
+/// The MODULE or INSTANCE a guest handle names, as the engine keys one.
+///
+/// A handle is an index the engine itself handed out ([`wasm`]), so a value that is no such
+/// index — a number the guest made up, one that is not whole, one outside the range — names
+/// nothing the engine holds and is answered for as a handle it does not hold.
+fn handle_of(handle: f64) -> usize {
+    if !handle.is_finite() || handle < 0.0 {
+        return usize::MAX;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let held = handle.trunc() as u64;
+    usize::try_from(held).unwrap_or(usize::MAX)
+}
+
 /// What the guest reads back from one AWS SDK call: the service's own answer, or the reason
 /// no call was made.
 ///
@@ -1392,6 +1506,20 @@ fn read_completion(answered: &str, bounds: &Arc<Bounds>) -> Completion {
             {
                 return Completion::Stopped(bounds.breach(Stop::Memory));
             }
+            // The same refusal, where the engine had not even the memory left to BUILD that
+            // error: it then raises the NULL VALUE instead, which it does for no other reason
+            // ("out of memory: throw JS_NULL to avoid recursing", the engine's own error
+            // construction). A guest can raise that value itself, so the signal is taken only
+            // where the HOST's own measurement of the run corroborates it — a run the engine
+            // refused memory to had the ceiling allocated an instant earlier
+            // ([`Bounds::held_most_of_its_ceiling`]) — and a handler that raised it holding
+            // little is reported as having raised what it raised.
+            if error_type == RAISED_OBJECT
+                && error_message == RAISED_NULL
+                && bounds.held_most_of_its_ceiling()
+            {
+                return Completion::Stopped(bounds.breach(Stop::Memory));
+            }
             Completion::Raised {
                 error_type,
                 error_message,
@@ -1610,6 +1738,12 @@ pub struct Bounds {
     checks: AtomicU64,
     /// How large the handler's response may be.
     response_bytes: usize,
+    /// How much memory the run may HOLD: the function's own `MemorySize`, which is the bound
+    /// [`Self::past_run_ceiling`] judges the host's own reading of the run against.
+    memory_bytes: u64,
+    /// The ENGINE's own allocation ceiling for this run, which is the bound an allocation it
+    /// refuses was refused against ([`Self::held_most_of_its_ceiling`]).
+    engine_memory_bytes: u64,
     /// How large the function's EPHEMERAL STORAGE is, in bytes: the size of the `/tmp` the
     /// runtime's own filesystem serves this run ([`core_modules`]'s `fs`).
     ephemeral_bytes: u64,
@@ -1642,8 +1776,12 @@ impl Bounds {
     /// ([`Self::begin_provisioning`]) and which has the initialization's own deadline read
     /// from the instant that environment is standing ([`Self::begin_initialization`]): the
     /// span this process spends on its own engine is a span of neither phase of the run.
-    fn new(budget: &Budget, clock: Clock) -> Self {
+    /// `engine_memory_bytes` is the allocation ceiling installed on the ENGINE this run's
+    /// code is read by, which is the figure an allocation the engine refuses was refused
+    /// against.
+    fn new(budget: &Budget, clock: Clock, engine_memory_bytes: u64) -> Self {
         Self {
+            engine_memory_bytes,
             deadline: Mutex::new(
                 clock.now()
                     + super::INIT_PHASE_LIMIT.saturating_add(clock.host_span(budget.wall_clock)),
@@ -1654,6 +1792,7 @@ impl Bounds {
             spending: AtomicBool::new(false),
             checks: AtomicU64::new(MAX_ENGINE_CHECKS),
             response_bytes: budget.response_bytes,
+            memory_bytes: budget.memory_bytes,
             ephemeral_bytes: budget
                 .ephemeral_bytes
                 .min(super::MAX_EPHEMERAL_HELD_BYTES),
@@ -1686,6 +1825,38 @@ impl Bounds {
     /// The MOST memory this run was measured holding, in bytes ([`Held::max_bytes`]).
     fn max_memory_bytes(&self) -> u64 {
         self.held.max_bytes()
+    }
+
+    /// Whether the HOST's own measurement of this run shows it holding MOST of the ENGINE's
+    /// own allocation ceiling.
+    ///
+    /// The reading is the greatest taken of the run ([`Self::sample_memory`], taken at the
+    /// engine's every check while whatever the run had allocated was still held), so it is
+    /// evidence of this process's own and not something the guest said. It is read where the
+    /// engine's refusal of an allocation has to be told apart from a guest raising the same
+    /// value itself ([`read_completion`]): a run the engine refused memory to had that whole
+    /// ceiling allocated an instant earlier, while a run that merely raised something holds
+    /// what it happened to hold. HALF of it is this emulator's own margin between the two —
+    /// the reading counts the pages the run's thread faulted in, which is what the engine's
+    /// allocations OCCUPY rather than the bytes it accounted for them, so the two figures do
+    /// not meet exactly.
+    fn held_most_of_its_ceiling(&self) -> bool {
+        self.engine_memory_bytes > 0
+            && self.max_memory_bytes().saturating_mul(2) >= self.engine_memory_bytes
+    }
+
+    /// Whether the run has grown past its own ceiling, sampled from OUTSIDE the guest: the
+    /// pages this run's thread has faulted in since the host marked the run's own start
+    /// ([`Self::measure_memory_from_here`]), against the memory the function is configured
+    /// with.
+    ///
+    /// The HOST's own reading, taken where the host stands between two stretches of the run's
+    /// work: a run holding more than its function may is stopped on evidence of this process's
+    /// own, beside the engine's own refusal of the allocation that would exceed its ceiling
+    /// ([`memory_exhausted`]). The same reading, taken the same way, is what bounds a run of
+    /// the other engine this emulator embeds ([`super::python`]).
+    fn past_run_ceiling(&self) -> bool {
+        self.memory_bytes > 0 && self.held.sample() > self.memory_bytes
     }
 
     /// Begin STANDING THE ENVIRONMENT UP: from here the deadline is the span this emulator
@@ -1835,6 +2006,10 @@ impl Bounds {
 mod tests {
     use super::*;
 
+    /// The allocation ceiling every run of this suite's engine is given, which is also what
+    /// [`ran_against`] installs on the engine it builds.
+    const ENGINE_HEAP_BYTES: u64 = 128 * 1024 * 1024;
+
     /// A budget small enough to exhaust in a test and large enough for any handler one
     /// runs.
     fn budget() -> Budget {
@@ -1939,7 +2114,7 @@ mod tests {
                         // caller's credential and carry no Cognito identity.
                         cognito_identity: None,
                         budget,
-                        heap_bytes: 128 * 1024 * 1024,
+                        heap_bytes: usize::try_from(ENGINE_HEAP_BYTES).unwrap_or(usize::MAX),
                         aws: None,
                     },
                     &clock,
@@ -2358,7 +2533,26 @@ mod tests {
                 "require('../node_modules/../../../etc/passwd')",
             ),
             ("the task root itself", "require('/var/task/')"),
-            ("the host's own loader", "require('module')"),
+            // The loader itself IS a module of the standard library (`node:module`), and
+            // what it hands out is the `require` a module of this package already has: so
+            // the rows are what that require can be asked for, each of which names
+            // nothing outside this function's own mounts.
+            (
+                "a host file through a created require",
+                "require('module').createRequire('/var/task/index.js')('/etc/passwd')",
+            ),
+            (
+                "a traversal through a created require",
+                "require('module').createRequire('/var/task/index.js')('../../../etc/passwd')",
+            ),
+            (
+                "a created require rooted at a host path",
+                "require('module').createRequire('/etc/passwd')('./shadow')",
+            ),
+            (
+                "a created require rooted at a relative path",
+                "require('module').createRequire('index.js')('./other')",
+            ),
         ];
         for (case, reach) in cases {
             let source = format!(
@@ -2777,7 +2971,7 @@ mod tests {
             ),
         ];
         for (case, held, expected) in cases {
-            let bounds = Bounds::new(held, Clock::host());
+            let bounds = Bounds::new(held, Clock::host(), ENGINE_HEAP_BYTES);
             if *expected == Stop::Steps {
                 // Spend every check, so the next one is the one that stops.
                 bounds.checks.store(0, Ordering::Relaxed);
@@ -2834,7 +3028,7 @@ mod tests {
                 ..budget()
             };
             let clock = Clock::driven(TICK);
-            let bounds = Bounds::new(&held, clock.clone());
+            let bounds = Bounds::new(&held, clock.clone(), ENGINE_HEAP_BYTES);
             bounds.begin_provisioning();
             for _ in 0..*readings {
                 let _ = clock.now();
@@ -2864,7 +3058,7 @@ mod tests {
     /// A run whose bounds are not spent carries on: the step hook is not a stop in itself.
     #[test]
     fn an_unspent_bound_lets_the_run_carry_on() {
-        let bounds = Bounds::new(&budget(), Clock::host());
+        let bounds = Bounds::new(&budget(), Clock::host(), ENGINE_HEAP_BYTES);
         bounds.start();
         for step in 0..8 {
             assert_eq!(

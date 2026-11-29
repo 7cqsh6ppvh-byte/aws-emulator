@@ -239,6 +239,15 @@ impl FunctionRecord {
         if self.last_update_due.is_some_and(|due| now >= due) {
             self.last_update_status = Some(LAST_UPDATE_STATUS_SUCCESSFUL.to_string());
             self.last_update_due = None;
+            // "A unique identifier for the current revision of the function" — one state of
+            // the function, so it advances at every change to which state that is. An update
+            // SETTLING is such a change: the function a caller reads once it has been applied
+            // is not the one the update was accepted on, and the revision the update's own
+            // answer carried names that earlier, in-flight state. So the settle mints a fresh
+            // one, which is what makes a precondition taken from the update response stale by
+            // the time the update completes. It is minted ONCE, by whichever read the clock
+            // first makes the settle due on, and stands for every read after it.
+            self.config.revision_id = mint_revision_id();
         }
         // A replaced deployment keeps serving only while an update is in flight, so it is
         // dropped whenever the window is CLOSED rather than only where this reader closed it:

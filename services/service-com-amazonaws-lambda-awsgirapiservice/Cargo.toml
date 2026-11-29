@@ -360,6 +360,21 @@ aws-sdk-eventbridge = { version = "1", default-features = false }
 #   version is pinned and resolves with a checksum in Cargo.lock. No advisory stands
 #   against this line.
 rquickjs = { version = "0.14", features = ["loader"] }
+# The WebAssembly interpreter a `nodejs*` handler's `WebAssembly` global stands on
+# (`crate::state::execution::node::wasm`): the managed runtimes are stock Node.js, where a
+# module a handler compiles RUNS, so the bytes are executed by this engine rather than
+# answered for. `default-features = false` drops the `wat` text-format reader — a handler
+# hands the API BYTES, never source text — and takes only the standard library, the
+# validator and the 64-bit memory the binary format admits. Pure Rust with no C toolchain,
+# no WASI and no host surface of its own: an instance reaches only its own memory, tables
+# and globals, bounded by the store's own limits and by the interpreter's fuel. No advisory
+# stands against this line.
+wasmi = { version = "2.0", default-features = false, features = [
+    "std",
+    "validate",
+    "memory64",
+    "auto-dispatch",
+] }
 # The CONTAINED Python interpreter, shared with the other service of this emulator that runs
 # caller-supplied Python (`service-com-amazonaws-lambdamicrovms-lambdamicrovms`, which runs a
 # MicroVM image's guest): the interpreter's construction and native-module narrowing, the

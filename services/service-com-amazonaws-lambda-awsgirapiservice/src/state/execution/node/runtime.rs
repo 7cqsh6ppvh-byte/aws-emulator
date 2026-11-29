@@ -53,6 +53,13 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var hostModuleSource = globalThis.__hostModuleSource;
     var hostModulePaths = globalThis.__hostModulePaths;
     var hostCoreSource = globalThis.__hostCoreSource;
+    var hostCoreNames = globalThis.__hostCoreNames;
+    var hostWasmValidate = globalThis.__hostWasmValidate;
+    var hostWasmCompile = globalThis.__hostWasmCompile;
+    var hostWasmInstantiate = globalThis.__hostWasmInstantiate;
+    var hostWasmCall = globalThis.__hostWasmCall;
+    var hostWasmGlobal = globalThis.__hostWasmGlobal;
+    var hostWasmSetGlobal = globalThis.__hostWasmSetGlobal;
     var hostEphemeralBytes = globalThis.__hostEphemeralBytes;
     var hostDigest = globalThis.__hostDigest;
     var hostHmac = globalThis.__hostHmac;
@@ -77,6 +84,13 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     delete globalThis.__hostModuleSource;
     delete globalThis.__hostModulePaths;
     delete globalThis.__hostCoreSource;
+    delete globalThis.__hostCoreNames;
+    delete globalThis.__hostWasmValidate;
+    delete globalThis.__hostWasmCompile;
+    delete globalThis.__hostWasmInstantiate;
+    delete globalThis.__hostWasmCall;
+    delete globalThis.__hostWasmGlobal;
+    delete globalThis.__hostWasmSetGlobal;
     delete globalThis.__hostEphemeralBytes;
     delete globalThis.__hostDigest;
     delete globalThis.__hostHmac;
@@ -193,6 +207,30 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         for (var index = 0; index < mounts.length; index += 1) {
             if (path.indexOf(mounts[index][0]) === 0) {
                 return packagePath(mounts[index][1], path.slice(mounts[index][0].length));
+            }
+        }
+        return null;
+    }
+
+    // The id of the DIRECTORY an absolute path names, or `null` for a path on no mount of
+    // this function. A mount's own root is a directory in its own right, whose id carries no
+    // tail at all ([`filenameOf`]), so the root of a mount — and a path that collapses to it
+    // — names that root rather than nothing.
+    function directoryIdOfPath(path) {
+        var mounts = [
+            [TASK_ROOT, ''],
+            [LAYER_ROOT, LAYER_PREFIX],
+            [RUNTIME_ROOT, RUNTIME_PREFIX]
+        ];
+        for (var index = 0; index < mounts.length; index += 1) {
+            var mount = mounts[index][0];
+            var prefix = mounts[index][1];
+            if (path === mount) {
+                return prefix;
+            }
+            if (path.indexOf(mount + '/') === 0) {
+                var id = packagePath(prefix, path.slice(mount.length + 1));
+                return id === null ? prefix : id;
             }
         }
         return null;
@@ -1397,6 +1435,14 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             var installWebGlobals = globalThis.__installWebGlobals;
             delete globalThis.__installWebGlobals;
             installWebGlobals(requireFrom('', [RUNTIME_ENTRY]));
+        }
+        // The `WebAssembly` namespace ([`super::wasm_global`]), installed the same way and
+        // for the same reason: a managed runtime holds that name on the global object, so a
+        // module BODY that compiles a WebAssembly module finds it there.
+        if (typeof globalThis.__installWebAssembly === 'function') {
+            var installWebAssembly = globalThis.__installWebAssembly;
+            delete globalThis.__installWebAssembly;
+            installWebAssembly(requireFrom('', [RUNTIME_ENTRY]));
         }
         // "Error.stackTraceLimit ... The default value is 10": the number of frames an
         // error's own stack carries, which `NODE_OPTIONS` can set.
@@ -2857,7 +2903,66 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         // resolver, which serves `import` alone — a `require` that resolves to nothing throws
         // [`requireNotFound`] inside the runtime, where the require chain it names is.
         importNotFound: importNotFound,
+        // The WebAssembly engine the `WebAssembly` global stands on ([`super::wasm`]), whose
+        // answers are documents for the same reason every other host answer is: the host's
+        // engine surface is a string in and a string out.
+        wasmValidate: function (hex) {
+            return hostWasmValidate(hex) === true;
+        },
+        wasmCompile: function (entry, hex) {
+            return JSON.parse(hostWasmCompile(entry, hex));
+        },
+        wasmInstantiate: function (handle) {
+            return JSON.parse(hostWasmInstantiate(handle));
+        },
+        wasmCall: function (handle, name, args) {
+            return JSON.parse(hostWasmCall(handle, name, args));
+        },
+        wasmGlobal: function (handle, name) {
+            return JSON.parse(hostWasmGlobal(handle, name));
+        },
+        wasmSetGlobal: function (handle, name, written) {
+            return JSON.parse(hostWasmSetGlobal(handle, name, written));
+        },
         requireId: requireId,
+        // The `require` the `node:module` core module hands a program that asks for one
+        // ([`super::core_modules`]'s `module`): THE require a module at `filename` is given,
+        // resolving from that file's own directory, so a specifier it answers is resolved
+        // against the same mounts and through the same lookup every other module's is. It is
+        // no new reach: the path names a directory of this function's own mounts or nothing
+        // at all, and `null` is what a filename that is no absolute path of them is answered
+        // with — the refusal node words for it is the module's to raise.
+        createRequire: function (filename) {
+            var named = typeof filename === 'string' ? filename : '';
+            if (named.indexOf(FILE_URL_PREFIX) === 0) {
+                named = named.slice(FILE_URL_PREFIX.length);
+            }
+            if (named === '' || named.charAt(0) !== '/') {
+                return null;
+            }
+            // A path naming a file is required FROM the directory that file is in, which is
+            // also what a path written with a trailing separator names. The require it builds
+            // is a MODULE OF ITS OWN with no parent, so a specifier it cannot resolve names
+            // that one file as its whole require stack — nothing required it.
+            var cut = named.lastIndexOf('/');
+            var directory = cut <= 0 ? '/' : named.slice(0, cut);
+            var id = directoryIdOfPath(directory);
+            if (id === null) {
+                return null;
+            }
+            return requireFrom(id, [named]);
+        },
+        // Whether a specifier names a module this runtime SUPPLIES, which is the loader's
+        // own resolution of it: the same answer under the bare and the `node:` spelling.
+        isBuiltinModule: function (request) {
+            return typeof request === 'string' && coreName(request) !== null;
+        },
+        // The names of the core modules this runtime supplies, which is what
+        // `module.builtinModules` reports.
+        builtinModules: function () {
+            var named = hostCoreNames();
+            return named === null || named === undefined ? [] : named;
+        },
         // A FRESH instance of a module of this function's own mounts, which is what a
         // WORKER's entry point is: a worker shares no module cache with the thread that
         // started it, so the module is compiled and run again — with its own `module` and

@@ -218,6 +218,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (mut functions, next_marker) = {
             let mut store = state.lock();
             store.materialize_all(::std::time::SystemTime::now());
+            // Taken off the store before the records this page reports are borrowed:
+            // `PageTokenKey` is `Copy`, so this page's own marker is minted under this
+            // store's secret while the entries are being read.
+            let page_token_key = store.page_token_key;
+
+            // "The pagination token that's returned by a previous request", so the only
+            // values this listing continues from are the ones it handed back itself: the
+            // position travels INSIDE a token this store minted
+            // (`crate::state::page_marker`), and a value it never issued names no place in
+            // the order at all. It is refused rather than paged from, because a listing
+            // that ignored the token would silently restart from the first page and report
+            // entries the caller has already read.
+            //
+            // The refusal is this service's own reading of the value — `Marker` carries no
+            // modelled constraint for the boundary walk to decide — worded with the sentence
+            // this listing words for a marker it did not issue, which quotes the token the
+            // request carried (`crate::state::invalid_marker_value_message`).
+            let start_after = match input.marker.as_deref() {
+                Some(marker) => Some(
+                    crate::state::marker_cursor(&page_token_key, marker).ok_or_else(|| {
+                        ListFunctionsError::from(
+                            ListFunctionsErrorModeled::InvalidParameterValueException(
+                                InvalidParameterValueException {
+                                    r#type: None,
+                                    message: Some(crate::state::invalid_marker_value_message(
+                                        marker,
+                                    )),
+                                },
+                            ),
+                        )
+                    })?,
+                ),
+                None => None,
+            };
 
             // This emulator holds no Lambda@Edge replica: no function it stores carries a
             // `MasterArn`, so a request filtered to one master region matches none of them.
@@ -233,7 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The marker is the key of the last entry the previous page returned, so the
             // next page starts at the first entry ordered after it and no entry is ever
             // reported twice.
-            let start = match input.marker.as_deref() {
+            let start = match start_after.as_deref() {
                 Some(marker) => entries
                     .iter()
                     .position(|entry| entry.key.as_str() > marker)
@@ -252,11 +286,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|entry| entry.configuration.clone())
                     .collect::<Vec<_>>(),
                 // "The pagination token that's included if more results are available" — so
-                // it is absent on the last page, and it is the key of the last entry THIS
-                // page reported, which is what the next page continues after.
+                // it is absent on the last page, and it carries the key of the last entry
+                // THIS page reported, which is what the next page continues after.
                 page.last()
                     .filter(|_| truncated)
-                    .map(|entry| entry.key.clone()),
+                    .map(|entry| crate::state::minted_marker(&page_token_key, &entry.key)),
             )
         };
         // Reporting a function's environment variables reports their PLAINTEXT, which is a

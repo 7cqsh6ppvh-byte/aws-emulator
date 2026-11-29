@@ -52,6 +52,8 @@ mod environment_views;
 mod fs;
 /// The modules whose whole capability this runtime has none of.
 mod host_absent;
+/// The loader itself, which an ES module builds its own `require` with.
+mod module_loader;
 /// The HTTP client a handler sends a request of its own with.
 mod http;
 /// The lines a program reads off a stream, and the source it compiles at runtime.
@@ -136,6 +138,10 @@ pub(super) const CORE_MODULES: &[(&str, &str)] = &[
     ("repl", host_absent::REPL_SOURCE),
     ("wasi", host_absent::WASI_SOURCE),
     ("trace_events", host_absent::TRACE_EVENTS_SOURCE),
+    // The loader reflected back to the program ([`module_loader`]): the bridge an ES module
+    // builds its own `require` with, and what this runtime answers about the modules it
+    // supplies.
+    ("module", module_loader::MODULE_SOURCE),
 ];
 
 /// The source of the core module `name` names, or `None` when this emulator supplies none.

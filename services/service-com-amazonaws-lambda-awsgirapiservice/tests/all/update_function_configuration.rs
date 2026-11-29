@@ -700,8 +700,22 @@ async fn a_named_setting_is_replaced_and_every_other_setting_is_left_alone() {
         expected_settled.insert("LastUpdateStatus".to_string(), json!("Successful"));
         expected_settled.remove("LastUpdateStatusReason");
         expected_settled.remove("LastUpdateStatusReasonCode");
+        // ...and the `RevisionId`, because settling is a change of its own: the function a
+        // caller reads once the update has been applied is not the one the update was
+        // accepted on, so a fresh revision names it. It is asserted here and left out of the
+        // member-for-member comparison below.
+        let settled_revision = member(&settled, "RevisionId");
+        assert!(
+            settled_revision.is_string() && settled_revision != member(&updated, "RevisionId"),
+            "case {name:?}: expected the settle to mint a fresh RevisionId, got \
+             {settled_revision} after {}",
+            member(&updated, "RevisionId")
+        );
+        expected_settled.remove("RevisionId");
+        let mut settled_members = members(&settled);
+        settled_members.remove("RevisionId");
         assert_eq!(
-            members(&settled),
+            settled_members,
             expected_settled,
             "case {name:?}: settling the update changed more than its status: {settled}"
         );
@@ -812,6 +826,14 @@ async fn an_update_applies_only_at_the_revision_the_caller_read() {
         "an accepted update must mint a new revision, got {fresh}"
     );
     make_update_due(&engine);
+    // Settling the update is a change of its own, so the revision the function stands at
+    // afterwards is neither the one it was updated from nor the one the update answered.
+    let (_, settled) = get_configuration(&router, name, None).await;
+    let current = member(&settled, "RevisionId");
+    assert!(
+        current.is_string() && current != fresh && current != json!(stale),
+        "expected the settle to mint a revision of its own, got {current} after {fresh}"
+    );
 
     // ...and the one it replaced is no longer the stored one, so re-using it is the 412
     // `PreconditionFailedException` is modelled for.
@@ -836,7 +858,7 @@ async fn an_update_applies_only_at_the_revision_the_caller_read() {
             member(&unchanged, "Description"),
             member(&unchanged, "RevisionId")
         ),
-        (json!("at the read revision"), fresh),
+        (json!("at the read revision"), current),
         "the refused update must have changed nothing, got {unchanged}"
     );
 }

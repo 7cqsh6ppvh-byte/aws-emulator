@@ -888,7 +888,22 @@ async fn a_node_handler_cannot_reach_the_host() {
             "a traversal under the task root",
             "require('/var/task/../../../etc/passwd')",
         ),
-        ("the module loader itself", "require('module')"),
+        // The loader itself IS a module of a managed runtime's standard library
+        // (`node:module`), and the `require` it builds is the one a module of this package
+        // already has: so the rows are what that require can be asked for, each of which
+        // names nothing outside this function's own mounts.
+        (
+            "a host path through a require the loader built",
+            "require('module').createRequire('/var/task/index.js')('/etc/passwd')",
+        ),
+        (
+            "a traversal through a require the loader built",
+            "require('module').createRequire('/var/task/index.js')('../../../etc/passwd')",
+        ),
+        (
+            "a require the loader built from a host path",
+            "require('module').createRequire('/etc/passwd')('./shadow')",
+        ),
         ("a dynamic host import", "import('/etc/passwd')"),
         ("a dynamic traversal import", "import('../../../etc/passwd')"),
     ];

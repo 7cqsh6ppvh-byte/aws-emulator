@@ -152,6 +152,18 @@ impl From<AddLayerVersionPermissionErrorModeled> for AddLayerVersionPermissionEr
     }
 }
 
+/// The refusal a request naming an `OrganizationId` beside a principal other than `*`
+/// gets.
+///
+/// The member documents the rule it states: "With the principal set to *, grant permission
+/// to all accounts in the specified organization" — an organization is a narrowing of the
+/// WILDCARD principal, so it has no meaning beside a single account. The sentence is wholly
+/// fixed: it states the rule and quotes nothing of the request, so the principal that was
+/// refused is not interpolated into it (the caller already knows what it sent, and a client
+/// matching the sentence matches it for every principal).
+const ORGANIZATION_ID_REQUIRES_WILDCARD_PRINCIPAL_MESSAGE: &str =
+    "If organization id is specified then principal should be *";
+
 /// The `AddLayerVersionPermission` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -244,17 +256,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "With the principal set to *, grant permission to all accounts in the
         // specified organization": an organization narrows the wildcard principal, so
         // naming one beside a single account grants two different things at once and is
-        // refused rather than silently dropped.
+        // refused rather than silently dropped. The refusal states the RULE and nothing of
+        // the request: the principal that was sent is not quoted back, so every rejected
+        // principal is answered with the same sentence.
         if input.organization_id.is_some() && input.principal != "*" {
             return Err(
                 AddLayerVersionPermissionErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {
                         r#type: None,
-                        message: Some(format!(
-                            "The principal must be '*' when an organization id is specified, \
-                             not '{}'.",
-                            input.principal
-                        )),
+                        message: Some(
+                            ORGANIZATION_ID_REQUIRES_WILDCARD_PRINCIPAL_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),

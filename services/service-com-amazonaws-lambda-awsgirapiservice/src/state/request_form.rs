@@ -182,6 +182,24 @@ pub const INVALID_MARKER_MESSAGE: &str = "Invalid marker value from user.";
 /// `400 InvalidParameterValueException` with `message` exactly this.
 pub const INVALID_PAGINATION_KEY_MESSAGE: &str = "Invalid pagination key.";
 
+/// What `ListFunctions` refuses a `Marker` it did not issue with.
+///
+/// The same CLASS of refusal as [`INVALID_MARKER_MESSAGE`] and
+/// [`INVALID_PAGINATION_KEY_MESSAGE`] — a value this listing never handed back names no place
+/// to continue from — worded as THIS listing words it, which is the one of the three that
+/// QUOTES the value: the token the request carried, exactly as it was sent, after the fixed
+/// text. Which sentence a listing words it with is recorded per operation rather than
+/// derived, and so is whether that sentence quotes the value.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.list-functions-unissued-marker-rejected`, where `ListFunctions` with a `Marker`
+/// this service never issued is answered `400 InvalidParameterValueException` with `message`
+/// exactly this.
+#[must_use]
+pub fn invalid_marker_value_message(marker: &str) -> String {
+    format!("Invalid marker value: {marker}")
+}
+
 /// What an operation that RESOLVES the function version its request names says it could not
 /// FIND: the fixed `Function not found: ` followed by the function's own ARN spelled AT that
 /// version.
