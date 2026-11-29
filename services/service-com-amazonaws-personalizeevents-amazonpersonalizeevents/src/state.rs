@@ -61,6 +61,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::SystemTime;
 
+/// Validating a metadata record's `properties` against the columns of the dataset's own
+/// schema — the one rule all three metadata puts share that needs the schema the control
+/// plane recorded with the dataset.
+mod schema;
+
+pub use schema::*;
+
 /// The most event trackers this store holds. Only the registry seam creates one (no
 /// modelled operation does), but the cap keeps that seam bounded.
 pub const MAX_EVENT_TRACKERS: usize = 256;
@@ -438,6 +445,15 @@ pub fn dataset_type_segment(dataset_arn: &str) -> &str {
 #[derive(Debug, Default, Clone)]
 pub struct Dataset {
     pub arn: String,
+    /// The dataset's schema document: the Avro record the control plane's `CreateSchema`
+    /// stored and `CreateDataset` associated with this dataset, recorded here because the
+    /// ingestion API carries no dataset definition and a metadata put is validated
+    /// against the dataset's own columns ([`schema::validate_properties`]).
+    ///
+    /// `None` for a dataset registered without one, whose records are then validated
+    /// against no columns: this service never mints a schema, so a column it was not told
+    /// about constrains nothing.
+    pub schema: Option<String>,
     /// The type the ARN names, as [`DatasetType::from_arn`] derived it. `None` when that
     /// segment is not one of the published values — such a dataset serves no metadata put
     /// at all (every one of them is refused with `InvalidInputException`).
@@ -548,6 +564,13 @@ pub enum MetadataPutError {
 /// The target is resolved FIRST, so a request that names an unusable (or busy) dataset
 /// and also carries an unusable record answers for the target rather than for the
 /// record: the stronger, more specific fault is the one the caller has to fix.
+///
+/// Every record is then checked against the dataset's own SCHEMA
+/// ([`schema::validate_properties`]) — the columns a record's `properties` are written in
+/// another spelling of — so a record missing a column its dataset requires, or carrying a
+/// value of a type a column does not hold, is refused (`InvalidInputException`, 400) and
+/// the batch stores nothing. A dataset registered without a schema is checked against no
+/// columns.
 pub fn put_metadata_records(
     state: &mut ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState,
     dataset_arn: &str,
@@ -575,14 +598,28 @@ pub fn put_metadata_records(
     }
 
     let mut parsed = Vec::with_capacity(records.len());
-    for (id, raw) in records {
-        let properties = match raw {
-            Some(raw) => Some(
-                parse_properties(member, raw, false).map_err(MetadataPutError::InvalidInput)?,
-            ),
-            None => None,
-        };
-        parsed.push(((*id).to_string(), properties));
+    {
+        // The dataset's own columns, as the control plane recorded them with the ARN, read
+        // once for the batch. A record's `properties` ARE those columns in another
+        // spelling, so every record is checked against them before any of the batch is
+        // stored. A dataset registered without a schema has no columns and constrains
+        // nothing.
+        let columns = dataset
+            .schema
+            .as_deref()
+            .map(schema::schema_columns)
+            .unwrap_or_default();
+        for (id, raw) in records {
+            let properties = match raw {
+                Some(raw) => Some(
+                    parse_properties(member, raw, false).map_err(MetadataPutError::InvalidInput)?,
+                ),
+                None => None,
+            };
+            schema::validate_properties(&columns, properties.as_ref())
+                .map_err(MetadataPutError::InvalidInput)?;
+            parsed.push(((*id).to_string(), properties));
+        }
     }
 
     // The batch is refused whole when it would take the collection past its cap. Only

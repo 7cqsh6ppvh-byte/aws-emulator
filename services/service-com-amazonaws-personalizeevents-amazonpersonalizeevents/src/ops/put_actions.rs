@@ -14,7 +14,11 @@
 //! of any other type), and a dataset marked in use is `ResourceInUseException`, 409.
 //! `properties` must be a JSON object
 //! (`InvalidInputException`, 400). Action metadata documents no reserved property keys —
-//! that rule belongs to the two event streams. The behaviour itself lives in
+//! that rule belongs to the two event streams. Each record's `properties` are then the
+//! COLUMNS of the dataset's own schema in another spelling, so they are validated against
+//! it: a column the schema requires and the record leaves unset, or a value whose JSON
+//! type the column's declared type does not hold, is `InvalidInputException`, 400
+//! (`crate::state::validate_properties`). The behaviour itself lives in
 //! `crate::state::put_metadata_records`, which `PutItems` and `PutUsers` share.
 //!
 //! ## Shape of an operation

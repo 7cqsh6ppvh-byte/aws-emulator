@@ -458,10 +458,19 @@ fn error_message(body: &Value) -> String {
 
 /// An Avro record schema for `dataset_type` declaring `columns`, in the Avro JSON format
 /// `CreateSchema` documents.
+///
+/// The first column is the field a record of this type is keyed by, so it is declared as a
+/// plain `string`; every other column is a metadata field a record need not carry, which
+/// an Avro schema declares as a union with `"null"` — this suite's cases include records
+/// that send one property, another, or none at all.
 fn avro_schema(dataset_type: &str, columns: &[&str]) -> String {
     let fields: Vec<Value> = columns
         .iter()
-        .map(|column| json!({"name": column, "type": "string"}))
+        .enumerate()
+        .map(|(index, column)| match index {
+            0 => json!({"name": column, "type": "string"}),
+            _ => json!({"name": column, "type": ["null", "string"]}),
+        })
         .collect();
     json!({
         "type": "record",

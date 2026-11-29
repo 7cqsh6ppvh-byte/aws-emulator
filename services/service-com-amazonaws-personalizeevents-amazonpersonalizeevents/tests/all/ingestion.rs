@@ -2819,6 +2819,227 @@ async fn a_properties_key_naming_another_field_is_accepted_in_either_spelling() 
     }
 }
 
+/// The schema of a dataset whose records carry one required column of a string type, one
+/// of an integer type and one optional column, written as the Avro record `CreateSchema`
+/// stores. The key column (`USER_ID` / `ITEM_ID` / `ACTION_ID`) is the identifier the
+/// record carries in its own member, so no `properties` map is asked for it.
+const USERS_SCHEMA: &str = r#"{"type":"record","name":"Users",
+    "namespace":"com.amazonaws.personalize.schema","fields":[
+    {"name":"USER_ID","type":"string"},
+    {"name":"TIER","type":"string"},
+    {"name":"MEMBER_SINCE","type":"long"},
+    {"name":"HOME_REGION","type":["null","string"]}],"version":"1.0"}"#;
+
+const ITEMS_SCHEMA: &str = r#"{"type":"record","name":"Items",
+    "namespace":"com.amazonaws.personalize.schema","fields":[
+    {"name":"ITEM_ID","type":"string"},
+    {"name":"GENRE","type":"string"},
+    {"name":"PRICE","type":["null","double"]}],"version":"1.0"}"#;
+
+const ACTIONS_SCHEMA: &str = r#"{"type":"record","name":"Actions",
+    "namespace":"com.amazonaws.personalize.schema","fields":[
+    {"name":"ACTION_ID","type":"string"},
+    {"name":"ACTION_VALUE","type":"long"},
+    {"name":"NOTES","type":["null","string"]}],"version":"1.0"}"#;
+
+/// What a metadata put must answer for one row's `properties`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SchemaOutcome {
+    /// The record fits every column of its dataset: HTTP 200 and the record is stored.
+    Accepted,
+    /// A column the schema requires has no value in the record, named as the refusal
+    /// states it.
+    MissingRequired(&'static str),
+    /// A value's JSON type is not one the column's declared Avro type holds.
+    TypeMismatch(&'static str),
+}
+
+impl SchemaOutcome {
+    /// The `message` of the 400 this outcome is answered with, or `None` for an accepted
+    /// record. The fixed text is Amazon Personalize's own wording for the class; the
+    /// variable part is the column the record did not fit.
+    fn message(self) -> Option<String> {
+        match self {
+            SchemaOutcome::Accepted => None,
+            SchemaOutcome::MissingRequired(column) => Some(format!(
+                "Schema validation failed with {column}: missing required attribute"
+            )),
+            SchemaOutcome::TypeMismatch(column) => {
+                Some(format!("Schema validation failed with {column}: type mismatch"))
+            }
+        }
+    }
+}
+
+/// One row of the schema-validation table: a metadata route, the schema its dataset was
+/// created with, the record's `properties` and the answer the rule requires.
+struct SchemaCase {
+    route: &'static str,
+    schema: &'static str,
+    properties: &'static str,
+    outcome: SchemaOutcome,
+}
+
+/// The rows, spanning the metadata kind, the declared Avro type of the column the record
+/// does or does not fit (string, long, double, and a union with `"null"`), the JSON type
+/// the record sends, and the form an unset column takes (an omitted key, an explicit
+/// `null`).
+const SCHEMA_CASES: &[SchemaCase] = &[
+    SchemaCase {
+        route: "/users",
+        schema: USERS_SCHEMA,
+        properties: r#"{"tier":"gold","memberSince":1700000000}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    SchemaCase {
+        route: "/users",
+        schema: USERS_SCHEMA,
+        properties: r#"{"tier":"gold","memberSince":1700000000,"homeRegion":null}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    SchemaCase {
+        route: "/users",
+        schema: USERS_SCHEMA,
+        properties: r#"{"homeRegion":"north"}"#,
+        outcome: SchemaOutcome::MissingRequired("tier"),
+    },
+    SchemaCase {
+        route: "/users",
+        schema: USERS_SCHEMA,
+        properties: r#"{"tier":"gold"}"#,
+        outcome: SchemaOutcome::MissingRequired("membersince"),
+    },
+    SchemaCase {
+        route: "/users",
+        schema: USERS_SCHEMA,
+        properties: r#"{"tier":"gold","memberSince":"last spring"}"#,
+        outcome: SchemaOutcome::TypeMismatch("membersince"),
+    },
+    SchemaCase {
+        route: "/items",
+        schema: ITEMS_SCHEMA,
+        properties: r#"{"genre":"drama","price":9.99}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    SchemaCase {
+        route: "/items",
+        schema: ITEMS_SCHEMA,
+        properties: r#"{"price":9.99}"#,
+        outcome: SchemaOutcome::MissingRequired("genre"),
+    },
+    SchemaCase {
+        route: "/items",
+        schema: ITEMS_SCHEMA,
+        properties: r#"{"genre":7}"#,
+        outcome: SchemaOutcome::TypeMismatch("genre"),
+    },
+    SchemaCase {
+        route: "/actions",
+        schema: ACTIONS_SCHEMA,
+        properties: r#"{"actionValue":12,"notes":"watched"}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    SchemaCase {
+        route: "/actions",
+        schema: ACTIONS_SCHEMA,
+        properties: r#"{"notes":"watched"}"#,
+        outcome: SchemaOutcome::MissingRequired("actionvalue"),
+    },
+    SchemaCase {
+        route: "/actions",
+        schema: ACTIONS_SCHEMA,
+        properties: r#"{"actionValue":"twelve"}"#,
+        outcome: SchemaOutcome::TypeMismatch("actionvalue"),
+    },
+];
+
+/// The dataset a metadata route writes into, and the collection it writes.
+fn metadata_target(route: &str) -> (&'static str, MetadataKind) {
+    match route {
+        "/items" => (ITEMS_DATASET, MetadataKind::Items),
+        "/users" => (USERS_DATASET, MetadataKind::Users),
+        "/actions" => (ACTIONS_DATASET, MetadataKind::Actions),
+        other => panic!("{other} is not a metadata route"),
+    }
+}
+
+/// Register a dataset carrying its schema document, as `CreateDataset` in the Personalize
+/// control plane does: it associates the schema with the dataset, and the ingestion API
+/// carries no dataset definition of its own.
+fn seed_dataset_with_schema(emulator: &Emulator, dataset_arn: &str, schema: &str) {
+    emulator
+        .engine
+        .state::<PersonalizeEventsState>()
+        .lock()
+        .register_dataset(dataset_arn)
+        .expect("the store accepts the dataset")
+        .schema = Some(schema.to_string());
+}
+
+/// A record's `properties` ARE the columns of its dataset's schema, written in camel case:
+/// a column the schema requires and the record leaves unset, or a value whose JSON type
+/// the column's declared Avro type does not hold, is refused `InvalidInputException` (400)
+/// and nothing is stored; a record that fits every column answers 200 and is.
+#[tokio::test]
+async fn a_metadata_record_is_validated_against_the_columns_of_its_datasets_schema() {
+    for case in SCHEMA_CASES {
+        let (dataset, kind) = metadata_target(case.route);
+        let label = format!("{} {}", case.route, case.properties);
+        let emulator = Emulator::new();
+        seed_dataset_with_schema(&emulator, dataset, case.schema);
+        let reply = emulator
+            .post(case.route, &body_with_properties(case.route, case.properties))
+            .await;
+
+        match case.outcome.message() {
+            None => {
+                assert_accepted(&label, &reply);
+                assert_eq!(
+                    emulator.stored_records(dataset, kind).len(),
+                    1,
+                    "case {label:?}: an accepted record is the whole result of the call"
+                );
+            }
+            Some(expected) => {
+                assert_refused(&label, &reply, 400, "InvalidInputException");
+                assert_eq!(
+                    refusal_message(&reply),
+                    expected,
+                    "case {label:?}: expected the message {expected:?}, got {:?}",
+                    reply.body
+                );
+                assert!(
+                    emulator.stored_records(dataset, kind).is_empty(),
+                    "case {label:?}: a refused batch stores nothing, got {:?}",
+                    emulator.stored_records(dataset, kind)
+                );
+            }
+        }
+    }
+}
+
+/// The bound of the rule: the columns come from the schema the control plane recorded with
+/// the dataset, so a dataset registered without one is validated against no columns and
+/// the same records are accepted.
+#[tokio::test]
+async fn a_dataset_registered_without_a_schema_is_validated_against_no_columns() {
+    for case in SCHEMA_CASES {
+        let (dataset, kind) = metadata_target(case.route);
+        let label = format!("no schema: {} {}", case.route, case.properties);
+        let emulator = Emulator::new();
+        emulator.seed_dataset(dataset);
+        let reply = emulator
+            .post(case.route, &body_with_properties(case.route, case.properties))
+            .await;
+        assert_accepted(&label, &reply);
+        assert_eq!(
+            emulator.stored_records(dataset, kind).len(),
+            1,
+            "case {label:?}: the record is stored"
+        );
+    }
+}
+
 /// And the rule stays where it is documented: a metadata put reserves NO keyword, so the
 /// field spelling of a reserved one is an ordinary property there.
 #[tokio::test]

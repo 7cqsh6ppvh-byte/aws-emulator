@@ -213,12 +213,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let arn = dataset_arn(&group.region, &group.name, dataset_type);
 
-        if !state.schemas.contains_key(&input.schema_arn) {
+        let Some(schema) = state.schemas.get(&input.schema_arn) else {
             return Err(not_found(
                 crate::state::MissingResource::Schema,
                 &input.schema_arn,
             ));
-        }
+        };
+        // "The schema defines the dataset fields", and those fields are what the
+        // INGESTION plane validates a record's `properties` against — a `PutUsers` names
+        // an ARN and nothing else — so the document travels with the ARN into the
+        // registry below.
+        let schema_document = schema.schema.clone();
 
         // A dataset's identity inside its group is its TYPE — "a dataset group can
         // contain at most three datasets, one for each type of dataset" — so the clash is
@@ -278,11 +283,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // everything ingested into it — and only a registration THIS create added is
             // withdrawn again when the next one cannot be made.
             let was_registered = registry.dataset_mut(&arn).is_some();
-            if registry.register_dataset(&arn).is_none() {
-                return Err(ingestion_capacity_reached(
-                    "datasets",
-                    ::service_com_amazonaws_personalizeevents_amazonpersonalizeevents::state::MAX_DATASETS,
-                ));
+            match registry.register_dataset(&arn) {
+                None => {
+                    return Err(ingestion_capacity_reached(
+                        "datasets",
+                        ::service_com_amazonaws_personalizeevents_amazonpersonalizeevents::state::MAX_DATASETS,
+                    ))
+                }
+                // The dataset's columns are recorded with it, so the data plane validates
+                // a put against the schema THIS create associated with the dataset — and a
+                // re-create under the same ARN records the schema it now names.
+                Some(dataset) => dataset.schema = Some(schema_document),
             }
             if let Some(tracking_id) = &tracking_id {
                 if registry
