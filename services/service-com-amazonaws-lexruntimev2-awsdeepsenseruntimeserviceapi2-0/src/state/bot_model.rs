@@ -189,6 +189,24 @@ pub struct ModelSlot {
     /// The custom slot type the slot elicits values for, or `None` for a slot
     /// whose type is one Amazon Lex supplies (`AMAZON.*`) or that names none.
     pub slot_type: Option<ModelSlotType>,
+    /// The constituent sub slots the slot's `subSlotSetting.slotSpecifications`
+    /// declares, by name, for a COMPOSITE slot — empty for a slot that declares
+    /// none, which is every slot whose value is elicited on its own. A
+    /// constituent sub slot declares no sub slots of its own, so this is the
+    /// whole of the names nested below a slot.
+    pub sub_slots: Vec<String>,
+}
+
+impl ModelSlot {
+    /// The constituent sub slot of this slot that name declares, compared as
+    /// [`ModelIntent::slot`] compares a slot name — both are the name a bot
+    /// author gave one slot of an intent.
+    pub fn sub_slot(&self, name: &str) -> Option<&str> {
+        self.sub_slots
+            .iter()
+            .find(|sub_slot| sub_slot.eq_ignore_ascii_case(name))
+            .map(String::as_str)
+    }
 }
 
 /// A custom slot type of the locale: the values it declares and the strategy
@@ -501,8 +519,26 @@ fn elicitation_order(
                     control_plane.slot_type(bot_id, bot_version, locale_id, slot_type_id)
                 })
                 .map(slot_type_model),
+            sub_slots: sub_slot_names(slot),
         })
         .collect()
+}
+
+/// The names of the constituent sub slots an authored slot declares: the keys of
+/// its `subSlotSetting.slotSpecifications`, which is where the control plane
+/// holds "specifications for the constituent sub slots" of a composite slot.
+///
+/// Sorted by name, so what the locale declares does not depend on how the store
+/// happens to hold the map.
+fn sub_slot_names(slot: &lexmodels::state::Slot) -> Vec<String> {
+    let mut names: Vec<String> = slot
+        .sub_slot_setting
+        .as_ref()
+        .and_then(|setting| setting.slot_specifications.as_ref())
+        .map(|specifications| specifications.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    names
 }
 
 /// One authored slot type, as a turn resolves values against it.

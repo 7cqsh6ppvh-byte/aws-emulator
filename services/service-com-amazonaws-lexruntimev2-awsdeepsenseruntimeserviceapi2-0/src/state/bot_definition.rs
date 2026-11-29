@@ -22,10 +22,13 @@
 //! The turn's own side of the same model — matching an utterance, filling slots,
 //! choosing the next dialog action — is [`super::nlu`]'s.
 
-use crate::ops::types::{Intent, Interpretation, Message, SessionState};
-use crate::state::bot_model::BotLocaleModel;
+use crate::ops::types::{
+    Intent, Interpretation, Message, RuntimeHintDetails, RuntimeHints, SessionState,
+};
+use crate::state::bot_model::{BotLocaleModel, ModelIntent, ModelSlot};
 use crate::state::nlu::{active_intent, declared_slots, DIALOG_ACTION_ELICIT_SLOT};
 use crate::state::DIALOG_ACTION_CLOSE;
+use std::collections::HashMap;
 
 /// `ConfirmIntent`: the next action is to ask the user to confirm the intent
 /// (`DialogAction$type`, whose member set is `DIALOG_ACTION_TYPE_VALUES`).
@@ -34,11 +37,20 @@ pub const DIALOG_ACTION_CONFIRM_INTENT: &str = "ConfirmIntent";
 /// Why a `sessionState` a caller supplied cannot be stored: it names something
 /// the resolved locale does not define, so the dialog it describes is not one
 /// this bot could ever be in.
+///
+/// What is wrong is the KIND of name, not the member that carried it: a state
+/// names intents and slots of those intents in more than one place, and an
+/// undeclared name is the same fault wherever it is written.
 #[derive(Debug, Clone, Copy)]
 pub enum SeedRefused {
-    /// `sessionState.intent.name` is not an intent of the locale.
+    /// A name the state gives an INTENT is not an intent of the locale:
+    /// `sessionState.intent.name`, or a first-level key of
+    /// `sessionState.runtimeHints.slotHints`.
     Intent,
-    /// `sessionState.dialogAction.slotToElicit` is not a slot of that intent.
+    /// A name the state gives a SLOT is not a slot of the intent it names it
+    /// under: `sessionState.dialogAction.slotToElicit`, a second-level key of
+    /// `sessionState.runtimeHints.slotHints`, or a constituent sub slot named
+    /// under one of those.
     Slot,
 }
 
@@ -67,7 +79,21 @@ impl BotLocaleModel {
     /// a property of an intent, so an elicited slot beside no intent names
     /// nothing the locale could contradict — it is the next turn, whose intent
     /// the bot decides, that would have to make sense of it.
+    ///
+    /// The runtime hints the state carries name an intent and a slot of their
+    /// own, in their own members, and are checked the same way
+    /// ([`BotLocaleModel::check_runtime_hints`]).
     pub fn check_session_state(&self, state: &SessionState) -> Result<(), SeedRefused> {
+        self.check_active_dialog(state)?;
+        if let Some(hints) = state.runtime_hints.as_ref() {
+            self.check_runtime_hints(hints)?;
+        }
+        Ok(())
+    }
+
+    /// The half of the check that reads the dialog the state puts the session in:
+    /// the active intent and the slot its dialog action elicits.
+    fn check_active_dialog(&self, state: &SessionState) -> Result<(), SeedRefused> {
         let Some(named) = state.intent.as_ref() else {
             return Ok(());
         };
@@ -79,6 +105,37 @@ impl BotLocaleModel {
             .and_then(|action| action.slot_to_elicit.as_deref());
         if elicited.is_some_and(|slot| intent.slot(slot).is_none()) {
             return Err(SeedRefused::Slot);
+        }
+        Ok(())
+    }
+
+    /// Refuse runtime hints that name a dialog this locale does not declare.
+    ///
+    /// `slotHints` is keyed by the names of the dialog it hints at: "the first
+    /// level of the `slotHints` map is the name of the intent. The second level
+    /// is the name of the slot within the intent … The intent name and slot name
+    /// must exist" — and inside a composite slot's hints, "the intent name,
+    /// composite slot name and the constituent sub slot names must exist". So
+    /// every one of those names is looked up on the locale, exactly as the active
+    /// dialog's are.
+    ///
+    /// The intent names are checked FIRST, over the whole map, so a map with more
+    /// than one undeclared name is refused for the same reason however the map
+    /// happens to be iterated.
+    fn check_runtime_hints(&self, hints: &RuntimeHints) -> Result<(), SeedRefused> {
+        let Some(slot_hints) = hints.slot_hints.as_ref() else {
+            return Ok(());
+        };
+        let mut hinted: Vec<(&ModelIntent, &HashMap<String, RuntimeHintDetails>)> = Vec::new();
+        for (intent_name, hinted_slots) in slot_hints {
+            let intent = self.intent(intent_name).ok_or(SeedRefused::Intent)?;
+            hinted.push((intent, hinted_slots));
+        }
+        for (intent, hinted_slots) in hinted {
+            for (slot_name, details) in hinted_slots {
+                let slot = intent.slot(slot_name).ok_or(SeedRefused::Slot)?;
+                check_sub_slot_hints(slot, details)?;
+            }
         }
         Ok(())
     }
@@ -166,6 +223,46 @@ impl BotLocaleModel {
     }
 }
 
+/// Refuse a hint nested under `slot` that names a constituent sub slot it does
+/// not declare: "the constituent sub slot names must exist", and the names a
+/// composite slot declares are its `subSlotSetting`'s
+/// ([`ModelSlot::sub_slot`]).
+fn check_sub_slot_hints(
+    slot: &ModelSlot,
+    details: &RuntimeHintDetails,
+) -> Result<(), SeedRefused> {
+    let Some(sub_slot_hints) = details.sub_slot_hints.as_ref() else {
+        return Ok(());
+    };
+    for (name, nested) in sub_slot_hints {
+        if slot.sub_slot(name).is_none() {
+            return Err(SeedRefused::Slot);
+        }
+        refuse_nested_sub_slot_hints(nested)?;
+    }
+    Ok(())
+}
+
+/// Refuse hints nested below a CONSTITUENT sub slot: "only sub slot hints are
+/// supported for composite slots", and a constituent sub slot of a composite
+/// slot is not itself composite — it declares no sub slots — so a NAME hinted
+/// below one is a name the locale could not declare.
+///
+/// What is refused is a name, so an EMPTY map below a sub slot names nothing and
+/// is accepted, exactly as an empty `slotHints` or an empty map of hinted slots
+/// is: every level of this check refuses the names it is given, never the
+/// presence of the member.
+fn refuse_nested_sub_slot_hints(details: &RuntimeHintDetails) -> Result<(), SeedRefused> {
+    let names_a_sub_slot = details
+        .sub_slot_hints
+        .as_ref()
+        .is_some_and(|nested| !nested.is_empty());
+    if names_a_sub_slot {
+        return Err(SeedRefused::Slot);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     //! What a resolved locale says about a dialog state a caller seeded, over a
@@ -176,8 +273,9 @@ mod tests {
     use crate::ops::types::{DialogAction, Intent};
     use crate::state::bot_model::{ModelIntent, ModelSlot, MESSAGE_CONTENT_TYPE_PLAIN_TEXT};
 
-    /// A locale declaring one intent with one prompted slot, a confirmation
-    /// prompt and a closing response.
+    /// A locale declaring one intent with one prompted slot, one composite slot
+    /// with two constituent sub slots, a confirmation prompt and a closing
+    /// response.
     fn locale() -> BotLocaleModel {
         BotLocaleModel {
             nlu_intent_confidence_threshold: 0.4,
@@ -187,12 +285,22 @@ mod tests {
                 // intent of Amazon Lex's.
                 parent_intent_signature: None,
                 sample_utterances: vec!["I would like a shake".to_string()],
-                slots: vec![ModelSlot {
-                    name: "Flavor".to_string(),
-                    required: true,
-                    prompt_messages: vec![plain("What flavor would you like?")],
-                    slot_type: None,
-                }],
+                slots: vec![
+                    ModelSlot {
+                        name: "Flavor".to_string(),
+                        required: true,
+                        prompt_messages: vec![plain("What flavor would you like?")],
+                        slot_type: None,
+                        sub_slots: Vec::new(),
+                    },
+                    ModelSlot {
+                        name: "Pickup".to_string(),
+                        required: false,
+                        prompt_messages: vec![plain("When would you like it?")],
+                        slot_type: None,
+                        sub_slots: vec!["Date".to_string(), "Time".to_string()],
+                    },
+                ],
                 confirmation_messages: vec![plain("Shall I order it?")],
                 closing_messages: vec![plain("Your order is placed")],
                 fulfillment_by_code_hook: false,
@@ -219,6 +327,77 @@ mod tests {
             intent: intent.map(|name| Intent {
                 name: name.to_string(),
                 ..Intent::default()
+            }),
+            ..SessionState::default()
+        }
+    }
+
+    /// A seed carrying nothing but the runtime hints `slot_hints` spells: each
+    /// entry is one intent name, one slot name of it, and the sub slot names
+    /// hinted below that slot.
+    fn hint_seed(slot_hints: &[(&str, &str, &[&str])]) -> SessionState {
+        let mut hinted: std::collections::HashMap<
+            String,
+            std::collections::HashMap<String, RuntimeHintDetails>,
+        > = std::collections::HashMap::new();
+        for (intent, slot, sub_slots) in slot_hints {
+            hinted
+                .entry((*intent).to_string())
+                .or_default()
+                .insert((*slot).to_string(), details(sub_slots));
+        }
+        SessionState {
+            runtime_hints: Some(RuntimeHints {
+                slot_hints: Some(hinted),
+            }),
+            ..SessionState::default()
+        }
+    }
+
+    /// One slot's hint details: a phrase to prefer, plus one entry per sub slot
+    /// name hinted below it.
+    fn details(sub_slots: &[&str]) -> RuntimeHintDetails {
+        RuntimeHintDetails {
+            runtime_hint_values: Some(vec![crate::ops::types::RuntimeHintValue {
+                phrase: "chocolate".to_string(),
+            }]),
+            sub_slot_hints: (!sub_slots.is_empty()).then(|| {
+                sub_slots
+                    .iter()
+                    .map(|name| ((*name).to_string(), RuntimeHintDetails::default()))
+                    .collect()
+            }),
+        }
+    }
+
+    /// A seed whose hints nest a level deeper than the locale can declare: the
+    /// composite slot's constituent sub slot carries sub slot hints of its OWN.
+    /// `names` are the sub slot names hinted at that deepest level, so an empty
+    /// slice is the level that names nothing.
+    fn nested_hint_seed(names: &[&str]) -> SessionState {
+        let under_a_sub_slot = RuntimeHintDetails {
+            runtime_hint_values: None,
+            sub_slot_hints: Some(
+                names
+                    .iter()
+                    .map(|name| ((*name).to_string(), RuntimeHintDetails::default()))
+                    .collect(),
+            ),
+        };
+        let composite = RuntimeHintDetails {
+            runtime_hint_values: None,
+            sub_slot_hints: Some([("Date".to_string(), under_a_sub_slot)].into_iter().collect()),
+        };
+        SessionState {
+            runtime_hints: Some(RuntimeHints {
+                slot_hints: Some(
+                    [(
+                        "OrderShake".to_string(),
+                        [("Pickup".to_string(), composite)].into_iter().collect(),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
             }),
             ..SessionState::default()
         }
@@ -270,6 +449,98 @@ mod tests {
             (
                 "an elicited slot beside no intent, which names no slot to check",
                 seed(Some((DIALOG_ACTION_ELICIT_SLOT, Some("Size"))), None),
+                None,
+            ),
+        ];
+
+        for (case, state, expected) in rows {
+            let actual = locale()
+                .check_session_state(&state)
+                .err()
+                .map(|refused| refused.message());
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the names a seed's runtime hints are keyed by are looked up on the
+    /// locale too — the intent, the slot of that intent, and the constituent sub
+    /// slots of a composite slot ("the intent name and slot name must exist";
+    /// "the intent name, composite slot name and the constituent sub slot names
+    /// must exist").
+    #[test]
+    fn runtime_hints_name_what_the_locale_declares() {
+        // (case, seed, the refusal owed — None where the hints are stored)
+        let rows: Vec<(&str, SessionState, Option<String>)> = vec![
+            (
+                "hints for no slot at all",
+                SessionState {
+                    runtime_hints: Some(RuntimeHints { slot_hints: None }),
+                    ..SessionState::default()
+                },
+                None,
+            ),
+            (
+                "an intent and slot the locale declares",
+                hint_seed(&[("OrderShake", "Flavor", &[])]),
+                None,
+            ),
+            (
+                "an intent the locale does not declare",
+                hint_seed(&[("NoSuchIntent", "Flavor", &[])]),
+                Some(SeedRefused::Intent.message()),
+            ),
+            (
+                "an intent differing from a declared one only in case",
+                hint_seed(&[("ordershake", "Flavor", &[])]),
+                Some(SeedRefused::Intent.message()),
+            ),
+            (
+                "a slot the intent does not declare",
+                hint_seed(&[("OrderShake", "NoSuchSlot", &[])]),
+                Some(SeedRefused::Slot.message()),
+            ),
+            (
+                "an undeclared intent beside a declared one",
+                hint_seed(&[
+                    ("OrderShake", "Flavor", &[]),
+                    ("NoSuchIntent", "Flavor", &[]),
+                ]),
+                Some(SeedRefused::Intent.message()),
+            ),
+            (
+                "two slots of one intent, one of them undeclared",
+                hint_seed(&[
+                    ("OrderShake", "Flavor", &[]),
+                    ("OrderShake", "NoSuchSlot", &[]),
+                ]),
+                Some(SeedRefused::Slot.message()),
+            ),
+            (
+                "the constituent sub slots a composite slot declares",
+                hint_seed(&[("OrderShake", "Pickup", &["Date", "Time"])]),
+                None,
+            ),
+            (
+                "a sub slot that composite slot does not declare",
+                hint_seed(&[("OrderShake", "Pickup", &["Weekday"])]),
+                Some(SeedRefused::Slot.message()),
+            ),
+            (
+                "sub slots named under a slot that declares none",
+                hint_seed(&[("OrderShake", "Flavor", &["Date"])]),
+                Some(SeedRefused::Slot.message()),
+            ),
+            (
+                "a hint nested below a constituent sub slot, which declares none",
+                nested_hint_seed(&["Time"]),
+                Some(SeedRefused::Slot.message()),
+            ),
+            (
+                "an empty hint map below a constituent sub slot, naming nothing",
+                nested_hint_seed(&[]),
                 None,
             ),
         ];

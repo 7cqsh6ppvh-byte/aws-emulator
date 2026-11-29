@@ -19,7 +19,9 @@
 //!    names has to be an intent of that locale, and the slot an `ElicitSlot`
 //!    elicits has to be a slot of that intent. One that does not is HTTP 400
 //!    `ValidationException` in Amazon Lex V2's own words, and stores nothing — so
-//!    no session comes into existence for it.
+//!    no session comes into existence for it. The same rule over the names the
+//!    state's `runtimeHints` are keyed by is driven through these same doors in
+//!    `runtime_hint_names.rs`.
 //! 2. Every constraint the model states INSIDE `SessionState` holds whichever
 //!    encoding carried the structure, so one value is one answer at all three
 //!    doors.
@@ -39,23 +41,23 @@ const FALLBACK_INTENT: &str = "FallbackIntent";
 
 /// The utterance a recognition carries while the subject under test is the
 /// dialog state beside it.
-const UTTERANCE: &str = "I want to order a pizza";
+pub(crate) const UTTERANCE: &str = "I want to order a pizza";
 
 /// A name no intent of the fixture bot declares.
-const UNDECLARED_INTENT: &str = "NoSuchIntent";
+pub(crate) const UNDECLARED_INTENT: &str = "NoSuchIntent";
 
 /// A name no slot of the fixture bot's intent declares.
-const UNDECLARED_SLOT: &str = "NoSuchSlot";
+pub(crate) const UNDECLARED_SLOT: &str = "NoSuchSlot";
 
 /// The sentence Amazon Lex V2 answers a state naming an intent the bot does not
 /// declare with, and the one for the slot ([`SLOT_REFUSED`]).
-const INTENT_REFUSED: &str = "The intent is invalid.";
+pub(crate) const INTENT_REFUSED: &str = "The intent is invalid.";
 /// See [`INTENT_REFUSED`].
-const SLOT_REFUSED: &str = "The slot is invalid.";
+pub(crate) const SLOT_REFUSED: &str = "The slot is invalid.";
 
 /// Every door a caller-supplied `sessionState` arrives through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Door {
+pub(crate) enum Door {
     /// `PutSession`, which carries the state in its JSON body.
     PutSession,
     /// `RecognizeText`, which carries it in its JSON body beside the text.
@@ -67,7 +69,7 @@ enum Door {
 
 /// Every door, so a table is driven through all of them rather than through the
 /// one that happened to be reported.
-const DOORS: [Door; 3] = [
+pub(crate) const DOORS: [Door; 3] = [
     Door::PutSession,
     Door::RecognizeText,
     Door::RecognizeUtterance,
@@ -75,7 +77,7 @@ const DOORS: [Door; 3] = [
 
 impl Door {
     /// The operation's own name, for the case each assertion reports.
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::PutSession => "PutSession",
             Self::RecognizeText => "RecognizeText",
@@ -85,7 +87,7 @@ impl Door {
 
     /// A session id of this door's own, so each door's row drives a session
     /// nothing else touched.
-    fn session_id(self, index: usize) -> String {
+    pub(crate) fn session_id(self, index: usize) -> String {
         match self {
             Self::PutSession => format!("put-{index}"),
             Self::RecognizeText => format!("text-{index}"),
@@ -95,7 +97,7 @@ impl Door {
 }
 
 /// Deliver `state` to the session `path` addresses through `door`.
-async fn deliver(emulator: &Emulator, path: &str, door: Door, state: &Value) -> Reply {
+pub(crate) async fn deliver(emulator: &Emulator, path: &str, door: Door, state: &Value) -> Reply {
     match door {
         Door::PutSession => {
             emulator
