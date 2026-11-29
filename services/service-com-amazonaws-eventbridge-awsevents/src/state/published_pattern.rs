@@ -24,13 +24,25 @@
 /// ([`PUBLISHED_AS_DECLARED`]).
 const KMS_KEY_IDENTIFIER_PATTERN: &str = r"^[a-zA-Z0-9_\-/:]*$";
 
+/// `HttpsEndpoint`'s own expression, as the model declares it
+/// (`smithy_query(query="shape", shape="HttpsEndpoint")`): the shape the
+/// `InvocationEndpoint` member of an api-destination create and update both target.
+/// Named here because this service publishes it exactly as declared
+/// ([`PUBLISHED_AS_DECLARED`]) — a caller that lifts the expression out of the message
+/// and compiles it has to get one that accepts exactly what the service accepts, and the
+/// same expression without the whole-value pair admits every value carrying an admissible
+/// run anywhere inside it.
+const HTTPS_ENDPOINT_PATTERN: &str =
+    r"^((%[0-9A-Fa-f]{2}|[-()_.!~*';/?:@\x26=+$,A-Za-z0-9])+)([).!';/?:,])?$";
+
 /// The expressions this service publishes as the model writes them, the whole-value
 /// anchoring pair included, keyed by the EXPRESSION.
 ///
 /// Reference data about those shapes rather than something readable off their text: this
 /// API's refusals are recorded quoting some of its expressions as declared and the rest
 /// without that pair (an event source's name, say, is quoted without it).
-const PUBLISHED_AS_DECLARED: [&str; 1] = [KMS_KEY_IDENTIFIER_PATTERN];
+const PUBLISHED_AS_DECLARED: [&str; 2] = [KMS_KEY_IDENTIFIER_PATTERN, HTTPS_ENDPOINT_PATTERN];
+
 
 /// The requirement clause for a `@pattern` violation: the expression the value had to
 /// satisfy, as this service publishes it for the member's shape.

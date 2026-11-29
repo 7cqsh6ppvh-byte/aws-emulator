@@ -56,6 +56,15 @@ use std::sync::Arc;
 /// every refusal this file words.
 pub mod enum_value_sets;
 
+/// Which member positions of this model hold an ARN, and which of them this service words
+/// the refusal of itself: reference data read off the model.
+mod arn_valued_members;
+
+/// What this service answers instead of a length clause when the boundary refuses the ARN
+/// of a dead-letter destination: the ARN-format refusal that member's form is checked with
+/// wherever a handler writes it.
+mod dead_letter_destination;
+
 /// The error code this service answers an input-constraint violation with: the
 /// `ValidationException` the framework itself would have chosen for this
 /// `awsJson1_1` service — restated here because `override_refusal` replaces the
@@ -132,6 +141,12 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
 ///
 /// `None` declines the whole refusal — see [`constraint_clause`].
 fn constraint_envelope(violations: &[Violation]) -> Option<String> {
+    // A dead-letter destination's ARN states the ARN-format refusal its form is
+    // checked with wherever a handler writes it, rather than the model's
+    // minimum-length clause ([`dead_letter_destination`]).
+    if let Some(refusal) = dead_letter_destination::form_refusal(violations) {
+        return Some(refusal);
+    }
     let clauses: Vec<String> = violations
         .iter()
         .map(|violation| constraint_clause(&enum_value_sets::as_this_service_states_it(violation)))

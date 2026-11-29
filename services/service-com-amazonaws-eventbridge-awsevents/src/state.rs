@@ -1877,9 +1877,15 @@ pub fn api_destination_name_in_arn(arn: &str) -> Option<&str> {
 /// — so text that names no event bus is a bad request rather than a silent read
 /// of the default bus. The name is the whole remainder after the `event-bus/`
 /// segment, for the reason [`effective_bus_name`] gives.
+///
+/// The remainder has to be a name a bus can CARRY ([`is_event_bus_name`]): the
+/// modelled pattern constrains neither the resource type nor the text after it,
+/// so an ARN whose `event-bus/` segment is outside `EventBusName`'s grammar —
+/// 1600 characters of it, say — names no bus of any account and is no event-bus
+/// ARN, as [`arn_form`]'s rule states.
 pub fn event_bus_name_in_arn(arn: &str) -> Option<&str> {
     let (prefix, name) = arn.split_once(":event-bus/")?;
-    (prefix.starts_with("arn:") && !name.is_empty()).then_some(name)
+    (prefix.starts_with("arn:") && is_event_bus_name(name)).then_some(name)
 }
 
 /// The prefix every partner event source name carries.
@@ -3631,31 +3637,38 @@ pub enum TaggedResource {
 /// everything between the resource type and it.
 ///
 /// `Arn` is modelled as a plain 1..1600 string, so the boundary validator
-/// passes any text: a value that is not an ARN, or names another service, or
-/// names a resource kind this service does not tag, is a bad request — not a
-/// missing resource. Whether the named resource EXISTS is a separate question,
+/// passes any text and every refusal below is this service's own. Which of its
+/// two sentences one takes follows the defect, as this API's two refusal
+/// templates do: a value whose FORM is wrong — text that is no ARN, or an ARN of
+/// this service whose resource segment carries a name outside the grammar that
+/// resource's name is written with ([`arn_form`]) — is no ARN of the correct
+/// format, so it states the family's ARN-format sentence with the submitted
+/// value echoed back ([`invalid_arn_violation`]); a WELL-FORMED ARN that simply
+/// addresses neither a rule nor an event bus — another service's resource, or
+/// another resource kind of this one — states what the MEMBER has to hold
+/// ([`not_a_tagged_resource`]). Neither is a missing resource.
+///
+/// Whether the named resource EXISTS is a separate question,
 /// answered by [`ComAmazonawsEventbridgeAwseventsState::tags_of`]; the Region
 /// the ARN carries IS part of the identity this store keys a bus and a rule on
 /// ([`BusKey`]), so it is read off the ARN here — and an ARN whose region
 /// segment is empty (the modelled pattern admits one) names a resource in
 /// `request_region`, the Region the call itself was signed for.
 pub fn parse_tagged_resource(arn: &str, request_region: &str) -> Result<TaggedResource, String> {
-    let invalid = || {
-        format!("Parameter ResourceARN is not valid. Reason: {arn:?} is not the ARN of an EventBridge rule or event bus.")
-    };
+    let malformed = || invalid_arn_violation(arn);
     if !is_arn(arn) {
-        return Err(invalid());
+        return Err(malformed());
     }
     let region = arn_region(arn).unwrap_or(request_region).to_string();
     let mut fields = arn.splitn(6, ':');
     let service = fields.nth(2).unwrap_or_default();
     let resource = fields.nth(2).unwrap_or_default();
     if service != ARN_NAMESPACE {
-        return Err(invalid());
+        return Err(not_a_tagged_resource(arn));
     }
     if let Some(name) = resource.strip_prefix("event-bus/") {
-        if name.is_empty() {
-            return Err(invalid());
+        if !is_event_bus_name(name) {
+            return Err(malformed());
         }
         return Ok(TaggedResource::EventBus {
             region,
@@ -3667,8 +3680,8 @@ pub fn parse_tagged_resource(arn: &str, request_region: &str) -> Result<TaggedRe
             Some((bus, name)) => (bus, name),
             None => (DEFAULT_EVENT_BUS_NAME, path),
         };
-        if event_bus_name.is_empty() || name.is_empty() {
-            return Err(invalid());
+        if !is_event_bus_name(event_bus_name) || !is_rule_name(name) {
+            return Err(malformed());
         }
         return Ok(TaggedResource::Rule {
             region,
@@ -3676,7 +3689,7 @@ pub fn parse_tagged_resource(arn: &str, request_region: &str) -> Result<TaggedRe
             name: name.to_string(),
         });
     }
-    Err(invalid())
+    Err(not_a_tagged_resource(arn))
 }
 
 /// Write `submitted` into the tag set `stored`, or `Err(reason)` when the
@@ -4104,32 +4117,30 @@ pub fn replay_not_cancellable(replay_name: &str) -> String {
 /// of which nothing decided.
 ///
 /// Each member is also a modelled enum — `IncludeDetail`
-/// (`INCLUDE_DETAIL_VALUES`) and `Level` (`LEVEL_VALUES`) — and the boundary
-/// validator does not narrow an enum-typed string to its values, so a value the
-/// enum does not admit is refused here rather than stored and later reported
-/// back as if EventBridge had accepted it. A value that was SUPPLIED is judged
-/// first, so a caller that sent one the enum does not admit reads that about the
-/// member it sent. Written once, so `CreateEventBus` and `UpdateEventBus` accept
+/// (`INCLUDE_DETAIL_VALUES`) and `Level` (`LEVEL_VALUES`) — and a value outside
+/// either of those sets is refused by the request boundary itself, in the counted
+/// clause it states for an enum, before a handler runs. The sets are read here
+/// beside the members they belong to so the configurations this service stores
+/// are decided in ONE place, and a value that reaches a handler outside them is
+/// refused rather than stored and later reported back as if EventBridge had
+/// accepted it. Written once, so `CreateEventBus` and `UpdateEventBus` accept
 /// exactly the same configurations.
+///
+/// The refusal names the MEMBER and stops there — its own name, not the path
+/// through the structure that carried it, and no reason clause: the service
+/// discloses nothing about what it would have accepted for a member of this
+/// configuration, neither the admissible set nor that the configuration needed
+/// the member at all ([`parameter_not_valid`]).
 pub fn log_config_violation(config: &LogConfig) -> Option<String> {
     let members = [
         ("IncludeDetail", config.include_detail.as_deref(), INCLUDE_DETAIL_VALUES),
         ("Level", config.level.as_deref(), LEVEL_VALUES),
     ];
-    for (member, value, admitted) in members {
-        if let Some(value) = value {
-            if !admitted.contains(&value) {
-                return Some(format!(
-                    "Parameter LogConfig.{member} is not valid. Reason: {value:?} is not one of {}.",
-                    admitted.join(" | ")
-                ));
-            }
-        }
-    }
     members
         .iter()
-        .find(|(_, value, _)| value.is_none())
-        .map(|(member, _, _)| required_member_violation(&format!("LogConfig.{member}")))
+        .find(|(_, value, admitted)| value.is_some_and(|value| !admitted.contains(&value)))
+        .or_else(|| members.iter().find(|(_, value, _)| value.is_none()))
+        .map(|(member, _, _)| parameter_not_valid(member))
 }
 
 /// Whether `value` is a well-formed ARN: the six colon-separated fields
@@ -4231,6 +4242,20 @@ pub fn target_arn_violation(target: &Target) -> Option<String> {
 pub fn invalid_arn_violation(value: &str) -> String {
     ::service_common::arn::not_an_arn_refusal(value)
 }
+
+/// The FORM every ARN-valued member of a request is held to before any lookup,
+/// and the resource-name grammars an ARN of this service's own resources carries
+/// — stated once there and reached from each member that holds one.
+mod arn_form;
+pub use arn_form::{
+    arn_form_violation, event_bus_arn_violation, is_event_bus_name, is_rule_name,
+    not_a_tagged_resource, MAX_EVENT_BUS_NAME_CHARS, MAX_RULE_NAME_CHARS,
+};
+
+/// The Region a request names, held to the set of Regions that EXIST before the
+/// resource it addresses is resolved.
+mod home_region;
+pub use home_region::{home_region_violation, is_aws_region};
 
 /// Why one published event entry names no event, or `None` when it names one.
 ///

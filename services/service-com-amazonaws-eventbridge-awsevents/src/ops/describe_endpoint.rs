@@ -172,6 +172,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `HomeRegion` is "the primary Region of the endpoint", so a value that
+        // names no Region addresses no endpoint at all and is refused as the bad
+        // request it is before the store is read (`crate::state::home_region`).
+        if let Some(reason) = crate::state::home_region_violation(input.home_region.as_deref()) {
+            return Err(crate::scaffolded::Scaffolded::validation(reason));
+        }
+
         let mut store = state.lock();
         // The one write a read makes: finish the transition the clock already
         // owed every endpoint, so the state reported is the one at the instant of

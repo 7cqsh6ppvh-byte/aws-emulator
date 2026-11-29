@@ -215,14 +215,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // `Destination.Arn` is "the ARN of the event bus to replay event to", so
         // text that names no event bus is a bad request rather than a missing
-        // resource.
+        // resource — the same requirement, in the same words, as every other
+        // member of this service documented as the ARN of an event bus
+        // (`crate::state::arn_form`).
         let Some(destination_bus) = crate::state::event_bus_name_in_arn(&input.destination.arn)
         else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Parameter Destination.Arn is not valid. Reason: {:?} is not the ARN of an \
-                 event bus.",
-                input.destination.arn
-            )));
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::event_bus_arn_violation("Destination.Arn"),
+            ));
         };
         let destination_bus = destination_bus.to_string();
         let filters = input.destination.filter_arns.clone();

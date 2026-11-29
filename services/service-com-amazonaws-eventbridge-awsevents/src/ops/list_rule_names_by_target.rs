@@ -142,6 +142,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `TargetArn` is "the Amazon Resource Name (ARN) of the target resource"
+        // and is modelled a plain 1..1600 string, so text that is no ARN reaches
+        // here. It addresses no resource any rule could point at, so the read is
+        // refused as the bad request it is BEFORE any rule is matched: a listing
+        // answered for it would report rules for a resource the caller never
+        // named (`crate::state::arn_form`).
+        if let Some(reason) = crate::state::arn_form_violation(&input.target_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation(reason));
+        }
+
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => match crate::state::decode_page_token(token) {

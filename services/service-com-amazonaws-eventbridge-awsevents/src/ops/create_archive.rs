@@ -187,14 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `EventSourceArn` is modelled an `EventBusArn`, so text that names no
-        // event bus at all is a bad request rather than a missing resource.
+        // `EventSourceArn` is modelled an `EventBusArn` and documented as "the
+        // ARN of the event bus that sends events to the archive", so text that
+        // names no event bus — including an `events` ARN whose `event-bus/`
+        // segment is no bus name — is a bad request rather than a missing
+        // resource (`crate::state::arn_form`).
         let Some(bus_name) = crate::state::event_bus_name_in_arn(&input.event_source_arn) else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Parameter EventSourceArn is not valid. Reason: {:?} is not the ARN of an \
-                 event bus.",
-                input.event_source_arn
-            )));
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::event_bus_arn_violation("EventSourceArn"),
+            ));
         };
         let bus_name = bus_name.to_string();
 

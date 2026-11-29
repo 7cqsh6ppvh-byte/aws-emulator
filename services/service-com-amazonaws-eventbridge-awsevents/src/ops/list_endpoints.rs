@@ -153,6 +153,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `HomeRegion` selects on "the primary Region of the endpoints you want
+        // to get"; a value that names no Region selects nothing and is refused as
+        // the bad request it is, in the same words the single-endpoint read
+        // refuses it (`crate::state::home_region`).
+        if let Some(reason) = crate::state::home_region_violation(input.home_region.as_deref()) {
+            return Err(crate::scaffolded::Scaffolded::validation(reason));
+        }
+
         // A page token is a position this service issued; one it did not issue
         // names no position to resume from. The model declares no client-input
         // error for this operation, so the refusal travels on the 400
