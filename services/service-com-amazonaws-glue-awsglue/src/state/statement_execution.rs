@@ -250,6 +250,11 @@ pub struct StatementPlan {
     /// The ARN of the role the cell's own calls are made as: `Session$Role`, through the
     /// crate's one reading of that member ([`glue_role_reference`]).
     pub role_arn: String,
+    /// The Spark properties the session's own arguments SET, which the environment the cell
+    /// runs in is configured with ([`crate::state::spark_settings_of`]):
+    /// `Session$DefaultArguments` are "a map array of key-value pairs" of the arguments the
+    /// session was created with, read for the one that controls Spark configuration.
+    pub spark_settings: Vec<(String, String)>,
 }
 
 impl StatementPlan {
@@ -264,6 +269,12 @@ impl StatementPlan {
             code: statement.code.clone(),
             glue_version: session.glue_version.clone().unwrap_or_default(),
             role_arn: glue_role_reference(&session.role).arn,
+            spark_settings: crate::state::spark_settings_of(
+                session
+                    .default_arguments
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str())),
+            ),
         })
     }
 }
@@ -524,8 +535,12 @@ async fn run_cell(
         source: CELL_ENTRY_SOURCE.to_string(),
     })
     // The AWS Glue ETL library and the Spark runtime under it, which is what a cell resolves
-    // its own imports against ([`crate::state::glue_etl`]).
-    .chain(crate::state::glue_etl_modules(&plan.glue_version))
+    // its own imports against ([`crate::state::glue_etl`]) — configured with the Spark
+    // properties the session's own arguments set.
+    .chain(crate::state::glue_etl_modules(
+        &plan.glue_version,
+        &plan.spark_settings,
+    ))
     .collect::<Vec<_>>();
     let request_id = format!("{}-{}", plan.session_id, plan.statement_id);
     let handler = format!("{CELL_ENTRY_MODULE}.{CELL_ENTRY_FUNCTION}");

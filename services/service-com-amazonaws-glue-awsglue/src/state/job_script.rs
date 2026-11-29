@@ -1197,8 +1197,16 @@ async fn run_script(
         source: SCRIPT_ENTRY_SOURCE.to_string(),
     })
     // The AWS Glue ETL library and the Spark runtime under it, which is what a job script
-    // resolves its own imports against ([`crate::state::glue_etl`]).
-    .chain(crate::state::glue_etl_modules(&plan.glue_version))
+    // resolves its own imports against ([`crate::state::glue_etl`]) — configured with the
+    // Spark properties this run's own arguments set.
+    .chain(crate::state::glue_etl_modules(
+        &plan.glue_version,
+        &crate::state::spark_settings_of(
+            plan.arguments
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        ),
+    ))
     .collect::<Vec<_>>();
     let run_id = plan.run_id.clone();
     let handler = format!("{SCRIPT_ENTRY_MODULE}.{SCRIPT_ENTRY_FUNCTION}");

@@ -49,15 +49,19 @@ mod context;
 mod frames;
 mod table_data;
 
+use ::std::collections::BTreeMap;
+
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::package::PackageModule;
 
 /// The modules this emulator puts on a job script's import path: the `awsglue` package and
-/// the shared `pyspark` package under it, for a job whose `GlueVersion` is `glue_version`.
+/// the shared `pyspark` package under it, for a job whose `GlueVersion` is `glue_version`,
+/// running in an environment whose own configuration sets `settings`
+/// ([`spark_settings_of`]).
 ///
 /// The caller adds its own entry module — the one that RUNS the script — because what runs a
 /// script is the run's own concern ([`super::job_script`]).
 #[must_use]
-pub fn glue_etl_modules(glue_version: &str) -> Vec<PackageModule> {
+pub fn glue_etl_modules(glue_version: &str, settings: &[(String, String)]) -> Vec<PackageModule> {
     [
         ("awsglue/__init__.py", AWSGLUE_SOURCE.to_string()),
         ("awsglue/utils.py", AWSGLUE_UTILS_SOURCE.to_string()),
@@ -89,14 +93,64 @@ pub fn glue_etl_modules(glue_version: &str) -> Vec<PackageModule> {
         // A Glue job's own environment leaves no success marker: its output committer's
         // `mapreduce.fileoutputcommitter.marksuccessfuljobs` is off, so what a run leaves
         // under its output path is its part files and the partition directories holding
-        // them, and nothing else.
+        // them, and nothing else. What its configuration SETS is what the run's own
+        // arguments named ([`spark_settings_of`]).
         ::service_common::spark_runtime::SparkEnvironment::shipping(spark_version_of(
             glue_version,
         ))
-        .leaving_no_success_marker(),
+        .leaving_no_success_marker()
+        .setting(settings),
     ))
     .map(|(path, source)| PackageModule { path, source })
     .collect()
+}
+
+/// The argument a run SETS Spark properties through, as AWS names it among Glue's special job
+/// parameters: "`--conf` … Controls Spark configuration parameters", whose value is the
+/// `property=value` settings themselves, several of them separated by the marker repeated the
+/// way a command line repeats it.
+const CONF_ARGUMENT: &str = "conf";
+
+/// The Spark properties a run's own arguments SET, read off the argument above.
+///
+/// A property named there is a setting of the ENVIRONMENT the run's code runs in — Glue hands
+/// it to the Spark submit that starts the application — so it is what the application's
+/// configuration starts with and what every part of the engine governed by that property then
+/// reads ([`::service_common::spark_runtime::SparkEnvironment::setting`]). A token that names
+/// no `property=value` pair sets nothing, and a later setting of the same property is the one
+/// in force, as a command line's last word is.
+///
+/// `arguments` is the run's effective arguments, in the form the script reads them: the name
+/// a script resolves the argument under, with or without the `--` marker. The settings are
+/// answered by property name, which is one entry per property however many times the
+/// argument sets it — so what one argument's text costs to read grows with that text and not
+/// with its square.
+#[must_use]
+pub fn spark_settings_of<'a, I>(arguments: I) -> Vec<(String, String)>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut settings: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in arguments {
+        if name.trim().trim_start_matches('-') != CONF_ARGUMENT {
+            continue;
+        }
+        for token in value.split_whitespace() {
+            if token.trim_start_matches('-') == CONF_ARGUMENT {
+                continue;
+            }
+            let Some((property, setting)) = token.split_once('=') else {
+                continue;
+            };
+            if property.is_empty() {
+                continue;
+            }
+            // The last setting of a property is the one in force, which is what an insert
+            // over the name leaves.
+            settings.insert(property.to_string(), setting.to_string());
+        }
+    }
+    settings.into_iter().collect()
 }
 
 /// Which Spark version a job's `GlueVersion` runs on, which is what its script reads as
@@ -189,7 +243,7 @@ mod tests {
             ("a version no published table names", "9.9", "VERSION = None"),
         ];
         for (case, glue_version, stated) in cases {
-            let modules = glue_etl_modules(glue_version);
+            let modules = glue_etl_modules(glue_version, &[]);
             let mut paths: Vec<&str> = modules.iter().map(|module| module.path.as_str()).collect();
             let listed = paths.len();
             paths.sort_unstable();
@@ -215,5 +269,87 @@ mod tests {
                 "case {case}: expected the Spark version {stated:?}, got {release:?}"
             );
         }
+    }
+
+    /// One row of the table below: a case, the run's arguments, and the properties its
+    /// environment then sets.
+    type SettingsCase = (&'static str, Vec<(&'static str, &'static str)>, Vec<(&'static str, &'static str)>);
+
+    /// The Spark properties a run's `--conf` argument names are the ones the environment the
+    /// script runs in sets, whichever way the argument spells them.
+    #[test]
+    fn the_conf_argument_sets_the_environments_spark_properties() {
+        let cases: Vec<SettingsCase> = vec![
+            ("a run naming none", vec![], vec![]),
+            (
+                "one property",
+                vec![("--conf", "spark.sql.ansi.enabled=true")],
+                vec![("spark.sql.ansi.enabled", "true")],
+            ),
+            (
+                "the argument spelled without the marker",
+                vec![("conf", "spark.sql.shuffle.partitions=3")],
+                vec![("spark.sql.shuffle.partitions", "3")],
+            ),
+            (
+                "several properties, the marker repeated between them",
+                vec![(
+                    "--conf",
+                    "spark.sql.ansi.enabled=true --conf spark.sql.shuffle.partitions=3",
+                )],
+                vec![
+                    ("spark.sql.ansi.enabled", "true"),
+                    ("spark.sql.shuffle.partitions", "3"),
+                ],
+            ),
+            (
+                "a value carrying an equals sign of its own",
+                vec![("--conf", "spark.driver.extraJavaOptions=-Da=b")],
+                vec![("spark.driver.extraJavaOptions", "-Da=b")],
+            ),
+            (
+                "the same property set twice",
+                vec![("--conf", "spark.sql.ansi.enabled=false --conf spark.sql.ansi.enabled=true")],
+                vec![("spark.sql.ansi.enabled", "true")],
+            ),
+            (
+                "a token naming no pair",
+                vec![("--conf", "spark.sql.ansi.enabled")],
+                vec![],
+            ),
+            (
+                "another argument entirely",
+                vec![("--job-bookmark-option", "job-bookmark-enable")],
+                vec![],
+            ),
+        ];
+        for (case, arguments, expected) in cases {
+            let settings = spark_settings_of(arguments.iter().copied());
+            let held: Vec<(&str, &str)> = settings
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            assert_eq!(
+                held, expected,
+                "case {case}: expected the environment to set {expected:?}, got {held:?}"
+            );
+        }
+    }
+
+    /// A run whose arguments set a property runs in an environment whose own configuration
+    /// carries it, which is what its `SparkConf` then starts with.
+    #[test]
+    fn the_environment_the_script_runs_in_carries_the_properties_the_run_set() {
+        let settings = spark_settings_of([("--conf", "spark.sql.ansi.enabled=true")]);
+        let modules = glue_etl_modules("4.0", &settings);
+        let defaults = modules
+            .iter()
+            .find(|module| module.path == "pyspark/defaults.py")
+            .map(|module| module.source.clone())
+            .unwrap_or_default();
+        assert!(
+            defaults.contains("\"spark.sql.ansi.enabled\": \"true\""),
+            "expected the environment's own settings to carry the property, got {defaults:?}"
+        );
     }
 }

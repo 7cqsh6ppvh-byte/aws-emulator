@@ -392,6 +392,26 @@ class SparkConf(object):
 
     def toDebugString(self):
         return "\n".join("%s=%s" % (key, value) for key, value in self.getAll())
+
+
+def active_setting(key, defaultValue=None):
+    """What the configuration of the application that is RUNNING holds for `key`.
+
+    A Spark property governs the engine wherever the engine reads it, and what it holds for
+    one run is the configuration the application's context was started with plus whatever the
+    program has set on it since. An application that has started no context is configured by
+    the environment alone, which is what a program reads before it starts one.
+
+    The context is imported HERE and not at module scope, the way every other seam of this
+    runtime is reached: the context is built ON this configuration, so the module it lives in
+    imports this one.
+    """
+    from pyspark.context import SparkContext
+
+    held = SparkContext._active
+    if held is None or held._stopped:
+        return _ENVIRONMENT_SETTINGS.get(str(key), defaultValue)
+    return held.getConf().get(key, defaultValue)
 "#;
 
 /// The module every service of this workspace RUNS a submitted Spark program FROM, and the

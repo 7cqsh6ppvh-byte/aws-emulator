@@ -25,11 +25,34 @@ pub(super) const COLUMN_SOURCE: &str = r#"
 """One expression over the rows of a dataset, and what it answers for a row."""
 
 from pyspark import filesystem
+from pyspark.conf import active_setting
 from pyspark.sql.types import BIGINT, BOOLEAN, DOUBLE, STRING, VOID
 
 # The failure an expression that cannot be resolved raises, which is the filesystem's one
 # reading of that class.
 AnalysisException = filesystem.AnalysisException
+
+# "spark.sql.ansi.enabled": the property that decides what a CAST does with a value the type
+# it names cannot be read from. With the ANSI dialect on, "Spark SQL has two kinds of
+# behavior: … throws a runtime exception if the inputs to a SQL operator/function are
+# invalid", and casting a malformed string to a number is one of those; with it off — the
+# default — such a cast answers null.
+ANSI_PROPERTY = "spark.sql.ansi.enabled"
+
+
+class SparkNumberFormatException(Exception):
+    """A value an ANSI-mode cast could not read as the type it names, as Spark raises one."""
+
+
+# What Spark says about such a value: its own CAST_INVALID_INPUT, whose variable parts are
+# the value the cast was given, the type that value has and the type the cast names — the
+# rest is fixed text, the property above included.
+CAST_INVALID_INPUT = (
+    "[CAST_INVALID_INPUT] The value %s of the type %s cannot be cast to %s because it is "
+    "malformed. Correct the value as per the syntax, or change its target type. Use "
+    "`try_cast` to tolerate malformed input and return NULL instead. If necessary set %s to "
+    '"false" to bypass this error.'
+)
 
 # What a `cast(<column> as <type>)` names a type by, mapped onto the name a schema spells
 # that type and the function that reads a value as it. The aliases are the ones Spark's own
@@ -68,12 +91,15 @@ def type_of(value):
 
 
 def cast_value(value, cast):
-    """`value` read as the type a cast names.
+    """`value` read as the type a cast names, with no value where the type cannot hold it.
 
-    A value the type cannot be read from is NULL, which is what a cast answers by default
-    rather than ending the program: "the default (non-ANSI) mode returns null for a value it
-    cannot cast". A boolean is read from the word a string spells rather than from whether the
-    string is empty, so the text of `false` is false.
+    A value the type cannot be read from is NULL here, which is what reading one UNDER A
+    SCHEMA answers for a malformed value — "the default (non-ANSI) mode returns null for a
+    value it cannot cast". A boolean is read from the word a string spells rather than from
+    whether the string is empty, so the text of `false` is false.
+
+    What an explicit CAST does with such a value depends on the dialect the session is
+    configured for ([`cast_expression_value`]), which is the one place that question is asked.
     """
     if value is None or cast is None:
         return value
@@ -95,6 +121,48 @@ def cast_value(value, cast):
         return reader(value)
     except (TypeError, ValueError):
         return None
+
+
+def ansi_enabled():
+    """Whether the running application has the ANSI dialect on ([`ANSI_PROPERTY`])."""
+    return str(active_setting(ANSI_PROPERTY, "false")).strip().lower() == "true"
+
+
+def cast_expression_value(value, cast):
+    """`value` read as the type an explicit CAST names, under the dialect in force.
+
+    A value the type can be read from is that value as the type, whatever the dialect. One it
+    cannot be read from is null in the default dialect, and FAILS the computation with Spark's
+    own cast failure in the ANSI one — naming the value, the type it has and the type the cast
+    names, so the failure says which value could not be converted. A value that is absent is
+    null in both: there is nothing malformed about no value.
+    """
+    if value is None or cast is None:
+        return value
+    held = cast_value(value, cast)
+    if held is None and ansi_enabled():
+        raise SparkNumberFormatException(
+            CAST_INVALID_INPUT
+            % (
+                _value_text(value),
+                _type_text(type_of(value)),
+                _type_text(cast),
+                '"%s"' % (ANSI_PROPERTY,),
+            )
+        )
+    return held
+
+
+def _value_text(value):
+    """How Spark spells a value in a failure about it: text quoted, anything else as it is."""
+    if isinstance(value, str):
+        return "'%s'" % (value,)
+    return str(value)
+
+
+def _type_text(name):
+    """How Spark spells a type in a failure about it: the type's own name, quoted."""
+    return '"%s"' % (str(name).upper(),)
 
 
 def values_aggregate(function, values, ignore_nulls=False):
@@ -431,7 +499,12 @@ class Column(object):
         )
 
     def cast(self, dataType):
-        """The same values read as the type named, as `cast` names one."""
+        """The same values read as the type named, as `cast` names one.
+
+        What a value the type cannot be read from does is the dialect's
+        ([`cast_expression_value`]): null by default, and the cast failure Spark raises under
+        the ANSI dialect.
+        """
         kind = dataType
         if hasattr(kind, "simpleString"):
             kind = kind.simpleString()
@@ -440,7 +513,7 @@ class Column(object):
             raise AnalysisException("cannot resolve the data type %s" % (kind,))
         return Column(
             "CAST(%s AS %s)" % (self._name, kind.upper()),
-            lambda row: cast_value(self.of(row), kind),
+            lambda row: cast_expression_value(self.of(row), kind),
             None,
             None,
             False,
@@ -565,12 +638,17 @@ def aggregate(function, column, distinct=False, ignore_nulls=False):
 
 __all__ = [
     "AGGREGATES",
+    "ANSI_PROPERTY",
+    "CAST_INVALID_INPUT",
     "CAST_TYPES",
     "AnalysisException",
     "Column",
+    "SparkNumberFormatException",
     "When",
     "aggregate",
+    "ansi_enabled",
     "as_column",
+    "cast_expression_value",
     "cast_value",
     "field",
     "literal",

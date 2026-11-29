@@ -232,8 +232,9 @@ async fn an_id_outside_the_grammar_is_refused_by_every_single_run_read() {
 }
 
 /// The BATCH read refuses the same ids, and refuses the whole request: it reports neither
-/// `Runs` nor `RunsNotFound`, so a malformed id is never reported as an absence, and it
-/// states the same grammar its three siblings state.
+/// `Runs` nor `RunsNotFound`, so a malformed id is never reported as an absence. What it SAYS
+/// is the error class alone — the recorded refusal of a `RunIds` the service rejects carries
+/// no message — where its three siblings state the grammar.
 #[tokio::test]
 async fn an_id_outside_the_grammar_is_refused_by_the_batch_read() {
     let router = emulator_with_s3();
@@ -254,11 +255,9 @@ async fn an_id_outside_the_grammar_is_refused_by_the_batch_read() {
             "case {case}: expected InvalidInputException for {run_id:?}, got {} in {body}",
             error_code(&body)
         );
-        assert_eq!(
-            error_message(&body),
-            STATED_GRAMMAR,
-            "case {case}: expected the stated grammar for {run_id:?}, got {:?}",
-            error_message(&body)
+        assert!(
+            body.get("Message").is_none(),
+            "case {case}: the batch states no message for {run_id:?}, got {body}"
         );
         for member in ["Runs", "RunsNotFound"] {
             assert!(

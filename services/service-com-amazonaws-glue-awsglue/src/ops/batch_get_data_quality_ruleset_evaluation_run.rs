@@ -26,6 +26,11 @@
 //! any lookup, the way every other read of a data quality run refuses one
 //! ([`crate::ops::get_data_quality_ruleset_evaluation_run`]).
 //!
+//! What that refusal SAYS is this operation's own: the recorded refusal of a `RunIds` the
+//! service rejects carries the error class alone and no message, where the reads that address
+//! ONE run state the grammar a run id has. So the class is what this answers, and nothing is
+//! worded for it that the service does not word.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -191,7 +196,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     BatchGetDataQualityRulesetEvaluationRunErrorModeled::InvalidInputException(
                         InvalidInputException {
-                            message: Some(crate::state::messages::invalid_data_quality_run_id()),
+                            // The recorded refusal of a `RunIds` this service rejects carries
+                            // the class alone: the batch states no grammar, where the reads
+                            // that address one run do.
+                            message: None,
                             from_federation_source: None,
                         },
                     )

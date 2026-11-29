@@ -136,6 +136,7 @@ from pyspark.sql.column import (
     CAST_TYPES,
     Column,
     aggregate as _aggregate_of,
+    cast_expression_value as _cast_expression_value,
     cast_value as _cast_value,
     field as _field,
     sort_key as _sort_key,
@@ -1395,8 +1396,9 @@ class DataFrame(object):
                 value, kind = _range_aggregate(column._aggregate, self._span)
                 if inner is not None and inner._cast is not None:
                     # A cast inside the aggregate reads every value as that type, so the
-                    # aggregate's own type is that one and its value is read as it.
-                    value = _cast_value(value, inner._cast)
+                    # aggregate's own type is that one and its value is read as it — under
+                    # the dialect in force, as every other explicit cast is.
+                    value = _cast_expression_value(value, inner._cast)
                     kind = CAST_TYPES[inner._cast][0]
             else:
                 if held is None:
@@ -1769,6 +1771,12 @@ class SparkSession(object):
                 SparkSession._active = SparkSession(
                     SparkContext.getOrCreate(self._conf)
                 )
+            else:
+                # "In case an existing SparkSession is returned, the config options
+                # specified in this builder will be applied to the existing SparkSession"
+                # (`SparkSession.builder.getOrCreate`), so a program that configures the
+                # session it already has gets it configured.
+                SparkSession._active.conf.setAll(self._conf.getAll())
             return SparkSession._active
 
     _active = None
