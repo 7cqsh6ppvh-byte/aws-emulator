@@ -23,6 +23,14 @@
 //! Each case also pins that a refusal changes nothing: every theme still reads back under
 //! the scope that created it.
 //!
+//! The rule is written down twice over — as code in the handlers, and as prose in the
+//! module doc of every file of this crate that states what an operation addressed by the
+//! identifier triple answers for an id it cannot resolve. The last two cases below hold
+//! BOTH statements to it: every prose copy must name both classes of the pair, because a
+//! copy that names one of them states a rule this service does not follow, and the two
+//! classes must then answer their own status on the same operation in the same run, so the
+//! pair cannot be read as one class.
+//!
 //! Each suite in this crate carries its own request harness, so this one does too.
 
 use std::sync::Arc;
@@ -536,5 +544,230 @@ async fn a_theme_addressed_in_its_own_scope_is_served() {
                 );
             }
         }
+    }
+}
+
+/// The status each class of the pair is answered with: a wrong-scope request is a client
+/// request that does not name the resource it addresses, an id that resolves nowhere is a
+/// miss. Both cases below are about the PAIR — the census holds every prose copy of the
+/// rule to naming both, and the wire case holds the emulator to answering both.
+const WRONG_SCOPE_STATUS: u16 = 400;
+const ABSENT_STATUS: u16 = 404;
+
+/// Every prose copy of the miss rule in this crate: the file it lives in, and that file's
+/// source.
+///
+/// A file is listed when its MODULE doc — the first prose a reader and an editor of the
+/// file meet — states what an operation addressed by (appId, environmentName, id) answers
+/// for an id it cannot resolve. A module doc that states another rule and leaves the
+/// refusal classes to the doc of the case that drives them (`form_update.rs`,
+/// `theme_lifecycle.rs`) states no copy of this rule and is not listed.
+const STATED_COPIES: [(&str, &str); 16] = [
+    ("tests/all/theme_update.rs", include_str!("theme_update.rs")),
+    (
+        "tests/all/theme_deletion.rs",
+        include_str!("theme_deletion.rs"),
+    ),
+    (
+        "tests/all/theme_scope_classes.rs",
+        include_str!("theme_scope_classes.rs"),
+    ),
+    (
+        "tests/all/read_and_delete_scope_classes.rs",
+        include_str!("read_and_delete_scope_classes.rs"),
+    ),
+    (
+        "tests/all/update_absent_id_refusal_class.rs",
+        include_str!("update_absent_id_refusal_class.rs"),
+    ),
+    ("tests/all/form_delete.rs", include_str!("form_delete.rs")),
+    (
+        "tests/all/component_refusals.rs",
+        include_str!("component_refusals.rs"),
+    ),
+    (
+        "src/ops/get_theme.rs",
+        include_str!("../../src/ops/get_theme.rs"),
+    ),
+    (
+        "src/ops/update_theme.rs",
+        include_str!("../../src/ops/update_theme.rs"),
+    ),
+    (
+        "src/ops/delete_theme.rs",
+        include_str!("../../src/ops/delete_theme.rs"),
+    ),
+    (
+        "src/ops/get_form.rs",
+        include_str!("../../src/ops/get_form.rs"),
+    ),
+    (
+        "src/ops/update_form.rs",
+        include_str!("../../src/ops/update_form.rs"),
+    ),
+    (
+        "src/ops/delete_form.rs",
+        include_str!("../../src/ops/delete_form.rs"),
+    ),
+    (
+        "src/ops/get_component.rs",
+        include_str!("../../src/ops/get_component.rs"),
+    ),
+    (
+        "src/ops/update_component.rs",
+        include_str!("../../src/ops/update_component.rs"),
+    ),
+    (
+        "src/ops/delete_component.rs",
+        include_str!("../../src/ops/delete_component.rs"),
+    ),
+];
+
+/// The SUMMARY of a file's module doc: its `//!` lines down to the first `//!` heading,
+/// which in a handler is where the generated contract of the modelled operation begins.
+/// The summary is what states the file's rule, and so the one place a rule can be stated
+/// as narrower than it is.
+fn module_doc_summary(source: &str) -> String {
+    source
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("//!"))
+        .map(|line| line.trim_start_matches("//!").trim())
+        .take_while(|line| !line.starts_with("##"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// True when `summary` gives `status` as an HTTP status — the two spellings this crate's
+/// prose uses, `HTTP 404` and `(404)` — so a length bound or a count that happens to be
+/// three digits is not read as one.
+fn names_status(summary: &str, status: u16) -> bool {
+    summary.contains(&format!("HTTP {status}")) || summary.contains(&format!("({status})"))
+}
+
+/// True when `summary` names a class of the pair, by the shape it is reported as or by the
+/// status it is answered with: `get_theme.rs` names the shapes and no status, and
+/// `component_refusals.rs` the statuses and no shape, and both state the pair.
+fn names_class(summary: &str, shape: &str, status: u16) -> bool {
+    summary.contains(shape) || names_status(summary, status)
+}
+
+/// Every prose copy of the rule names BOTH classes of the pair. A copy that names one of
+/// them tells its reader that one refusal answers every unresolvable id, which is a rule
+/// neither this service nor any case of this crate follows.
+#[test]
+fn every_stated_copy_of_the_miss_rule_names_both_classes() {
+    for (path, source) in STATED_COPIES {
+        let summary = module_doc_summary(source);
+        assert!(
+            !summary.is_empty(),
+            "case {path:?}: expected a module doc stating the rule, found none"
+        );
+
+        let wrong_scope = names_class(&summary, "InvalidParameterException", WRONG_SCOPE_STATUS);
+        let absent = names_class(&summary, "ResourceNotFoundException", ABSENT_STATUS);
+        assert!(
+            wrong_scope,
+            "case {path:?}: the stated rule must name the wrong-scope class an id another \
+             app environment owns falls in (`InvalidParameterException`, \
+             HTTP {WRONG_SCOPE_STATUS}), got {summary:?}"
+        );
+        assert!(
+            absent,
+            "case {path:?}: the stated rule must name the absent class an id that resolves \
+             nowhere falls in (`ResourceNotFoundException`, HTTP {ABSENT_STATUS}), got \
+             {summary:?}"
+        );
+
+        // A copy that gives a status for either class gives it for both: a status named
+        // for one of them alone reads as the status of every miss.
+        if names_status(&summary, WRONG_SCOPE_STATUS) || names_status(&summary, ABSENT_STATUS) {
+            assert!(
+                names_status(&summary, WRONG_SCOPE_STATUS)
+                    && names_status(&summary, ABSENT_STATUS),
+                "case {path:?}: a stated rule that gives one class's status must give the \
+                 other's — HTTP {WRONG_SCOPE_STATUS} for a wrong-scope id and \
+                 HTTP {ABSENT_STATUS} for an id that resolves nowhere — got {summary:?}"
+            );
+        }
+    }
+}
+
+/// The two classes answer their own status on the SAME operation in the same run, so they
+/// are two refusals and not one: the statuses the prose copies above are held to naming
+/// are the statuses the emulator answers, on the theme read, update and delete alike.
+#[tokio::test]
+async fn the_two_classes_answer_different_statuses_on_the_same_operation() {
+    // The rows differ along what the rule generalises over: the operation addressed,
+    // which half of the (appId, environmentName) pair a wrong-scope row gets wrong, and
+    // the form of an id that resolves nowhere.
+    let wrong_scope_rows = [
+        ("another app, the same environment", "d9999zzzz", ENVIRONMENT),
+        ("the same app, another environment", APP_ID, "prod"),
+    ];
+    let absent_rows = [
+        ("a uuid nothing created", "33333333-3333-4333-8333-333333333333"),
+        ("an id that is not a uuid at all", "no-such-theme"),
+    ];
+
+    for operation in Operation::ALL {
+        let router = emulator();
+        let home = create(&router, APP_ID, ENVIRONMENT, "Owned").await;
+
+        for (row, app_id, environment) in wrong_scope_rows {
+            for (absent_row, unknown) in absent_rows {
+                let wrong_scope = address(&router, operation, app_id, environment, &home).await;
+                let absent = address(&router, operation, APP_ID, ENVIRONMENT, unknown).await;
+                let case = format!("{row} against {absent_row}, on the {operation:?}");
+
+                assert_eq!(
+                    wrong_scope.status, WRONG_SCOPE_STATUS,
+                    "case {case:?}: the id of a theme another app environment owns must \
+                     answer HTTP {WRONG_SCOPE_STATUS}, got {} with {:?}",
+                    wrong_scope.status, wrong_scope.body
+                );
+                assert_eq!(
+                    wrong_scope.message(),
+                    WRONG_SCOPE_MESSAGE,
+                    "case {case:?}: expected the message {WRONG_SCOPE_MESSAGE:?}, got {:?}",
+                    wrong_scope.message()
+                );
+                assert_eq!(
+                    absent.status, ABSENT_STATUS,
+                    "case {case:?}: an id that resolves nowhere must answer \
+                     HTTP {ABSENT_STATUS}, got {} with {:?}",
+                    absent.status, absent.body
+                );
+                assert_eq!(
+                    absent.message(),
+                    operation.absent_message(),
+                    "case {case:?}: expected the message {:?}, got {:?}",
+                    operation.absent_message(),
+                    absent.message()
+                );
+                assert_ne!(
+                    wrong_scope.status, absent.status,
+                    "case {case:?}: the two classes are two refusals, so one operation must \
+                     not answer them with one status, got {} for both",
+                    wrong_scope.status
+                );
+            }
+        }
+
+        // The theme the wrong-scope rows addressed elsewhere is still there: neither
+        // refusal moved, renamed or removed anything.
+        let own = call(&router, "GET", &theme_uri(APP_ID, ENVIRONMENT, &home), None).await;
+        assert_eq!(
+            own.status, 200,
+            "case the {operation:?} rows: the home theme must still read, got {} with {:?}",
+            own.status, own.body
+        );
+        assert_eq!(
+            own.body["name"],
+            json!("Owned"),
+            "case the {operation:?} rows: a refused call must leave the home theme as it \
+             was, got {:?}",
+            own.body
+        );
     }
 }

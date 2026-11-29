@@ -7,8 +7,10 @@
 //! optional member the request carries replaces what was stored and one it leaves out
 //! keeps it, the members that identify the record never move, `modifiedAt` moves to the
 //! instant of the call — and `GetTheme` then reports exactly that record. An id that names
-//! no theme in the addressed app environment is refused (HTTP 404) and nothing is created:
-//! an update is not an upsert.
+//! no theme in the addressed app environment is refused the way its class calls for —
+//! `InvalidParameterException` (HTTP 400) for an id another app environment owns, and
+//! `ResourceNotFoundException` (HTTP 404) for one that names no theme anywhere — and
+//! nothing is created: an update is not an upsert.
 //!
 //! Every assertion here goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization.

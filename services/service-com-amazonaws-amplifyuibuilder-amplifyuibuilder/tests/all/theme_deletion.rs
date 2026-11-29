@@ -9,8 +9,10 @@
 //! The rule under test: `DeleteTheme` removes the one theme the addressed
 //! (appId, environmentName, id) holds and answers an empty 2xx, after which that theme is
 //! absent for every later reader, while every other stored theme is untouched; an id that
-//! names no theme in the addressed app environment is refused with the modelled
-//! `ResourceNotFoundException` at HTTP 404 and removes nothing.
+//! names no theme in the addressed app environment is refused the way its class calls for
+//! — the modelled `InvalidParameterException` at HTTP 400 for an id another app
+//! environment owns, and the modelled `ResourceNotFoundException` at HTTP 404 for one that
+//! names no theme anywhere — and removes nothing.
 //!
 //! What a refusal SAYS — the fixed literal of each failure class, and that it interpolates
 //! nothing from the request — is the subject of `resource_error_messages.rs`, which runs
