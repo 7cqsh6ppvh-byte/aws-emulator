@@ -46,6 +46,13 @@ pub fn authorization_as(access_key_id: &str, region: &str) -> String {
     )
 }
 
+/// One response as it went on the wire: its status and its body BYTES.
+#[derive(Debug, Clone)]
+pub struct RawResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
 /// One emulator: a single shared engine behind the production router.
 pub struct Emulator {
     router: MultiServiceRouter,
@@ -80,6 +87,32 @@ impl Emulator {
         path: &str,
         body: Option<Value>,
     ) -> (u16, Value) {
+        let raw = self.send_raw_as(access_key_id, method, path, body).await;
+        let json = if raw.body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&raw.body).unwrap_or(Value::Null)
+        };
+        (raw.status, json)
+    }
+
+    /// Send a call and hand back the response ENTITY as it went on the wire —
+    /// its status line and its body bytes — for a suite that asserts on the
+    /// entity rather than on a parsed body: a parsed body cannot tell a
+    /// response that carries NO content from one whose content failed to parse.
+    pub async fn send_raw(&self, method: &str, path: &str, body: Option<Value>) -> RawResponse {
+        self.send_raw_as(DEFAULT_ACCESS_KEY_ID, method, path, body)
+            .await
+    }
+
+    /// [`Self::send_raw`], signed by `access_key_id`.
+    pub async fn send_raw_as(
+        &self,
+        access_key_id: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> RawResponse {
         let payload = body
             .map(|body| serde_json::to_vec(&body).expect("serialize the request body"))
             .unwrap_or_default();
@@ -92,13 +125,10 @@ impl Emulator {
             .expect("build the request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
-        let body = response.into_body();
-        let json = if body.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&body).unwrap_or(Value::Null)
-        };
-        (status, json)
+        RawResponse {
+            status,
+            body: response.into_body().to_vec(),
+        }
     }
 
     /// Send a call that must succeed, and hand back its parsed body.
