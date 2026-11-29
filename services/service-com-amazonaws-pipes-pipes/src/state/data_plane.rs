@@ -171,6 +171,7 @@ mod execution_log;
 mod input_template;
 mod kinesis_source;
 mod state_machine;
+mod supervisor;
 
 use input_template::*;
 /// Whether a template spells its own JSON, which the writes that CONFIGURE a pipe ask
@@ -387,7 +388,8 @@ const MAX_TEMPLATE_BYTES: usize = 8192;
 const MAX_RENDERED_PAYLOAD: usize = 256 * 1024;
 
 /// Start the in-process poller for the pipe named `pipe_name`, if one is not already
-/// running for it.
+/// running for it, and make sure this store's one SUPERVISOR is running
+/// ([`supervisor::keep_pipes_polled`]).
 ///
 /// Called by an operation that has made the pipe RUNNING, AFTER it has released the
 /// store's lock. It changes nothing a caller is told: the poller observes the pipe's own
@@ -410,26 +412,9 @@ pub fn drive_pipe<Eng: Send + Sync + 'static>(
     let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
         return;
     };
-    if !state.lock().claim_poller(pipe_name) {
-        return;
-    }
     let callback = ctx.callback().clone();
-    // The two OTHER stores of this same engine the stages read: the IAM records the
-    // pipe's execution role lives in, and the CloudWatch store the pipe publishes its own
-    // metrics to. Resolved once per poller, because neither handle changes.
-    let iam = super::execution_role::iam_state(&**engine);
-    let metrics = super::metrics::PipeMetrics::new(
-        pipe_name,
-        super::metrics::cloudwatch_state(&**engine),
-    );
-    let claim = PollerClaim {
-        state: ::engine::ServiceState::clone(&state),
-        pipe: pipe_name.to_string(),
-        held: true,
-    };
-    runtime.spawn(async move {
-        poll_pipe(&callback, claim, iam, metrics).await;
-    });
+    supervisor::start_poller(&runtime, &callback, &**engine, &state, pipe_name);
+    supervisor::keep_pipes_polled(&runtime, &callback, engine, &state);
 }
 
 /// The claim of the one poller of a pipe, held for as long as that poller runs.

@@ -1409,6 +1409,9 @@ pub struct ComAmazonawsPipesPipesState {
     /// pipe: a pipe is polled once however many lifecycle calls asked it to run (see
     /// [`data_plane`]).
     pollers: BTreeSet<String>,
+    /// Whether the one task that keeps every pipe of this store polled is running
+    /// ([`data_plane::supervisor`]).
+    supervising: bool,
 }
 
 impl ComAmazonawsPipesPipesState {
@@ -1438,6 +1441,38 @@ impl ComAmazonawsPipesPipesState {
     /// poller for this pipe again. Called by the poller itself as it ends.
     pub fn release_poller(&mut self, pipe: &str) {
         self.pollers.remove(pipe);
+    }
+
+    /// The pipes whose OWN STATE says they are polling and that no poller is running for.
+    ///
+    /// A pipe polls its source because of the state it is in — it rests in `RUNNING`, or it
+    /// is on its way there — and not because of which call last touched it, so a pipe in one
+    /// of those states with no poller is a pipe that is not doing what a client reading it is
+    /// told it does. This is the question the one supervisor of this store asks
+    /// ([`data_plane::supervisor`]), which is what makes a poller that ended — on a
+    /// configuration one pass could not resolve, or because its task was given up on —
+    /// something the service recovers from rather than a pipe that is inert for good.
+    ///
+    /// Bounded by [`MAX_PIPES`], like every other walk over this store.
+    pub fn pipes_needing_a_poller(&self) -> Vec<String> {
+        self.pipes
+            .values()
+            .filter(|pipe| pipe.rests_in_running() || pipe.moves_towards_running())
+            .map(|pipe| pipe.name.clone())
+            .filter(|name| !self.pollers.contains(name))
+            .collect()
+    }
+
+    /// Claim the one supervisor of this store, answering whether this caller got it.
+    /// `false` means one is already running, so the caller starts none.
+    pub fn claim_supervisor(&mut self) -> bool {
+        !::std::mem::replace(&mut self.supervising, true)
+    }
+
+    /// Release the claim of [`Self::claim_supervisor`], so a later lifecycle call starts a
+    /// supervisor again. Called by the supervisor itself as it ends.
+    pub fn release_supervisor(&mut self) {
+        self.supervising = false;
     }
 
     /// Apply every state move the clock has already made due. Call this after locking,
