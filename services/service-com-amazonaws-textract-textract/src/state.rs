@@ -95,6 +95,8 @@
 //!   ([`heads_its_columns`]) and the table reports whether it is a structured one
 //!   ([`table_entity_type`]).
 
+/// The completion status an asynchronous job publishes to its `NotificationChannel`.
+pub mod completion_notification;
 /// The document-intelligence control plane: projects, blueprints and the document
 /// insights jobs that run under them.
 pub mod intelligence;
@@ -959,6 +961,16 @@ impl JobKind {
         match self {
             Self::TextDetection => "TextDetection",
             Self::DocumentAnalysis => "DocumentAnalysis",
+        }
+    }
+
+    /// The asynchronous operation that starts a job of this kind, as the completion status
+    /// published to a `NotificationChannel` names it
+    /// ([`completion_notification::CompletionStatus`]).
+    pub const fn start_api(self) -> &'static str {
+        match self {
+            Self::TextDetection => "StartDocumentTextDetection",
+            Self::DocumentAnalysis => "StartDocumentAnalysis",
         }
     }
 }

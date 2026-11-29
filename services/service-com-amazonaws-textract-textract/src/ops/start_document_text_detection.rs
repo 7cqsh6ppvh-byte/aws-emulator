@@ -381,7 +381,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(slot) = slot {
             store.idempotency.insert(slot, job_id.clone());
         }
+        // The status this job owes its `NotificationChannel`, taken off the record that is
+        // about to be stored so the published status and a `Get*` of the same job cannot
+        // disagree. `None` for a job that carries no channel, which owes none.
+        let notice = crate::state::completion_notification::CompletionStatus::of(
+            &job,
+            &crate::state::request_region(ctx.parts()),
+        );
         store.insert_job(job);
+        // No store lock is held across the publication, and this call does not wait for it:
+        // the job is still running when this answers, and the status falls due later.
+        drop(store);
+        if let Some(notice) = notice {
+            notice.publish_when_due(ctx.callback().clone());
+        }
 
         Ok(StartDocumentTextDetectionOutput {
             job_id: Some(job_id),
