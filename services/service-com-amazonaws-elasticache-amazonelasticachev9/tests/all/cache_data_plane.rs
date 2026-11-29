@@ -1093,8 +1093,10 @@ async fn a_user_group_decides_who_a_session_is_and_which_keys_it_may_reach() {
     );
 
     // A session that does not authenticate is the group's `default`-named user, which is
-    // `off`: it is served nothing.
-    let mut anonymous = open_tls("anonymous", &address, &port).await;
+    // `off`: it is served nothing. A serverless cache is reached through a VPC endpoint in
+    // the account's own subnets, so every session here is opened the way the code this
+    // emulator runs inside that VPC opens one.
+    let mut anonymous = open_tls_in_vpc(&emulator, "anonymous", &address, &port).await;
     let refused = command("anonymous", &mut anonymous, &["GET", "app:key"]).await;
     assert_eq!(
         refused.error_code(),
@@ -1139,7 +1141,7 @@ async fn a_user_group_decides_who_a_session_is_and_which_keys_it_may_reach() {
         ("the read-scoped user writing", "scoped", "the-scoped-password", &["SET", "app:key", "other"], Some("NOPERM")),
     ];
     for (case, user, password, arguments, expected_code) in rows {
-        let mut session = open_tls(case, &address, &port).await;
+        let mut session = open_tls_in_vpc(&emulator, case, &address, &port).await;
         let authenticated = command(case, &mut session, &["AUTH", user, password]).await;
         if expected_code == Some("WRONGPASS") {
             assert_eq!(
@@ -1194,7 +1196,7 @@ async fn a_user_group_decides_who_a_session_is_and_which_keys_it_may_reach() {
         |reply| !reply.all("UserIds/member").contains(&"read-only"),
     )
     .await;
-    let mut revoked = open_tls("revoked", &address, &port).await;
+    let mut revoked = open_tls_in_vpc(&emulator, "revoked", &address, &port).await;
     let answered = command(
         "revoked",
         &mut revoked,

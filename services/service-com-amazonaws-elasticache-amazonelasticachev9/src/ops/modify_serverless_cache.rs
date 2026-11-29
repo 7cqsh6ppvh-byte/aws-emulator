@@ -466,18 +466,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if engine_changed && !served {
             // A cache this emulator serves no data plane for is reached on the
-            // engine's own client port, which is the invariant the create
-            // establishes (`crate::state::default_port`): a cache moved onto
-            // another engine is reached on that engine's port. One that IS
-            // served keeps the port of the socket serving each endpoint, which
+            // ports the engine it now runs listens on, which is the invariant
+            // the create establishes
+            // (`crate::state::serverless_endpoint_ports`): a cache moved onto
+            // another engine is reached on that engine's ports. One that IS
+            // served keeps the ports its open sockets are published on, which
             // `serve_serverless_cache` writes below once this store guard is
             // released — an endpoint names the address and the port it answers
             // on, so neither endpoint ever publishes a port nothing listens at,
             // which resetting the port of a cache that has sockets open would.
             // The endpoint ADDRESS of an unserved cache is minted once and
             // stays, so a client keeps resolving the same name.
-            cache.endpoint_port = crate::state::default_port(&cache.engine);
-            cache.reader_endpoint_port = cache.endpoint_port;
+            let (writer, reader) = crate::state::serverless_endpoint_ports(&cache.engine);
+            cache.endpoint_port = writer;
+            cache.reader_endpoint_port = reader;
         }
         if let Some(description) = description {
             cache.description = description;

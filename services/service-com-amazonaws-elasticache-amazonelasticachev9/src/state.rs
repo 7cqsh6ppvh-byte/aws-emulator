@@ -2544,7 +2544,6 @@ pub struct NewServerlessCache {
     pub daily_snapshot_time: Option<String>,
     pub network_type: String,
     pub connection_type: String,
-    pub port: i32,
     pub tags: Vec<(String, String)>,
     /// The `IntegrationType`s the create asked to enable, already validated and
     /// with one entry per type; each becomes an [`IntegrationRecord`] being

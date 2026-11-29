@@ -28,7 +28,7 @@
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
-use crate::cache_data_plane::{command, endpoint_of, open_tls, Resp};
+use crate::cache_data_plane::{command, endpoint_of, open_tls_in_vpc, Resp};
 use crate::harness::{
     hold_pending_changes, params, poll_until, release_pending_changes, settle_pending_changes,
     Emulator, RefusalCase, Reply, REGION,
@@ -860,7 +860,7 @@ async fn a_cache_restored_from_a_copy_holds_the_data_set_the_source_captured() {
         "Endpoint/Port",
         "a copied data set",
     );
-    let mut origin = open_tls("a copied data set", &address, &port).await;
+    let mut origin = open_tls_in_vpc(&emulator, "a copied data set", &address, &port).await;
     for (key, value) in written {
         let reply = command("a copied data set", &mut origin, &["SET", key, value]).await;
         assert_eq!(
@@ -951,7 +951,7 @@ async fn a_cache_restored_from_a_copy_holds_the_data_set_the_source_captured() {
         "Endpoint/Port",
         "a copied data set",
     );
-    let mut session = open_tls("a copied data set", &address, &port).await;
+    let mut session = open_tls_in_vpc(&emulator, "a copied data set", &address, &port).await;
     for (key, value) in written {
         let reply = command("a copied data set", &mut session, &["GET", key]).await;
         assert_eq!(

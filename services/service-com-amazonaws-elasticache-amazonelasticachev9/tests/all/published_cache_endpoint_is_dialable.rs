@@ -12,7 +12,10 @@
 //! nodes is published at an ADDRESS of its own there, carrying the port of its own socket — so
 //! N nodes are N addresses a client reaches N different backends at, and the client that dials
 //! one is code this emulator runs inside that VPC, which reaches it through the register of the
-//! planes this emulator serves.
+//! planes this emulator serves. A SERVERLESS cache is reached through a VPC endpoint in the
+//! account's own subnets, so its endpoints are reached the same way — each at an address of its
+//! own carrying the port its ENGINE listens on for that role, which is the port the published
+//! pair is dialled at here.
 //!
 //! The rows span what the rule generalises over: WHICH kind of cache published the endpoint (a
 //! cache cluster's node endpoint, a replication group's primary and its members' node
@@ -98,6 +101,11 @@ struct Row {
     extra: &'static [(&'static str, &'static str)],
     /// Whether the cache is placed in [`SUBNET_GROUP`], which puts it in the account's VPC.
     placed: bool,
+    /// Whether the endpoints this cache publishes are reachable only from INSIDE the account's
+    /// VPC: a cache placed in a cache subnet group, and a SERVERLESS cache, which ElastiCache
+    /// reaches through a VPC endpoint in the account's own subnets whatever the create named.
+    /// Such an endpoint is dialled through the register of the planes this emulator serves.
+    inside_the_vpc: bool,
     /// Whether a client of this cache speaks TLS from the first byte.
     tls: bool,
     /// How many nodes the cache runs, and so how many distinct endpoints it must publish.
@@ -111,6 +119,7 @@ const ROWS: &[Row] = &[
         id: "dialable-cluster",
         extra: &[("Engine", "redis"), ("NumCacheNodes", "1")],
         placed: true,
+        inside_the_vpc: true,
         tls: false,
         nodes: 1,
     },
@@ -120,6 +129,7 @@ const ROWS: &[Row] = &[
         id: "dialable-vpc-less",
         extra: &[("Engine", "valkey"), ("NumCacheNodes", "1")],
         placed: false,
+        inside_the_vpc: false,
         tls: false,
         nodes: 1,
     },
@@ -129,6 +139,7 @@ const ROWS: &[Row] = &[
         id: "dialable-group",
         extra: &[("Engine", "redis"), ("NumCacheClusters", "2")],
         placed: true,
+        inside_the_vpc: true,
         tls: false,
         nodes: 2,
     },
@@ -142,6 +153,7 @@ const ROWS: &[Row] = &[
             ("TransitEncryptionEnabled", "true"),
         ],
         placed: true,
+        inside_the_vpc: true,
         tls: true,
         nodes: 1,
     },
@@ -156,6 +168,7 @@ const ROWS: &[Row] = &[
             ("ReplicasPerNodeGroup", "0"),
         ],
         placed: true,
+        inside_the_vpc: true,
         tls: false,
         nodes: 3,
     },
@@ -165,17 +178,18 @@ const ROWS: &[Row] = &[
         id: "dialable-serverless",
         extra: &[("Engine", "valkey")],
         placed: false,
+        inside_the_vpc: true,
         tls: true,
         nodes: 1,
     },
 ];
 
 /// Open a session on `address`:`port` the way a client reaches THIS cache: a socket of this
-/// machine to exactly what the control plane published for a cache in no VPC of the account, and
-/// a connection through the register of the planes this emulator serves for a cache placed in
-/// the account's VPC — which is how the code this emulator runs inside that VPC, the only
-/// vantage point such an endpoint is reachable from, opens one. The TLS handshake goes on top of
-/// either for a cache whose wire is encrypted.
+/// machine to exactly what the control plane published for a cache whose endpoints are reachable
+/// from this machine, and a connection through the register of the planes this emulator serves
+/// for a cache reached from INSIDE the account's VPC — which is how the code this emulator runs
+/// inside that VPC, the only vantage point such an endpoint is reachable from, opens one. The TLS
+/// handshake goes on top of either for a cache whose wire is encrypted.
 ///
 /// The dial is the assertion: each of this crate's own clients requires the published address to
 /// be one a connection to this cache is accepted at — [`open`] the interface the core binds its
@@ -190,11 +204,11 @@ async fn dialed(
     what: &str,
     address: &str,
     port: &str,
-    placed: bool,
+    inside_the_vpc: bool,
     tls: bool,
 ) -> Session {
     let dialing = format!("{case}: {what}");
-    match (placed, tls) {
+    match (inside_the_vpc, tls) {
         (true, true) => open_tls_in_vpc(emulator, &dialing, address, port).await,
         (true, false) => open_in_vpc(emulator, &dialing, address, port).await,
         (false, true) => open_tls(&dialing, address, port).await,
@@ -347,7 +361,8 @@ async fn every_endpoint_a_cache_publishes_is_dialled_as_published_and_answers_re
         for (what, address, port) in &endpoints {
             assert_own_endpoint(row.case, what, address, Some(port));
             let mut session =
-                dialed(&emulator, row.case, what, address, port, row.placed, row.tls).await;
+                dialed(&emulator, row.case, what, address, port, row.inside_the_vpc, row.tls)
+                    .await;
             let answered = command(row.case, &mut session, &["PING"]).await;
             assert_eq!(
                 answered,

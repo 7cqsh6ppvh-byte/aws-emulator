@@ -658,7 +658,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name,
             region,
             description,
-            port: crate::state::default_port(&engine),
             engine,
             major_engine_version,
             cache_usage_limits: input.cache_usage_limits,

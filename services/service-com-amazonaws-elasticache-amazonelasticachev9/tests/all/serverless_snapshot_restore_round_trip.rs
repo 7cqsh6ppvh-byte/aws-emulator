@@ -32,8 +32,10 @@
 //! [`crate::cache_data_consequences`], which asserts what a restore carries over a client's
 //! own poll loop.
 
+use std::collections::BTreeSet;
+
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_pairs};
-use crate::cache_data_plane::{command, endpoint_of, open_tls, Resp, Session};
+use crate::cache_data_plane::{command, endpoint_of, open_tls_in_vpc, Resp, Session};
 use crate::harness::{
     assert_own_endpoint, assert_refusal, params, release_pending_changes, Emulator, Reply,
 };
@@ -131,19 +133,21 @@ async fn placement(emulator: &Emulator, flow: &Flow) -> Vec<(String, String)> {
         .await
         .pop()
         .expect("EC2 must mint the security group the cache is guarded by");
-    emulator
-        .authorize_tcp_ingress_from_anywhere(
-            &group,
-            // A serverless cache carries no `Port` member: it answers on the engine's own
-            // client port, which is the port a rule guarding it names.
-            ::service_com_amazonaws_elasticache_amazonelasticachev9::state::default_port(
-                flow.engine
-                    .iter()
-                    .find(|(member, _)| *member == "Engine")
-                    .map_or("valkey", |(_, engine)| engine),
-            ),
-        )
-        .await;
+    // A serverless cache carries no `Port` member: each of its endpoints answers on the port
+    // the engine listens on for that endpoint's role, which are the ports a rule guarding the
+    // cache names — so the group admits BOTH, as a client of such a cache has to.
+    let (writer, reader) =
+        ::service_com_amazonaws_elasticache_amazonelasticachev9::state::serverless_endpoint_ports(
+            flow.engine
+                .iter()
+                .find(|(member, _)| *member == "Engine")
+                .map_or("valkey", |(_, engine)| engine),
+        );
+    for port in BTreeSet::from([writer, reader]) {
+        emulator
+            .authorize_tcp_ingress_from_anywhere(&group, port)
+            .await;
+    }
     let mut pairs = subnet_pairs("SubnetId", &subnets[..2]);
     pairs.push(("SecurityGroupIds.SecurityGroupId.1".to_string(), group));
     pairs
@@ -224,8 +228,17 @@ async fn one_read_to_available(emulator: &Emulator, flow: &Flow, name: &str) -> 
 /// `address`/`port`, which is the wire a client of a serverless cache speaks.
 ///
 /// The endpoint is asserted to be one of the EMULATOR's own before it is dialled: an
-/// endpoint a service advertises is an address the service answers on.
-async fn session_on(flow: &Flow, described: &Reply, role: &str, member: &str) -> Session {
+/// endpoint a service advertises is an address the service answers on. A serverless cache is
+/// reached through a VPC endpoint in the account's own subnets, so the session is opened
+/// through the register of the planes this emulator serves — as the code it runs inside that
+/// VPC opens one — and the EXACT published authority has to be held there.
+async fn session_on(
+    emulator: &Emulator,
+    flow: &Flow,
+    described: &Reply,
+    role: &str,
+    member: &str,
+) -> Session {
     let (address, port) = endpoint_of(
         described,
         &format!("{member}/Address"),
@@ -233,7 +246,7 @@ async fn session_on(flow: &Flow, described: &Reply, role: &str, member: &str) ->
         flow.case,
     );
     assert_own_endpoint(flow.case, role, &address, Some(port.as_str()));
-    open_tls(flow.case, &address, &port).await
+    open_tls_in_vpc(emulator, flow.case, &address, &port).await
 }
 
 /// Write every row of [`written`] on `session`, as a client fills the cache it is about to
@@ -403,7 +416,8 @@ async fn a_serverless_snapshot_restore_round_trip_converges_on_one_read_per_step
 
         // Step 2 — the data, written and read back over the TLS wire a serverless cache is
         // served on, at the address the control plane just published.
-        let mut writer = session_on(flow, &described, "the cache's endpoint", "Endpoint").await;
+        let mut writer =
+            session_on(&emulator, flow, &described, "the cache's endpoint", "Endpoint").await;
         write_all(flow, &mut writer, &rows).await;
         assert_reads_back(flow, &mut writer, &rows, &[AFTER_THE_SNAPSHOT]).await;
 
@@ -438,13 +452,20 @@ async fn a_serverless_snapshot_restore_round_trip_converges_on_one_read_per_step
         )
         .await;
         let described = one_read_to_available(&emulator, flow, &restored_name).await;
-        let mut restored =
-            session_on(flow, &described, "the restored cache's endpoint", "Endpoint").await;
+        let mut restored = session_on(
+            &emulator,
+            flow,
+            &described,
+            "the restored cache's endpoint",
+            "Endpoint",
+        )
+        .await;
         assert_reads_back(flow, &mut restored, &rows, &[AFTER_THE_SNAPSHOT]).await;
 
         // The restored data is the whole cache's, not one socket's: the reader endpoint
         // answers the same keyspace, and still takes no write.
         let mut reader = session_on(
+            &emulator,
             flow,
             &described,
             "the restored cache's reader endpoint",
@@ -482,8 +503,14 @@ async fn a_serverless_snapshot_restore_round_trip_converges_on_one_read_per_step
         )
         .await;
         let described = one_read_to_available(&emulator, flow, &second).await;
-        let mut again =
-            session_on(flow, &described, "the second restore's endpoint", "Endpoint").await;
+        let mut again = session_on(
+            &emulator,
+            flow,
+            &described,
+            "the second restore's endpoint",
+            "Endpoint",
+        )
+        .await;
         assert_reads_back(flow, &mut again, &rows, &[AFTER_THE_SNAPSHOT, &own]).await;
     }
 }

@@ -46,6 +46,39 @@ pub const SERVERLESS_CACHE_QUOTA: usize = 150;
 /// bound on the store, for the reason [`CLUSTER_QUOTA`] gives.
 pub const SERVERLESS_CACHE_SNAPSHOT_QUOTA: usize = 300;
 
+/// How far above the engine's client port a serverless cache's READ-ONLY endpoint answers,
+/// for an engine that serves reads on a port of its own; see
+/// [`serverless_endpoint_ports`].
+pub const SERVERLESS_READER_PORT_OFFSET: i32 = 1;
+
+/// The ports the two endpoints of a serverless cache running `engine` answer on: the port
+/// its WRITER endpoint (`ServerlessCache$Endpoint`) carries, and the port its READER
+/// endpoint (`ServerlessCache$ReaderEndpoint`) carries.
+///
+/// `Endpoint$Port` is "the port number that the cache engine is listening on", and the
+/// engine behind a serverless cache listens on the ports that engine always serves: they
+/// are a property of the ENGINE, not of the account, the cache's name or the process
+/// serving it, so a client that captured the pair from one cache reaches the next at the
+/// same pair and a cache keeps it across restarts. Valkey and Redis OSS serve writes on
+/// the engine's client port ([`default_port`], 6379) and reads on the port directly above
+/// it ([`SERVERLESS_READER_PORT_OFFSET`]), which is the pair a Valkey / Redis OSS
+/// serverless cache publishes; Memcached serves its one client port (11211) and has no
+/// port of its own for reads, so both of its endpoints carry that one.
+///
+/// What this is NOT is the port the emulator's own listener for the cache was assigned:
+/// that port is the machine's, changes from run to run, and is behind the ADDRESS each
+/// endpoint publishes ([`serve_serverless_cache`]), never in the port a client was told
+/// the engine listens on.
+#[must_use]
+pub fn serverless_endpoint_ports(engine: &str) -> (i32, i32) {
+    let engine = engine.to_ascii_lowercase();
+    let writer = default_port(&engine);
+    match engine.as_str() {
+        DEFAULT_ENGINE | ENGINE_VALKEY => (writer, writer + SERVERLESS_READER_PORT_OFFSET),
+        _ => (writer, writer),
+    }
+}
+
 /// What `ServerlessCacheSnapshot$SnapshotType` reports for a snapshot a
 /// `CreateServerlessCacheSnapshot` took.
 ///
@@ -679,10 +712,12 @@ pub struct ServerlessCacheRecord {
     pub connection_type: String,
     pub endpoint_address: String,
     pub reader_endpoint_address: String,
+    /// The port the cache's WRITER endpoint (`ServerlessCache$Endpoint`) answers on: the
+    /// port the engine behind a serverless cache listens on for writes
+    /// ([`serverless_endpoint_ports`]).
     pub endpoint_port: i32,
-    /// The port the cache's READER endpoint answers on, which is its own socket's
-    /// ([`crate::state::serve_serverless_cache`]) and the engine's client port for a cache
-    /// this emulator serves no data plane for.
+    /// The port the cache's READER endpoint answers on: the port the engine behind a
+    /// serverless cache serves reads on ([`serverless_endpoint_ports`]).
     pub reader_endpoint_port: i32,
     pub arn: String,
     /// The tags `CreateServerlessCache` was given; see

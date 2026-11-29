@@ -30,7 +30,7 @@
 //! production emulator mounts, and the data plane over a real socket the core opened,
 //! dialled at the address that control plane published.
 
-use crate::cache_data_plane::{command, endpoint_of, open, open_tls, Resp, Session};
+use crate::cache_data_plane::{command, endpoint_of, open, open_tls_in_vpc, Resp, Session};
 use crate::harness::{params, poll_until, Emulator, Reply, REGION};
 
 /// One key a flow writes before a snapshot or a failover.
@@ -203,7 +203,7 @@ async fn restored_session(emulator: &Emulator, name: &str, arns: &[&str]) -> Ses
     );
     let described = describe_serverless_cache(emulator, name).await;
     let (address, port) = endpoint_of(&described, "Endpoint/Address", "Endpoint/Port", name);
-    open_tls(name, &address, &port).await
+    open_tls_in_vpc(emulator, name, &address, &port).await
 }
 
 #[tokio::test]
@@ -214,7 +214,7 @@ async fn a_restored_serverless_cache_holds_the_data_set_its_snapshot_captured() 
     // The source cache, and the data a client puts in it over the TLS wire a serverless
     // cache is served on.
     let (address, port) = serverless_cache(&emulator, "origin", &[]).await;
-    let mut origin = open_tls("origin", &address, &port).await;
+    let mut origin = open_tls_in_vpc(&emulator, "origin", &address, &port).await;
     write_all("origin", &mut origin, &rows).await;
 
     // A snapshot of an EMPTY cache is the counter-row of the size assertion: its data set

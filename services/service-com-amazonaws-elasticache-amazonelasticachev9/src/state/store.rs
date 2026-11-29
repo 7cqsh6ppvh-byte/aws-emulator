@@ -92,6 +92,10 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         let dns_token = self.mint_dns_token();
         let (endpoint_address, reader_endpoint_address) =
             ServerlessCacheRecord::endpoint_addresses(&new.name, &dns_token, &new.region);
+        // The ports the cache's two endpoints answer on: the ports the engine behind a
+        // serverless cache listens on ([`serverless_endpoint_ports`]), which are the engine's
+        // and so the same for every cache running it.
+        let (endpoint_port, reader_endpoint_port) = serverless_endpoint_ports(&new.engine);
         let record = ServerlessCacheRecord {
             arn: serverless_cache_arn(&new.region, &new.name),
             name: new.name.clone(),
@@ -141,11 +145,8 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             connection_type: new.connection_type,
             endpoint_address,
             reader_endpoint_address,
-            endpoint_port: new.port,
-            // Both endpoints start on the engine's own client port: the socket each of
-            // them is served on is opened after this record is stored
-            // ([`crate::state::serve_serverless_cache`]), and publishes its own port then.
-            reader_endpoint_port: new.port,
+            endpoint_port,
+            reader_endpoint_port,
             tags: new.tags,
             // A created cache is under no migration: `PrepareMigration` and
             // `StartMigration` are what open one on it.

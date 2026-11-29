@@ -116,6 +116,15 @@ pub fn node_placement(
         }
         CacheIdentity::ServerlessCache { name } | CacheIdentity::ServerlessCacheReader { name } => {
             let cache = store.serverless_caches.get(name)?;
+            // A serverless cache carries no `Port` member: each of its endpoints answers on
+            // the port the engine listens on for that endpoint's role
+            // ([`crate::state::serverless_endpoint_ports`]), which is the port a rule guarding
+            // that endpoint names.
+            let (writer, reader) = crate::state::serverless_endpoint_ports(&cache.engine);
+            let port = match identity {
+                CacheIdentity::ServerlessCacheReader { .. } => reader,
+                _ => writer,
+            };
             Some(NodePlacement {
                 // A serverless cache is placed in SUBNETS rather than in a cache subnet group,
                 // so the VPC is the one those subnets belong to, read off the service that
@@ -123,9 +132,7 @@ pub fn node_placement(
                 vpc_id: String::new(),
                 subnet_ids: cache.subnet_ids.clone(),
                 group_ids: cache.security_group_ids.clone(),
-                // A serverless cache carries no `Port` member: it answers on the engine's own
-                // client port, which is the port a rule guarding it names.
-                port: u16::try_from(crate::state::default_port(&cache.engine)).unwrap_or_default(),
+                port: u16::try_from(port).unwrap_or_default(),
             })
         }
     }

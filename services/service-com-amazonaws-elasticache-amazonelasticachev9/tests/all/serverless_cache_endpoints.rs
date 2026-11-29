@@ -8,12 +8,13 @@
 //!   so the `DescribeServerlessCaches` poll a client runs next answers it — with the
 //!   transient status first and the settled one once the clock owes it — instead of
 //!   refusing a cache the same session created;
-//! * every endpoint that cache publishes names the socket serving THAT role: its writer
-//!   endpoint the socket its writes go to and its reader endpoint a socket of its own,
-//!   where a session reads what the cache holds and writes nothing. So the two endpoints
-//!   are two addresses a client can open a session on, and a cache moved onto another
-//!   engine publishes the sockets it is served on then rather than a port nothing listens
-//!   at.
+//! * every endpoint that cache publishes carries the port the ENGINE listens on for that
+//!   role — its writer endpoint the engine's client port and its reader endpoint the port
+//!   the engine serves reads on — at an address of this emulator's own serving THAT role:
+//!   its writes go to one socket and its reads to a socket of its own, where a session reads
+//!   what the cache holds and writes nothing. So the two endpoints are two addresses a
+//!   client can open a session on, and a cache moved onto another engine publishes that
+//!   engine's ports rather than a port nothing listens at.
 //!
 //! The tables span what the rules generalise over: the engine the cache runs (one this
 //! emulator serves a RESP data plane for, and one it serves nothing for), whether the cache
@@ -23,7 +24,7 @@
 //! data plane over the socket the core opened — and nothing reaches into the service's
 //! state.
 
-use crate::cache_data_plane::{command, endpoint_of, open_tls, Resp};
+use crate::cache_data_plane::{command, endpoint_of, open_tls_in_vpc, Resp};
 use crate::harness::{assert_own_endpoint, params, poll_until, Emulator, Reply, REGION};
 
 /// One row of the endpoint table: the cache to create and what its endpoints must be.
@@ -41,9 +42,12 @@ struct EndpointCase {
     /// a RESP data plane of its own, and a Memcached cache is served nothing, so it keeps
     /// the name ElastiCache's own DNS zone would carry.
     served: bool,
-    /// The port the engine's clients connect to, which is what an unserved cache publishes
-    /// (Memcached 11211, Valkey / Redis OSS 6379 — `state::default_port`).
+    /// The port the engine's clients write to, which is what the cache's writer endpoint
+    /// publishes (Memcached 11211, Valkey / Redis OSS 6379 — `state::default_port`).
     engine_port: &'static str,
+    /// The port the engine serves READS on, which is what the cache's reader endpoint
+    /// publishes (`state::serverless_endpoint_ports`).
+    engine_reader_port: &'static str,
 }
 
 /// The user group a row that wants one attaches: one user named `default`, usable with no
@@ -163,8 +167,8 @@ fn assert_endpoints(case: &EndpointCase, where_from: &str, reply: &Reply) {
     let ((writer_address, writer_port), (reader_address, reader_port)) =
         both_endpoints(reply, name);
     if case.served {
-        // An endpoint a service advertises is an address the service answers on, and the
-        // port is the one its own socket was assigned.
+        // An endpoint a service advertises is an address the service answers on, carrying the
+        // port the cache's engine listens on for that role.
         assert_own_endpoint(
             name,
             &format!("the writer endpoint ({where_from})"),
@@ -177,6 +181,16 @@ fn assert_endpoints(case: &EndpointCase, where_from: &str, reply: &Reply) {
             &reader_address,
             Some(reader_port.as_str()),
         );
+        for (what, port, expected) in [
+            ("the writer endpoint", &writer_port, case.engine_port),
+            ("the reader endpoint", &reader_port, case.engine_reader_port),
+        ] {
+            assert_eq!(
+                port, expected,
+                "case {name} ({where_from}): {what} must carry the port the engine listens on \
+                 ({expected}), got {port}"
+            );
+        }
         // Two endpoints, not one reported twice: the read role has a socket of its own, as
         // a serverless cache's reader endpoint does on its own port.
         assert_ne!(
@@ -209,17 +223,23 @@ fn assert_endpoints(case: &EndpointCase, where_from: &str, reply: &Reply) {
 /// Open a session on each endpoint and prove each serves the role it is published for: the
 /// writer's socket takes writes, the reader's answers what the cache holds and refuses a
 /// write with the engine's own `-READONLY`.
-async fn assert_serves_both_roles(case: &str, reply: &Reply, key: &str) {
+///
+/// A serverless cache is reached through a VPC endpoint in the account's own subnets, so the
+/// vantage point its endpoints are reachable from is inside that VPC: each session is opened
+/// through the register of the planes this emulator serves, exactly as the code this emulator
+/// runs there opens one, and the EXACT published authority has to be the one this cache's own
+/// plane is held under.
+async fn assert_serves_both_roles(emulator: &Emulator, case: &str, reply: &Reply, key: &str) {
     let ((writer_address, writer_port), (reader_address, reader_port)) =
         both_endpoints(reply, case);
-    let mut writer = open_tls(case, &writer_address, &writer_port).await;
+    let mut writer = open_tls_in_vpc(emulator, case, &writer_address, &writer_port).await;
     assert_eq!(
         command(case, &mut writer, &["SET", key, "written-at-the-writer"]).await,
         Resp::Status("OK".to_string()),
         "case {case}: the writer endpoint must take a write"
     );
 
-    let mut reader = open_tls(case, &reader_address, &reader_port).await;
+    let mut reader = open_tls_in_vpc(emulator, case, &reader_address, &reader_port).await;
     // ONE keyspace behind both endpoints: a read on the reader answers what the writer
     // wrote, which is what makes it the same cache's reader endpoint.
     assert_eq!(
@@ -258,6 +278,7 @@ async fn a_created_serverless_cache_polls_to_available_on_endpoints_it_answers_o
             user_group: true,
             served: true,
             engine_port: "6379",
+            engine_reader_port: "6380",
         },
         EndpointCase {
             case: "redis on its default version",
@@ -266,6 +287,7 @@ async fn a_created_serverless_cache_polls_to_available_on_endpoints_it_answers_o
             user_group: false,
             served: true,
             engine_port: "6379",
+            engine_reader_port: "6380",
         },
         EndpointCase {
             case: "memcached, an engine this emulator serves no wire for",
@@ -274,6 +296,7 @@ async fn a_created_serverless_cache_polls_to_available_on_endpoints_it_answers_o
             user_group: false,
             served: false,
             engine_port: "11211",
+            engine_reader_port: "11211",
         },
     ];
 
@@ -300,7 +323,7 @@ async fn a_created_serverless_cache_polls_to_available_on_endpoints_it_answers_o
         );
 
         if case.served {
-            assert_serves_both_roles(case.case, &described, "endpoint:key").await;
+            assert_serves_both_roles(&emulator, case.case, &described, "endpoint:key").await;
         }
     }
 }
@@ -315,14 +338,16 @@ async fn a_serverless_cache_moved_onto_a_served_engine_publishes_the_sockets_it_
         user_group: false,
         served: false,
         engine_port: "11211",
+        engine_reader_port: "11211",
     };
     create(&emulator, &unserved).await;
     let described = poll_available(&emulator, unserved.case, unserved.name).await;
     assert_endpoints(&unserved, "the poll", &described);
 
     // "Modifies the engine listed in a serverless cache request": the cache now runs an
-    // engine this emulator serves, so it is served — and the endpoints it publishes are
-    // the addresses and ports of its own sockets rather than a port nothing listens at.
+    // engine this emulator serves, so it is served — and the endpoints it publishes carry
+    // that engine's ports at addresses this emulator answers on rather than a port nothing
+    // listens at.
     let modified = emulator
         .call(
             "ModifyServerlessCache",
@@ -342,6 +367,7 @@ async fn a_serverless_cache_moved_onto_a_served_engine_publishes_the_sockets_it_
         case: "the same cache moved onto valkey",
         served: true,
         engine_port: "6379",
+        engine_reader_port: "6380",
         ..unserved
     };
     assert_endpoints(&served, "the modify", &modified);
@@ -354,5 +380,5 @@ async fn a_serverless_cache_moved_onto_a_served_engine_publishes_the_sockets_it_
         described.body
     );
     assert_endpoints(&served, "the poll after the modify", &described);
-    assert_serves_both_roles(served.case, &described, "moved:key").await;
+    assert_serves_both_roles(&emulator, served.case, &described, "moved:key").await;
 }
