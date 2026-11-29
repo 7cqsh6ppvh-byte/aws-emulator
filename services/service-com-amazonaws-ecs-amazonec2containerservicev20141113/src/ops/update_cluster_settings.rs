@@ -256,6 +256,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `UpdateClusterSettings` takes neither `tags` nor an `include`, so the response
         // reports no tag set — only the cluster's own configured state.
         let view = guard.cluster_mutation_view(&record, false);
+        // A write that turns Container Insights ON for the cluster opens the series Amazon ECS
+        // publishes for it, which the collection interval makes due with no further call from
+        // anybody ([`crate::state::drive_container_insights_clock`]). Taken with this
+        // service's guard released, since the collection writes the other stores.
+        drop(guard);
+        crate::state::drive_container_insights_clock(ctx, &self.engine, &region);
 
         Ok(UpdateClusterSettingsOutput {
             cluster: Some(view),

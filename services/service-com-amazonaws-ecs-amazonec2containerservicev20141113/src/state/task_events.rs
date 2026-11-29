@@ -840,6 +840,29 @@ pub fn drive_capacity_clock<Eng: Send + Sync + 'static>(
     spawn_task_clock_pump(ctx.callback(), engine, region);
 }
 
+/// Hand the CLUSTER whose Container Insights setting a door has just decided to the clock
+/// pump, so the collection that setting owes is taken with no further call.
+///
+/// A cluster the `containerInsights` setting is ON for owes its Container Insights collection
+/// at a fixed interval whether or not anybody calls
+/// ([`super::settle_container_insights`]): a client that turns the setting on then watches
+/// CloudWatch rather than Amazon ECS, so a series opened only by the next Amazon ECS call
+/// would never be opened at all. The door that decided the setting therefore starts the one
+/// pump every door shares.
+///
+/// Only the pump is started: deciding a cluster's setting decides nothing about a launch, so
+/// none of the steps [`drive_task_clock`] takes for a door that has just written a TASK
+/// belongs here. It changes no answer this call gives and waits for nothing.
+///
+/// Called with NO guard of this store held.
+pub fn drive_container_insights_clock<Eng: Send + Sync + 'static>(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    engine: &::std::sync::Arc<Eng>,
+    region: &str,
+) {
+    spawn_task_clock_pump(ctx.callback(), engine, region);
+}
+
 pub fn drive_task_clock<Eng: Send + Sync + 'static>(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     engine: &::std::sync::Arc<Eng>,
