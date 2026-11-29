@@ -28,6 +28,13 @@
 //! a task the update leaves TARGETLESS holds that placeholder
 //! ([`crate::state::maintenance_window_tasks::held_bound`]) whatever the request stated.
 //!
+//! An update that names a `ServiceRoleArn` HANDS this service a role to run the task as, the
+//! way the register does, so it asks for `iam:PassRole` on that role beside its own action: a
+//! caller IAM does not allow to pass it is refused `AccessDeniedException` and nothing is
+//! written ([`crate::state::identity_authorization::pass_role_refusal`]). Decided first,
+//! before either id is resolved, because AWS settles a signed call at the IAM layer ahead of
+//! the service's own code.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -225,6 +232,9 @@
 //!   about resource quotas in Amazon Web Services Systems Manager, see Systems Manager
 //!   service quotas in the Amazon Web Services General Reference.
 //! * `InternalServerError` (HTTP 500) — An error occurred on the server side.
+//! * `AccessDeniedException` (HTTP 400, widened in from the service's own errors) — The
+//!   requester doesn't have permissions to perform the requested operation: what a caller IAM
+//!   does not allow to pass the stated `ServiceRoleArn` is refused with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -256,9 +266,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // here — hence the `UpdateMaintenanceWindowTaskError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ssm#UpdateMaintenanceWindowTask")]
+// `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it ("the
+// requester doesn't have permissions to perform the requested operation") and this
+// operation's own `errors` list omits it, so the refusal a caller holding no `iam:PassRole`
+// grant gets is that shape rather than some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.ssm#UpdateMaintenanceWindowTask",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum UpdateMaintenanceWindowTaskErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     DoesNotExistException(DoesNotExistException),
     InternalServerError(InternalServerError),
 }
@@ -323,6 +341,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the maintenance window store is unavailable".to_string()),
             })
         })?;
+
+        // "The ARN of the IAM service role for Amazon Web Services Systems Manager to assume
+        // when running a maintenance window task": an update that states one hands that role
+        // over, which is an authorization about the CALLER and that role rather than about the
+        // task. Asked first, with no guard held, so a caller that may not pass the role is
+        // refused whatever else the request names and the task keeps what it held.
+        if let Some(role_arn) = input.service_role_arn.as_deref() {
+            if let Some(message) =
+                crate::state::identity_authorization::pass_role_refusal(&*self.engine, ctx, role_arn)
+            {
+                return Err(UpdateMaintenanceWindowTaskErrorModeled::AccessDeniedException(
+                    AccessDeniedException { message },
+                )
+                .into());
+            }
+        }
 
         // A replacing update that leaves out a member the register requires is missing a
         // member it was required to carry — decided before anything is read, so such a

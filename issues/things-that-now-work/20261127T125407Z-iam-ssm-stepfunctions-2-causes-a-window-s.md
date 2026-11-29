@@ -35,3 +35,10 @@ Cause 2: 'the registration was expected to be refused, it returned {WindowTaskId
 ## Steps to Reproduce
 1. Create a state machine named with the ssm- prefix, a window service role holding only AmazonSSMMaintenanceWindowRole, a due window and a target; register the STEP_FUNCTIONS task and poll for the window and state-machine executions.
 2. As a principal with no iam:PassRole on that service role, call RegisterTaskWithMaintenanceWindow for the same task.
+
+## Resolution
+Cause 2 is fixed and its recorded unit passes: a register or an update that hands Systems Manager a `ServiceRoleArn` is now decided against `iam:PassRole` on that role and refused `AccessDeniedException` when IAM does not allow the pass (services/service-com-amazonaws-ssm-amazonssm/src/state/identity_authorization.rs, ops/register_task_with_maintenance_window.rs, ops/update_maintenance_window_task.rs; driven by tests/all/maintenance_window_task_pass_role.rs).
+
+Cause 1's invoker is fixed: a dispatched STEP_FUNCTIONS task now starts the state machine its `TaskArn` names, through Step Functions itself, as a session of the role the task runs as, and the invocation reports the execution the serving service minted (src/state/maintenance_window_dispatch.rs; driven end to end across Systems Manager, Step Functions, IAM and STS by core/router/tests/all/ssm_maintenance_window_starts_its_state_machine.rs, the AWS-managed maintenance-window policy included).
+
+Its recorded unit is still cut at the replay harness's 60 s cap, for a reason this issue does not own: the unit waits first for the window's own schedule to open a run, and this emulator opens a run exactly at the occurrence the stored schedule names, so a window whose first occurrence stands further away than that cap cannot be observed running inside it. That latency is cause 1 of the still-open issues/things-that-do-not-work/20261127T125407Z-ssm-2-causes-a-maintenance-window-s-schedule.md ("a window with a due Schedule never produces an execution"), which owns the scheduler; this unit is expected to pass once that issue lands.

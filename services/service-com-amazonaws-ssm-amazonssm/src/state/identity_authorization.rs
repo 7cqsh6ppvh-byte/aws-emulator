@@ -130,6 +130,36 @@ pub fn action_for(operation: &str) -> String {
     format!("{}:{operation}", super::ARN_SERVICE)
 }
 
+/// The IAM action a caller performs when it HANDS this service a role to act under: the
+/// action IAM itself owns, on the role being handed over.
+///
+/// It is not one of this service's own actions, so it carries IAM's namespace rather than
+/// [`super::ARN_SERVICE`]: a grant of `ssm:*` does not cover it, which is exactly what makes
+/// the decision a bound on privilege escalation.
+pub const PASS_ROLE_ACTION: &str = "iam:PassRole";
+
+/// `Some(message)` when IAM does not allow the calling principal to PASS the role `role_arn`
+/// names — the sentence the refusal carries — and `None` when it does.
+///
+/// A write that hands this service a role for it to act under is two authorizations at once:
+/// the operation's own action, and [`PASS_ROLE_ACTION`] on the role handed over. The second is
+/// what stops a caller attaching an identity it has no right to use, so it is taken over the
+/// same three pieces as every other decision here ([`decide`]) with the ROLE as the resource:
+/// a grant scoped to one role covers that role alone, and an explicit `Deny` refuses whatever
+/// else the principal carries.
+///
+/// The resource is the value the REQUEST carried, before anything is looked up, so the
+/// decision does not depend on whether that role exists: a caller holding no grant must not
+/// learn from the refusal what the account holds. Asked with NO store guard held, and before
+/// the operation reads or writes anything.
+pub fn pass_role_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    role_arn: &str,
+) -> Option<String> {
+    decide_action(&caller(engine, ctx), PASS_ROLE_ACTION, role_arn, &[])
+}
+
 /// `Some(message)` when IAM does not allow `ssm:<operation>` on `resource` for the calling
 /// principal — the sentence the refusal carries — and `None` when it does.
 ///
@@ -257,18 +287,32 @@ fn decide(
     resource: &str,
     resource_policies: &[String],
 ) -> Option<String> {
-    let action = action_for(operation);
-    let refused = |reason: &str| Some(not_authorized(&caller.arn, &action, resource, reason));
+    decide_action(caller, &action_for(operation), resource, resource_policies)
+}
+
+/// [`decide`] about an action named in full, rather than about one of this service's own.
+///
+/// The decision is the same one and is taken here for both, because a request may ask for an
+/// action of ANOTHER service — the one IAM owns over a role the caller hands over
+/// ([`pass_role_refusal`]) — and a caller must be judged by one rule whichever action it asked
+/// for.
+fn decide_action(
+    caller: &Caller,
+    action: &str,
+    resource: &str,
+    resource_policies: &[String],
+) -> Option<String> {
+    let refused = |reason: &str| Some(not_authorized(&caller.arn, action, resource, reason));
     // A GRANT is read under the caller's own spellings — the session ARN and the role behind
     // it — because a statement naming the ACCOUNT delegates rather than grants. An
     // identity-based document states no `Principal` element at all, so for those documents
     // the decision rests on the action and the resource alone.
-    let granting = iam::Request::new(&action, resource, &caller.principals);
+    let granting = iam::Request::new(action, resource, &caller.principals);
     // A DENY is read under those spellings AND the account's: a statement that denies the
     // account denies each of its principals.
     let mut named = caller.principals.clone();
     named.extend(iam::account_principals(&caller.arn));
-    let denying = iam::Request::new(&action, resource, &named);
+    let denying = iam::Request::new(action, resource, &named);
 
     // An explicit `Deny` in the addressed resource's OWN policy refuses whatever any grant
     // says — including the callers the identity-based half of this gate does not bound.
@@ -293,7 +337,7 @@ fn decide(
         return None;
     }
     if !(iam::is_allowed(said, Decision::NotStated) || caller.identity_is_unbounded()) {
-        return refused(&iam::no_identity_policy_allows(&action));
+        return refused(&iam::no_identity_policy_allows(action));
     }
     let boundary = caller.boundary.as_ref()?;
     let reason = match iam::identity_decision(::std::slice::from_ref(boundary), &granting) {
@@ -301,7 +345,7 @@ fn decide(
         // An explicit deny is a fact about the boundary document, so the refusal names it;
         // a boundary that merely states nothing withheld the grant the policies gave.
         Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
-        Decision::NotStated => iam::no_permissions_boundary_allows(&action),
+        Decision::NotStated => iam::no_permissions_boundary_allows(action),
     };
     refused(&reason)
 }

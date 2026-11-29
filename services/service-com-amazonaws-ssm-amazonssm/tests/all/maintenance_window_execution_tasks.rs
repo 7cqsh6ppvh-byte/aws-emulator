@@ -134,6 +134,7 @@ fn seed_invocation(
         ended_at: Some(epoch(started + 30)),
         owner_information: Some("patch wave 1".to_string()),
         window_target_id: Some("22222222-3333-4444-5555-666666666666".to_string()),
+        owed_start: None,
     };
     engine
         .state::<ComAmazonawsSsmAmazonssmState>()

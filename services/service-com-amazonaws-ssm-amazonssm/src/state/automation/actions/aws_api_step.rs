@@ -75,7 +75,7 @@ pub async fn run(claimed: &ClaimedAction, access: Option<&AwsAccess>) -> ActionO
             "The {} action of step {} could not call {service}:{api}: {}",
             claimed.action,
             claimed.step_name,
-            not_made(&refusal)
+            not_made(&refusal, ACTION_CEILING)
         )),
     }
 }
@@ -104,7 +104,12 @@ fn served(claimed: &ClaimedAction, answer: &Answer) -> ActionOutcome {
 /// The code and the message are the called service's own, read off the answer it sent: the
 /// error shape it named in its error-type header, or the one its body names, and the message
 /// that body carries. Nothing of either is this emulator's.
-fn client_error(api: &str, answer: &Answer) -> String {
+///
+/// `pub(crate)`, not private: every piece of this crate that dispatches a call through the
+/// seam and reports what the called service answered words that refusal HERE
+/// ([`crate::state::maintenance_window_dispatch`] is the other one), so one answer cannot be
+/// rendered two ways.
+pub(crate) fn client_error(api: &str, answer: &Answer) -> String {
     let document: Value = ::serde_json::from_str(&answer.body).unwrap_or(Value::Null);
     let code = answer
         .error_type
@@ -133,8 +138,12 @@ fn error_code(error_type: &str) -> String {
         .to_string()
 }
 
-/// Why a call was not made at all, as the step reports it.
-fn not_made(refusal: &Refusal) -> String {
+/// Why a call was not made at all, as the caller that tried to make it reports it.
+///
+/// `within` is the span that call was given, which is the only part of this wording the caller
+/// states: one step's own ceiling for a step's call ([`ACTION_CEILING`]), and whatever span the
+/// caller gave it elsewhere. `pub(crate)` for the reason [`client_error`] is.
+pub(crate) fn not_made(refusal: &Refusal, within: ::std::time::Duration) -> String {
     match refusal {
         Refusal::UnknownService => {
             "this emulator reaches no service of that name in process".to_string()
@@ -147,8 +156,8 @@ fn not_made(refusal: &Refusal) -> String {
             "the answer is larger than one call may read back".to_string()
         }
         Refusal::TimedOut => format!(
-            "the call did not finish inside the {} seconds one step may take",
-            ACTION_CEILING.as_secs()
+            "the call did not finish inside the {} seconds it was given",
+            within.as_secs()
         ),
         Refusal::NotMade(detail) => detail.clone(),
     }

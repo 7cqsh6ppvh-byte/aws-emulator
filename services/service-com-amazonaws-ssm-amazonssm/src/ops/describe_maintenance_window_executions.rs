@@ -215,6 +215,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A window — and so every run of it — lives in the Region its endpoint names, which is
         // the signed credential scope's.
         let region = crate::state::request_region(ctx.parts());
+        // A `STEP_FUNCTIONS` task of a run this window has already dispatched owes Step
+        // Functions one start, from the dispatch instant on whether or not anybody called, so
+        // the calls the clock owes are made before this read takes the store, with no guard
+        // held (`crate::state::maintenance_window_dispatch`).
+        crate::state::maintenance_window_dispatch::advance_maintenance_window_dispatches(
+            &*self.engine,
+            ctx,
+            &region,
+        )
+        .await;
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The runs this window's schedule has opened by now, and how far each of them has

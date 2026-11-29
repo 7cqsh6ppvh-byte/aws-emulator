@@ -36,6 +36,14 @@
 //! services are reachable in, so no register of either task type is refused for where it was
 //! sent.
 //!
+//! A register that names a `ServiceRoleArn` HANDS this service a role to run the task as, so
+//! it asks for `iam:PassRole` on that role beside its own action: a caller IAM does not allow
+//! to pass it is refused `AccessDeniedException` and nothing is written
+//! ([`crate::state::identity_authorization::pass_role_refusal`]). Decided first, before the
+//! window is resolved and before the idempotency token is read, because AWS settles a signed
+//! call at the IAM layer ahead of the service's own code — and a register naming no role
+//! hands over nothing, so it asks for no such grant.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -162,6 +170,9 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 400, widened in from the service's own errors) — The
+//!   requester doesn't have permissions to perform the requested operation: what a caller IAM
+//!   does not allow to pass the stated `ServiceRoleArn` is refused with.
 //! * `DoesNotExistException` (HTTP 400) — Error returned when the ID specified for a
 //!   resource, such as a maintenance window or patch baseline, doesn't exist. For information
 //!   about resource quotas in Amazon Web Services Systems Manager, see Systems Manager
@@ -191,9 +202,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // here — hence the `RegisterTaskWithMaintenanceWindowError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ssm#RegisterTaskWithMaintenanceWindow")]
+// `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it ("the
+// requester doesn't have permissions to perform the requested operation") and this
+// operation's own `errors` list omits it, so the refusal a caller holding no `iam:PassRole`
+// grant gets is that shape rather than some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.ssm#RegisterTaskWithMaintenanceWindow",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum RegisterTaskWithMaintenanceWindowErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     DoesNotExistException(DoesNotExistException),
     FeatureNotAvailableException(FeatureNotAvailableException),
     IdempotentParameterMismatch(IdempotentParameterMismatch),
@@ -266,6 +285,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+
+        // "The ARN of the IAM service role for Amazon Web Services Systems Manager to assume
+        // when running a maintenance window task": a register that states one hands that role
+        // over, which is an authorization about the CALLER and that role rather than about the
+        // window. Asked first, with no guard held, so a caller that may not pass the role is
+        // refused whatever the rest of the request names and nothing is written for it.
+        if let Some(role_arn) = input.service_role_arn.as_deref() {
+            if let Some(message) =
+                crate::state::identity_authorization::pass_role_refusal(&*self.engine, ctx, role_arn)
+            {
+                return Err(
+                    RegisterTaskWithMaintenanceWindowErrorModeled::AccessDeniedException(
+                        AccessDeniedException { message },
+                    )
+                    .into(),
+                );
+            }
+        }
 
         // A window and its tasks live in the Region its endpoint names, which is the signed
         // credential scope's — so the window id is resolved against that Region's records.

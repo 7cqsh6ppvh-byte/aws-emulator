@@ -300,8 +300,15 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
             "cron(15 3 * * ? *)".to_string(),
             Duration::from_secs(3 * 86_400),
             vec![TaskSpec {
-                task_type: "STEP_FUNCTIONS",
-                task_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:nightly",
+                // Not a `STEP_FUNCTIONS` task: dispatching one really starts the state
+                // machine its `TaskArn` names, through the Step Functions service
+                // (`crate::state::maintenance_window_dispatch`), and this suite mounts this
+                // service alone — so the task types here are the ones whose dispatch records a
+                // run without calling another service. The `STEP_FUNCTIONS` dispatch is driven
+                // across both services in
+                // `core/router/tests/all/ssm_maintenance_window_starts_its_state_machine.rs`.
+                task_type: "AUTOMATION",
+                task_arn: "AWS-RunPatchBaseline",
                 priority: 1,
                 targets: Some(json!([{ "Key": "tag:Patch Group", "Values": ["prod"] }])),
                 invocations: 1,

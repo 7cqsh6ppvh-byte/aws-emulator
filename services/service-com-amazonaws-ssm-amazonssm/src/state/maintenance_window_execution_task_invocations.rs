@@ -83,6 +83,11 @@ pub struct MaintenanceWindowExecutionTaskInvocationRecord {
     /// ([`super::maintenance_window_targets`]), or `None` for a task that targeted nodes
     /// directly.
     pub window_target_id: Option<String>,
+    /// The call this dispatch still owes the service its task names, or `None` for one that
+    /// owes none — because the call has been made, because a cancel of the run gave it up, or
+    /// because the task's type names no call this emulator performs
+    /// ([`super::maintenance_window_dispatch`]).
+    pub owed_start: Option<super::maintenance_window_dispatch::OwedStateMachineStart>,
 }
 
 impl MaintenanceWindowExecutionTaskInvocationRecord {
@@ -260,6 +265,7 @@ mod tests {
             ended_at: None,
             owner_information: None,
             window_target_id: None,
+            owed_start: None,
         }
     }
 

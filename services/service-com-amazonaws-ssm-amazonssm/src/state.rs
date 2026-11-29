@@ -486,6 +486,11 @@ pub mod maintenance_window_execution_task_invocations;
 /// the run, its task executions and their invocations to a terminal status.
 pub mod maintenance_window_runs;
 
+/// What a dispatched maintenance-window task PERFORMS in the service its `TaskArn` names: the
+/// `STEP_FUNCTIONS` task starting the state machine it was registered to run, as the role the
+/// task runs as.
+pub mod maintenance_window_dispatch;
+
 /// What an update that takes a `Replace` flag leaves behind: the one reading of an omitted
 /// member every such operation of this service holds to.
 pub mod replacing_update;

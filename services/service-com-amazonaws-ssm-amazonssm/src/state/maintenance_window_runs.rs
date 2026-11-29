@@ -38,13 +38,16 @@
 //! ([`carried_forward`]), so a record that has reached an outcome keeps it.
 //!
 //! What this module does NOT invent: the work a task would do on a node. A run records that
-//! its registered tasks were dispatched and what became of each dispatch; it reports no
-//! `ExecutionId` for an action in another service, because nothing in this emulator ran a
-//! Lambda function, a Step Functions state machine or an Automation runbook on a window's
-//! behalf. The window's own `Cutoff` is read by the schedule series that places a run inside
-//! the window's open period; it stops no task here, because the whole of a run's progression
-//! (a handful of seconds) falls inside the shortest window the model admits (`Duration`
-//! 1..24 hours), so no task of it is ever still waiting when the cutoff is reached.
+//! its registered tasks were dispatched and what became of each dispatch. For the one task
+//! type whose `TaskArn` names an action this emulator PERFORMS — a `STEP_FUNCTIONS` task's
+//! state machine — the dispatch really starts it in that service and reports the `ExecutionId`
+//! that service minted ([`super::maintenance_window_dispatch`]); for every other task type it
+//! reports no `ExecutionId`, because nothing in this emulator ran a Lambda function or an
+//! Automation runbook on a window's behalf. The window's own `Cutoff` is read by the schedule
+//! series that places a run inside the window's open period; it stops no task here, because
+//! the whole of a run's progression (a handful of seconds) falls inside the shortest window
+//! the model admits (`Duration` 1..24 hours), so no task of it is ever still waiting when the
+//! cutoff is reached.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -54,6 +57,7 @@ use super::maintenance_window_execution_tasks::MaintenanceWindowExecutionTaskRec
 use super::maintenance_window_executions::{
     MaintenanceWindowExecutionRecord, EXECUTION_STATUS_PENDING,
 };
+use super::maintenance_window_dispatch::{OwedStateMachineStart, TASK_TYPE_STEP_FUNCTIONS};
 use super::maintenance_window_tasks::{MaintenanceWindowTaskRecord, WINDOW_TARGET_IDS_KEY};
 use super::ComAmazonawsSsmAmazonssmState;
 
@@ -398,6 +402,34 @@ fn invocation_targets(task: &MaintenanceWindowTaskRecord) -> Vec<Option<String>>
     targets
 }
 
+/// What ONE dispatch of `task` has to PERFORM in the service the task's `TaskArn` names, or
+/// `None` for a task whose type names no action this emulator makes.
+///
+/// A `STEP_FUNCTIONS` task's `TaskArn` is a state machine — "for STEP_FUNCTIONS tasks, the
+/// value is the state machine ARN" (`MaintenanceWindowTask$TaskArn`) — so dispatching it is a
+/// start of that state machine, carrying "the inputs for the STEP_FUNCTIONS task" and made as
+/// the role the task runs as ([`super::maintenance_window_dispatch`]). Recorded as OWED rather
+/// than made here: this walk is pure computation under the store's lock, and a call into
+/// another service is neither.
+#[must_use]
+fn owed_state_machine_start(
+    task: &MaintenanceWindowTaskRecord,
+) -> Option<OwedStateMachineStart> {
+    if task.task_type != TASK_TYPE_STEP_FUNCTIONS {
+        return None;
+    }
+    Some(OwedStateMachineStart {
+        state_machine_arn: task.task_arn.clone(),
+        service_role_arn: task.service_role_arn.clone(),
+        input: task
+            .task_invocation_parameters
+            .as_ref()
+            .and_then(|parameters| parameters.step_functions.as_ref())
+            .and_then(|step_functions| step_functions.input.clone()),
+        claimed_at: None,
+    })
+}
+
 impl ComAmazonawsSsmAmazonssmState {
     /// Materialise everything the clock owes every maintenance window at `now`: the runs its
     /// schedule has already opened, and how far each of those runs has got.
@@ -513,8 +545,10 @@ impl ComAmazonawsSsmAmazonssmState {
                         window_execution_id: window_execution_id.clone(),
                         task_execution_id: task_execution_id.clone(),
                         invocation_id,
-                        // Nothing in this emulator ran an action in the service the task
-                        // names, so the invocation reports no id for one.
+                        // The id of the action in the service the task names is that
+                        // service's to mint, and nothing has called it yet: the invocation
+                        // reports one once the call this dispatch owes has been made
+                        // ([`super::maintenance_window_dispatch`]).
                         execution_id: None,
                         task_type: task.task_type.clone(),
                         parameters: None,
@@ -524,6 +558,11 @@ impl ComAmazonawsSsmAmazonssmState {
                         ended_at: None,
                         owner_information,
                         window_target_id,
+                        // What this dispatch has to PERFORM in the service the task's
+                        // `TaskArn` names, for the one task type whose action this emulator
+                        // makes: owed from the dispatch instant on, and made by whichever
+                        // request next reports the run.
+                        owed_start: owed_state_machine_start(task),
                     },
                 );
             }
