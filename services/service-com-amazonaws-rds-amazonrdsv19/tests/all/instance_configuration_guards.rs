@@ -790,6 +790,16 @@ async fn a_point_in_time_restore_returns_the_data_of_the_instant_it_names() {
     let described = poll_until_available(&router, "the restored instance", "emu-pitr-target").await;
     let (restored_address, restored_port) =
         crate::db_instance_engine_endpoint::endpoint_of(&described);
+    // A restore is a SEPARATE DB instance, so the endpoint it publishes is its OWN: the pair
+    // a client dials is not the source's. The HOST of every data plane this emulator serves
+    // is the one interface the core binds its resource listeners on — a published address has
+    // to be an address this process answers at — so what distinguishes one instance's engine
+    // endpoint from another's here is the port the core assigned it.
+    assert_ne!(
+        (restored_address.as_str(), restored_port),
+        (address.as_str(), port),
+        "the restored instance must publish an engine endpoint of its own, got the source's"
+    );
     // The restored instance keeps the SOURCE's master credential, so the same login opens a
     // session on it.
     let mut target = postgres_login(

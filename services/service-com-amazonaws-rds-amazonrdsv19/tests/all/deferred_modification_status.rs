@@ -13,13 +13,18 @@
 //! the instance in the status it is running under, with the requested values reported in
 //! `PendingModifiedValues` ("changes that will be applied during the next maintenance
 //! window"), and the instance goes on accepting what that status allows — the
-//! `RebootDBInstance` such a change waits for, which applies it. A modification that IS
+//! `RebootDBInstance` such a change waits for, which applies the settings a restart puts
+//! into force ("some parameter changes ... are applied on the next call to
+//! RebootDBInstance" — SOME of them) and leaves the rest staged. A modification that IS
 //! being applied, because the caller asked for it as soon as possible, reports `modifying`
 //! and takes no reboot until it has settled.
 //!
 //! The table below spans what the rule generalises over: the kinds of value
 //! `PendingModifiedValues` carries — a published certificate identifier, an integer, an
-//! instance class and a boolean — each staged, read back, and then applied by a reboot.
+//! instance class and a boolean — each staged and read back, and each either applied by the
+//! reboot or left staged by it, which is the certificate authority of the instance's server
+//! certificate: material the service installs rather than a value the engine reads when it
+//! comes up, so a restart rotates nothing.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     supported_ca_certificate_identifiers, DEFAULT_CA_CERTIFICATE_IDENTIFIER,
@@ -66,6 +71,10 @@ struct DeferralCase {
     reported_as: &'static str,
     /// What the instance reports for `reported_as` before the modification.
     was: &'static str,
+    /// Whether the RESTART a reboot performs is what applies this setting, or whether the
+    /// setting waits for the service's own maintenance window however often the instance is
+    /// restarted.
+    applied_by_reboot: bool,
 }
 
 /// The settings driven through the rule, one per kind of value `PendingModifiedValues`
@@ -83,6 +92,7 @@ const DEFERRED: &[DeferralCase] = &[
         value: "rds-ca-ecc384-g1",
         reported_as: "CACertificateIdentifier",
         was: DEFAULT_CA_CERTIFICATE_IDENTIFIER,
+        applied_by_reboot: false,
     },
     DeferralCase {
         case: "another CA certificate",
@@ -91,6 +101,7 @@ const DEFERRED: &[DeferralCase] = &[
         value: "rds-ca-rsa4096-g1",
         reported_as: "CACertificateIdentifier",
         was: DEFAULT_CA_CERTIFICATE_IDENTIFIER,
+        applied_by_reboot: false,
     },
     DeferralCase {
         case: "allocated storage",
@@ -99,6 +110,7 @@ const DEFERRED: &[DeferralCase] = &[
         value: "40",
         reported_as: "AllocatedStorage",
         was: STORAGE,
+        applied_by_reboot: true,
     },
     DeferralCase {
         case: "the DB instance class",
@@ -107,6 +119,7 @@ const DEFERRED: &[DeferralCase] = &[
         value: "db.t3.small",
         reported_as: "DBInstanceClass",
         was: CLASS,
+        applied_by_reboot: true,
     },
     DeferralCase {
         case: "a Multi-AZ deployment",
@@ -115,6 +128,7 @@ const DEFERRED: &[DeferralCase] = &[
         value: "true",
         reported_as: "MultiAZ",
         was: "false",
+        applied_by_reboot: true,
     },
 ];
 
@@ -271,8 +285,8 @@ async fn a_modification_left_for_the_window_keeps_the_instance_in_service() {
         );
 
         // And because it is available, the reboot the staged change waits for is ACCEPTED,
-        // which is what applies it: "some parameter changes ... are applied on the next call
-        // to RebootDBInstance".
+        // which is what applies the settings a restart puts into force: "some parameter
+        // changes ... are applied on the next call to RebootDBInstance".
         let rebooted = expect_ok(
             case.case,
             call(
@@ -297,22 +311,48 @@ async fn a_modification_left_for_the_window_keeps_the_instance_in_service() {
             &router,
             case.case,
             case.identifier,
-            "the instance available again with nothing pending",
+            "the instance available again after the restart",
             |instance| {
                 optional_text(instance, "DBInstanceStatus").as_deref() == Some("available")
-                    && pending(instance).is_none()
+                    && pending(instance).is_none() == case.applied_by_reboot
             },
         )
         .await;
         let live = optional_text(&settled, case.reported_as);
+        let expected = match case.applied_by_reboot {
+            true => case.value,
+            // A setting the service itself has to act on is not put into force by an engine
+            // coming back up: the instance still runs under what it had, and the requested
+            // value is still staged for the window.
+            false => case.was,
+        };
         assert_eq!(
             live.as_deref(),
-            Some(case.value),
-            "case {:?}: expected the reboot to apply {} as {:?}, got {live:?}",
+            Some(expected),
+            "case {:?}: expected the live {} to read {expected:?} after the reboot, got \
+             {live:?}",
             case.case,
-            case.reported_as,
-            case.value
+            case.reported_as
         );
+        if !case.applied_by_reboot {
+            let staged = pending(&settled).unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: a setting a restart does not apply stays staged, got \
+                     {settled}",
+                    case.case
+                )
+            });
+            let reported = optional_text(&staged, case.reported_as);
+            assert_eq!(
+                reported.as_deref(),
+                Some(case.value),
+                "case {:?}: expected {} still staged as {:?} after the reboot, got \
+                 {reported:?}",
+                case.case,
+                case.reported_as,
+                case.value
+            );
+        }
     }
 }
 
@@ -395,6 +435,20 @@ fn the_fixtures_are_well_formed() {
         "the poll deadline must be generous beside the span a transition is owed in"
     );
     let published = supported_ca_certificate_identifiers();
+    // The table spans BOTH classes of staged setting: the ones a restart puts into force and
+    // the ones that wait for the service's own window however often the instance restarts.
+    for applied_by_reboot in [true, false] {
+        assert!(
+            DEFERRED
+                .iter()
+                .any(|case| case.applied_by_reboot == applied_by_reboot),
+            "the table must carry a row whose setting a reboot {} apply",
+            match applied_by_reboot {
+                true => "does",
+                false => "does not",
+            }
+        );
+    }
     for case in DEFERRED {
         if case.member != "CACertificateIdentifier" {
             continue;

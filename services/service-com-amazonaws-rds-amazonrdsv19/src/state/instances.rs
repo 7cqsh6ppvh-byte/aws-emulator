@@ -546,22 +546,30 @@ impl DbInstanceRecord {
         }
     }
 
-    /// Apply whatever is staged NOW, whether or not its window has come round: what
-    /// `ApplyImmediately` asks for ("the modifications in this request and any pending
-    /// modifications are asynchronously applied as soon as possible"), and what the reboot
-    /// a deferred change waits for does ("Some parameter changes ... are applied on the
-    /// next call to RebootDBInstance").
+    /// Apply whatever is staged NOW that the RESTART of this instance's engine puts into
+    /// force, whether or not its window has come round: what the reboot a deferred change
+    /// waits for does ("Some parameter changes ... are applied on the next call to
+    /// RebootDBInstance").
+    ///
+    /// Only "some": a setting the SERVICE has to act on rather than one the engine comes up
+    /// under is left staged, so a restart cannot report a change it did not make
+    /// ([`DeferredModification::withhold_settings_a_restart_does_not_apply`]) — such a
+    /// setting is applied by the maintenance window the deferral waits for, or at the instant
+    /// `ApplyImmediately` asked for it ([`Self::settle_deferred_modification`]).
     ///
     /// Returns whether anything was applied, so a caller can report the instance
     /// `modifying` for a change this call really made.
-    pub fn apply_deferred_modification(&mut self) -> bool {
-        match self.deferred_modification.take() {
-            Some(staged) => {
-                staged.apply(self);
-                true
-            }
-            None => false,
+    pub fn apply_deferred_modification_on_restart(&mut self) -> bool {
+        let Some(mut staged) = self.deferred_modification.take() else {
+            return false;
+        };
+        let withheld = staged.withhold_settings_a_restart_does_not_apply();
+        let applied = !staged.is_empty();
+        staged.apply(self);
+        if !withheld.is_empty() {
+            self.deferred_modification = Some(withheld);
         }
+        applied
     }
 
     /// Drop every value a modification staged that the instance is ALREADY running under,

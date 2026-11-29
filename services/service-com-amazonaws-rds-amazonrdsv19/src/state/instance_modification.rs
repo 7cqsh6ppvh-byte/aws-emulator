@@ -288,6 +288,34 @@ impl DeferredModification {
         }
     }
 
+    /// Take out of this record the settings the RESTART of the instance's engine does not put
+    /// into force, and hand them back as the modification that stays staged.
+    ///
+    /// `ApplyImmediately`: "Some parameter changes can cause an outage and are applied on the
+    /// next call to RebootDBInstance, or the next failure reboot" — SOME of them, which is
+    /// why a restart is not the same door as the maintenance window. A setting the engine
+    /// comes up under is in force the moment it comes back up, and a setting the SERVICE has
+    /// to act on is in force when that action is carried out: the window a deferred
+    /// modification waits for, or the instant `ApplyImmediately` asked for it at.
+    ///
+    /// `CACertificateIdentifier` is of the second kind: "the CA certificate identifier to use
+    /// for the DB instance's server certificate" is certificate material Amazon RDS installs
+    /// for the instance rather than a value its engine reads at startup, so restarting the
+    /// engine rotates nothing. A staged rotation therefore survives a reboot untouched — the
+    /// instance keeps serving the certificate it was issued under and goes on reporting the
+    /// requested authority in `PendingModifiedValues`, which is the only signal a caller has
+    /// that the rotation has not landed yet.
+    pub fn withhold_settings_a_restart_does_not_apply(&mut self) -> Self {
+        Self {
+            ca_certificate_identifier: self.ca_certificate_identifier.take(),
+            // WHEN the withheld settings are owed goes with them: one the caller asked for as
+            // soon as possible is still owed at that instant, and one left for the window
+            // still waits for the window.
+            apply_at: self.apply_at,
+            ..Self::default()
+        }
+    }
+
     /// Drop every staged value the instance is ALREADY running under, since such a value
     /// identifies no change: `PendingModifiedValues` reports "changes that will be applied
     /// during the next maintenance window", and applying a setting the instance already has

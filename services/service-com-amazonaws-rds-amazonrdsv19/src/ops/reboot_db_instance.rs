@@ -251,11 +251,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.pending_failover = input.force_failover.unwrap_or(false);
         // "Some parameter changes can cause an outage and are applied on the next call to
         // RebootDBInstance": a modification staged for the maintenance window
-        // (`ApplyImmediately` disabled) is applied by the restart this call performs, so
-        // the instance comes back up under those settings and has nothing pending. A
+        // (`ApplyImmediately` disabled) is applied by the restart this call performs — SOME
+        // of it, because a setting the service itself has to act on, the certificate
+        // authority of the instance's server certificate among them, is not put into force by
+        // an engine coming back up and stays staged for its window
+        // ([`crate::state::DbInstanceRecord::apply_deferred_modification_on_restart`]). A
         // staged rename is applied with the rest; the record moves to its new key on the
         // next settle, which every handler runs before it reads the store.
-        record.apply_deferred_modification();
+        record.apply_deferred_modification_on_restart();
         // "Rebooting a DB instance restarts the database engine service": the engine's run
         // starts again when the momentary outage is OVER — the instant the clock owes the
         // instance `available` above — so a parameter change that was waiting for a reboot
