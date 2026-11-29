@@ -209,6 +209,13 @@ impl ComAmazonawsBillingAwsbillingState {
     /// service's test suite: spend accrues from a billing run, which this
     /// emulator does not perform, so a future operation that bills usage is
     /// what will call this in production.
+    ///
+    /// A bill recorded here is a bill the account's credits are applied to, so
+    /// the credit-application pass runs over the store afterwards (see the
+    /// `credit_application` module): whichever order a credit and the bill it
+    /// covers are recorded in, the applications they owe each other are
+    /// materialised. The pass is convergent, so a record that changes nothing
+    /// applies nothing.
     pub fn record_support_eligible_spend(&mut self, spend: SupportEligibleSpend) -> bool {
         let key = spend.key();
         if !self.support_eligible_spend.contains_key(&key)
@@ -217,6 +224,7 @@ impl ComAmazonawsBillingAwsbillingState {
             return false;
         }
         self.support_eligible_spend.insert(key, spend);
+        self.apply_credits_to_bills(::std::time::SystemTime::now());
         true
     }
 

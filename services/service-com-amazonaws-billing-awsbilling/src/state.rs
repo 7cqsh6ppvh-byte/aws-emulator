@@ -36,7 +36,10 @@
 //! and [`ComAmazonawsBillingAwsbillingState::credit_allocations`] the credits
 //! applied to an account's bills, keyed by [`CreditAllocation::key`] so a
 //! reverse walk is the `billingMonth`-descending order
-//! `GetCreditAllocationHistory` documents.
+//! `GetCreditAllocationHistory` documents. What puts an entry there is the
+//! credit-application pass of the `credit_application` module: it applies the
+//! balance of each credit to the charges of the bills below, in the order AWS
+//! applies several credits to one bill, and consumes the balance it applied.
 //!
 //! [`ComAmazonawsBillingAwsbillingState::support_eligible_spend`] holds the
 //! Support-eligible spend of each linked account and billing month, from which
@@ -71,6 +74,12 @@ use crate::ops::types::{
 mod support_charges;
 
 pub use support_charges::*;
+
+/// The credit-application pass that applies the credits the account holds to
+/// those bills, which `GetCreditAllocationHistory` reports the history of.
+mod credit_application;
+
+pub use credit_application::*;
 
 /// The Support subscription contracts those same bills record, which
 /// `ListBusinessSupportSubscriptionHistory` reports.
@@ -781,9 +790,11 @@ pub struct ComAmazonawsBillingAwsbillingState {
     /// [`CreditAllocation::key`] so `GetCreditAllocationHistory`'s page
     /// boundaries are stable. Bounded by [`CreditAllocation::MAX_RESIDENT`].
     ///
-    /// Empty on a fresh emulator: an allocation is written when a credit is
-    /// applied to a bill, and this emulator runs no billing pipeline, so only a
-    /// future operation that applies credits adds entries here.
+    /// An allocation is written when a credit this store holds is applied to a
+    /// charge on a bill this store records, by the credit-application pass of
+    /// the `credit_application` module ([`Self::apply_credits_to_bills`]), so
+    /// an account whose bills no credit of it covers has no history — and one
+    /// that redeems a credit covering a recorded bill has one.
     pub credit_allocations: BTreeMap<String, CreditAllocation>,
     /// `clientToken` -> the ARN its first `CreateBillingView` minted, so a
     /// replayed create returns that ARN instead of making a second view.
@@ -914,9 +925,9 @@ impl Default for ComAmazonawsBillingAwsbillingState {
         Self {
             billing_views,
             billing_view_segments,
-            // No credit has been applied to a bill yet, so the account has no
-            // allocation history: AWS documents no credit every account owns
-            // by default, the way it documents the PRIMARY billing view.
+            // A fresh account holds no credit and no bill, so nothing has been
+            // applied to one: AWS documents no credit every account owns by
+            // default, the way it documents the PRIMARY billing view.
             credit_allocations: BTreeMap::new(),
             idempotency_tokens: HashMap::new(),
             next_view_id: 1,
@@ -1044,10 +1055,12 @@ impl ComAmazonawsBillingAwsbillingState {
     ///
     /// Answers `false` without writing when the store is already at
     /// [`CreditAllocation::MAX_RESIDENT`], so the caller refuses rather than
-    /// growing the store without a bound. The only writer today is this
-    /// service's test suite: a credit is APPLIED to a bill by a billing run,
-    /// which this emulator does not perform, so a future operation that applies
-    /// credits is what will call this in production.
+    /// growing the store without a bound.
+    ///
+    /// An allocation is written when a credit is APPLIED to a charge on a bill,
+    /// which is what [`Self::apply_credits_to_bills`] — the credit-application
+    /// pass of the `credit_application` module — decides and persists through
+    /// here; nothing else writes this store.
     pub fn record_credit_allocation(&mut self, allocation: CreditAllocation) -> bool {
         let key = allocation.key();
         if !self.credit_allocations.contains_key(&key)

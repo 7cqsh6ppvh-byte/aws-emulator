@@ -8,6 +8,11 @@
 //! the ledger `GetCredits` reports from, with the promotion's own amount and validity
 //! period. A code nothing issued to the calling account, one already redeemed, and one
 //! past its validity period are each refused with the modeled `ValidationException`.
+//! The minted credit is then applied, as the model's "automatically applied to
+//! subsequent bills" promises, to the charges of the bills this emulator records that
+//! it covers — the credit-application pass of `crate::state`'s `credit_application`
+//! module — so the applications are read back through `GetCreditAllocationHistory`
+//! and the balance they consumed through `GetCredits`.
 //!
 //! ## Shape of an operation
 //!
@@ -257,6 +262,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The modeled `RedeemCreditsResponse` carries no member: what the redemption
         // produced is read back through `GetCredits`.
+
+        // "The credit is then automatically applied to subsequent bills according to
+        // the standard credit application order." A credit entering the ledger is one
+        // of the two events that can make an application due, so the
+        // credit-application pass runs here: the credit this redemption minted is
+        // applied to the charges of every bill this store records that it covers, and
+        // each application is persisted as the entry `GetCreditAllocationHistory`
+        // reports (see the `credit_application` module of `crate::state`). The pass is
+        // convergent, so a redemption that finds no bill of the account applies
+        // nothing, and the pass that runs when a bill of it is recorded applies the
+        // credit then.
+        let applications = store.apply_credits_to_bills(now);
+        if applications > 0 {
+            tracing::info!(
+                operation = "RedeemCredits",
+                account_id = %account_id,
+                credit_id = %credit_id,
+                applications,
+                "applied the account's credits to the charges of the bills they cover"
+            );
+        }
+
         Ok(RedeemCreditsOutput {})
     }
 }

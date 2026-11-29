@@ -34,6 +34,52 @@ pub fn amount(minor: i64) -> String {
     format!("{sign}{}.{:02}", magnitude / scale, magnitude % scale)
 }
 
+/// The amount of minor units a modeled money member's decimal string states —
+/// the inverse of [`amount`], so an amount this service reported round-trips
+/// back to the scale its arithmetic is done on.
+///
+/// The modeled `CurrencyAmount` is "the amount as a decimal string (for
+/// example, `"743.21"`)", so the value is read as a whole part and up to the two
+/// fraction digits [`MINOR_UNITS_PER_UNIT`] gives a minor unit; a leading `-` is
+/// read as well, for the negative amounts the `Amount$currencyAmount` doc says
+/// "represent credits that reduce a bill".
+///
+/// `None` for a value that states no such amount — one with no digits, with a
+/// finer fraction than a minor unit, or too large for the scale — so a caller
+/// computing on money refuses rather than rounding a value it cannot read.
+pub fn amount_minor(text: &str) -> Option<i64> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, fraction) = match digits.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (digits, ""),
+    };
+    if whole.is_empty()
+        || fraction.len() > FRACTION_DIGITS
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    // A shorter fraction states the coarser part of a minor unit ("1.5" is 150
+    // of them), so it is scaled up rather than read as written.
+    let scale = 10_i64.checked_pow(u32::try_from(FRACTION_DIGITS - fraction.len()).ok()?)?;
+    let minor = whole
+        .parse::<i64>()
+        .ok()?
+        .checked_mul(MINOR_UNITS_PER_UNIT)?
+        .checked_add(fraction.parse::<i64>().unwrap_or_default().checked_mul(scale)?)?;
+    Some(if negative { -minor } else { minor })
+}
+
+/// How many fraction digits one minor unit of [`MINOR_UNITS_PER_UNIT`] is
+/// written with — the width [`amount`] renders and [`amount_minor`] reads.
+const FRACTION_DIGITS: usize = 2;
+
 /// A basis-point rate as the decimal fraction the modeled rate members carry.
 ///
 /// From the `discountPercentage` doc: "expressed as a decimal (for example,

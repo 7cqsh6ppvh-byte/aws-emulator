@@ -14,14 +14,12 @@
 //! being a position among the entries ONE request selected, so this read takes
 //! one back only from a request that selects the same ones.
 //!
-//! NOTE: nothing in this emulator writes that store yet — an allocation exists
-//! only once a credit has been APPLIED to a bill, and the emulator runs no
-//! billing pipeline (a credit `GetCredits` holds is not an application of one).
-//! So on a running emulator this reports an empty list until an operation that
-//! applies credits exists; the suite at
-//! `tests/all/credit_allocation_history.rs` persists records through
-//! `ComAmazonawsBillingAwsbillingState::record_credit_allocation` to exercise
-//! the selection, ordering and paging rules. Nothing here synthesises an entry.
+//! NOTE: an allocation exists only once a credit has been APPLIED to a
+//! charge on a bill, which the credit-application pass of
+//! `crate::state`'s `credit_application` module decides and persists —
+//! so this reports the applications of the credits the account holds to
+//! the bills this emulator records, and an account with no bill a credit
+//! of it covers has an empty history. Nothing here synthesises an entry.
 //!
 //! ## Shape of an operation
 //!
