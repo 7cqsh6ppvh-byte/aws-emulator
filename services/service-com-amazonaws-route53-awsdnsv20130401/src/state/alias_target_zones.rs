@@ -27,24 +27,46 @@
 //! account, so there is nothing to hold a target against and every target it
 //! names is accepted.
 //!
+//! A target that names an ADDRESS rather than a name is held against the SERVICE
+//! whose resource answers there. A resource's endpoint in this emulator is
+//! published as the `host:port` a client dials ([`super::alias_target_planes`]),
+//! not as a name in the owning service's zone, so an address lies within a
+//! published target zone exactly when the service that published it is the
+//! service whose resources that zone holds — one zone id per service is what the
+//! published ids are ([`published_target_zone_service`]) — and an address another
+//! service published for one of ITS resources names no resource of that zone.
+//!
 //! Read from `smithy_query(query="doc",shape="AliasTarget",member="HostedZoneId")`
 //! and the same query for `DNSName`.
 
 use crate::state::{dns_name_address, name_is_in_zone, normalize_zone_id};
 
 /// The target zones AWS publishes ONE id for, each with the domain the names of
-/// the resources it holds lie in.
+/// the resources it holds lie in and the signing name of the service those
+/// resources belong to.
 ///
 /// `AliasTarget$HostedZoneId` spells both out — "CloudFront distribution:
 /// Specify `Z2FDTNDATAQYW2`" and "Global Accelerator accelerator: Specify
 /// `Z2BJ6XQ5FK7U4H`" — and `AliasTarget$DNSName` the domain each one's names lie
 /// in: "the name of the associated CloudFront distribution, such as
 /// `da1b2c3d4e5.cloudfront.net`", and an accelerator's own DNS name, which is a
-/// label under `awsglobalaccelerator.com`.
-pub const GLOBAL_TARGET_ZONE_DOMAINS: &[(&str, &str)] = &[
-    ("Z2FDTNDATAQYW2", "cloudfront.net"),
-    ("Z2BJ6XQ5FK7U4H", "awsglobalaccelerator.com"),
+/// label under `awsglobalaccelerator.com`. Each id names the zone of ONE
+/// service's resources, which is the service named beside it (its `sigv4Name`,
+/// the name this emulator records a published data-plane address under).
+pub const GLOBAL_TARGET_ZONE_DOMAINS: &[(&str, &str, &str)] = &[
+    ("Z2FDTNDATAQYW2", "cloudfront.net", "cloudfront"),
+    (
+        "Z2BJ6XQ5FK7U4H",
+        "awsglobalaccelerator.com",
+        "globalaccelerator",
+    ),
 ];
+
+/// The signing name of the service whose resources every Amazon S3 website
+/// target zone holds: the website endpoints of a Region are Amazon S3's own
+/// (`AliasTarget$DNSName`, "the domain name of the Amazon S3 website endpoint
+/// that you created the bucket in").
+const S3_WEBSITE_TARGET_ZONE_SERVICE: &str = "s3";
 
 /// The hosted zone id AWS publishes for each Region's Amazon S3 WEBSITE
 /// endpoints, paired with the Region whose endpoints that zone holds.
@@ -127,9 +149,9 @@ pub fn s3_website_domains(region: &str) -> [String; 2] {
 /// this service resolves.
 #[must_use]
 pub fn published_target_zone_domains(zone_id: &str) -> Vec<String> {
-    if let Some((_, domain)) = GLOBAL_TARGET_ZONE_DOMAINS
+    if let Some((_, domain, _)) = GLOBAL_TARGET_ZONE_DOMAINS
         .iter()
-        .find(|(id, _)| id.eq_ignore_ascii_case(zone_id))
+        .find(|(id, _, _)| id.eq_ignore_ascii_case(zone_id))
     {
         return vec![(*domain).to_string()];
     }
@@ -138,6 +160,31 @@ pub fn published_target_zone_domains(zone_id: &str) -> Vec<String> {
         .find(|(id, _)| id.eq_ignore_ascii_case(zone_id))
         .map(|(_, region)| s3_website_domains(region).to_vec())
         .unwrap_or_default()
+}
+
+/// The signing name of the service whose own resources the zone `zone_id` holds,
+/// or `None` for an id AWS publishes no zone for — one read off a resource among
+/// them, which names no one service's zone.
+///
+/// Each published id belongs to one service: the fixed ids to CloudFront and to
+/// Global Accelerator, and every id of the per-Region table to Amazon S3. That is
+/// what lets an alias target naming an ADDRESS this emulator published be held
+/// against the zone it was declared under ([`alias_target_zone_problem`]).
+///
+/// The id is compared without regard to case, like every other hosted zone id
+/// this service resolves.
+#[must_use]
+pub fn published_target_zone_service(zone_id: &str) -> Option<&'static str> {
+    if let Some((_, _, service)) = GLOBAL_TARGET_ZONE_DOMAINS
+        .iter()
+        .find(|(id, _, _)| id.eq_ignore_ascii_case(zone_id))
+    {
+        return Some(service);
+    }
+    S3_WEBSITE_TARGET_ZONE_REGIONS
+        .iter()
+        .any(|(id, _)| id.eq_ignore_ascii_case(zone_id))
+        .then_some(S3_WEBSITE_TARGET_ZONE_SERVICE)
 }
 
 /// The problem a change that writes such an alias is refused with.
@@ -185,18 +232,28 @@ pub fn alias_target_not_found(target: &str, rr_type: &str, zone_id: &str) -> Str
 /// A resource's endpoint in THIS emulator is published as the address a client
 /// dials rather than as a name in the owning service's zone (the `host:port` the
 /// service that opened the data plane reported), so a target that names an
-/// address ([`dns_name_address`]) names an endpoint of that zone and lies within
-/// it.
+/// address ([`dns_name_address`]) is held against the SERVICE that published that
+/// address instead of against a domain: `target_served_by` is the signing name of
+/// the service answering there ([`super::alias_target_planes`]), and the address
+/// lies within the named zone exactly when that service is the one whose
+/// resources the zone holds ([`published_target_zone_service`]). An address no
+/// service of this emulator published, and one declared under a zone id that
+/// names no one service's zone, are both accepted: there is nothing to hold them
+/// against.
 #[must_use]
 pub fn alias_target_zone_problem(
     target: &str,
     rr_type: &str,
     zone_id: &str,
     zone_in_store: Option<&str>,
+    target_served_by: Option<&str>,
 ) -> Option<String> {
     let zone_id = normalize_zone_id(zone_id);
     if dns_name_address(target).is_some() {
-        return None;
+        let zone_service = published_target_zone_service(zone_id)?;
+        let served_by = target_served_by?;
+        return (!served_by.eq_ignore_ascii_case(zone_service))
+            .then(|| target_not_in_zone(target, rr_type, zone_id));
     }
     let domains = match zone_in_store {
         Some(zone_name) => vec![zone_name.to_string()],

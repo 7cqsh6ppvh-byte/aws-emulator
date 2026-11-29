@@ -77,6 +77,10 @@ pub mod query_logging;
 /// not lie within that zone is refused with.
 pub mod alias_target_zones;
 
+/// Which service's resource answers at the ADDRESS an `AliasTarget` names, which
+/// is what an address target is held against.
+pub mod alias_target_planes;
+
 /// The AUTHORITATIVE DNS of this service's public hosted zones: the address the name servers a
 /// zone is delegated to answer at, and the DNS message one of them answers a query with.
 pub mod authoritative_dns;
@@ -101,6 +105,7 @@ pub mod change_ledger;
 /// applied to that set.
 pub mod change_guardrails;
 
+pub use alias_target_planes::alias_target_served_by;
 pub use alias_target_zones::{alias_target_not_found, alias_target_zone_problem};
 
 use crate::ops::types::change_cidr_collection_types::{
@@ -3399,15 +3404,10 @@ pub fn reported_target_dns_name(name: &str) -> String {
 /// (`service_common::data_plane_addressing::host_only`), so an address with
 /// a port and the same address without one are read alike.
 pub fn dns_name_address(name: &str) -> Option<::std::net::IpAddr> {
-    let labels = dns_labels(name);
-    if labels.is_empty() {
+    let text = dns_name_text(name);
+    if text.is_empty() {
         return None;
     }
-    let text: String = labels
-        .iter()
-        .map(|label| String::from_utf8_lossy(label).into_owned())
-        .collect::<Vec<String>>()
-        .join(".");
     // An address written with no port at all, an IPv6 literal above all: its own
     // colons are not a port separator, so it is parsed before the authority is
     // split on one.
@@ -3419,6 +3419,17 @@ pub fn dns_name_address(name: &str) -> Option<::std::net::IpAddr> {
         .trim_end_matches(']')
         .parse()
         .ok()
+}
+
+/// The PRESENTATION text of a DNS name with every escape resolved and the root
+/// label dropped: the labels of [`dns_labels`] joined by dots, which is the
+/// authority a name that names an address spells.
+fn dns_name_text(name: &str) -> String {
+    dns_labels(name)
+        .iter()
+        .map(|label| String::from_utf8_lossy(label).into_owned())
+        .collect::<Vec<String>>()
+        .join(".")
 }
 
 /// A DNS name in the canonical WIRE form a DNSSEC digest is computed over: each

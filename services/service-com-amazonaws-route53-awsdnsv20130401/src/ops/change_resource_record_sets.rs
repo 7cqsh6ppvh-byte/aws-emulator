@@ -109,7 +109,8 @@ use super::types::*;
 use crate::state::geo_location::{self, Location};
 use crate::state::vpc_association_authority::caller_arn;
 use crate::state::{
-    alias_target_not_found, alias_target_zone_problem, canonical_dns_name, change_history,
+    alias_target_not_found, alias_target_served_by, alias_target_zone_problem, canonical_dns_name,
+    change_history,
     change_ledger, dns_name_address, dns_name_fault, dns_name_fault_clause, dns_name_fault_subject,
     dns_sort_key, name_is_in_zone, name_not_permitted_in_zone_message, no_such_health_check,
     no_such_hosted_zone, normalize_zone_id, record_set_already_exists_message, record_set_label,
@@ -1346,6 +1347,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service's store is locked, because no handler holds two services' locks at once.
         let submitted_by = Some(caller_arn(&*self.engine, ctx));
 
+        // WHICH SERVICE'S RESOURCE answers at the ADDRESS an alias target names,
+        // for every target in the batch that names one: a resource of this
+        // emulator publishes the `host:port` its data plane is reached at rather
+        // than a name in its service's zone, so that is what the target carries
+        // and the service answering there is what the target zone it was declared
+        // under is held against ([`alias_target_served_by`]). Keyed by the target
+        // in the form the record set carries it, resolved once before the batch is
+        // walked, and — like the principal above — read with no store of this
+        // service locked.
+        let target_services: BTreeMap<String, String> = input
+            .change_batch
+            .changes
+            .iter()
+            .filter_map(|change| change.resource_record_set.alias_target.as_ref())
+            .filter_map(|alias| {
+                let served_by = alias_target_served_by(&*self.engine, &alias.dns_name)?;
+                Some((reported_target_dns_name(&alias.dns_name), served_by))
+            })
+            .collect();
+
         let mut store = state.lock();
         let zone = store.zones.get(&zone_id).ok_or_else(|| {
             ChangeResourceRecordSetsErrorModeled::NoSuchHostedZone(no_such_hosted_zone(
@@ -1485,6 +1506,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     aliased_zone_names
                         .get(normalize_zone_id(&alias.hosted_zone_id))
                         .map(String::as_str),
+                    target_services.get(&alias.dns_name).map(String::as_str),
                 )
             }) {
                 problems.push(problem);
