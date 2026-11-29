@@ -17,7 +17,7 @@
 //! callback by that id: `SendDurableExecutionCallbackSuccess` carries the result the waiting
 //! handler receives, `SendDurableExecutionCallbackFailure` the error it raises, and
 //! `SendDurableExecutionCallbackHeartbeat` says the external work is still running, which is
-//! what the heartbeat timeout is measured from. Each of them is accepted exactly once and only
+//! what both of the callback's windows are measured from once one arrives. Each of them is accepted exactly once and only
 //! while the callback is OPEN: past the window `CallbackTimeoutException` is what a caller is
 //! told — "the callback ID token has either expired or the callback associated with the token
 //! has already been closed" — and an id no callback of this emulator was ever minted for is
@@ -123,7 +123,8 @@ pub struct CallbackRecord {
     /// The `HeartbeatTimeoutSeconds` it was configured with, and `None` where heartbeats are
     /// disabled: "if not specified or set to 0, heartbeat timeout is disabled".
     pub heartbeat_timeout_seconds: Option<i32>,
-    /// When the whole callback's window closes, while it is open and a timeout was configured.
+    /// When the whole callback's window closes, while it is open and a timeout was configured:
+    /// the timeout after the last heartbeat, or after the start where none has arrived.
     pub timeout_due: Option<SystemTime>,
     /// When the next heartbeat is due, while it is open and a heartbeat timeout was
     /// configured: the heartbeat timeout after the last heartbeat, or after the start where
@@ -216,9 +217,9 @@ impl DurableExecutionRecord {
     /// Close every callback of this execution whose window the CLOCK has already closed, and
     /// append the `CallbackTimedOut` event each closing is.
     ///
-    /// The transition is owed by the clock: a callback whose `TimeoutSeconds` have passed since
-    /// it was minted, or whose `HeartbeatTimeoutSeconds` have passed since the last heartbeat,
-    /// is closed — "the callback ID token has either expired" — and it would have been owed at
+    /// The transition is owed by the clock: a callback whose `TimeoutSeconds` or whose
+    /// `HeartbeatTimeoutSeconds` have passed since the last heartbeat — or since it was minted,
+    /// where none has arrived — is closed — "the callback ID token has either expired" — and it would have been owed at
     /// the same instant even if nobody had called. The event is timed at the instant the window
     /// closed rather than at the call that noticed it.
     ///
@@ -620,7 +621,7 @@ pub enum CallbackRefusal {
 /// the callback's window closed meets a callback that is already closed.
 ///
 /// A signal that is ACCEPTED appends the history event it is — the callback that succeeded or
-/// failed — and a heartbeat moves the instant the next one is due. Nothing here invents a
+/// failed — and a heartbeat extends the callback's deadline. Nothing here invents a
 /// transition: a callback that is not open takes none.
 pub fn signal_callback(
     state: &::engine::ServiceState<ComAmazonawsLambdaAwsgirapiserviceState>,
@@ -658,12 +659,19 @@ pub fn signal_callback(
     let checkpoint = match signal {
         CallbackSignal::Heartbeat => {
             // "Sends a heartbeat … to indicate that the external system is still processing":
-            // the callback stays open and the next heartbeat is due that span from now. The
-            // whole callback's own timeout is not moved by it.
-            callback.heartbeat_due = callback
-                .heartbeat_timeout_seconds
-                .and_then(|seconds| u64::try_from(seconds).ok())
-                .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)));
+            // the callback stays open and its DEADLINE is extended — both the instant the next
+            // heartbeat is due and the instant the callback's own window closes are that span
+            // from this heartbeat rather than from the mint, so external work that keeps
+            // reporting progress keeps open the callback a client may still signal. A span the
+            // callback was configured with none of moves nothing: "if not specified or set to
+            // 0, the callback has no timeout", and the same for the heartbeat timeout.
+            let from_now = |configured: Option<i32>| {
+                configured
+                    .and_then(|seconds| u64::try_from(seconds).ok())
+                    .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)))
+            };
+            callback.heartbeat_due = from_now(callback.heartbeat_timeout_seconds);
+            callback.timeout_due = from_now(callback.timeout_seconds);
             return Ok(());
         }
         CallbackSignal::Succeeded(result) => {
