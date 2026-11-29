@@ -226,6 +226,25 @@ pub(crate) fn cluster_on_track(
     }
 }
 
+/// A Cluster at `timecode` carrying ONE frame of `frame_bytes` bytes filled with
+/// `marker`, so a case can submit a Cluster of megabytes without writing a frame per
+/// handful of bytes. Its frame is written on the track the container declares.
+pub(crate) fn cluster_of_frame_bytes(timecode: u64, frame_bytes: usize, marker: u8) -> Cluster {
+    let mut frame = vec![marker; frame_bytes];
+    // The frame's head carries its Cluster's timecode, so one long frame cannot be
+    // mistaken for another of the same length.
+    for (at, byte) in timecode.to_be_bytes().iter().enumerate() {
+        if let Some(slot) = frame.get_mut(at) {
+            *slot = *byte;
+        }
+    }
+    Cluster {
+        timecode,
+        track: TRACK_NUMBER,
+        frames: vec![(0, frame)],
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The harness.
 // ---------------------------------------------------------------------------

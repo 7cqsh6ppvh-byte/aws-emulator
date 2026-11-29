@@ -72,9 +72,12 @@ pub struct MediaStream {
     /// The fragments this log still holds, oldest first. `GetMedia` emits a contiguous
     /// run of these, so the index of a fragment in this vector IS the stream cursor.
     ///
-    /// The ingest plane ([`crate::service::put_media`]) is what keeps it so: a Cluster
-    /// captured before the newest fragment the log already holds is refused rather than
-    /// appended, across sessions as within one.
+    /// The ingest plane ([`crate::service::put_media`]) keeps it so within one session —
+    /// a Cluster captured before the one that connection submitted ahead of it is refused
+    /// rather than appended — while a fragment of a NEW session, whose timecodes may name
+    /// instants an earlier session already covered, takes its place in this order where it
+    /// is written
+    /// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::ingest_fragment`]).
     pub fragments: Vec<Fragment>,
     /// The number the next fragment written to this stream gets: the stream's minting
     /// high-water mark, which counts over the stream's whole lifetime and not over what
@@ -443,7 +446,9 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
                 chunk: produced.chunk.clone(),
             },
         );
-        drop_oldest_beyond_the_ceiling(stream);
+        // Bound what the stream holds, told where the fragment just stored sits: the
+        // eviction makes room for THIS write, so that fragment is never what it takes.
+        drop_oldest_beyond_the_ceiling(stream, position);
         // The cursors that named the fragments which just went are dropped with them: a
         // continuation store that outlived the media would be the one piece of
         // per-fragment bookkeeping this ceiling did not bound.
@@ -805,11 +810,28 @@ fn archive_fragment<Eng: Send + Sync + 'static>(
 /// counting what went in [`MediaStream::dropped`] so a cursor still names the fragment it
 /// was minted for.
 ///
-/// The NEWEST fragment is never dropped, however large it is: a stream that holds nothing
-/// a producer just wrote would report media it never took. One fragment of its own is
-/// therefore the floor, and the per-request ceiling
+/// The fragment the write just stored, which `just_stored` is the index of, is never
+/// dropped, however large it is: the eviction is what makes ROOM for that write, and a
+/// stream that holds nothing a producer just wrote would report media it never took —
+/// the ingest plane acknowledges it `PERSISTED` and the stream's archive read plane
+/// reports it, so `GetMedia` must serve it too. The log is ordered by capture instant,
+/// not by write order, so that fragment is not always the LAST element: a reconnecting
+/// session names instants an earlier session already covered, and its fragment can take
+/// any position, the oldest end included. One fragment of its own is therefore the floor,
+/// and the per-request ceiling
 /// ([`crate::service::matroska::MAX_INGESTED_BYTES_PER_REQUEST`]) is what bounds that one.
-fn drop_oldest_beyond_the_ceiling(stream: &mut MediaStream) {
+///
+/// What goes is the oldest fragment that is not that one: while it sits at the oldest end
+/// itself, the fragment BEHIND it goes instead, and that removal does not move the oldest
+/// end — so [`MediaStream::dropped`] counts only what left the front, the fragments older
+/// than the one just stored keep the absolute position they were read at (the insert that
+/// put it at the front shifted them up by one, and this removal shifts them back), and a
+/// cursor into media the log still holds is not forgotten with the media that went
+/// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::forget_cursors_behind_the_log`]).
+/// An insert INSIDE the log renumbers the fragments behind it, as any insert into a
+/// position-indexed log does; that is the capture-order insert's doing, not this
+/// eviction's.
+fn drop_oldest_beyond_the_ceiling(stream: &mut MediaStream, mut just_stored: usize) {
     let mut bytes: usize = stream
         .fragments
         .iter()
@@ -818,9 +840,22 @@ fn drop_oldest_beyond_the_ceiling(stream: &mut MediaStream) {
     while stream.fragments.len() > MAX_STORED_FRAGMENTS_PER_STREAM
         || (bytes > MAX_STORED_MEDIA_BYTES_PER_STREAM && stream.fragments.len() > 1)
     {
-        let dropped = stream.fragments.remove(0);
+        // Both ceilings above leave at least two fragments held whenever they bind, so
+        // there is always one to drop that the write did not just store. A ceiling low
+        // enough to leave only that one is the floor, and the loop stops there rather
+        // than dropping it.
+        let at = usize::from(just_stored == 0);
+        if at >= stream.fragments.len() {
+            break;
+        }
+        let dropped = stream.fragments.remove(at);
         bytes = bytes.saturating_sub(dropped.chunk.len());
-        stream.dropped = stream.dropped.saturating_add(1);
+        if at == 0 {
+            // The log's oldest end moved: one fragment left the front, so every held
+            // fragment is one index closer to it, the just-stored one included.
+            just_stored = just_stored.saturating_sub(1);
+            stream.dropped = stream.dropped.saturating_add(1);
+        }
     }
 }
 
