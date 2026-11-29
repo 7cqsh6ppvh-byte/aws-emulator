@@ -134,11 +134,18 @@ async fn the_published_envelope_reports_the_source_instances_storage() {
             expected_throughput: "500",
         },
         StorageCase {
-            case: "magnetic storage",
-            identifier: "emu-abf-standard",
-            engine: "postgres",
-            storage: &[("StorageType", "standard")],
-            expected_type: "standard",
+            // Legacy magnetic storage (`standard`) is still a value the member publishes, but
+            // no create provisions a volume on it any more
+            // (`crate::magnetic_storage_not_provisionable`), so the types a create may name
+            // here are the general-purpose ones — the Provisioned IOPS SSD types ask for a
+            // volume larger than the one this suite's create helper sizes. This row carries
+            // the same type as the first on another engine family, so no row's answer can
+            // come from its engine.
+            case: "general purpose SSD gp2 on another engine family",
+            identifier: "emu-abf-gp2-mariadb",
+            engine: "mariadb",
+            storage: &[("StorageType", "gp2")],
+            expected_type: "gp2",
             expected_throughput: "0",
         },
         StorageCase {

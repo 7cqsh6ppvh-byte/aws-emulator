@@ -240,31 +240,53 @@ pub const DB_CAPACITY_RESERVATION_QUOTA_PER_REGION: usize = DB_INSTANCE_QUOTA_PE
 /// A subset of the engines a DB INSTANCE can run ([`DB_INSTANCE_ENGINES`]) — the custom
 /// engines are not in it, and neither is an engine of a sibling control plane this one front
 /// door serves — so the two lists are separate rather than one standing in for the other.
+///
+/// Held in the order Amazon RDS states them in when it refuses an `Engine` capacity cannot
+/// be reserved for ([`unsupported_reservation_engine_message`]), which is the one place a
+/// caller is told which engines can be reserved: the list is the message's own fixed text,
+/// so it is written down once, here, and the membership test reads the same array.
 pub const DB_CAPACITY_RESERVATION_ENGINES: [&str; 18] = [
     "aurora-mysql",
     "aurora-postgresql",
-    "db2-ae",
-    "db2-ce",
-    "db2-se",
-    "mariadb",
     "mysql",
+    "postgres",
+    "mariadb",
+    "sqlserver-ee",
+    "sqlserver-se",
+    "sqlserver-ex",
+    "sqlserver-web",
+    "sqlserver-dev-ee",
+    "sqlserver-dev-se",
+    "db2-ae",
+    "db2-se",
+    "db2-ce",
     "oracle-ee",
     "oracle-ee-cdb",
     "oracle-se2",
     "oracle-se2-cdb",
-    "postgres",
-    "sqlserver-dev-ee",
-    "sqlserver-dev-se",
-    "sqlserver-ee",
-    "sqlserver-ex",
-    "sqlserver-se",
-    "sqlserver-web",
 ];
 
 /// Whether capacity can be reserved for `engine` at all
 /// ([`DB_CAPACITY_RESERVATION_ENGINES`]).
 pub fn reserves_capacity_for_engine(engine: &str) -> bool {
     DB_CAPACITY_RESERVATION_ENGINES.contains(&engine)
+}
+
+/// What a request naming an `Engine` capacity cannot be reserved for is refused with: the
+/// rejected value, then the engines the member's own value list publishes
+/// ([`DB_CAPACITY_RESERVATION_ENGINES`]).
+///
+/// The member is "the database engine to reserve capacity for", so its VALUE is a request
+/// parameter checked against that list before any configuration or capacity question is
+/// asked — which is why the refusal is the `InvalidParameterValue` of a value its member
+/// does not take rather than the fault a configuration that cannot be served carries. The
+/// supported list is part of the sentence because it is the only place the caller learns
+/// which engines can be reserved.
+pub fn unsupported_reservation_engine_message(engine: &str) -> String {
+    format!(
+        "Unsupported engine type: {engine}. Supported types are: {}.",
+        DB_CAPACITY_RESERVATION_ENGINES.join(", ")
+    )
 }
 
 /// The engines a create may name a `LicenseModel` for: "specify this parameter only for RDS

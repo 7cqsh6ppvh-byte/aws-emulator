@@ -277,7 +277,10 @@ fn create_members(row: &ReservationCase, now: i64) -> Vec<(String, String)> {
 }
 
 /// `CreateDBCapacityReservation` with the members `extra` names, against `region`.
-async fn create_in(
+///
+/// `pub(crate)` so the sibling suite that spans the `Engine` value list drives the same
+/// create rather than growing a second copy of it.
+pub(crate) async fn create_in(
     router: &MultiServiceRouter,
     region: &str,
     extra: &[(String, String)],
@@ -319,7 +322,7 @@ async fn create_one_zone(
 ///
 /// A function rather than a closure body so the future it answers OWNS the parameters it was
 /// built from and a poll loop can call it again.
-async fn read_reservation(
+pub(crate) async fn read_reservation(
     router: &MultiServiceRouter,
     region: &str,
     named: &str,
@@ -1115,18 +1118,22 @@ const REFUSAL_CASES: &[RefusalCase] = &[
         code: "InvalidParameterValue",
     },
     RefusalCase {
+        // The `Engine` VALUE is a request parameter resolved against the value list its
+        // member publishes, so an engine outside that list is the same
+        // invalid-parameter-value refusal whether the front door serves it for another
+        // operation or does not know it at all.
         case: "an engine this front door serves but capacity cannot be reserved for",
         members: &[],
         replaced: &[("Engine", "docdb")],
         status: 400,
-        code: "DBCapacityReservationUnsupported",
+        code: "InvalidParameterValue",
     },
     RefusalCase {
         case: "a custom engine, which no reservation covers",
         members: &[],
         replaced: &[("Engine", "custom-oracle-ee")],
         status: 400,
-        code: "DBCapacityReservationUnsupported",
+        code: "InvalidParameterValue",
     },
     RefusalCase {
         case: "a DB instance class of a generation this service publishes no option in",

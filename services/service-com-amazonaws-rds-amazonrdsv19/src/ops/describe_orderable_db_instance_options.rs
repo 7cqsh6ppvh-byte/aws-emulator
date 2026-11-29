@@ -1245,6 +1245,49 @@ pub fn check_requested_storage_type(engine: &str, storage_type: &str) -> Result<
 /// The legacy magnetic storage type `StorageType` still publishes.
 pub const LEGACY_MAGNETIC_STORAGE: &str = "standard";
 
+/// Whether `storage_type` names the legacy MAGNETIC storage of a DB instance whose volume is
+/// its own.
+///
+/// The value `standard` is published by two different members for two different things: it is
+/// the magnetic type of a DB instance that owns its volume
+/// ([`LEGACY_MAGNETIC_STORAGE`]/[`MAGNETIC`]), and it is the DEFAULT type of an Amazon
+/// DocumentDB or Amazon Neptune cluster, whose instances own no volume at all
+/// ([`CLUSTER_STANDARD`]). The two are told apart by the engine, on the same condition
+/// [`storage_bounds`] hands the magnetic profile out on: the engine publishes storage that is
+/// sized per instance.
+pub fn is_magnetic_storage(engine: &str, storage_type: &str) -> bool {
+    storage_type.eq_ignore_ascii_case(LEGACY_MAGNETIC_STORAGE)
+        && storage_profiles(engine)
+            .iter()
+            .any(|profile| profile.size_range.is_some())
+}
+
+/// Refuse a `StorageType` a request asks to PROVISION a new DB instance volume on when it
+/// names legacy magnetic storage ([`is_magnetic_storage`]): Amazon RDS no longer provisions a
+/// magnetic volume, so a create, a restore and a read replica that name it are refused and
+/// mint nothing, while a MODIFICATION of a volume that already exists still converts to it
+/// (which is why this check sits beside [`check_requested_storage_type`] rather than inside
+/// it).
+///
+/// `Err` carries the sentence Amazon RDS answers: the type the request named, the deprecation
+/// of magnetic storage, and the types it offers instead — read off the published table
+/// ([`storage_profiles`]), so the replacements the caller is told about are the types an order
+/// can actually be placed on.
+pub fn check_provisionable_storage_type(engine: &str, storage_type: &str) -> Result<(), String> {
+    if !is_magnetic_storage(engine, storage_type) {
+        return Ok(());
+    }
+    let offered: Vec<&str> = storage_profiles(engine)
+        .iter()
+        .map(|profile| profile.name)
+        .collect();
+    Err(format!(
+        "The storage type {storage_type} is not available for a new DB instance: Amazon RDS \
+         magnetic storage is deprecated. Use one of the following storage types instead: {}.",
+        offered.join(", ")
+    ))
+}
+
 /// The `AllocatedStorage` range, in GiB, a DB instance of `engine` takes on `storage_type` —
 /// `None` for storage that is not sized per instance (a type a CLUSTER manages) and for a
 /// type the engine publishes no value for at all.

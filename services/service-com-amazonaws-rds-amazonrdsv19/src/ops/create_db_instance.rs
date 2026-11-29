@@ -463,6 +463,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // A type the member still publishes but Amazon RDS no longer PROVISIONS a volume
+            // on — legacy magnetic storage — is refused as the parameter value it is, before
+            // anything is stored, so no DB instance comes up on storage this service could
+            // not order
+            // ([`crate::ops::describe_orderable_db_instance_options::check_provisionable_storage_type`],
+            // the one check every door that provisions a volume reads).
+            crate::ops::describe_orderable_db_instance_options::check_provisionable_storage_type(
+                &input.engine,
+                requested_type,
+            )
+            .map_err(CreateDBInstanceError::invalid_parameter_value)?;
         }
         // `DBSecurityGroups` is the EC2-Classic association the member was introduced for,
         // and every DB instance this operation creates is placed IN a VPC: it sits in the DB

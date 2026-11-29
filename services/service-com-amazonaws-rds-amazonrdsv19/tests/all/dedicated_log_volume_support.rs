@@ -12,10 +12,12 @@
 //! none either, since no volume of it is ordered with the instance at all.
 //!
 //! The rows differ along everything the rule generalises over: each storage type
-//! `CreateDBInstanceMessage$StorageType` publishes for an instance that owns its storage
-//! ("Valid Values: `gp2 | gp3 | io1 | io2 | standard`"), the type a create defaults to when
-//! the request names none, the cluster-managed type of an Aurora instance, and several
-//! engines carrying the same type — so no row's answer can come from its engine.
+//! `CreateDBInstanceMessage$StorageType` publishes for an instance that owns its storage and
+//! that a create still provisions a volume on ("Valid Values: `gp2 | gp3 | io1 | io2 |
+//! standard`", of which magnetic storage is the one no create provisions any more —
+//! `crate::magnetic_storage_not_provisionable`), the type a create defaults to when the
+//! request names none, the cluster-managed type of an Aurora instance, and several engines
+//! carrying the same type — so no row's answer can come from its engine.
 //!
 //! Source: `smithy_query(query="doc", shape="ValidDBInstanceModificationsMessage",
 //! member="SupportsDedicatedLogVolume")` for the member, and
@@ -114,13 +116,15 @@ const ROWS: &[Row] = &[
         dedicated_log_volume: true,
     },
     Row {
-        case: "legacy magnetic storage",
-        engine: "mysql",
-        class: "db.m5.large",
-        storage_type: Some("standard"),
+        // The second General Purpose SSD generation on a third engine: the answer is the
+        // storage's, so neither the engine nor the class moves it.
+        case: "General Purpose SSD gp3 on a third engine",
+        engine: "sqlserver-ex",
+        class: "db.t3.small",
+        storage_type: Some("gp3"),
         allocated_storage: Some(100),
         iops: None,
-        reported_storage_type: "standard",
+        reported_storage_type: "gp3",
         dedicated_log_volume: false,
     },
     Row {

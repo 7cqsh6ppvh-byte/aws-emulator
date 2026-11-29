@@ -765,6 +765,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .into(),
                     );
                 }
+                // The restored instance's volume is provisioned by this call, so the type it
+                // names is held to what Amazon RDS still provisions: legacy magnetic storage
+                // is refused as the parameter value it is, and nothing is stored
+                // (`crate::ops::describe_orderable_db_instance_options::check_provisionable_storage_type`).
+                crate::ops::describe_orderable_db_instance_options::
+                    check_provisionable_storage_type(&input.engine, requested_type)
+                    .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_value)?;
             }
             // `AllocatedStorage` is bounded by the (engine, storage type) pair the restored
             // instance ends up on, exactly as a create and a modification are; a request

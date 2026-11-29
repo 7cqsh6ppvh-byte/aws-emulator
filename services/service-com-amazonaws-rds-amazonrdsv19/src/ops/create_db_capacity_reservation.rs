@@ -251,16 +251,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::check_db_capacity_reservation_name(&name)
             .map_err(CreateDBCapacityReservationError::invalid_parameter_value)?;
 
-        // "The database engine to reserve capacity for." A value that is no engine of this
-        // front door at all is an invalid parameter value; an engine it DOES serve but which
-        // capacity reservations do not cover — a custom engine, or a sibling control plane's
-        // — is the modelled unsupported fault, because the configuration rather than the
-        // value is what cannot be served.
+        // "The database engine to reserve capacity for." The member publishes its own value
+        // list, so the VALUE is a request parameter resolved against that list before any
+        // configuration or capacity question is asked: every value outside it — a name that
+        // is no engine at all, a custom engine, an engine of a sibling control plane this
+        // front door serves — is the one invalid-parameter-value refusal, which names the
+        // engines capacity CAN be reserved for
+        // ([`crate::state::unsupported_reservation_engine_message`]).
         let engine = input.engine;
-        crate::state::check_engine(&engine)
-            .map_err(CreateDBCapacityReservationError::invalid_parameter_value)?;
         if !crate::state::reserves_capacity_for_engine(&engine) {
-            return Err(unsupported("Engine", &engine));
+            return Err(CreateDBCapacityReservationError::invalid_parameter_value(
+                crate::state::unsupported_reservation_engine_message(&engine),
+            ));
         }
         // "The compute and memory capacity to reserve, for example db.m5.large." The FORM of
         // the value is `DBInstanceClass`'s own pattern, refused at the boundary; what is

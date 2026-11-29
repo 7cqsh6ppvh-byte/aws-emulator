@@ -256,6 +256,10 @@ struct StorageTypeCase {
     storage_type: &'static str,
     /// Whether the value list the engine publishes carries the type.
     published: bool,
+    /// Whether a CREATE still provisions a new volume on it: `false` for legacy magnetic
+    /// storage, which the member still publishes (so a MODIFICATION converts to it) but no
+    /// create provisions any more (`crate::magnetic_storage_not_provisionable`).
+    provisionable: bool,
 }
 
 /// The storage types the rule generalises over: every value
@@ -269,60 +273,70 @@ const STORAGE_TYPE_CASES: &[StorageTypeCase] = &[
         engine: "mysql",
         storage_type: "gp2",
         published: true,
+        provisionable: true,
     },
     StorageTypeCase {
         case: "the newer general purpose SSD",
         engine: "postgres",
         storage_type: "gp3",
         published: true,
+        provisionable: true,
     },
     StorageTypeCase {
         case: "provisioned IOPS SSD",
         engine: "mysql",
         storage_type: "io1",
         published: true,
+        provisionable: true,
     },
     StorageTypeCase {
         case: "provisioned IOPS SSD block express",
         engine: "mysql",
         storage_type: "io2",
         published: true,
+        provisionable: true,
     },
     StorageTypeCase {
         case: "the legacy magnetic type the member still lists",
         engine: "mysql",
         storage_type: "standard",
         published: true,
+        provisionable: false,
     },
     StorageTypeCase {
         case: "a published type in another case",
         engine: "mysql",
         storage_type: "GP3",
         published: true,
+        provisionable: true,
     },
     StorageTypeCase {
         case: "a type nothing publishes",
         engine: "mysql",
         storage_type: "turbo-ssd-9000",
         published: false,
+        provisionable: false,
     },
     StorageTypeCase {
         case: "a type that is not a type at all",
         engine: "postgres",
         storage_type: "gp4",
         published: false,
+        provisionable: false,
     },
     StorageTypeCase {
         case: "the storage a DB cluster manages, on an instance that owns its own",
         engine: "mysql",
         storage_type: "aurora",
         published: false,
+        provisionable: false,
     },
     StorageTypeCase {
         case: "the io-optimized storage a DB cluster manages",
         engine: "postgres",
         storage_type: "aurora-iopt1",
         published: false,
+        provisionable: false,
     },
 ];
 
@@ -351,13 +365,33 @@ async fn a_storage_type_the_engine_does_not_publish_is_refused_wherever_a_reques
             &[("StorageType", row.storage_type)],
         )
         .await;
-        if row.published {
+        if row.published && row.provisionable {
             let body = expect_ok(case, created);
             assert_eq!(
                 text(&body, "StorageType"),
                 row.storage_type,
                 "case {case:?}: the created instance must report the type it was \
                  provisioned on, got {body}"
+            );
+        } else if row.published {
+            // A type the member publishes but no create provisions a volume on is refused as
+            // the parameter VALUE it is, not as a type the engine does not publish.
+            let refused = expect_error(case, created, 400, "InvalidParameterValue");
+            let message = text(&refused, "Message");
+            assert!(
+                message.contains("magnetic storage is deprecated"),
+                "case {case:?}: expected the deprecation sentence, got {refused}"
+            );
+            expect_error(
+                case,
+                call(
+                    &router,
+                    "DescribeDBInstances",
+                    &[("DBInstanceIdentifier", identifier.as_str())],
+                )
+                .await,
+                404,
+                "DBInstanceNotFound",
             );
         } else {
             let refused = expect_error(case, created, 400, "StorageTypeNotSupported");
