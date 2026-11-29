@@ -45,5 +45,6 @@ pub struct RestartChannelPipelinesOutput {
     pub linked_channel_settings: Option<DescribeLinkedChannelSettings>,
     pub channel_security_groups: Option<Vec<String>>,
     pub inference_settings: Option<DescribeInferenceSettings>,
+    pub jpeg_xs_input_specification: Option<JpegXsInputSpecification>,
 }
 

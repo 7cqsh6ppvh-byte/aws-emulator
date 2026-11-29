@@ -52,7 +52,14 @@
 //! neither on the channel-returning shapes, so no output serializer can write them
 //! (see [`served_channel_members`]). Routing, status, `__type` and `message` all stay with
 //! the framework.
+//!
+//! A sixth seam is taken as well: `override_protocol` serves this service's restJson1 wire
+//! through [`service_common::date_time_json::DateTimeRestJson`], the workspace's one
+//! correction for a timestamp member whose model declares the `date-time` form and whose
+//! generated member schema drops it (see [`date_time_wire`] for the rule, the member list
+//! and why this model needs the selective form).
 
+pub mod date_time_wire;
 pub mod error_envelope;
 pub mod request_validation;
 pub mod served_channel_members;
@@ -72,6 +79,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The envelope wrapper every routable request is served through. Held in a field,
     /// built once, because `override_operation` hands back a reference to it.
     envelope: error_envelope::ErrorEnvelopeOperation,
+    /// The wire protocol every request is served through: the model's own restJson1 with
+    /// the `date-time` form supplied for the timestamp members
+    /// [`date_time_wire::DATE_TIME_MEMBERS`] names. Held in a field, built once, because
+    /// `override_protocol` hands back a reference to it.
+    protocol: ::service_common::date_time_json::DateTimeRestJson,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -82,6 +94,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(engine),
             envelope: error_envelope::ErrorEnvelopeOperation,
+            protocol: ::service_common::date_time_json::DateTimeRestJson::for_members(
+                date_time_wire::DATE_TIME_MEMBERS,
+            ),
         }
     }
 }
@@ -157,5 +172,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // This model declares BOTH timestamp forms, so the correction is the SELECTIVE one:
+        // every member listed in [`date_time_wire::DATE_TIME_MEMBERS`] declares
+        // `@timestampFormat("date-time")` and travels as an RFC 3339 string rather than the
+        // protocol's default epoch-seconds number, in both directions, while the one member
+        // targeting the model's format-less timestamp shape keeps the form the protocol
+        // gives it. The generated member schemas drop the declared format, and this codec
+        // supplies it; it never overrides a format a member DOES declare, so the shapes
+        // whose schemas are written out by hand against `date_time_wire`'s macros keep
+        // answering exactly as before.
+        Some(&self.protocol)
     }
 }

@@ -213,7 +213,7 @@ use crate::ops::types::{
     InferenceSettings, Input, InputAttachment, InputDestination, InputDestinationRequest,
     InputDestinationRoute, InputDeviceSettings, InputSecurityGroup, InputSource,
     InputSourceRequest, InputSpecification, InputVpcRequest, InputWhitelistRule,
-    InputWhitelistRuleCidr, IpPool,
+    InputWhitelistRuleCidr, IpPool, JpegXsInputSpecification,
     LinkedChannelSettings, MaintenanceCreateSettings, MaintenanceStatus, MediaConnectFlow,
     MediaConnectFlowRequest,
     MediaResource, MediaResourceNeighbor, MonitorDeployment, MulticastSettings,
@@ -1437,6 +1437,10 @@ pub struct ChannelRecord {
     pub anywhere_settings: Option<AnywhereSettings>,
     pub linked_channel_settings: Option<LinkedChannelSettings>,
     pub inference_settings: Option<InferenceSettings>,
+    /// `Channel$JpegXsInputSpecification` — "Specification of JPEG XS inputs for
+    /// this channel", used instead of `InputSpecification` when the input codec
+    /// is JPEG XS.
+    pub jpeg_xs_input_specification: Option<JpegXsInputSpecification>,
     pub vpc: Option<VpcOutputSettings>,
     pub channel_engine_version: Option<String>,
     /// The public address each of this channel's pipelines egresses from, in
@@ -2814,6 +2818,7 @@ impl ComAmazonawsMedialiveMedialiveState {
                 .map(|linked| self.described_linked(&channel.arn, linked)),
             channel_security_groups: Some(channel.channel_security_groups.clone()),
             inference_settings: channel.inference_settings.as_ref().map(described_inference),
+            jpeg_xs_input_specification: channel.jpeg_xs_input_specification.clone(),
         })
     }
 
@@ -2936,6 +2941,7 @@ impl ComAmazonawsMedialiveMedialiveState {
                 .map(|linked| self.described_linked(&channel.arn, linked)),
             channel_security_groups: Some(channel.channel_security_groups.clone()),
             inference_settings: channel.inference_settings.as_ref().map(described_inference),
+            jpeg_xs_input_specification: channel.jpeg_xs_input_specification.clone(),
         }
     }
 
@@ -4365,6 +4371,8 @@ fn described_multicast_settings(
                 .map(|source| MulticastSource {
                     source_ip: source.source_ip.clone(),
                     url: source.url.clone(),
+                    secondary_source_ip: source.secondary_source_ip.clone(),
+                    secondary_url: source.secondary_url.clone(),
                 })
                 .collect()
         }),
@@ -4521,6 +4529,7 @@ pub fn new_channel(
         anywhere_settings: None,
         linked_channel_settings: None,
         inference_settings: None,
+        jpeg_xs_input_specification: None,
         vpc: None,
         channel_engine_version: None,
         egress_ips: Vec::new(),
@@ -4682,9 +4691,9 @@ pub const NO_STORE: &str = "medialive service state is unavailable";
 /// `StartChannelOutput`, `StopChannelOutput`, `DeleteChannelOutput`,
 /// `RestartChannelPipelinesOutput`).
 ///
-/// One macro rather than five hand-written copies of the same 23-member move, so
+/// One macro rather than five hand-written copies of the same 24-member move, so
 /// the operations cannot drift from each other. A shape that carries a member
-/// beyond the 23 (`RestartChannelPipelinesOutput$MaintenanceStatus`) passes it as
+/// beyond the 24 (`RestartChannelPipelinesOutput$MaintenanceStatus`) passes it as
 /// a trailing `member: value` pair, so every member of every one of these shapes
 /// is still named exactly once and adding one to the model cannot be defaulted in
 /// silently.
@@ -4715,6 +4724,7 @@ macro_rules! channel_description_output {
             linked_channel_settings: channel.linked_channel_settings,
             channel_security_groups: channel.channel_security_groups,
             inference_settings: channel.inference_settings,
+            jpeg_xs_input_specification: channel.jpeg_xs_input_specification,
             $($extra: $value,)*
         }
     }};

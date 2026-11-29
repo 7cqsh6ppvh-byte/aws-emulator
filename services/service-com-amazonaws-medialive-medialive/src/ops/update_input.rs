@@ -348,7 +348,8 @@ fn stored_input_device(device: &InputDeviceRequest) -> InputDeviceSettings {
 
 /// `MulticastSettingsUpdateRequest` -> the `MulticastSettingsCreateRequest` the
 /// record stores. The two shapes carry the same members (`Sources`, each a
-/// `SourceIp` and a required `Url`), so an updated multicast source list is stored
+/// `SourceIp`, a required `Url` and the `SecondarySourceIp`/`SecondaryUrl` of the
+/// redundant SMPTE 2022-7 stream), so an updated multicast source list is stored
 /// and reported exactly like a created one.
 fn stored_multicast_settings(
     settings: &MulticastSettingsUpdateRequest,
@@ -360,6 +361,8 @@ fn stored_multicast_settings(
                 .map(|source| MulticastSourceCreateRequest {
                     source_ip: source.source_ip.clone(),
                     url: source.url.clone(),
+                    secondary_source_ip: source.secondary_source_ip.clone(),
+                    secondary_url: source.secondary_url.clone(),
                 })
                 .collect()
         }),

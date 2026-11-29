@@ -9,901 +9,24 @@
 
 use super::*;
 
+// WHERE THE HAND-WRITTEN SCHEMA MACROS COME FROM.
+//
+// The sibling modules under `types/` write out the schema and the codec of each shape that
+// carries a `@timestampFormat("date-time")` member, through `member_of!`,
+// `date_time_member_of!` and the per-shape macros below, which they name through THIS
+// module. The macros themselves are hand-written service code and so are DEFINED in
+// `crate::service::date_time_wire` — a module the generator does not write — because this
+// file is rendered from the model and rewritten by every model update, which is what
+// erased an earlier copy of them. This re-export is the whole of the bridge: the one line
+// a refresh can drop, and dropping it breaks the build loudly rather than changing a wire
+// form silently, because the `date-time` correction itself lives at the protocol seam (see
+// that module).
+pub(crate) use crate::service::date_time_wire::{
+    cloud_watch_alarm_template_response, date_time_member_of, event_bridge_rule_template_response,
+    member_of, signal_map_response, template_group_response, template_group_summary, NAMESPACE,
+};
+
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.json");
-
-// ---------------------------------------------------------------------------
-// Member-schema builders for the shapes whose schemas this service writes out
-// by hand instead of deriving.
-// ---------------------------------------------------------------------------
-//
-// WHY any shape is hand-written here: `com.amazonaws.medialive#__timestampIso8601` — the
-// target of every timestamp member this service models — carries
-// `@timestampFormat("date-time")`
-// (`smithy_query(query="shape",shape="__timestampIso8601")` reports
-// `"timestampFormat": "date-time"`), and `#[smithy_macros::smithy(shape = ...)]` does not
-// carry that trait onto the member schemas it emits (grep the tree: every
-// `with_timestamp_format` call site is hand-written service code). The restJson1 JSON
-// codec reads the format off the MEMBER schema and otherwise falls back to the protocol
-// default, epoch seconds (`vendor/smithy-schema-server/src/json.rs::timestamp_format`) —
-// a JSON NUMBER where the model, and every AWS SDK's generated deserializer for a
-// `date-time` member, requires an RFC 3339 string.
-//
-// The generator gap is filed as
-// `issues/things-that-do-not-work/20261022T000000Z-smithy-macros-drops-timestampformat-from-member-schemas.md`;
-// the fix belongs in `vendor/smithy-macros`, which a service crate may not change. Until
-// then a shape of this service that serializes a timestamp writes its schema out with the
-// two builders below, which differ from the macro's output in exactly one chain call —
-// [`date_time_member_schema`]'s `.with_timestamp_format(DateTime)`.
-//
-// OTHER COPIES OF THIS WORKAROUND, to delete together when that issue lands: the closest
-// is `services/service-com-amazonaws-vpclattice-mercurycontrolplane/src/ops/types/
-// shared_types.rs` (`member_schema` / `date_time_member_schema` / `member_of!` /
-// `date_time_member_of!`, the same two const fns without the `@jsonName` argument this
-// service needs), and `accessanalyzer`, `amplifyuibuilder`, `apigatewaymanagementapi`,
-// `artifact`, `chimesdkmediapipelines`, `chimesdkvoice`, `detective`, `dlm` and
-// `verifiedpermissions` each carry an equivalent. They are per-crate because a service
-// crate's `types/` modules are the only place a member schema can be written, and the
-// shapes, namespaces and member lists are each service's own.
-//
-// Every member of this service's response shapes carries `@jsonName` (the model spells
-// members `CreatedAt` and the wire key `createdAt`), so both names are passed: the shape
-// id and the member name keep the model's spelling, and `.with_json_name` carries the
-// wire key the JSON codec emits. Constraint traits are deliberately absent, as they are
-// from the macro's output for an output shape: the validating walk runs on operation
-// INPUTS only, so a captured constraint on a response member is inert.
-
-/// This service's Smithy namespace, the second argument of every `ShapeId::from_static`
-/// the generator emits.
-pub const NAMESPACE: &str = "com.amazonaws.medialive";
-
-/// One member schema, as `#[smithy_macros::smithy(shape = ...)]` emits it.
-///
-/// `absolute` is the member's shape id (`<namespace>#<Shape>$<Member>`), `member_name` the
-/// member as the model spells it, `json_name` the `@jsonName` wire key, and `index` the
-/// member's position in the model's member list.
-pub const fn member_schema(
-    absolute: &'static str,
-    member_name: &'static str,
-    json_name: &'static str,
-    shape_type: ::aws_smithy_schema::ShapeType,
-    index: usize,
-) -> ::aws_smithy_schema::Schema {
-    ::aws_smithy_schema::Schema::new_member(
-        ::aws_smithy_schema::ShapeId::from_static(absolute, NAMESPACE, member_name),
-        shape_type,
-        member_name,
-        index,
-    )
-    .with_json_name(json_name)
-}
-
-/// One timestamp member's schema: [`member_schema`] plus the `@timestampFormat` that
-/// `__timestampIso8601` declares and the macro drops.
-pub const fn date_time_member_schema(
-    absolute: &'static str,
-    member_name: &'static str,
-    json_name: &'static str,
-    index: usize,
-) -> ::aws_smithy_schema::Schema {
-    member_schema(
-        absolute,
-        member_name,
-        json_name,
-        ::aws_smithy_schema::ShapeType::Timestamp,
-        index,
-    )
-    .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime)
-}
-
-/// [`member_schema`] for one member of `$shape`, spelling the member's shape id out of
-/// the shape and member names the way the generator does.
-///
-/// `$shape_type` is the `aws_smithy_schema::ShapeType` variant the generator picks for the
-/// member's target; an `enum` shape is `String`, as `shape_type_ident` has it.
-macro_rules! member_of {
-    ($shape:literal, $member:literal, $json:literal, $shape_type:ident, $index:literal) => {
-        $crate::ops::types::shared_types::member_schema(
-            concat!("com.amazonaws.medialive#", $shape, "$", $member),
-            $member,
-            $json,
-            ::aws_smithy_schema::ShapeType::$shape_type,
-            $index,
-        )
-    };
-}
-
-/// [`date_time_member_schema`] for one timestamp member of `$shape`; see [`member_of`].
-macro_rules! date_time_member_of {
-    ($shape:literal, $member:literal, $json:literal, $index:literal) => {
-        $crate::ops::types::shared_types::date_time_member_schema(
-            concat!("com.amazonaws.medialive#", $shape, "$", $member),
-            $member,
-            $json,
-            $index,
-        )
-    };
-}
-
-/// The schema and the serializer for one monitor template-GROUP response shape.
-///
-/// `CreateCloudWatchAlarmTemplateGroupResponse`,
-/// `GetCloudWatchAlarmTemplateGroupResponse`,
-/// `CreateEventBridgeRuleTemplateGroupResponse` and
-/// `GetEventBridgeRuleTemplateGroupResponse` are member for member the same shape
-/// (`smithy_query(query="shape",shape="…")`): seven members, in the model's order, with
-/// `CreatedAt` and `ModifiedAt` targeting `__timestampIso8601`. One macro rather than four
-/// copies of the same 60 lines, so the four cannot drift from each other or from the
-/// model.
-///
-/// The derive's `DeserializableStruct` impl is deliberately not reproduced: these shapes
-/// are operation OUTPUTS, which the server only ever serializes (`Operation::Output`
-/// requires `SerializableStruct`; only `Input` is deserialized).
-macro_rules! template_group_response {
-    ($ty:ident, $schema_static:ident, $shape:literal) => {
-        impl $ty {
-            const M_ARN: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Arn", "arn", String, 0);
-            const M_CREATED_AT: ::aws_smithy_schema::Schema =
-                shared_types::date_time_member_of!($shape, "CreatedAt", "createdAt", 1);
-            const M_DESCRIPTION: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Description", "description", String, 2);
-            const M_ID: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Id", "id", String, 3);
-            const M_MODIFIED_AT: ::aws_smithy_schema::Schema =
-                shared_types::date_time_member_of!($shape, "ModifiedAt", "modifiedAt", 4);
-            const M_NAME: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Name", "name", String, 5);
-            const M_TAGS: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Tags", "tags", Map, 6);
-
-            pub const SCHEMA: ::aws_smithy_schema::Schema =
-                ::aws_smithy_schema::Schema::new_struct(
-                    ::aws_smithy_schema::ShapeId::from_static(
-                        concat!("com.amazonaws.medialive#", $shape),
-                        shared_types::NAMESPACE,
-                        $shape,
-                    ),
-                    ::aws_smithy_schema::ShapeType::Structure,
-                    &[
-                        &Self::M_ARN,
-                        &Self::M_CREATED_AT,
-                        &Self::M_DESCRIPTION,
-                        &Self::M_ID,
-                        &Self::M_MODIFIED_AT,
-                        &Self::M_NAME,
-                        &Self::M_TAGS,
-                    ],
-                );
-        }
-
-        pub static $schema_static: &::aws_smithy_schema::Schema = &$ty::SCHEMA;
-
-        impl ::aws_smithy_schema::serde::SerializableStruct for $ty {
-            fn serialize_members(
-                &self,
-                serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
-            ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
-                if let Some(value) = self.arn.as_ref() {
-                    serializer.write_string(&Self::M_ARN, value.as_str())?;
-                }
-                if let Some(value) = self.created_at.as_ref() {
-                    serializer.write_timestamp(&Self::M_CREATED_AT, value)?;
-                }
-                if let Some(value) = self.description.as_ref() {
-                    serializer.write_string(&Self::M_DESCRIPTION, value.as_str())?;
-                }
-                if let Some(value) = self.id.as_ref() {
-                    serializer.write_string(&Self::M_ID, value.as_str())?;
-                }
-                if let Some(value) = self.modified_at.as_ref() {
-                    serializer.write_timestamp(&Self::M_MODIFIED_AT, value)?;
-                }
-                if let Some(value) = self.name.as_ref() {
-                    serializer.write_string(&Self::M_NAME, value.as_str())?;
-                }
-                if let Some(value) = self.tags.as_ref() {
-                    serializer.write_map(&Self::M_TAGS, &|entries| {
-                        for (key, tag) in value.iter() {
-                            entries.write_string(&Self::M_TAGS, key.as_str())?;
-                            entries.write_string(&Self::M_TAGS, tag.as_str())?;
-                        }
-                        Ok(())
-                    })?;
-                }
-                Ok(())
-            }
-        }
-    };
-}
-
-/// The schema and the serializer for one eventbridge rule TEMPLATE response shape.
-///
-/// `CreateEventBridgeRuleTemplateResponse`, `GetEventBridgeRuleTemplateResponse` and
-/// `UpdateEventBridgeRuleTemplateResponse` are member for member the same shape
-/// (`smithy_query(query="shape",shape="…")`): ten
-/// members, in the model's order, with `CreatedAt` and `ModifiedAt` targeting
-/// `__timestampIso8601`. See [`template_group_response`] for why the schema is written out
-/// and why no deserializer is emitted.
-macro_rules! event_bridge_rule_template_response {
-    ($ty:ident, $schema_static:ident, $shape:literal) => {
-        impl $ty {
-            const M_ARN: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Arn", "arn", String, 0);
-            const M_CREATED_AT: ::aws_smithy_schema::Schema =
-                shared_types::date_time_member_of!($shape, "CreatedAt", "createdAt", 1);
-            const M_DESCRIPTION: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Description", "description", String, 2);
-            const M_EVENT_TARGETS: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "EventTargets", "eventTargets", List, 3);
-            // `EventBridgeRuleTemplateEventType` is an enum shape, which the generator
-            // writes as `ShapeType::String`.
-            const M_EVENT_TYPE: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "EventType", "eventType", String, 4);
-            const M_GROUP_ID: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "GroupId", "groupId", String, 5);
-            const M_ID: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Id", "id", String, 6);
-            const M_MODIFIED_AT: ::aws_smithy_schema::Schema =
-                shared_types::date_time_member_of!($shape, "ModifiedAt", "modifiedAt", 7);
-            const M_NAME: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Name", "name", String, 8);
-            const M_TAGS: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Tags", "tags", Map, 9);
-
-            pub const SCHEMA: ::aws_smithy_schema::Schema =
-                ::aws_smithy_schema::Schema::new_struct(
-                    ::aws_smithy_schema::ShapeId::from_static(
-                        concat!("com.amazonaws.medialive#", $shape),
-                        shared_types::NAMESPACE,
-                        $shape,
-                    ),
-                    ::aws_smithy_schema::ShapeType::Structure,
-                    &[
-                        &Self::M_ARN,
-                        &Self::M_CREATED_AT,
-                        &Self::M_DESCRIPTION,
-                        &Self::M_EVENT_TARGETS,
-                        &Self::M_EVENT_TYPE,
-                        &Self::M_GROUP_ID,
-                        &Self::M_ID,
-                        &Self::M_MODIFIED_AT,
-                        &Self::M_NAME,
-                        &Self::M_TAGS,
-                    ],
-                );
-        }
-
-        pub static $schema_static: &::aws_smithy_schema::Schema = &$ty::SCHEMA;
-
-        impl ::aws_smithy_schema::serde::SerializableStruct for $ty {
-            fn serialize_members(
-                &self,
-                serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
-            ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
-                if let Some(value) = self.arn.as_ref() {
-                    serializer.write_string(&Self::M_ARN, value.as_str())?;
-                }
-                if let Some(value) = self.created_at.as_ref() {
-                    serializer.write_timestamp(&Self::M_CREATED_AT, value)?;
-                }
-                if let Some(value) = self.description.as_ref() {
-                    serializer.write_string(&Self::M_DESCRIPTION, value.as_str())?;
-                }
-                if let Some(value) = self.event_targets.as_ref() {
-                    serializer.write_list(&Self::M_EVENT_TARGETS, &|elements| {
-                        for target in value.iter() {
-                            // A list of structures writes each element against the
-                            // ELEMENT shape's own schema, as the generator does.
-                            elements.write_struct(&EventBridgeRuleTemplateTarget::SCHEMA, target)?;
-                        }
-                        Ok(())
-                    })?;
-                }
-                if let Some(value) = self.event_type.as_ref() {
-                    serializer.write_string(&Self::M_EVENT_TYPE, value.as_str())?;
-                }
-                if let Some(value) = self.group_id.as_ref() {
-                    serializer.write_string(&Self::M_GROUP_ID, value.as_str())?;
-                }
-                if let Some(value) = self.id.as_ref() {
-                    serializer.write_string(&Self::M_ID, value.as_str())?;
-                }
-                if let Some(value) = self.modified_at.as_ref() {
-                    serializer.write_timestamp(&Self::M_MODIFIED_AT, value)?;
-                }
-                if let Some(value) = self.name.as_ref() {
-                    serializer.write_string(&Self::M_NAME, value.as_str())?;
-                }
-                if let Some(value) = self.tags.as_ref() {
-                    serializer.write_map(&Self::M_TAGS, &|entries| {
-                        for (key, tag) in value.iter() {
-                            entries.write_string(&Self::M_TAGS, key.as_str())?;
-                            entries.write_string(&Self::M_TAGS, tag.as_str())?;
-                        }
-                        Ok(())
-                    })?;
-                }
-                Ok(())
-            }
-        }
-    };
-}
-
-/// The schema and the serializer for one cloudwatch alarm TEMPLATE response shape.
-///
-/// `CreateCloudWatchAlarmTemplateResponse` and `GetCloudWatchAlarmTemplateResponse` are
-/// member for member the same shape (`smithy_query(query="shape",shape="…")`): seventeen
-/// members, in the model's order, with `CreatedAt` and `ModifiedAt` targeting
-/// `__timestampIso8601`. See [`template_group_response`] for why the schema is written out
-/// and why no deserializer is emitted.
-macro_rules! cloud_watch_alarm_template_response {
-    ($ty:ident, $schema_static:ident, $shape:literal) => {
-        impl $ty {
-            const M_ARN: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Arn", "arn", String, 0);
-            // `CloudWatchAlarmTemplateComparisonOperator` is an enum shape, which the
-            // generator writes as `ShapeType::String`; so are the three enum members
-            // below it.
-            const M_COMPARISON_OPERATOR: ::aws_smithy_schema::Schema =
-                shared_types::member_of!(
-                    $shape,
-                    "ComparisonOperator",
-                    "comparisonOperator",
-                    String,
-                    1
-                );
-            const M_CREATED_AT: ::aws_smithy_schema::Schema =
-                shared_types::date_time_member_of!($shape, "CreatedAt", "createdAt", 2);
-            const M_DATAPOINTS_TO_ALARM: ::aws_smithy_schema::Schema =
-                shared_types::member_of!(
-                    $shape,
-                    "DatapointsToAlarm",
-                    "datapointsToAlarm",
-                    Integer,
-                    3
-                );
-            const M_DESCRIPTION: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Description", "description", String, 4);
-            const M_EVALUATION_PERIODS: ::aws_smithy_schema::Schema =
-                shared_types::member_of!(
-                    $shape,
-                    "EvaluationPeriods",
-                    "evaluationPeriods",
-                    Integer,
-                    5
-                );
-            const M_GROUP_ID: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "GroupId", "groupId", String, 6);
-            const M_ID: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Id", "id", String, 7);
-            const M_METRIC_NAME: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "MetricName", "metricName", String, 8);
-            const M_MODIFIED_AT: ::aws_smithy_schema::Schema =
-                shared_types::date_time_member_of!($shape, "ModifiedAt", "modifiedAt", 9);
-            const M_NAME: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Name", "name", String, 10);
-            const M_PERIOD: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Period", "period", Integer, 11);
-            const M_STATISTIC: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Statistic", "statistic", String, 12);
-            const M_TAGS: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Tags", "tags", Map, 13);
-            const M_TARGET_RESOURCE_TYPE: ::aws_smithy_schema::Schema =
-                shared_types::member_of!(
-                    $shape,
-                    "TargetResourceType",
-                    "targetResourceType",
-                    String,
-                    14
-                );
-            const M_THRESHOLD: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Threshold", "threshold", Double, 15);
-            const M_TREAT_MISSING_DATA: ::aws_smithy_schema::Schema =
-                shared_types::member_of!(
-                    $shape,
-                    "TreatMissingData",
-                    "treatMissingData",
-                    String,
-                    16
-                );
-
-            pub const SCHEMA: ::aws_smithy_schema::Schema =
-                ::aws_smithy_schema::Schema::new_struct(
-                    ::aws_smithy_schema::ShapeId::from_static(
-                        concat!("com.amazonaws.medialive#", $shape),
-                        shared_types::NAMESPACE,
-                        $shape,
-                    ),
-                    ::aws_smithy_schema::ShapeType::Structure,
-                    &[
-                        &Self::M_ARN,
-                        &Self::M_COMPARISON_OPERATOR,
-                        &Self::M_CREATED_AT,
-                        &Self::M_DATAPOINTS_TO_ALARM,
-                        &Self::M_DESCRIPTION,
-                        &Self::M_EVALUATION_PERIODS,
-                        &Self::M_GROUP_ID,
-                        &Self::M_ID,
-                        &Self::M_METRIC_NAME,
-                        &Self::M_MODIFIED_AT,
-                        &Self::M_NAME,
-                        &Self::M_PERIOD,
-                        &Self::M_STATISTIC,
-                        &Self::M_TAGS,
-                        &Self::M_TARGET_RESOURCE_TYPE,
-                        &Self::M_THRESHOLD,
-                        &Self::M_TREAT_MISSING_DATA,
-                    ],
-                );
-        }
-
-        pub static $schema_static: &::aws_smithy_schema::Schema = &$ty::SCHEMA;
-
-        impl ::aws_smithy_schema::serde::SerializableStruct for $ty {
-            fn serialize_members(
-                &self,
-                serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
-            ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
-                if let Some(value) = self.arn.as_ref() {
-                    serializer.write_string(&Self::M_ARN, value.as_str())?;
-                }
-                if let Some(value) = self.comparison_operator.as_ref() {
-                    serializer.write_string(&Self::M_COMPARISON_OPERATOR, value.as_str())?;
-                }
-                if let Some(value) = self.created_at.as_ref() {
-                    serializer.write_timestamp(&Self::M_CREATED_AT, value)?;
-                }
-                if let Some(value) = self.datapoints_to_alarm {
-                    serializer.write_integer(&Self::M_DATAPOINTS_TO_ALARM, value)?;
-                }
-                if let Some(value) = self.description.as_ref() {
-                    serializer.write_string(&Self::M_DESCRIPTION, value.as_str())?;
-                }
-                if let Some(value) = self.evaluation_periods {
-                    serializer.write_integer(&Self::M_EVALUATION_PERIODS, value)?;
-                }
-                if let Some(value) = self.group_id.as_ref() {
-                    serializer.write_string(&Self::M_GROUP_ID, value.as_str())?;
-                }
-                if let Some(value) = self.id.as_ref() {
-                    serializer.write_string(&Self::M_ID, value.as_str())?;
-                }
-                if let Some(value) = self.metric_name.as_ref() {
-                    serializer.write_string(&Self::M_METRIC_NAME, value.as_str())?;
-                }
-                if let Some(value) = self.modified_at.as_ref() {
-                    serializer.write_timestamp(&Self::M_MODIFIED_AT, value)?;
-                }
-                if let Some(value) = self.name.as_ref() {
-                    serializer.write_string(&Self::M_NAME, value.as_str())?;
-                }
-                if let Some(value) = self.period {
-                    serializer.write_integer(&Self::M_PERIOD, value)?;
-                }
-                if let Some(value) = self.statistic.as_ref() {
-                    serializer.write_string(&Self::M_STATISTIC, value.as_str())?;
-                }
-                if let Some(value) = self.tags.as_ref() {
-                    serializer.write_map(&Self::M_TAGS, &|entries| {
-                        for (key, tag) in value.iter() {
-                            entries.write_string(&Self::M_TAGS, key.as_str())?;
-                            entries.write_string(&Self::M_TAGS, tag.as_str())?;
-                        }
-                        Ok(())
-                    })?;
-                }
-                if let Some(value) = self.target_resource_type.as_ref() {
-                    serializer.write_string(&Self::M_TARGET_RESOURCE_TYPE, value.as_str())?;
-                }
-                if let Some(value) = self.threshold {
-                    serializer.write_double(&Self::M_THRESHOLD, value)?;
-                }
-                if let Some(value) = self.treat_missing_data.as_ref() {
-                    serializer.write_string(&Self::M_TREAT_MISSING_DATA, value.as_str())?;
-                }
-                Ok(())
-            }
-        }
-    };
-}
-
-/// The schema and the serializer for one flat SIGNAL MAP response shape.
-///
-/// `CreateSignalMapResponse` and `GetSignalMapResponse` are member for member the same
-/// shape (`smithy_query(query="shape",shape="…")`): eighteen members, in the model's
-/// order, with `CreatedAt`, `LastDiscoveredAt` and `ModifiedAt` targeting
-/// `__timestampIso8601`. See [`template_group_response`] for why the schema is written out
-/// and why no deserializer is emitted.
-macro_rules! signal_map_response {
-    ($ty:ident, $schema_static:ident, $shape:literal) => {
-        impl $ty {
-            const M_ARN: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Arn", "arn", String, 0);
-            const M_CLOUD_WATCH_ALARM_TEMPLATE_GROUP_IDS: ::aws_smithy_schema::Schema =
-                shared_types::member_of!(
-                    $shape,
-                    "CloudWatchAlarmTemplateGroupIds",
-                    "cloudWatchAlarmTemplateGroupIds",
-                    List,
-                    1
-                );
-            const M_CREATED_AT: ::aws_smithy_schema::Schema =
-                shared_types::date_time_member_of!($shape, "CreatedAt", "createdAt", 2);
-            const M_DESCRIPTION: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Description", "description", String, 3);
-            const M_DISCOVERY_ENTRY_POINT_ARN: ::aws_smithy_schema::Schema =
-                shared_types::member_of!(
-                    $shape,
-                    "DiscoveryEntryPointArn",
-                    "discoveryEntryPointArn",
-                    String,
-                    4
-                );
-            const M_ERROR_MESSAGE: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "ErrorMessage", "errorMessage", String, 5);
-            const M_EVENT_BRIDGE_RULE_TEMPLATE_GROUP_IDS: ::aws_smithy_schema::Schema =
-                shared_types::member_of!(
-                    $shape,
-                    "EventBridgeRuleTemplateGroupIds",
-                    "eventBridgeRuleTemplateGroupIds",
-                    List,
-                    6
-                );
-            const M_FAILED_MEDIA_RESOURCE_MAP: ::aws_smithy_schema::Schema =
-                shared_types::member_of!(
-                    $shape,
-                    "FailedMediaResourceMap",
-                    "failedMediaResourceMap",
-                    Map,
-                    7
-                );
-            const M_ID: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Id", "id", String, 8);
-            const M_LAST_DISCOVERED_AT: ::aws_smithy_schema::Schema =
-                shared_types::date_time_member_of!(
-                    $shape,
-                    "LastDiscoveredAt",
-                    "lastDiscoveredAt",
-                    9
-                );
-            const M_LAST_SUCCESSFUL_MONITOR_DEPLOYMENT: ::aws_smithy_schema::Schema =
-                shared_types::member_of!(
-                    $shape,
-                    "LastSuccessfulMonitorDeployment",
-                    "lastSuccessfulMonitorDeployment",
-                    Structure,
-                    10
-                );
-            const M_MEDIA_RESOURCE_MAP: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "MediaResourceMap", "mediaResourceMap", Map, 11);
-            const M_MODIFIED_AT: ::aws_smithy_schema::Schema =
-                shared_types::date_time_member_of!($shape, "ModifiedAt", "modifiedAt", 12);
-            const M_MONITOR_CHANGES_PENDING_DEPLOYMENT: ::aws_smithy_schema::Schema =
-                shared_types::member_of!(
-                    $shape,
-                    "MonitorChangesPendingDeployment",
-                    "monitorChangesPendingDeployment",
-                    Boolean,
-                    13
-                );
-            const M_MONITOR_DEPLOYMENT: ::aws_smithy_schema::Schema =
-                shared_types::member_of!(
-                    $shape,
-                    "MonitorDeployment",
-                    "monitorDeployment",
-                    Structure,
-                    14
-                );
-            const M_NAME: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Name", "name", String, 15);
-            // `SignalMapStatus` is an enum shape, which the generator writes as
-            // `ShapeType::String`.
-            const M_STATUS: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Status", "status", String, 16);
-            const M_TAGS: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Tags", "tags", Map, 17);
-
-            pub const SCHEMA: ::aws_smithy_schema::Schema =
-                ::aws_smithy_schema::Schema::new_struct(
-                    ::aws_smithy_schema::ShapeId::from_static(
-                        concat!("com.amazonaws.medialive#", $shape),
-                        shared_types::NAMESPACE,
-                        $shape,
-                    ),
-                    ::aws_smithy_schema::ShapeType::Structure,
-                    &[
-                        &Self::M_ARN,
-                        &Self::M_CLOUD_WATCH_ALARM_TEMPLATE_GROUP_IDS,
-                        &Self::M_CREATED_AT,
-                        &Self::M_DESCRIPTION,
-                        &Self::M_DISCOVERY_ENTRY_POINT_ARN,
-                        &Self::M_ERROR_MESSAGE,
-                        &Self::M_EVENT_BRIDGE_RULE_TEMPLATE_GROUP_IDS,
-                        &Self::M_FAILED_MEDIA_RESOURCE_MAP,
-                        &Self::M_ID,
-                        &Self::M_LAST_DISCOVERED_AT,
-                        &Self::M_LAST_SUCCESSFUL_MONITOR_DEPLOYMENT,
-                        &Self::M_MEDIA_RESOURCE_MAP,
-                        &Self::M_MODIFIED_AT,
-                        &Self::M_MONITOR_CHANGES_PENDING_DEPLOYMENT,
-                        &Self::M_MONITOR_DEPLOYMENT,
-                        &Self::M_NAME,
-                        &Self::M_STATUS,
-                        &Self::M_TAGS,
-                    ],
-                );
-        }
-
-        pub static $schema_static: &::aws_smithy_schema::Schema = &$ty::SCHEMA;
-
-        impl ::aws_smithy_schema::serde::SerializableStruct for $ty {
-            fn serialize_members(
-                &self,
-                serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
-            ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
-                if let Some(value) = self.arn.as_ref() {
-                    serializer.write_string(&Self::M_ARN, value.as_str())?;
-                }
-                if let Some(value) = self.cloud_watch_alarm_template_group_ids.as_ref() {
-                    serializer.write_list(
-                        &Self::M_CLOUD_WATCH_ALARM_TEMPLATE_GROUP_IDS,
-                        &|elements| {
-                            for id in value.iter() {
-                                elements.write_string(
-                                    &Self::M_CLOUD_WATCH_ALARM_TEMPLATE_GROUP_IDS,
-                                    id.as_str(),
-                                )?;
-                            }
-                            Ok(())
-                        },
-                    )?;
-                }
-                if let Some(value) = self.created_at.as_ref() {
-                    serializer.write_timestamp(&Self::M_CREATED_AT, value)?;
-                }
-                if let Some(value) = self.description.as_ref() {
-                    serializer.write_string(&Self::M_DESCRIPTION, value.as_str())?;
-                }
-                if let Some(value) = self.discovery_entry_point_arn.as_ref() {
-                    serializer.write_string(&Self::M_DISCOVERY_ENTRY_POINT_ARN, value.as_str())?;
-                }
-                if let Some(value) = self.error_message.as_ref() {
-                    serializer.write_string(&Self::M_ERROR_MESSAGE, value.as_str())?;
-                }
-                if let Some(value) = self.event_bridge_rule_template_group_ids.as_ref() {
-                    serializer.write_list(
-                        &Self::M_EVENT_BRIDGE_RULE_TEMPLATE_GROUP_IDS,
-                        &|elements| {
-                            for id in value.iter() {
-                                elements.write_string(
-                                    &Self::M_EVENT_BRIDGE_RULE_TEMPLATE_GROUP_IDS,
-                                    id.as_str(),
-                                )?;
-                            }
-                            Ok(())
-                        },
-                    )?;
-                }
-                if let Some(value) = self.failed_media_resource_map.as_ref() {
-                    // A map writes BOTH its key and its value against the MAP member's
-                    // schema, and a structure member writes against its own member
-                    // schema — which is what the generator emits for either
-                    // (`vendor/smithy-macros/src/codegen.rs::emit_write`, where only a
-                    // LIST of structures substitutes the element shape's `SCHEMA`, for
-                    // the XML element name). The JSON codec reads the wire key off the
-                    // member schema it is handed, so the map's own schema is the one
-                    // that carries `@jsonName` here.
-                    serializer.write_map(&Self::M_FAILED_MEDIA_RESOURCE_MAP, &|entries| {
-                        for (key, resource) in value.iter() {
-                            entries
-                                .write_string(&Self::M_FAILED_MEDIA_RESOURCE_MAP, key.as_str())?;
-                            entries.write_struct(&Self::M_FAILED_MEDIA_RESOURCE_MAP, resource)?;
-                        }
-                        Ok(())
-                    })?;
-                }
-                if let Some(value) = self.id.as_ref() {
-                    serializer.write_string(&Self::M_ID, value.as_str())?;
-                }
-                if let Some(value) = self.last_discovered_at.as_ref() {
-                    serializer.write_timestamp(&Self::M_LAST_DISCOVERED_AT, value)?;
-                }
-                if let Some(value) = self.last_successful_monitor_deployment.as_ref() {
-                    serializer
-                        .write_struct(&Self::M_LAST_SUCCESSFUL_MONITOR_DEPLOYMENT, value)?;
-                }
-                if let Some(value) = self.media_resource_map.as_ref() {
-                    serializer.write_map(&Self::M_MEDIA_RESOURCE_MAP, &|entries| {
-                        for (key, resource) in value.iter() {
-                            entries.write_string(&Self::M_MEDIA_RESOURCE_MAP, key.as_str())?;
-                            entries.write_struct(&Self::M_MEDIA_RESOURCE_MAP, resource)?;
-                        }
-                        Ok(())
-                    })?;
-                }
-                if let Some(value) = self.modified_at.as_ref() {
-                    serializer.write_timestamp(&Self::M_MODIFIED_AT, value)?;
-                }
-                if let Some(value) = self.monitor_changes_pending_deployment.as_ref() {
-                    serializer
-                        .write_boolean(&Self::M_MONITOR_CHANGES_PENDING_DEPLOYMENT, *value)?;
-                }
-                if let Some(value) = self.monitor_deployment.as_ref() {
-                    serializer.write_struct(&Self::M_MONITOR_DEPLOYMENT, value)?;
-                }
-                if let Some(value) = self.name.as_ref() {
-                    serializer.write_string(&Self::M_NAME, value.as_str())?;
-                }
-                if let Some(value) = self.status.as_ref() {
-                    serializer.write_string(&Self::M_STATUS, value.as_str())?;
-                }
-                if let Some(value) = self.tags.as_ref() {
-                    serializer.write_map(&Self::M_TAGS, &|entries| {
-                        for (key, tag) in value.iter() {
-                            entries.write_string(&Self::M_TAGS, key.as_str())?;
-                            entries.write_string(&Self::M_TAGS, tag.as_str())?;
-                        }
-                        Ok(())
-                    })?;
-                }
-                Ok(())
-            }
-        }
-    };
-}
-
-/// The schema, the serializer and the deserializer for one monitor template-GROUP
-/// SUMMARY shape — the shape a group LISTING reports.
-///
-/// `CloudWatchAlarmTemplateGroupSummary` and `EventBridgeRuleTemplateGroupSummary` are
-/// member for member the same shape (`smithy_query(query="shape",shape="…")`): the seven
-/// members of the flat group shape ([`template_group_response`]) plus `TemplateCount`, in
-/// the model's order, with `CreatedAt` and `ModifiedAt` targeting `__timestampIso8601`. One
-/// macro rather than two copies of the same 150 lines, so the two cannot drift from each
-/// other or from the model.
-///
-/// Unlike the flat response shapes this one DOES carry a deserializer: a summary is the
-/// element of a list member of a derived response shape, and the derive on that shape reads
-/// each element through `DeserializableStruct`.
-///
-/// The `@required` members (`Arn`, `CreatedAt`, `Id`, `Name`, `TemplateCount`) are bare
-/// fields refused by name when absent, exactly as the derive has them.
-macro_rules! template_group_summary {
-    ($ty:ident, $schema_static:ident, $shape:literal) => {
-        impl $ty {
-            const M_ARN: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Arn", "arn", String, 0);
-            const M_CREATED_AT: ::aws_smithy_schema::Schema =
-                shared_types::date_time_member_of!($shape, "CreatedAt", "createdAt", 1);
-            const M_DESCRIPTION: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Description", "description", String, 2);
-            const M_ID: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Id", "id", String, 3);
-            const M_MODIFIED_AT: ::aws_smithy_schema::Schema =
-                shared_types::date_time_member_of!($shape, "ModifiedAt", "modifiedAt", 4);
-            const M_NAME: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Name", "name", String, 5);
-            const M_TAGS: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "Tags", "tags", Map, 6);
-            const M_TEMPLATE_COUNT: ::aws_smithy_schema::Schema =
-                shared_types::member_of!($shape, "TemplateCount", "templateCount", Integer, 7);
-
-            pub const SCHEMA: ::aws_smithy_schema::Schema =
-                ::aws_smithy_schema::Schema::new_struct(
-                    ::aws_smithy_schema::ShapeId::from_static(
-                        concat!("com.amazonaws.medialive#", $shape),
-                        shared_types::NAMESPACE,
-                        $shape,
-                    ),
-                    ::aws_smithy_schema::ShapeType::Structure,
-                    &[
-                        &Self::M_ARN,
-                        &Self::M_CREATED_AT,
-                        &Self::M_DESCRIPTION,
-                        &Self::M_ID,
-                        &Self::M_MODIFIED_AT,
-                        &Self::M_NAME,
-                        &Self::M_TAGS,
-                        &Self::M_TEMPLATE_COUNT,
-                    ],
-                );
-        }
-
-        pub static $schema_static: &::aws_smithy_schema::Schema = &$ty::SCHEMA;
-
-        impl ::aws_smithy_schema::serde::SerializableStruct for $ty {
-            fn serialize_members(
-                &self,
-                serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
-            ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
-                serializer.write_string(&Self::M_ARN, self.arn.as_str())?;
-                serializer.write_timestamp(&Self::M_CREATED_AT, &self.created_at)?;
-                if let Some(value) = self.description.as_ref() {
-                    serializer.write_string(&Self::M_DESCRIPTION, value.as_str())?;
-                }
-                serializer.write_string(&Self::M_ID, self.id.as_str())?;
-                if let Some(value) = self.modified_at.as_ref() {
-                    serializer.write_timestamp(&Self::M_MODIFIED_AT, value)?;
-                }
-                serializer.write_string(&Self::M_NAME, self.name.as_str())?;
-                if let Some(value) = self.tags.as_ref() {
-                    serializer.write_map(&Self::M_TAGS, &|entries| {
-                        for (key, tag) in value.iter() {
-                            entries.write_string(&Self::M_TAGS, key.as_str())?;
-                            entries.write_string(&Self::M_TAGS, tag.as_str())?;
-                        }
-                        Ok(())
-                    })?;
-                }
-                serializer.write_integer(&Self::M_TEMPLATE_COUNT, self.template_count)?;
-                Ok(())
-            }
-        }
-
-        impl ::aws_smithy_schema_server::DeserializableStruct for $ty {
-            fn deserialize(
-                deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
-            ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
-                let mut arn = ::std::option::Option::None;
-                let mut created_at = ::std::option::Option::None;
-                let mut description = ::std::option::Option::None;
-                let mut id = ::std::option::Option::None;
-                let mut modified_at = ::std::option::Option::None;
-                let mut name = ::std::option::Option::None;
-                let mut tags = ::std::option::Option::None;
-                let mut template_count = ::std::option::Option::None;
-                deserializer.read_struct(&Self::SCHEMA, &mut |member, reader| {
-                    match member.member_index() {
-                        Some(0) => arn = Some(reader.read_string(&Self::M_ARN)?),
-                        Some(1) => created_at = Some(reader.read_timestamp(&Self::M_CREATED_AT)?),
-                        Some(2) => description = Some(reader.read_string(&Self::M_DESCRIPTION)?),
-                        Some(3) => id = Some(reader.read_string(&Self::M_ID)?),
-                        Some(4) => modified_at = Some(reader.read_timestamp(&Self::M_MODIFIED_AT)?),
-                        Some(5) => name = Some(reader.read_string(&Self::M_NAME)?),
-                        Some(6) => {
-                            let mut entries: ::std::collections::HashMap<String, String> =
-                                ::std::collections::HashMap::new();
-                            reader.read_map(&Self::M_TAGS, &mut |key, value| {
-                                entries.insert(key, value.read_string(&Self::M_TAGS)?);
-                                Ok(())
-                            })?;
-                            tags = Some(entries);
-                        }
-                        Some(7) => {
-                            template_count = Some(reader.read_integer(&Self::M_TEMPLATE_COUNT)?);
-                        }
-                        _ => {}
-                    }
-                    Ok(())
-                })?;
-                Ok(Self {
-                    arn: arn.ok_or_else(|| ::aws_smithy_schema_server::missing_member("Arn"))?,
-                    created_at: created_at
-                        .ok_or_else(|| ::aws_smithy_schema_server::missing_member("CreatedAt"))?,
-                    description,
-                    id: id.ok_or_else(|| ::aws_smithy_schema_server::missing_member("Id"))?,
-                    modified_at,
-                    name: name.ok_or_else(|| ::aws_smithy_schema_server::missing_member("Name"))?,
-                    tags,
-                    template_count: template_count.ok_or_else(|| {
-                        ::aws_smithy_schema_server::missing_member("TemplateCount")
-                    })?,
-                })
-            }
-        }
-    };
-}
-
-// Re-exported as items so the hand-written shapes of this service can invoke them by path
-// (`shared_types::member_of!(..)`) from whichever `types/` module declares them, without a
-// copy of the macro per module.
-pub(crate) use cloud_watch_alarm_template_response;
-pub(crate) use date_time_member_of;
-pub(crate) use event_bridge_rule_template_response;
-pub(crate) use member_of;
-pub(crate) use signal_map_response;
-pub(crate) use template_group_response;
-pub(crate) use template_group_summary;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#BadGatewayException")]
 #[derive(Debug, Clone, Default)]
@@ -1670,6 +793,8 @@ pub struct EbuTtDDestinationSettings {
 pub struct EmbeddedDestinationSettings {
     pub position: Option<EmbeddedCaptionPositionSettings>,
     pub style_control: Option<String>,
+    pub caption_service_channel: Option<i32>,
+    pub embedded_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#EmbeddedCaptionPositionSettings")]
@@ -2027,6 +1152,7 @@ pub struct MediaPackageV2GroupSettings {
     pub timed_metadata_passthrough: Option<String>,
     pub additional_destinations: Option<Vec<MediaPackageAdditionalDestinations>>,
     pub watermarking_settings: Option<MediaPackageV2WatermarkingSettings>,
+    pub caption_language_setting: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#MediaPackageAdditionalDestinations")]
@@ -2597,6 +1723,7 @@ pub struct H264Settings {
     pub timecode_burnin_settings: Option<TimecodeBurninSettings>,
     pub min_qp: Option<i32>,
     pub min_bitrate: Option<i32>,
+    pub allow_explicit_weighted_prediction: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#H264ColorSpaceSettings")]
@@ -2627,6 +1754,9 @@ pub struct Rec709Settings {
 pub struct H264FilterSettings {
     pub temporal_filter_settings: Option<TemporalFilterSettings>,
     pub bandwidth_reduction_filter_settings: Option<BandwidthReductionFilterSettings>,
+    pub auto_filter_settings: Option<AutoFilterSettings>,
+    pub none_filter_settings: Option<NoneFilterSettings>,
+    pub perceptual_filter_settings: Option<PerceptualFilterSettings>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#TemporalFilterSettings")]
@@ -2641,6 +1771,22 @@ pub struct TemporalFilterSettings {
 pub struct BandwidthReductionFilterSettings {
     pub post_filter_sharpening: Option<String>,
     pub strength: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.medialive#AutoFilterSettings")]
+#[derive(Debug, Clone, Default)]
+pub struct AutoFilterSettings {
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.medialive#NoneFilterSettings")]
+#[derive(Debug, Clone, Default)]
+pub struct NoneFilterSettings {
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.medialive#PerceptualFilterSettings")]
+#[derive(Debug, Clone, Default)]
+pub struct PerceptualFilterSettings {
+    pub strength: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#H265Settings")]
@@ -2723,6 +1869,9 @@ pub struct Hlg2020Settings {
 pub struct H265FilterSettings {
     pub temporal_filter_settings: Option<TemporalFilterSettings>,
     pub bandwidth_reduction_filter_settings: Option<BandwidthReductionFilterSettings>,
+    pub auto_filter_settings: Option<AutoFilterSettings>,
+    pub none_filter_settings: Option<NoneFilterSettings>,
+    pub perceptual_filter_settings: Option<PerceptualFilterSettings>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#Mpeg2Settings")]
@@ -2780,6 +1929,7 @@ pub struct Av1Settings {
     pub temporal_aq: Option<String>,
     pub timecode_insertion: Option<String>,
     pub bit_depth: Option<String>,
+    pub filter_settings: Option<Av1FilterSettings>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#Av1ColorSpaceSettings")]
@@ -2790,6 +1940,14 @@ pub struct Av1ColorSpaceSettings {
     pub rec601_settings: Option<Rec601Settings>,
     pub rec709_settings: Option<Rec709Settings>,
     pub hlg2020_settings: Option<Hlg2020Settings>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.medialive#Av1FilterSettings")]
+#[derive(Debug, Clone, Default)]
+pub struct Av1FilterSettings {
+    pub auto_filter_settings: Option<AutoFilterSettings>,
+    pub none_filter_settings: Option<NoneFilterSettings>,
+    pub perceptual_filter_settings: Option<PerceptualFilterSettings>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#VideoPositionRectangle")]
@@ -2983,6 +2141,7 @@ pub struct CaptionSelectorSettings {
     pub scte27_source_settings: Option<Scte27SourceSettings>,
     pub teletext_source_settings: Option<TeletextSourceSettings>,
     pub smart_subtitle_source_settings: Option<SmartSubtitleSourceSettings>,
+    pub webvtt_source_settings: Option<WebvttSourceSettings>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#AncillarySourceSettings")]
@@ -3047,6 +2206,13 @@ pub struct CaptionRectangle {
 pub struct SmartSubtitleSourceSettings {
     pub caption_synchronization_mode: Option<String>,
     pub inference_feed_output: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.medialive#WebvttSourceSettings")]
+#[derive(Debug, Clone, Default)]
+pub struct WebvttSourceSettings {
+    pub group_id: Option<String>,
+    pub name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#NetworkInputSettings")]
@@ -3163,6 +2329,14 @@ pub struct AudioFeedInput {
     pub feed_input: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.medialive#JpegXsInputSpecification")]
+#[derive(Debug, Clone, Default)]
+pub struct JpegXsInputSpecification {
+    pub codec: Option<String>,
+    pub maximum_bitrate: Option<String>,
+    pub resolution: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#Channel")]
 #[derive(Debug, Clone, Default)]
 pub struct Channel {
@@ -3189,6 +2363,7 @@ pub struct Channel {
     pub linked_channel_settings: Option<DescribeLinkedChannelSettings>,
     pub channel_security_groups: Option<Vec<String>>,
     pub inference_settings: Option<DescribeInferenceSettings>,
+    pub jpeg_xs_input_specification: Option<JpegXsInputSpecification>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#ChannelEgressEndpoint")]
@@ -3218,82 +2393,11 @@ pub struct PipelineDetail {
     pub media_connect_router_output_connection_map: Option<std::collections::HashMap<String, MediaConnectRouterOutputConnection>>,
 }
 
-/// `ChannelEngineVersionResponse`, with its schema written out instead of derived
-/// because `ExpirationDate` targets `__timestampIso8601`, which is
-/// `@timestampFormat("date-time")`; the note at the top of this module says why that
-/// cannot be derived here. Member for member this is the model's shape: same ids, same
-/// order, same indices, and both members are optional exactly as the derive has them.
-///
-/// Like `Thumbnail` it DOES carry a deserializer: it is the element of
-/// `ListVersionsResponse$Versions`, and the derive on the shapes that carry it reads each
-/// one through `DeserializableStruct`.
+#[smithy_macros::smithy(shape = "com.amazonaws.medialive#ChannelEngineVersionResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct ChannelEngineVersionResponse {
     pub expiration_date: Option<::aws_smithy_types::DateTime>,
     pub version: Option<String>,
-}
-
-impl ChannelEngineVersionResponse {
-    const M_EXPIRATION_DATE: ::aws_smithy_schema::Schema = shared_types::date_time_member_of!(
-        "ChannelEngineVersionResponse",
-        "ExpirationDate",
-        "expirationDate",
-        0
-    );
-    const M_VERSION: ::aws_smithy_schema::Schema = shared_types::member_of!(
-        "ChannelEngineVersionResponse",
-        "Version",
-        "version",
-        String,
-        1
-    );
-
-    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
-        ::aws_smithy_schema::ShapeId::from_static(
-            "com.amazonaws.medialive#ChannelEngineVersionResponse",
-            shared_types::NAMESPACE,
-            "ChannelEngineVersionResponse",
-        ),
-        ::aws_smithy_schema::ShapeType::Structure,
-        &[&Self::M_EXPIRATION_DATE, &Self::M_VERSION],
-    );
-}
-
-pub static CHANNEL_ENGINE_VERSION_RESPONSE_SCHEMA: &::aws_smithy_schema::Schema =
-    &ChannelEngineVersionResponse::SCHEMA;
-
-impl ::aws_smithy_schema::serde::SerializableStruct for ChannelEngineVersionResponse {
-    fn serialize_members(
-        &self,
-        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
-    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
-        if let Some(value) = self.expiration_date.as_ref() {
-            serializer.write_timestamp(&Self::M_EXPIRATION_DATE, value)?;
-        }
-        if let Some(value) = self.version.as_ref() {
-            serializer.write_string(&Self::M_VERSION, value.as_str())?;
-        }
-        Ok(())
-    }
-}
-
-impl ::aws_smithy_schema_server::DeserializableStruct for ChannelEngineVersionResponse {
-    fn deserialize(
-        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
-    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
-        let mut version = Self::default();
-        deserializer.read_struct(&Self::SCHEMA, &mut |member, reader| {
-            match member.member_index() {
-                Some(0) => {
-                    version.expiration_date = Some(reader.read_timestamp(&Self::M_EXPIRATION_DATE)?);
-                }
-                Some(1) => version.version = Some(reader.read_string(&Self::M_VERSION)?),
-                _ => {}
-            }
-            Ok(())
-        })?;
-        Ok(version)
-    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#MediaConnectRouterOutputConnection")]
@@ -3585,6 +2689,8 @@ pub struct MulticastSettings {
 pub struct MulticastSource {
     pub source_ip: Option<String>,
     pub url: String,
+    pub secondary_source_ip: Option<String>,
+    pub secondary_url: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#RouterInputSettings")]
@@ -3771,7 +2877,6 @@ pub struct SdiSource {
     pub mode: Option<String>,
     pub name: Option<String>,
     pub state: Option<String>,
-    pub tags: Option<std::collections::HashMap<String, String>>,
     pub r#type: Option<String>,
 }
 
@@ -4355,6 +3460,10 @@ pub const EMBEDDED_CONVERT608_TO708_VALUES: &[&str] = &["DISABLED", "UPCONVERT"]
 pub const EMBEDDED_DESTINATION_STYLE_CONTROL_VALUES: &[&str] = &["MANUAL", "PASSTHROUGH"];
 
 
+/// The values `EmbeddedModeType` accepts on the wire.
+pub const EMBEDDED_MODE_TYPE_VALUES: &[&str] = &["EMBEDDED_608_AND_708", "EMBEDDED_608_ONLY", "EMBEDDED_708_ONLY"];
+
+
 /// The values `EmbeddedScte20Detection` accepts on the wire.
 pub const EMBEDDED_SCTE20_DETECTION_VALUES: &[&str] = &["AUTO", "OFF"];
 
@@ -4417,6 +3526,10 @@ pub const GLOBAL_CONFIGURATION_OUTPUT_TIMING_SOURCE_VALUES: &[&str] = &["INPUT_C
 
 /// The values `H264AdaptiveQuantization` accepts on the wire.
 pub const H264_ADAPTIVE_QUANTIZATION_VALUES: &[&str] = &["AUTO", "HIGH", "HIGHER", "LOW", "MAX", "MEDIUM", "OFF"];
+
+
+/// The values `H264AllowExplicitWeightedPrediction` accepts on the wire.
+pub const H264_ALLOW_EXPLICIT_WEIGHTED_PREDICTION_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 
 /// The values `H264ColorMetadata` accepts on the wire.
@@ -4708,7 +3821,7 @@ pub const INPUT_CLASS_VALUES: &[&str] = &["SINGLE_PIPELINE", "STANDARD"];
 
 
 /// The values `InputCodec` accepts on the wire.
-pub const INPUT_CODEC_VALUES: &[&str] = &["AVC", "HEVC", "MPEG2"];
+pub const INPUT_CODEC_VALUES: &[&str] = &["AVC", "HEVC", "JPEGXS", "MPEG2"];
 
 
 /// The values `InputDeblockFilter` accepts on the wire.
@@ -4831,6 +3944,14 @@ pub const INPUT_TIMECODE_SOURCE_VALUES: &[&str] = &["EMBEDDED", "ZEROBASED"];
 pub const INPUT_TYPE_VALUES: &[&str] = &["AWS_CDI", "INPUT_DEVICE", "MEDIACONNECT", "MEDIACONNECT_ROUTER", "MP4_FILE", "MULTICAST", "RTMP_PULL", "RTMP_PUSH", "RTP_PUSH", "SDI", "SMPTE_2110_RECEIVER_GROUP", "SRT_CALLER", "SRT_LISTENER", "TS_FILE", "UDP_PUSH", "URL_PULL"];
 
 
+/// The values `JpegXsInputMaximumBitrate` accepts on the wire.
+pub const JPEG_XS_INPUT_MAXIMUM_BITRATE_VALUES: &[&str] = &["MAX_500_MBPS"];
+
+
+/// The values `JpegXsInputResolution` accepts on the wire.
+pub const JPEG_XS_INPUT_RESOLUTION_VALUES: &[&str] = &["HD"];
+
+
 /// The values `LastFrameClippingBehavior` accepts on the wire.
 pub const LAST_FRAME_CLIPPING_BEHAVIOR_VALUES: &[&str] = &["EXCLUDE_LAST_FRAME", "INCLUDE_LAST_FRAME"];
 
@@ -4947,6 +4068,10 @@ pub const MAINTENANCE_DAY_VALUES: &[&str] = &["FRIDAY", "MONDAY", "SATURDAY", "S
 pub const MEDIA_CONNECT_ROUTER_OUTPUT_ENCRYPTION_TYPE_VALUES: &[&str] = &["AUTOMATIC", "SECRETS_MANAGER"];
 
 
+/// The values `MediaPackageV2CaptionLanguageSetting` accepts on the wire.
+pub const MEDIA_PACKAGE_V2_CAPTION_LANGUAGE_SETTING_VALUES: &[&str] = &["AUTO", "NONE"];
+
+
 /// The values `MotionGraphicsInsertion` accepts on the wire.
 pub const MOTION_GRAPHICS_INSERTION_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
@@ -5051,6 +4176,10 @@ pub const OFFERING_TYPE_VALUES: &[&str] = &["NO_UPFRONT"];
 pub const OUTPUT_USAGE_VALUES: &[&str] = &["MULTIVIEW_EQUAL_SIZE_VIEW", "MULTIVIEW_PRIMARY_VIEW", "MULTIVIEW_SECONDARY_VIEW"];
 
 
+/// The values `PerceptualFilterStrength` accepts on the wire.
+pub const PERCEPTUAL_FILTER_STRENGTH_VALUES: &[&str] = &["STRENGTH_1", "STRENGTH_2"];
+
+
 /// The values `PipelineId` accepts on the wire.
 pub const PIPELINE_ID_VALUES: &[&str] = &["PIPELINE_0", "PIPELINE_1"];
 
@@ -5072,11 +4201,11 @@ pub const RESERVATION_AUTOMATIC_RENEWAL_VALUES: &[&str] = &["DISABLED", "ENABLED
 
 
 /// The values `ReservationCodec` accepts on the wire.
-pub const RESERVATION_CODEC_VALUES: &[&str] = &["AUDIO", "AV1", "AVC", "HEVC", "LINK", "MPEG2"];
+pub const RESERVATION_CODEC_VALUES: &[&str] = &["AUDIO", "AV1", "AVC", "HEVC", "JPEGXS", "LINK", "MPEG2"];
 
 
 /// The values `ReservationMaximumBitrate` accepts on the wire.
-pub const RESERVATION_MAXIMUM_BITRATE_VALUES: &[&str] = &["MAX_10_MBPS", "MAX_20_MBPS", "MAX_50_MBPS"];
+pub const RESERVATION_MAXIMUM_BITRATE_VALUES: &[&str] = &["MAX_10_MBPS", "MAX_20_MBPS", "MAX_500_MBPS", "MAX_50_MBPS"];
 
 
 /// The values `ReservationMaximumFramerate` accepts on the wire.

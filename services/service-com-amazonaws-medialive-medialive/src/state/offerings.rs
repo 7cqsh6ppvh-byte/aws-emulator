@@ -467,31 +467,44 @@ fn resource_phrase(resource_type: &str) -> String {
 /// How a `ReservationMaximumBitrate` reads in an offering's description: the
 /// band of bitrates the reserved resource may run at ("<10mbps").
 ///
-/// The band is derived from the model's own value order ("Maximum bitrate in
-/// megabits per second"): a value's band runs from the ceiling of the value
-/// below it up to its own, and the lowest value has no band below it, so it
-/// reads as everything up to its ceiling. A value the model does not declare
-/// reads the same way.
+/// The band is derived from the MEGABITS PER SECOND the modelled values name
+/// ("Maximum bitrate in megabits per second"): a value's band runs from the
+/// greatest declared value below it up to its own, and the lowest declared value
+/// has no band below it, so it reads as everything up to its ceiling. A value
+/// the model does not declare reads the same way.
+///
+/// The ordering is that numeric one, NOT the order
+/// `RESERVATION_MAXIMUM_BITRATE_VALUES` lists the values in: that constant is
+/// rendered from the model lexicographically, where `MAX_500_MBPS` sorts between
+/// `MAX_20_MBPS` and `MAX_50_MBPS`, so reading a value's neighbour out of its
+/// position bands a value from one above it instead of the one below.
 fn bitrate_phrase(maximum_bitrate: &str) -> String {
-    let megabits = |value: &str| {
-        value
-            .trim_start_matches("MAX_")
-            .trim_end_matches("_MBPS")
-            .to_lowercase()
-    };
-    match RESERVATION_MAXIMUM_BITRATE_VALUES
-        .iter()
-        .position(|value| *value == maximum_bitrate)
-    {
-        Some(0) | None => format!("<{}mbps", megabits(maximum_bitrate)),
-        Some(position) => {
-            let below = RESERVATION_MAXIMUM_BITRATE_VALUES
-                .get(position - 1)
-                .copied()
-                .unwrap_or(maximum_bitrate);
-            format!("{}-{}mbps", megabits(below), megabits(maximum_bitrate))
-        }
+    let ceiling = format!("{}mbps", megabits_text(maximum_bitrate).to_lowercase());
+    let below = megabits(maximum_bitrate).and_then(|value| {
+        RESERVATION_MAXIMUM_BITRATE_VALUES
+            .iter()
+            .copied()
+            .filter_map(megabits)
+            .filter(|declared| *declared < value)
+            .max()
+    });
+    match below {
+        None => format!("<{ceiling}"),
+        Some(below) => format!("{below}-{ceiling}"),
     }
+}
+
+/// The megabits per second a `ReservationMaximumBitrate` value names, as the text
+/// the value itself names them with (`MAX_500_MBPS` -> `500`).
+fn megabits_text(value: &str) -> &str {
+    value.trim_start_matches("MAX_").trim_end_matches("_MBPS")
+}
+
+/// The same as a NUMBER, which is what orders the declared values by the bitrate
+/// they name. `None` for a value whose text names no number, which then bands
+/// nothing.
+fn megabits(value: &str) -> Option<u32> {
+    megabits_text(value).parse().ok()
 }
 
 /// How a `ReservationMaximumFramerate` reads in an offering's description, as

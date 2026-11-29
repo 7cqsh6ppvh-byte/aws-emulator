@@ -456,6 +456,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         channel.anywhere_settings = input.anywhere_settings;
         channel.linked_channel_settings = input.linked_channel_settings;
         channel.inference_settings = input.inference_settings;
+        channel.jpeg_xs_input_specification = input.jpeg_xs_input_specification;
         channel.vpc = input.vpc;
         // The requested build identifier decides the stored pin through the one
         // helper every writer of this member goes through: the documented reset

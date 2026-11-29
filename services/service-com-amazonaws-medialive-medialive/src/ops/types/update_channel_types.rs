@@ -31,6 +31,7 @@ pub struct UpdateChannelInput {
     pub channel_security_groups: Option<Vec<String>>,
     pub inference_settings: Option<InferenceSettings>,
     pub special_router_settings: Option<SpecialRouterSettings>,
+    pub jpeg_xs_input_specification: Option<JpegXsInputSpecification>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#MaintenanceUpdateSettings")]

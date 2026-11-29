@@ -51,6 +51,8 @@ pub struct MulticastSettingsCreateRequest {
 pub struct MulticastSourceCreateRequest {
     pub source_ip: Option<String>,
     pub url: String,
+    pub secondary_source_ip: Option<String>,
+    pub secondary_url: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#RouterSettings")]

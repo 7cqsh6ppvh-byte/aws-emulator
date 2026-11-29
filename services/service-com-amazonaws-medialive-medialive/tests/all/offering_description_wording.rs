@@ -82,7 +82,7 @@ const ONE_INPUT: &str = "resourceType=INPUT&codec=AVC&resolution=UHD\
 /// reserved in lower case, the band of bitrates it may run at, then the
 /// qualifiers its resource type carries, then the Region's display name.
 ///
-/// The rows differ along the resource type, the bitrate band (all three
+/// The rows differ along the resource type, the bitrate band (all four
 /// published ones), the channel class, and the qualifiers the type carries (an
 /// output's framerate and video quality, a channel's special feature, and a
 /// multiplex's none).
@@ -91,7 +91,7 @@ async fn a_description_reads_the_reserved_configuration_out_in_words() {
     let router = medialive();
 
     // (case, the filters that pin one configuration, the description it reads as)
-    let table: [(&str, &str, &str); 6] = [
+    let table: [(&str, &str, &str); 7] = [
         (
             "a single pipeline UHD AVC input in the lowest bitrate band",
             ONE_INPUT,
@@ -105,10 +105,22 @@ async fn a_description_reads_the_reserved_configuration_out_in_words() {
              in US West (Oregon)",
         ),
         (
-            "a standard UHD AV1 output in the top band, at 60 fps and premium VQ",
+            "a standard UHD AV1 output in the third band, at 60 fps and premium VQ",
             "resourceType=OUTPUT&codec=AV1&resolution=UHD&maximumBitrate=MAX_50_MBPS\
              &channelClass=STANDARD&maximumFramerate=MAX_60_FPS&videoQuality=PREMIUM",
             "Reserved Standard UHD AV1 output at 20-50mbps, 60 fps, and premium VQ \
+             in US West (Oregon)",
+        ),
+        (
+            // The top published band: `MAX_500_MBPS` is the greatest value
+            // `ReservationMaximumBitrate` declares
+            // (`smithy_query(query="shape",shape="ReservationMaximumBitrate")`), so its
+            // band runs from the value below it, 50, and NOT from the value that happens
+            // to precede it when the declared values are sorted as text.
+            "a standard UHD AV1 output in the top band, at 60 fps and premium VQ",
+            "resourceType=OUTPUT&codec=AV1&resolution=UHD&maximumBitrate=MAX_500_MBPS\
+             &channelClass=STANDARD&maximumFramerate=MAX_60_FPS&videoQuality=PREMIUM",
+            "Reserved Standard UHD AV1 output at 50-500mbps, 60 fps, and premium VQ \
              in US West (Oregon)",
         ),
         (

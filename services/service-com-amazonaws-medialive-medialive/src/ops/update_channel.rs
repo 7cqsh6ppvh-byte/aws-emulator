@@ -476,6 +476,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(inference_settings) = input.inference_settings {
             channel.inference_settings = Some(inference_settings);
         }
+        if let Some(jpeg_xs) = input.jpeg_xs_input_specification {
+            channel.jpeg_xs_input_specification = Some(jpeg_xs);
+        }
         if let Some(router_settings) = input.special_router_settings {
             channel.special_router_settings = Some(router_settings);
         }

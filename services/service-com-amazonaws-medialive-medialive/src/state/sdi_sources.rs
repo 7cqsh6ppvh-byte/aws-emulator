@@ -213,12 +213,10 @@ impl ComAmazonawsMedialiveMedialiveState {
     /// The ONE projection every operation that reports an SdiSource
     /// (`CreateSdiSource`, `DescribeSdiSource`, `UpdateSdiSource`,
     /// `DeleteSdiSource`) answers from, so none of them can drift from the
-    /// others. `Tags` is always a map — the source's stored tag set, empty when
-    /// it carries none — exactly as every other taggable MediaLive resource
-    /// projection reports it ([`Self::input_description`],
-    /// [`Self::channel_description`]): an absent member would make a caller that
-    /// iterates the returned source's tags dereference null instead of reading
-    /// an empty map.
+    /// others. The shape carries no `Tags` member
+    /// (`smithy_query(query="shape",shape="SdiSource")`), so a source's stored
+    /// tag set is reported only where the model binds one — through
+    /// `ListTagsForResource` — and `CreateSdiSource` still accepts and stores it.
     pub fn sdi_source_description(&self, id: &str) -> Option<SdiSource> {
         let source = self.sdi_sources.get(id)?;
         let inputs = self.inputs_using_sdi_source(id);
@@ -229,7 +227,6 @@ impl ComAmazonawsMedialiveMedialiveState {
             inputs: Some(inputs),
             mode: source.mode.clone(),
             name: source.name.clone(),
-            tags: Some(source.tags.clone()),
             r#type: source.r#type.clone(),
         })
     }

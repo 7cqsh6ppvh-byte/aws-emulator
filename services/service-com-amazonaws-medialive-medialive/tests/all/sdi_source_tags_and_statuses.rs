@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What every MediaLive SdiSource response reports about the source's TAGS, and
-//! the success statuses the create and the delete answer with, end to end over
-//! the restJson1 wire.
+//! What every MediaLive SdiSource response reports about the source, where the
+//! source's TAGS are read from, and the success statuses the create and the
+//! delete answer with, end to end over the restJson1 wire.
 //!
 //! Two rules, each asserted over a table of inputs — the recorded
 //! `medialive-sdi-source-lifecycle` case (an untagged SINGLE source) is ONE row:
 //!
-//! 1. Every operation that reports an SdiSource (`CreateSdiSource`,
-//!    `DescribeSdiSource`, `UpdateSdiSource`, `DeleteSdiSource`) reports the
-//!    source's STORED tag set as a map, empty when the source carries none —
-//!    never an absent member — the same way every other taggable MediaLive
-//!    resource reports its tags.
+//! 1. An operation answers the members its output shape declares and no others.
+//!    `SdiSource` declares `Arn`, `Id`, `Inputs`, `Mode`, `Name`, `State` and
+//!    `Type` and no `Tags` member
+//!    (`smithy_query(query="shape",shape="SdiSource",
+//!    model_path="services/service-com-amazonaws-medialive-medialive/smithy-model/com-amazonaws-medialive-medialive.json")`),
+//!    so no operation that reports one (`CreateSdiSource`, `DescribeSdiSource`,
+//!    `UpdateSdiSource`, `DeleteSdiSource`) carries a tag set in that body —
+//!    while the tag set `CreateSdiSource` ACCEPTS is still stored, and is read
+//!    back through the one operation the model binds it on,
+//!    `ListTagsForResource`, where it tracks what the tag writers have since
+//!    stored.
 //! 2. `CreateSdiSource` answers `201 Created` and `DeleteSdiSource` answers
 //!    `200 OK`: the recorded success statuses, where the model's `@http` codes
 //!    say 200 and 202.
@@ -69,16 +75,34 @@ fn expected_map(pairs: &[(String, String)]) -> Map<String, Value> {
         .collect()
 }
 
-/// The `tags` member of a reported SdiSource, which must be a MAP — the point of
-/// rule 1. A null or absent member fails here with the case and what was found,
-/// rather than reading as an empty set.
-fn projected_tags(case: &str, who: &str, source: &Value) -> Map<String, Value> {
-    match source.get("tags") {
-        Some(Value::Object(tags)) => tags.clone(),
-        other => panic!(
-            "case {case:?}: {who}: expected sdiSource.tags to be a map, got {other:?} \
-             in {source}"
-        ),
+/// The `tags` member an SdiSource body must NOT carry: the shape declares none,
+/// so an operation that reports a source answers no tag set in that body. A body
+/// that carries the key fails here, naming the case and what was found.
+fn no_projected_tags(case: &str, who: &str, source: &Value) {
+    assert!(
+        source.get("tags").is_none(),
+        "case {case:?}: {who}: `SdiSource` declares no Tags member, so the body must \
+         carry no tags key, got {:?} in {source}",
+        source.get("tags")
+    );
+}
+
+/// Every member `SdiSource` declares, as the model spells the wire keys
+/// (`smithy_query(query="shape",shape="SdiSource")`). A reported source may carry
+/// any subset of these and nothing else.
+const SDI_SOURCE_MEMBERS: [&str; 7] = ["arn", "id", "inputs", "mode", "name", "state", "type"];
+
+/// Every key a reported SdiSource carries is one its shape declares.
+fn only_modelled_members(case: &str, who: &str, source: &Value) {
+    let body = source.as_object().unwrap_or_else(|| {
+        panic!("case {case:?}: {who}: expected an SdiSource object, got {source}")
+    });
+    for key in body.keys() {
+        assert!(
+            SDI_SOURCE_MEMBERS.contains(&key.as_str()),
+            "case {case:?}: {who}: {key:?} is not a member `SdiSource` declares \
+             ({SDI_SOURCE_MEMBERS:?}), got {source}"
+        );
     }
 }
 
@@ -122,6 +146,25 @@ async fn delete(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
         (status, response["sdiSource"].clone())
     } else {
         (status, response)
+    }
+}
+
+/// `ListTagsForResource` on an ARN: the ONE operation the model binds a tag set
+/// on, and so the one place a source's stored tags are read from. The member is
+/// always the map it is modelled as, empty when the resource carries no tags.
+async fn listed_tags(router: &MultiServiceRouter, case: &str, arn: &str) -> Map<String, Value> {
+    let uri = format!("{TAGS}/{}", percent_encoded(arn));
+    let (status, response) = call(router, "GET", &uri, None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: ListTagsForResource: expected 200, got {status}: {response}"
+    );
+    match response.get("tags") {
+        Some(Value::Object(tags)) => tags.clone(),
+        other => panic!(
+            "case {case:?}: ListTagsForResource: expected tags to be a map, got {other:?} \
+             in {response}"
+        ),
     }
 }
 
@@ -190,12 +233,13 @@ fn tag_rows() -> Vec<(String, TagPairs)> {
     ]
 }
 
-/// Rule 1: every operation that reports an SdiSource reports the source's stored
-/// tag set as a map — empty when it carries none — and that map tracks what the
-/// tag writers have since stored, because the projection is read out of the
-/// store rather than echoed from any one request.
+/// Rule 1: an operation that reports an SdiSource answers the members the shape
+/// declares and no tag set, because `SdiSource` declares none — while the tag set
+/// the create accepted is stored and read back through `ListTagsForResource`,
+/// where it tracks what the tag writers have since stored, because it is read out
+/// of the store rather than echoed from any one request.
 #[tokio::test]
-async fn every_sdi_source_projection_reports_the_stored_tag_set_as_a_map() {
+async fn an_sdi_source_body_carries_no_tag_set_and_the_stored_one_is_listed() {
     for (case, pairs) in tag_rows() {
         let router = medialive();
 
@@ -206,39 +250,39 @@ async fn every_sdi_source_projection_reports_the_stored_tag_set_as_a_map() {
         let stored = pairs.clone().unwrap_or_default();
         let at_birth = expected_map(&stored);
 
-        // The create reports the tag set it stored, as a map.
+        // The create stores the tag set and reports no tag member for it.
         let created = create(&router, &case, request).await;
-        assert_eq!(
-            projected_tags(&case, "CreateSdiSource", &created),
-            at_birth,
-            "case {case:?}: expected CreateSdiSource to report the stored tags, got {created}"
-        );
+        no_projected_tags(&case, "CreateSdiSource", &created);
+        only_modelled_members(&case, "CreateSdiSource", &created);
         let id = created["id"].as_str().unwrap_or_default().to_string();
         let arn = created["arn"].as_str().unwrap_or_default().to_string();
+        assert_eq!(
+            listed_tags(&router, &case, &arn).await,
+            at_birth,
+            "case {case:?}: expected ListTagsForResource to report the stored tags"
+        );
 
         // So does the read.
         let described = describe(&router, &case, &id).await;
-        assert_eq!(
-            projected_tags(&case, "DescribeSdiSource", &described),
-            at_birth,
-            "case {case:?}: expected DescribeSdiSource to report the stored tags, got {described}"
-        );
+        no_projected_tags(&case, "DescribeSdiSource", &described);
+        only_modelled_members(&case, "DescribeSdiSource", &described);
 
         // `UpdateSdiSource` carries no `Tags` member of its own
         // (`smithy_query(query="operation", operation="UpdateSdiSource")`), so an
-        // update leaves the stored set alone — and still reports it as a map.
+        // update leaves the stored set alone — and still reports none in its body.
         let updated = update(&router, &case, &id, json!({ "name": "renamed" })).await;
+        no_projected_tags(&case, "UpdateSdiSource", &updated);
+        only_modelled_members(&case, "UpdateSdiSource", &updated);
         assert_eq!(
-            projected_tags(&case, "UpdateSdiSource", &updated),
+            listed_tags(&router, &case, &arn).await,
             at_birth,
-            "case {case:?}: expected UpdateSdiSource to keep and report the stored tags, \
-             got {updated}"
+            "case {case:?}: expected the update to leave the stored tags alone"
         );
 
-        // A tag written after the create shows up in every projection: the map
-        // is the stored set, not the create request's echo. Writing one more key
-        // onto a full resource is refused, so the maximum row overwrites a key
-        // it already has instead of adding one.
+        // A tag written after the create shows up in the listing: the map is the
+        // stored set, not the create request's echo. Writing one more key onto a
+        // full resource is refused, so the maximum row overwrites a key it
+        // already has instead of adding one.
         let (written_key, written_value) = if stored.len() >= MAX_RESOURCE_TAGS {
             (stored[0].0.clone(), "rewritten".to_string())
         } else {
@@ -253,40 +297,35 @@ async fn every_sdi_source_projection_reports_the_stored_tag_set_as_a_map() {
         .await;
         let mut after_write = at_birth.clone();
         after_write.insert(written_key.clone(), json!(written_value));
+        assert_eq!(
+            listed_tags(&router, &case, &arn).await,
+            after_write,
+            "case {case:?}: expected the written tag in the listed map"
+        );
         let described = describe(&router, &case, &id).await;
-        assert_eq!(
-            projected_tags(&case, "DescribeSdiSource after CreateTags", &described),
-            after_write,
-            "case {case:?}: expected the written tag in the reported map, got {described}"
-        );
+        no_projected_tags(&case, "DescribeSdiSource after CreateTags", &described);
         let updated = update(&router, &case, &id, json!({ "type": "QUAD" })).await;
-        assert_eq!(
-            projected_tags(&case, "UpdateSdiSource after CreateTags", &updated),
-            after_write,
-            "case {case:?}: expected the written tag in the updated source, got {updated}"
-        );
+        no_projected_tags(&case, "UpdateSdiSource after CreateTags", &updated);
 
-        // Emptying the resource of tags leaves a map, not an absent member.
+        // Emptying the resource of tags leaves a map in the listing, not an
+        // absent member.
         let keys: Vec<String> = after_write.keys().cloned().collect();
         delete_tags(&router, &case, &arn, &keys).await;
-        let described = describe(&router, &case, &id).await;
         assert_eq!(
-            projected_tags(&case, "DescribeSdiSource after DeleteTags", &described),
+            listed_tags(&router, &case, &arn).await,
             Map::new(),
-            "case {case:?}: expected an emptied tag set to report as {{}}, got {described}"
+            "case {case:?}: expected an emptied tag set to list as {{}}"
         );
 
-        // And so does the delete, which reports the source it deleted.
+        // And the delete, which reports the source it deleted, carries no tag
+        // member either.
         let (status, deleted) = delete(&router, &id).await;
         assert_eq!(
             status, DELETED_OK,
             "case {case:?}: DeleteSdiSource: expected {DELETED_OK}, got {status}: {deleted}"
         );
-        assert_eq!(
-            projected_tags(&case, "DeleteSdiSource", &deleted),
-            Map::new(),
-            "case {case:?}: expected DeleteSdiSource to report the stored tags, got {deleted}"
-        );
+        no_projected_tags(&case, "DeleteSdiSource", &deleted);
+        only_modelled_members(&case, "DeleteSdiSource", &deleted);
         assert_eq!(
             deleted["state"],
             json!("DELETED"),
@@ -401,6 +440,7 @@ async fn a_source_in_use_is_still_refused_rather_than_answered_with_the_success_
     )
     .await;
     let id = source["id"].as_str().unwrap_or_default().to_string();
+    let arn = source["arn"].as_str().unwrap_or_default().to_string();
 
     let (status, response) = call(
         &router,
@@ -425,12 +465,14 @@ async fn a_source_in_use_is_still_refused_rather_than_answered_with_the_success_
         "case {case:?}: expected ConflictException, got {body}"
     );
 
-    // The refused delete changed nothing — the source is still there, still
-    // reporting its tag set as a map.
+    // The refused delete changed nothing — the source is still there, reporting
+    // the members its shape declares, and its stored tag set is still listed.
     let described = describe(&router, case, &id).await;
+    no_projected_tags(case, "DescribeSdiSource after a refused delete", &described);
+    only_modelled_members(case, "DescribeSdiSource after a refused delete", &described);
     assert_eq!(
-        projected_tags(case, "DescribeSdiSource after a refused delete", &described),
+        listed_tags(&router, case, &arn).await,
         expected_map(&[("owner".to_string(), "video".to_string())]),
-        "case {case:?}: expected the refused delete to leave the tags alone, got {described}"
+        "case {case:?}: expected the refused delete to leave the tags alone"
     );
 }

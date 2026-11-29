@@ -34,6 +34,7 @@ pub struct CreateChannelInput {
     pub linked_channel_settings: Option<LinkedChannelSettings>,
     pub channel_security_groups: Option<Vec<String>>,
     pub inference_settings: Option<InferenceSettings>,
+    pub jpeg_xs_input_specification: Option<JpegXsInputSpecification>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#MaintenanceCreateSettings")]
