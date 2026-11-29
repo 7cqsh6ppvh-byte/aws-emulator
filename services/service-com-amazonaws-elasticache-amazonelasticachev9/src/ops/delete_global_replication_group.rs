@@ -176,13 +176,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The datastore has to be settled before it can go: one still `creating`,
+        // or `modifying` while the service works a change of its own through (a
+        // secondary being associated, say), is refused with the modelled state
+        // fault — worded for the action THIS operation refused and the status the
+        // datastore is in at this instant
+        // (`crate::state::global_replication_group_delete_state_refusal`), so a
+        // client keying its retry on that sentence can tell a transitional refusal
+        // from a permanent one.
         if !crate::state::GLOBAL_ACTIONABLE_STATUSES.contains(&group.status.as_str()) {
             return Err(
                 DeleteGlobalReplicationGroupErrorModeled::InvalidGlobalReplicationGroupStateFault(
                     InvalidGlobalReplicationGroupStateFault {
                         message: Some(
-                            crate::state::global_replication_group_state_refusal(
-                                &key,
+                            crate::state::global_replication_group_delete_state_refusal(
                                 &group.status,
                             ),
                         ),

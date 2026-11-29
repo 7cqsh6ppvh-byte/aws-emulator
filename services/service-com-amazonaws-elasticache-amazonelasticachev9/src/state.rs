@@ -4485,9 +4485,10 @@ pub const GLOBAL_ACTIONABLE_STATUSES: [&str; 2] = [STATUS_AVAILABLE, STATUS_PRIM
 ///
 /// One statement, so every operation that changes a Global datastore — the
 /// associate a secondary create performs, the disassociate, the failover, the
-/// two node-group changes, the rebalance, the modify and the delete — cannot
-/// word its `InvalidGlobalReplicationGroupStateFault` differently from the
-/// others.
+/// two node-group changes, the rebalance and the modify — cannot word its
+/// `InvalidGlobalReplicationGroupStateFault` differently from the others. The
+/// DELETE states its own sentence, which ElastiCache words for the action it
+/// refused: [`global_replication_group_delete_state_refusal`].
 pub fn global_replication_group_state_refusal(
     global_replication_group_id: &str,
     status: &str,
@@ -4496,6 +4497,20 @@ pub fn global_replication_group_state_refusal(
         "Global Replication Group {global_replication_group_id} is in {status} state, not {}.",
         GLOBAL_ACTIONABLE_STATUSES.join(" or ")
     )
+}
+
+/// How ElastiCache refuses a `DeleteGlobalReplicationGroup` on a Global
+/// datastore whose status cannot take the delete: `Cannot delete a global
+/// replication group in <status> state`.
+///
+/// The sentence names the ACTION it refused and the status the datastore is in
+/// at that instant — the one variable part — and nothing else: no identifier,
+/// no list of the statuses the delete needs, and no trailing stop. A datastore
+/// the service is still working a change through (a secondary being associated,
+/// say) is in a status it comes out of by itself, so the sentence a client keys
+/// its retry on states that transitional status and only that.
+pub fn global_replication_group_delete_state_refusal(status: &str) -> String {
+    format!("Cannot delete a global replication group in {status} state")
 }
 
 /// Why this service refuses a deferred change.
