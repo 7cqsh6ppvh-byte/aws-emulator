@@ -400,7 +400,10 @@ async fn serve_session(
             }
             // COM_QUERY.
             0x03 => {
-                let sql = String::from_utf8_lossy(argument).into_owned();
+                // The statement's own BYTES: a client writing a binary value puts its bytes
+                // in the statement, and reading those as text would destroy every one of
+                // them that is no character ([`super::mysql_statement_bytes`]).
+                let sql = super::mysql_statement_bytes::statement_text(argument);
                 serve_query(
                     &mut conn,
                     sequence.wrapping_add(1),
@@ -727,7 +730,7 @@ async fn write_result_set(
         for (index, cell) in row.iter().enumerate() {
             match render_cell(result.columns.get(index), cell) {
                 None => payload.push(0xfb),
-                Some(text) => put_length_encoded_string(&mut payload, text.as_bytes()),
+                Some(value) => put_length_encoded_string(&mut payload, &value),
             }
         }
         sequence = sequence.wrapping_add(1);
@@ -761,10 +764,33 @@ fn column_definition(column: &ColumnInfo, sample: Option<&Cell>) -> Vec<u8> {
     // reported with the largest value this endpoint serves.
     payload.extend_from_slice(&u32::try_from(MAX_PACKET_BYTES).unwrap_or(u32::MAX).to_le_bytes());
     payload.push(column_type);
-    payload.extend_from_slice(&0u16.to_le_bytes());
+    payload.extend_from_slice(&column_flags(column).to_le_bytes());
     payload.push(0);
     payload.extend_from_slice(&[0u8, 0u8]);
     payload
+}
+
+/// `UNSIGNED_FLAG`, the one column flag this endpoint's declarations carry: a column declared
+/// `UNSIGNED` holds no negative value, and the protocol reports that fact with this flag.
+const UNSIGNED_FLAG: u16 = 0x0020;
+
+/// The flags of one column definition: the declaration's own `UNSIGNED` attribute, and nothing
+/// else — the engine keeps no other fact a flag of this field stands for.
+fn column_flags(column: &ColumnInfo) -> u16 {
+    let unsigned = column
+        .declared_type
+        .as_ref()
+        .is_some_and(|declared| {
+            declared
+                .to_ascii_lowercase()
+                .split(|character: char| !character.is_ascii_alphanumeric())
+                .any(|word| word == "unsigned")
+        });
+    if unsigned {
+        UNSIGNED_FLAG
+    } else {
+        0
+    }
 }
 
 /// The MySQL column type a column is reported under, and whether it is binary.
@@ -773,6 +799,11 @@ fn column_definition(column: &ColumnInfo, sample: Option<&Cell>) -> Vec<u8> {
 /// type names the MySQL reference manual's "Data Types" chapter documents. A column with
 /// no declaration — a computed one — is reported under the type of the value the engine
 /// holds for it.
+///
+/// A declaration carries its display width in parentheses and its ATTRIBUTES after the type
+/// (`bigint(20) unsigned`, `decimal(10,2) unsigned zerofill`), and neither changes which type
+/// the column is: the declaration is read as written first, and then as the type word on its
+/// own, so a two-word type name still names its own type.
 fn column_type(column: &ColumnInfo, sample: Option<&Cell>) -> (u8, bool) {
     const TINY: u8 = 1;
     const SHORT: u8 = 2;
@@ -787,30 +818,33 @@ fn column_type(column: &ColumnInfo, sample: Option<&Cell>) -> (u8, bool) {
     const NEWDECIMAL: u8 = 246;
     const BLOB: u8 = 252;
     const VAR_STRING: u8 = 253;
+    let named = |base: &str| match base {
+        "tinyint" | "bool" | "boolean" => Some((TINY, true)),
+        "smallint" => Some((SHORT, true)),
+        "mediumint" | "int" | "integer" => Some((LONG, true)),
+        "bigint" => Some((LONGLONG, true)),
+        "float" | "double" | "real" | "double precision" => Some((DOUBLE, true)),
+        "decimal" | "numeric" | "dec" | "fixed" => Some((NEWDECIMAL, true)),
+        "date" => Some((DATE, true)),
+        "time" => Some((TIME, true)),
+        "datetime" => Some((DATETIME, true)),
+        // The instant a server function answers with, which a MySQL client decodes as
+        // the `DATETIME` its own `NOW()` answers with.
+        "timestamptz" | "timestamp with time zone" => Some((DATETIME, true)),
+        "timestamp" => Some((TIMESTAMP, true)),
+        "json" => Some((JSON, false)),
+        "blob" | "bytea" | "binary" | "varbinary" => Some((BLOB, true)),
+        "char" | "varchar" | "text" | "tinytext" | "mediumtext" | "longtext" => {
+            Some((VAR_STRING, false))
+        }
+        _ => None,
+    };
     if let Some(declared) = &column.declared_type {
         let lowered = declared.to_ascii_lowercase();
-        let base = lowered.split('(').next().unwrap_or(&lowered).trim();
-        let answer = match base {
-            "tinyint" | "bool" | "boolean" => Some((TINY, true)),
-            "smallint" => Some((SHORT, true)),
-            "mediumint" | "int" | "integer" => Some((LONG, true)),
-            "bigint" => Some((LONGLONG, true)),
-            "float" | "double" | "real" | "double precision" => Some((DOUBLE, true)),
-            "decimal" | "numeric" => Some((NEWDECIMAL, true)),
-            "date" => Some((DATE, true)),
-            "time" => Some((TIME, true)),
-            "datetime" => Some((DATETIME, true)),
-            // The instant a server function answers with, which a MySQL client decodes as
-            // the `DATETIME` its own `NOW()` answers with.
-            "timestamptz" | "timestamp with time zone" => Some((DATETIME, true)),
-            "timestamp" => Some((TIMESTAMP, true)),
-            "json" => Some((JSON, false)),
-            "blob" | "bytea" | "binary" | "varbinary" => Some((BLOB, true)),
-            "char" | "varchar" | "text" | "tinytext" | "mediumtext" | "longtext" => {
-                Some((VAR_STRING, false))
-            }
-            _ => None,
-        };
+        let written = lowered.split('(').next().unwrap_or(&lowered).trim();
+        let answer = named(written).or_else(|| {
+            named(written.split_whitespace().next().unwrap_or_default())
+        });
         if let Some(answer) = answer {
             return answer;
         }
@@ -826,8 +860,10 @@ fn column_type(column: &ColumnInfo, sample: Option<&Cell>) -> (u8, bool) {
 /// One value in the text protocol, or `None` for SQL NULL.
 ///
 /// MySQL's text protocol renders every value as a string; a `TINYINT(1)`/`BOOLEAN` column
-/// renders as the `0`/`1` MySQL stores it as.
-fn render_cell(column: Option<&ColumnInfo>, cell: &Cell) -> Option<String> {
+/// renders as the `0`/`1` MySQL stores it as. A BYTE STRING is its own bytes: "BLOB values are
+/// treated as binary strings (byte strings) … they have no character set", so the protocol
+/// carries exactly the bytes the column holds and nothing is decoded as text on the way out.
+fn render_cell(column: Option<&ColumnInfo>, cell: &Cell) -> Option<Vec<u8>> {
     let boolean = column
         .and_then(|column| column.declared_type.as_ref())
         .is_some_and(|declared| {
@@ -836,18 +872,19 @@ fn render_cell(column: Option<&ColumnInfo>, cell: &Cell) -> Option<String> {
         });
     match cell {
         Cell::Null => None,
-        Cell::Integer(value) if boolean => Some(i64::from(*value != 0).to_string()),
-        Cell::Integer(value) => Some(value.to_string()),
-        Cell::Real(value) => Some(value.to_string()),
+        Cell::Integer(value) if boolean => Some(i64::from(*value != 0).to_string().into_bytes()),
+        Cell::Integer(value) => Some(value.to_string().into_bytes()),
+        Cell::Real(value) => Some(value.to_string().into_bytes()),
         Cell::Text(value) if boolean => Some(
             match value.to_ascii_lowercase().as_str() {
                 "0" | "f" | "false" | "n" | "no" | "off" => "0",
                 _ => "1",
             }
-            .to_string(),
+            .as_bytes()
+            .to_vec(),
         ),
-        Cell::Text(value) => Some(value.clone()),
-        Cell::Blob(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        Cell::Text(value) => Some(value.clone().into_bytes()),
+        Cell::Blob(bytes) => Some(bytes.clone()),
     }
 }
 

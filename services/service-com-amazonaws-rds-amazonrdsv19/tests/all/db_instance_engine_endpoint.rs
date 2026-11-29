@@ -904,17 +904,47 @@ pub(crate) async fn mysql_login_on(
 impl MySqlSession {
     /// Run one statement through `COM_QUERY` and read everything the server answers.
     pub(crate) async fn query(&mut self, sql: &str) -> Result<Rows, Refusal> {
+        let answered = self.query_bytes(sql.as_bytes()).await?;
+        Ok(Rows {
+            columns: answered.columns,
+            type_oids: answered.type_oids,
+            rows: answered
+                .rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|value| {
+                            value
+                                .as_ref()
+                                .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                        })
+                        .collect()
+                })
+                .collect(),
+            notices: Vec::new(),
+        })
+    }
+
+    /// The same, for a statement whose BYTES are the statement and whose values are read as
+    /// the BYTES the protocol carried them as.
+    ///
+    /// A MySQL statement is a byte string rather than text — a client writing a `BLOB` value
+    /// puts the bytes of that value in a string literal of the statement itself, and the
+    /// protocol carries a value of such a column back as those same bytes — so a suite that
+    /// asserts a byte-exact round trip drives the wire through this one rather than through
+    /// the text reading above.
+    pub(crate) async fn query_bytes(&mut self, sql: &[u8]) -> Result<ByteRows, Refusal> {
         let mut command = vec![0x03u8];
-        command.extend_from_slice(sql.as_bytes());
+        command.extend_from_slice(sql);
         mysql_write(&mut self.conn, 0, &command).await;
         let (_, first) = mysql_read(&mut self.conn).await;
         match first[0] {
-            0x00 => return Ok(Rows::default()),
+            0x00 => return Ok(ByteRows::default()),
             0xff => return Err(mysql_refusal(&first)),
             _ => {}
         }
         let (columns, _) = read_length_encoded(&first, 0);
-        let mut answer = Rows::default();
+        let mut answer = ByteRows::default();
         for _ in 0..columns {
             let (_, definition) = mysql_read(&mut self.conn).await;
             // catalog, schema, table, org_table, name, org_name: the name is the fifth
@@ -933,6 +963,11 @@ impl MySqlSession {
             let (_, fixed) = read_length_encoded(&definition, at);
             answer.columns.push(name);
             answer.type_oids.push(i32::from(definition[fixed + 6]));
+            // The flags follow the type code, and the first of them is `UNSIGNED_FLAG`.
+            answer.flags.push(u16::from_le_bytes([
+                definition[fixed + 7],
+                definition[fixed + 8],
+            ]));
         }
         loop {
             let (_, packet) = mysql_read(&mut self.conn).await;
@@ -952,7 +987,7 @@ impl MySqlSession {
                     at += 1;
                     continue;
                 }
-                let (value, next) = read_length_encoded_string(&packet, at);
+                let (value, next) = read_length_encoded_bytes(&packet, at);
                 row.push(Some(value));
                 at = next;
             }
@@ -960,6 +995,17 @@ impl MySqlSession {
         }
         Ok(answer)
     }
+}
+
+/// What a MySQL result set carries, as the protocol's own BYTES; see
+/// [`MySqlSession::query_bytes`].
+#[derive(Debug, Default)]
+pub(crate) struct ByteRows {
+    pub(crate) columns: Vec<String>,
+    pub(crate) type_oids: Vec<i32>,
+    /// The flags of each column definition, `UNSIGNED_FLAG` (0x0020) among them.
+    pub(crate) flags: Vec<u16>,
+    pub(crate) rows: Vec<Vec<Option<Vec<u8>>>>,
 }
 
 /// `SHA1(password) XOR SHA1(nonce || SHA1(SHA1(password)))` — the `mysql_native_password`
@@ -1046,12 +1092,15 @@ fn read_length_encoded(payload: &[u8], at: usize) -> (u64, usize) {
 
 /// A length-encoded string and the index after it.
 fn read_length_encoded_string(payload: &[u8], at: usize) -> (String, usize) {
+    let (bytes, next) = read_length_encoded_bytes(payload, at);
+    (String::from_utf8_lossy(&bytes).into_owned(), next)
+}
+
+/// A length-encoded value as its own BYTES, and the index after it.
+fn read_length_encoded_bytes(payload: &[u8], at: usize) -> (Vec<u8>, usize) {
     let (length, next) = read_length_encoded(payload, at);
     let length = usize::try_from(length).expect("a string length fits");
-    (
-        String::from_utf8_lossy(&payload[next..next + length]).into_owned(),
-        next + length,
-    )
+    (payload[next..next + length].to_vec(), next + length)
 }
 
 // ---------------------------------------------------------------------------

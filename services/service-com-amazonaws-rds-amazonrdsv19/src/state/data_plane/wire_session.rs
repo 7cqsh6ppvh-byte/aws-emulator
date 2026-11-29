@@ -2372,6 +2372,12 @@ pub(super) fn run_statement_at(
     );
     let prepared = super::pg_numeric::exact_decimal_arithmetic(facts.wire, &prepared, &scales)
         .unwrap_or(prepared);
+    // And the values it WRITES into a column of an exact type, held to the digits that
+    // column's declaration gives them: the engine's own storage classes cannot carry an exact
+    // decimal past a double's mantissa or an unsigned 64-bit integer at all, so such a value
+    // goes in through the engine function that does ([`super::exact_columns`]).
+    let prepared =
+        super::exact_columns::held_exactly(database, facts, &target, &prepared).unwrap_or(prepared);
     // The rows this statement locks, taken BEFORE it runs: a row another transaction holds
     // is not this statement's to read for update or to write, and the locking clause the
     // statement carried is served here rather than handed to an engine with no grammar for

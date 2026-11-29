@@ -398,6 +398,17 @@ fn target_columns(
         .collect())
 }
 
+/// What one column's value is bound to in the insert each loaded row becomes: the placeholder
+/// itself, or — for a column of an EXACT type — that placeholder passed through the function
+/// that holds the value to the digits its declaration gives it
+/// ([`super::exact_columns::storage_call`]), exactly as a value a client writes in a statement
+/// of its own is.
+fn bound_value(declared: Option<&str>) -> String {
+    declared
+        .and_then(|declared| super::exact_columns::storage_call("?", declared))
+        .unwrap_or_else(|| "?".to_string())
+}
+
 /// Load `rows` — records already read out of whatever format carried them — into `target`,
 /// and answer with how many were loaded.
 ///
@@ -428,7 +439,9 @@ pub(super) fn load_rows(
             .map(|(name, _)| quoted(name))
             .collect::<Vec<_>>()
             .join(", "),
-        std::iter::repeat_n("?", columns.len())
+        columns
+            .iter()
+            .map(|(_, declared)| bound_value(declared.as_deref()))
             .collect::<Vec<_>>()
             .join(", ")
     );

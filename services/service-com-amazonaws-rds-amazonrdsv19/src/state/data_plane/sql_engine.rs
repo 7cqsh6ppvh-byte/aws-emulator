@@ -1345,6 +1345,13 @@ impl InstanceDatabase {
             database,
         )?;
         let deadline = Instant::now() + STATEMENT_DEADLINE;
+        // The instant this describe runs under, published on the view as a statement's own is
+        // ([`Self::run_for`]): a server function that waits reads its ceiling from there, so
+        // describing is held to one budget however many times the statement calls one.
+        {
+            let mut current = self.view.lock().unwrap_or_else(PoisonError::into_inner);
+            current.deadline = Some(deadline);
+        }
         conn.progress_handler(PROGRESS_HANDLER_OPS, Some(move || Instant::now() >= deadline))
             .map_err(from_engine)?;
         let described = described_columns(conn, sql, params);
@@ -1825,6 +1832,7 @@ fn open_confined_database(
     super::engine_time::register_time_functions(&conn, view)?;
     super::mysql_insert_id::register_insert_id_function(&conn, view)?;
     super::pg_numeric::register_numeric_functions(&conn)?;
+    super::exact_columns::register_exact_storage_function(&conn)?;
     Ok(conn)
 }
 
@@ -2050,19 +2058,26 @@ fn register_server_functions(
     // number of seconds have elapsed". It really waits, and it stops waiting when the
     // statement's deadline passes, which is what makes a `statement_timeout` observable
     // through it. The wait is bounded three times over: by the deadline the statement runs
-    // under, by this endpoint's own budget from the moment the wait starts — which is the
-    // bound that holds when no statement has published a deadline on this connection yet —
-    // and by an hour for the argument itself, so the connection this holds, and the
-    // instance's engine lock with it, cannot be held by a caller's own number.
+    // under, by this endpoint's own budget, and by an hour for the argument itself, so the
+    // connection this holds, and the instance's engine lock with it, cannot be held by a
+    // caller's own number.
+    //
+    // The ceiling is the STATEMENT's and not this CALL's: a statement that calls the function
+    // once and one that calls it in every row of a result set are held to the same instant.
+    // Every path that runs a statement publishes that instant on the view before the engine
+    // starts ([`InstanceDatabase::run_for`], [`InstanceDatabase::describe`]); a connection
+    // that has published none has one installed here, on the same view every later call of
+    // the statement reads, so the budget cannot be taken afresh per call.
     let sleeping = Arc::clone(view);
     conn.create_scalar_function("pg_sleep", 1, FunctionFlags::SQLITE_UTF8, move |context| {
         let seconds = context.get::<f64>(0).unwrap_or(0.0).max(0.0);
-        let view = read(&sleeping);
+        let ceiling = {
+            let mut view = sleeping.lock().unwrap_or_else(PoisonError::into_inner);
+            *view
+                .deadline
+                .get_or_insert_with(|| Instant::now() + STATEMENT_DEADLINE)
+        };
         let entered = Instant::now();
-        let endpoint_ceiling = entered + STATEMENT_DEADLINE;
-        let ceiling = view
-            .deadline
-            .map_or(endpoint_ceiling, |deadline| deadline.min(endpoint_ceiling));
         let until = entered
             .checked_add(Duration::from_secs_f64(seconds.min(3_600.0)))
             .unwrap_or(ceiling);
@@ -2089,6 +2104,17 @@ fn register_server_functions(
         -1,
         FunctionFlags::SQLITE_UTF8,
         move |context| {
+            // The call SHAPE first: the function takes a name, or a name with the flag that
+            // asks for NULL in place of a refusal, and nothing else is a call of it. A
+            // variadic function is one the engine admits with any number of arguments, so
+            // the count is what this reads before any of them.
+            if !matches!(context.len(), 1 | 2) {
+                return Err(rusqlite::Error::UserFunctionError(
+                    "current_setting takes a configuration parameter's name, or that name and \
+                     whether a parameter the server does not have is NULL"
+                        .into(),
+                ));
+            }
             let name = context.get::<String>(0).unwrap_or_default();
             let missing_ok = context.len() > 1 && context.get::<i64>(1).unwrap_or(0) != 0;
             match read(&settings).settings.get(&name.to_ascii_lowercase()) {
@@ -2318,14 +2344,15 @@ fn run_statement(
         let mut values = Vec::with_capacity(columns.len());
         for index in 0..columns.len() {
             let value = row.get_ref(index).map_err(from_engine)?;
-            // A column DECLARED with an exact-decimal scale carries that scale: the engine
-            // holds such a value in its own affinity, so the digits its declaration gives it
-            // are put back here (`super::pg_numeric::as_the_declaration_holds_it`).
+            // A column DECLARED with an EXACT type carries the digits its declaration gives
+            // it: the engine holds such a value in whichever of its own classes can carry it,
+            // so the number itself is put back here
+            // (`super::exact_columns::as_the_column_holds_it`).
             let scaled = columns
                 .get(index)
                 .and_then(|column| column.declared_type.as_deref())
                 .and_then(|declared| {
-                    super::pg_numeric::as_the_declaration_holds_it(declared, value)
+                    super::exact_columns::as_the_column_holds_it(declared, value)
                 });
             let cell = match (scaled, value) {
                 (Some(scaled), _) => Cell::Text(scaled),
@@ -2641,6 +2668,7 @@ fn confine_to_the_instance(context: AuthContext<'_>) -> Authorization {
             if ::service_common::sqlite_confinement::sql_function_is_permitted(function_name)
                 || super::pg_server::is_server_function(function_name)
                 || super::pg_numeric::is_engine_function(function_name)
+                || super::exact_columns::is_engine_function(function_name)
                 || super::engine_time::is_time_function(function_name)
                 || super::mysql_insert_id::is_mysql_only_function(function_name)
             {

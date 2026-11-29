@@ -92,6 +92,9 @@ pub mod continuous_backup;
 pub mod dialect;
 pub mod engine_s3_role;
 pub mod engine_time;
+/// What a column declared with an EXACT type holds: the digits the client wrote, carried
+/// through an engine whose own storage classes cannot hold them.
+pub mod exact_columns;
 pub mod iam_auth_token;
 pub mod lock_plan;
 pub mod log_export;
@@ -101,6 +104,9 @@ pub mod mysql_diagnostics;
 pub mod mysql_insert_id;
 pub mod mysql_s3_load;
 pub mod mysql_server;
+/// The BYTES of a statement a MySQL client sent, with the byte-string literals in it kept byte
+/// for byte.
+pub mod mysql_statement_bytes;
 pub mod mysql_strict_mode;
 /// The system schema a MySQL server comes up WITH, held on disk like any other table: the
 /// grant tables and the help tables, created where that server starts.

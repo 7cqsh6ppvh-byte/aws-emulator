@@ -138,7 +138,27 @@ fn rendered(at: i64) -> String {
         f64::from(i32::try_from(micros).unwrap_or_default()) / 1_000_000.0
             + seconds_as_f64(seconds),
     );
-    rendered.trim_end_matches("+00").to_string()
+    without_the_padding(rendered.trim_end_matches("+00"))
+}
+
+/// A rendered date and time with the TRAILING ZEROS of its fractional seconds removed, which
+/// is the text form PostgreSQL gives a value: the fraction carries the digits the value has
+/// (`00:00:00.5`), and a value on the whole second carries no fraction at all.
+///
+/// The rendering this trims writes the microseconds out whatever the value carries
+/// ([`super::pg_server::timestamptz_text`]), and the value a client bound in the BINARY format
+/// carries the microseconds its own type holds — so the padding is this endpoint's and not the
+/// client's, and what the engine is handed is the text PostgreSQL would have given it.
+fn without_the_padding(rendered: &str) -> String {
+    let Some((head, fraction)) = rendered.split_once('.') else {
+        return rendered.to_string();
+    };
+    let digits = fraction.trim_end_matches('0');
+    if digits.is_empty() {
+        head.to_string()
+    } else {
+        format!("{head}.{digits}")
+    }
 }
 
 /// `seconds` as the floating-point instant the renderer takes.
@@ -150,12 +170,12 @@ fn seconds_as_f64(seconds: i64) -> f64 {
 fn clock_text(at: i64) -> String {
     let seconds = at.div_euclid(MICROS_PER_SECOND);
     let micros = at.rem_euclid(MICROS_PER_SECOND);
-    format!(
+    without_the_padding(&format!(
         "{:02}:{:02}:{:02}.{micros:06}",
         seconds / 3_600,
         (seconds / 60) % 60,
         seconds % 60
-    )
+    ))
 }
 
 /// A `uuid`'s sixteen bytes, in the canonical form PostgreSQL prints one in.
@@ -509,13 +529,19 @@ mod tests {
                 "a timestamp",
                 TIMESTAMP,
                 timestamp.to_be_bytes().to_vec(),
-                "2025-02-18 00:00:00.000000",
+                "2025-02-18 00:00:00",
             ),
             (
                 "an instant",
                 TIMESTAMPTZ,
                 timestamp.to_be_bytes().to_vec(),
-                "2025-02-18 00:00:00.000000+00",
+                "2025-02-18 00:00:00+00",
+            ),
+            (
+                "a timestamp carrying a fraction of a second",
+                TIMESTAMP,
+                (timestamp + 789_000).to_be_bytes().to_vec(),
+                "2025-02-18 00:00:00.789",
             ),
             (
                 "a time of day",
@@ -523,7 +549,15 @@ mod tests {
                 ((13 * 3600 + 5 * 60 + 9) * MICROS_PER_SECOND)
                     .to_be_bytes()
                     .to_vec(),
-                "13:05:09.000000",
+                "13:05:09",
+            ),
+            (
+                "a time of day carrying a fraction of a second",
+                TIME,
+                ((13 * 3600 + 5 * 60 + 9) * MICROS_PER_SECOND + 500_000)
+                    .to_be_bytes()
+                    .to_vec(),
+                "13:05:09.5",
             ),
             (
                 "a uuid",

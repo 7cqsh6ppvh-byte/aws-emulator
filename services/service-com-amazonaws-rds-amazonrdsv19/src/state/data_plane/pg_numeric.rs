@@ -55,16 +55,19 @@ const DIVISION_SCALE: i64 = 20;
 /// number a statement names — however short the text that names it — can grow the process.
 /// A product of two values at this bound is twice as long, and a statement that would build
 /// a longer value is refused rather than computed.
-const MAX_DIGITS: i64 = 1_000;
+///
+/// `pub(super)` with the two below: the pass that holds a column to its declared digits is
+/// held to the same three numbers ([`super::exact_columns`]).
+pub(super) const MAX_DIGITS: i64 = 1_000;
 
 /// The largest PRECISION a declared `numeric(p, s)` may carry: "the precision must be
 /// positive, [and] up to 1000" (PostgreSQL, "Numeric Types"). A declaration past it is
 /// refused as the invalid declaration it is, which is also what the real service answers.
-const MAX_PRECISION: i64 = 1_000;
+pub(super) const MAX_PRECISION: i64 = 1_000;
 
 /// The range a declared SCALE may lie in: "the scale … can be specified as between
 /// -1000 and 1000" (PostgreSQL, "Numeric Types").
-const MAX_SCALE: i64 = 1_000;
+pub(super) const MAX_SCALE: i64 = 1_000;
 
 /// The functions this module's rewriting puts in a statement's place, each under the name
 /// the rewriting uses: the reading of a value as an exact decimal and the arithmetic over
@@ -426,7 +429,10 @@ fn declaration_within_its_range(precision: i64, scale: i64) -> Result<(), String
 /// The MAGNITUDE is what is bounded, not the length of any text: a value's digits are the
 /// digits of its mantissa plus the zeros its exponent puts before or after them, which is
 /// what rendering it has to write out.
-fn within_the_bound(value: &BigDecimal) -> rusqlite::Result<()> {
+///
+/// `pub(super)` because the pass that holds a column to its declared digits bounds a value by
+/// the same count ([`super::exact_columns`]): one bound, and one sentence for it.
+pub(super) fn within_the_bound(value: &BigDecimal) -> rusqlite::Result<()> {
     let significant = i64::try_from(value.digits()).unwrap_or(i64::MAX);
     let scale = value.fractional_digit_count().saturating_abs();
     if significant.saturating_add(scale) > MAX_DIGITS {
@@ -435,6 +441,48 @@ fn within_the_bound(value: &BigDecimal) -> rusqlite::Result<()> {
         )));
     }
     Ok(())
+}
+
+/// What reading a stored value as an exact decimal came to; see [`decimal_of`].
+pub(super) enum ReadDecimal {
+    /// SQL NULL, which is no number.
+    Null,
+    /// A value that is no decimal at all, as the text it carries.
+    NotANumber(String),
+    /// The number it is.
+    Number(BigDecimal),
+}
+
+/// The number `value` spells, read as an exact decimal, and the engine's own refusal for one
+/// past [`MAX_DIGITS`].
+///
+/// `pub(super)` because the pass that holds a column to its declared digits reads a stored
+/// value the same way ([`super::exact_columns`]) — one reading of a value as a number, so what
+/// the two make of the same value cannot drift. Each caller decides what a value that is NO
+/// number means for it: an operand of this module's arithmetic is refused
+/// ([`decimal_argument`]), while a value written for a column is left to the engine.
+pub(super) fn decimal_of(value: ValueRef<'_>) -> rusqlite::Result<ReadDecimal> {
+    let text = match value {
+        ValueRef::Null => return Ok(ReadDecimal::Null),
+        ValueRef::Integer(number) => number.to_string(),
+        ValueRef::Real(number) => number.to_string(),
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            String::from_utf8_lossy(bytes).trim().to_string()
+        }
+    };
+    // The text first, so an operand longer than any value this serves is refused before it
+    // is parsed at all, and then the VALUE it denotes: a short text can name a number with
+    // more digits than the process should hold (`1e1000000000`).
+    if i64::try_from(text.len()).unwrap_or(i64::MAX) > MAX_DIGITS {
+        return Err(failed(format!(
+            "this endpoint serves numeric values of at most {MAX_DIGITS} digits"
+        )));
+    }
+    let Ok(number) = text.parse::<BigDecimal>() else {
+        return Ok(ReadDecimal::NotANumber(text));
+    };
+    within_the_bound(&number)?;
+    Ok(ReadDecimal::Number(number))
 }
 
 /// The argument at `index` as an exact decimal: `None` for SQL NULL, and the engine's own
@@ -453,29 +501,13 @@ fn decimal_argument(
             context.len()
         )));
     }
-    let text = match context.get_raw(index) {
-        ValueRef::Null => return Ok(None),
-        ValueRef::Integer(number) => number.to_string(),
-        ValueRef::Real(number) => number.to_string(),
-        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
-            String::from_utf8_lossy(bytes).trim().to_string()
-        }
-    };
-    // The text first, so an operand longer than any value this serves is refused before it
-    // is parsed at all, and then the VALUE it denotes: a short text can name a number with
-    // more digits than the process should hold (`1e1000000000`).
-    if i64::try_from(text.len()).unwrap_or(i64::MAX) > MAX_DIGITS {
-        return Err(failed(format!(
-            "this endpoint serves numeric values of at most {MAX_DIGITS} digits"
-        )));
-    }
-    let value = text.parse::<BigDecimal>().map_err(|_| {
-        failed(format!(
+    match decimal_of(context.get_raw(index))? {
+        ReadDecimal::Null => Ok(None),
+        ReadDecimal::NotANumber(text) => Err(failed(format!(
             "invalid input syntax for type numeric: \"{text}\""
-        ))
-    })?;
-    within_the_bound(&value)?;
-    Ok(Some(value))
+        ))),
+        ReadDecimal::Number(number) => Ok(Some(number)),
+    }
 }
 
 /// A value as the wire carries it: the digits it has, with the trailing zeros a computation
@@ -486,7 +518,10 @@ fn rendered(value: &BigDecimal) -> String {
 
 /// How many digits `value` has BEFORE the point, which is what a declared precision bounds
 /// together with its scale.
-fn digits_before_the_point(value: &BigDecimal) -> i64 {
+///
+/// `pub(super)` because the pass that refuses a value past its column's declared precision
+/// counts them the same way ([`super::exact_columns`]).
+pub(super) fn digits_before_the_point(value: &BigDecimal) -> i64 {
     if value.is_zero() {
         return 0;
     }
@@ -683,7 +718,18 @@ pub fn declared_scale_of(declared: &str) -> Option<i64> {
 /// client reading the column is sent (`super::sql_engine`).
 #[must_use]
 pub fn as_the_declaration_holds_it(declared: &str, value: ValueRef<'_>) -> Option<String> {
-    let scale = declared_scale_of(declared)?;
+    at_the_scale(value, declared_scale_of(declared)?)
+}
+
+/// `value` as a column declared with the scale `scale` holds it, which is the half of the rule
+/// above that the declared scale is read FOR.
+///
+/// `pub(super)` because a declaration can carry a scale this module's own reading of one does
+/// not spell out — `decimal(10)` is a scale of zero — and the pass that holds every exact
+/// column to its digits reads those too ([`super::exact_columns`]): one rendering of a value
+/// at a scale, however the scale was arrived at.
+#[must_use]
+pub(super) fn at_the_scale(value: ValueRef<'_>, scale: i64) -> Option<String> {
     let text = match value {
         ValueRef::Null => return None,
         ValueRef::Integer(number) => number.to_string(),
@@ -1001,7 +1047,10 @@ fn exact_decimal(data_type: &DataType) -> Option<Option<(String, String)>> {
 
 /// One call of `function` over `arguments`, built by parsing it: `None` where an operand
 /// does not round-trip through the parser, which leaves the statement as it was.
-fn call(function: &str, arguments: &[String]) -> Option<Expr> {
+///
+/// `pub(super)` because the pass that puts the EXACT-STORAGE function in a statement's place
+/// builds its call the same way ([`super::exact_columns`]).
+pub(super) fn call(function: &str, arguments: &[String]) -> Option<Expr> {
     let sql = format!("{function}({})", arguments.join(", "));
     sqlparser::parser::Parser::new(&GenericDialect {})
         .try_with_sql(&sql)

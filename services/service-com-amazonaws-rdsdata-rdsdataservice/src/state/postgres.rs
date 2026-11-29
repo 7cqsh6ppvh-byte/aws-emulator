@@ -2944,6 +2944,39 @@ fn split_declared_type(declared: &str) -> (String, Vec<i32>) {
     (name, numbers)
 }
 
+/// Whether `name` is an UNSIGNED INTEGER type of the MySQL family, whose values a result set
+/// carries in the `longValue` member and whose published maximum is wider than that member.
+///
+/// Source: the MySQL Reference Manual's "Integer Types (Exact Value) - INTEGER, INT, SMALLINT,
+/// TINYINT, MEDIUMINT, BIGINT" table, whose every type takes the `UNSIGNED` attribute
+/// ("BIGINT UNSIGNED: 0 to 18446744073709551615"). PostgreSQL has no unsigned integer type, so
+/// such a declaration reaches here only from a MySQL database's own.
+#[must_use]
+pub fn is_unsigned_integer(name: &str) -> bool {
+    let lowered = name.to_ascii_lowercase();
+    let mut words = lowered.split_whitespace();
+    let base = words.next().unwrap_or_default();
+    let base = base.split('(').next().unwrap_or(base);
+    lowered.split_whitespace().any(|word| word == "unsigned")
+        && matches!(
+            base,
+            "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "int8"
+        )
+}
+
+/// What this API tells a caller whose result set holds a whole number the `longValue` member
+/// cannot carry: the value that was read, and the member it was read for.
+///
+/// The exact numeric types of a MySQL database are wider than a 64-bit SIGNED integer, which is
+/// what the `Field` union carries a whole number in, so reading such a value is where the
+/// result set cannot be parsed — reported as the modelled `DatabaseErrorException`.
+#[must_use]
+pub fn outside_long_range(value: &str) -> String {
+    format!(
+        "Exception when parsing result set: Value {value} is outside of valid range for type Long"
+    )
+}
+
 /// A type name with its words separated by exactly one space, so the multi-word
 /// spellings PostgreSQL documents (`double precision`) match the catalog however
 /// they were laid out.

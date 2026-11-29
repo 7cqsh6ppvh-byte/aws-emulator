@@ -123,7 +123,11 @@ pub struct Adjustment {
 
 /// The table the statement writes rows of, or `None` for a statement that writes none — and
 /// for one whose rows come from more than one table, whose columns are not this table's.
-fn written_table(statement: &Statement) -> Option<String> {
+///
+/// `pub(super)` because the pass that holds a column of an EXACT type to its declared digits
+/// reads the same two facts out of a statement ([`super::exact_columns`]): which table it
+/// writes, and which value it writes for which of that table's columns.
+pub(super) fn written_table(statement: &Statement) -> Option<String> {
     match statement {
         Statement::Insert(insert) => Some(unqualified(&insert.table.to_string())),
         Statement::Update { table, .. } if table.joins.is_empty() => {
@@ -142,7 +146,9 @@ fn written_table(statement: &Statement) -> Option<String> {
 /// `UPDATE` writes one value per assignment, the same value for every row it changes, which is
 /// why MySQL names row 1 for it. Rows a QUERY produces are not read: what it writes into a
 /// column is that query's own value and not something the statement carries.
-fn written_values(
+///
+/// `pub(super)` for the same reason [`written_table`] is.
+pub(super) fn written_values(
     statement: &mut Statement,
     declared: &[DeclaredColumn],
     mut each: impl FnMut(&DeclaredColumn, usize, &mut Expr) -> Result<(), EngineError>,
