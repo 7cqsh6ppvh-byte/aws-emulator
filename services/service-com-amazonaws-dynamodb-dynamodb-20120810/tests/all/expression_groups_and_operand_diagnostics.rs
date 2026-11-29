@@ -16,8 +16,9 @@
 //!    is compared against every item read however many values it lists; the documented
 //!    100-value ceiling belongs to the `IN` OPERATOR of the expression language.
 //! 4. An update operand whose type its operator cannot take is refused by WHERE that type
-//!    came from: a type the request spelled is named back beside the operator, while a
-//!    type read from the stored item earns AWS's fixed class sentence.
+//!    came from: a type the expression's own text spelled is named back beside the
+//!    operator, while a type the update had to resolve first — one read from the stored
+//!    item, or what a function call evaluated to — earns AWS's fixed class sentence.
 //!
 //! Every call is driven over the wire, so nothing is asserted that a client could not
 //! observe.
@@ -712,8 +713,9 @@ async fn an_update_operand_type_refusal_follows_where_the_type_came_from() {
     // Each row: the case, the update, the values it binds and the message it must earn.
     // The rows differ along the operator or function that could not take the operand
     // (`+`, `-`, `list_append`), which position it arrived in, the type it carried, and
-    // WHERE that type came from — the request's own text, or the stored item. The second
-    // is the only thing the two halves differ in.
+    // WHERE that type came from — the expression's own text, or a value the update had to
+    // resolve first (the stored item, or a function call's result). The second is the only
+    // thing the two halves differ in.
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a sum over a type the request spelled",
@@ -752,15 +754,6 @@ async fn an_update_operand_type_refusal_follows_where_the_type_came_from() {
             ),
         ),
         (
-            "a fallback the request spelled, taken because the item holds nothing there",
-            "SET tally = if_not_exists(absent, :word) + :one",
-            json!({":word": {"S": "X"}, ":one": {"N": "1"}}),
-            enveloped(
-                "Invalid UpdateExpression: Incorrect operand type for operator or function; \
-                 operator or function: +, operand type: S",
-            ),
-        ),
-        (
             "a sum over a type the item holds",
             "SET tally = s + :one",
             json!({":one": {"N": "1"}}),
@@ -794,6 +787,18 @@ async fn an_update_operand_type_refusal_follows_where_the_type_came_from() {
             "a fallback the item holds, taken because the attribute is there",
             "SET tally = if_not_exists(s, :one) + :one",
             json!({":one": {"N": "1"}}),
+            STORED_TYPE_MISMATCH.to_string(),
+        ),
+        (
+            "a fallback the request spelled, taken because the item holds nothing there",
+            "SET tally = if_not_exists(absent, :word) + :one",
+            json!({":word": {"S": "X"}, ":one": {"N": "1"}}),
+            STORED_TYPE_MISMATCH.to_string(),
+        ),
+        (
+            "a concatenation the request spelled both halves of",
+            "SET tally = list_append(:empty, :empty) + :one",
+            json!({":empty": {"L": []}, ":one": {"N": "1"}}),
             STORED_TYPE_MISMATCH.to_string(),
         ),
     ];

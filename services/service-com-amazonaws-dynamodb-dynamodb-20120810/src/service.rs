@@ -890,10 +890,54 @@ impl ClauseForm {
     /// The path a clause in this form names `path` by.
     fn stated_path(self, path: &str) -> String {
         match self {
-            Self::WireMemberOnly => wire_member_path(path),
+            Self::WireMemberOnly => wire_member_path(&transaction_slot_index(path)),
             Self::ValidatorMemberOnly | Self::PathAndValue => path.to_string(),
         }
     }
+}
+
+/// The list member a transaction's entries arrive in, as the validating walk names it
+/// (the lowerCamel path that walk builds, before the wire spelling is restored).
+const TRANSACT_ITEMS_PATH: &str = "transactItems";
+
+/// `path` with the SLOT of the transaction entry it names counted from ZERO.
+///
+/// A transactional surface states which entry of its item list a clause is about as that
+/// entry's INDEX in the list the request sent — the first entry is `0` — while the
+/// framework's walk names a list element by its 1-based position
+/// (`aws_smithy_schema_server::constraints::path::element`). The two differ by one, so the
+/// position is restated here, for the clause form the transactional surfaces state their
+/// bounds in ([`ClauseForm::WireMemberOnly`]) and for no other: the clauses stated by the
+/// validator's own path — the per-element table-name diagnoses the handlers word
+/// (`crate::state::resolve_table_name_in_member_clause`), an absent member and a value
+/// outside an enumerated set — keep that 1-based position, which is the position their own
+/// recorded refusals state.
+///
+/// Only the step from the item LIST into one of its entries is restated: every other
+/// segment, the leaf member and any collection step deeper inside an entry included, is
+/// left exactly as the walk built it. A path that does not step into an entry of that list
+/// — the list member itself, every member of every other operation — passes through
+/// unchanged.
+fn transaction_slot_index(path: &str) -> String {
+    let segments: Vec<&str> = path.split('.').collect();
+    let [list, position, step, deeper @ ..] = segments.as_slice() else {
+        return path.to_string();
+    };
+    if *list != TRANSACT_ITEMS_PATH || *step != COLLECTION_STEP {
+        return path.to_string();
+    }
+    let Ok(stated) = position.parse::<usize>() else {
+        return path.to_string();
+    };
+    // The walk counts from one, so the entry's index is one less; a position of zero is
+    // not one the walk builds, and saturating leaves such a path as it stands.
+    let index = stated.saturating_sub(1);
+    let mut restated = format!("{list}.{index}.{step}");
+    for segment in deeper {
+        restated.push('.');
+        restated.push_str(segment);
+    }
+    restated
 }
 
 /// One row of [`CLAUSE_FORMS`]: the operation, the form its clauses take, and the members

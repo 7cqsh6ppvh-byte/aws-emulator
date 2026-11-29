@@ -721,8 +721,9 @@ pub(super) fn apply_delete(
     Ok(true)
 }
 
-/// One evaluated `SET` operand: the value it stands for, and whether the REQUEST spelled
-/// that value — a `:placeholder` it bound — rather than the item holding it.
+/// One evaluated `SET` operand: the value it stands for, and whether the EXPRESSION'S OWN
+/// TEXT spelled that value's type — a `:placeholder` it bound written in that operand
+/// position — rather than the update having to resolve it against the item first.
 ///
 /// Which of the two it is decides how a type the operator cannot take is refused
 /// ([`mismatched_update_operand`]), so it travels with the value rather than being guessed
@@ -733,14 +734,30 @@ pub(super) struct EvaluatedOperand {
     pub(super) stated_by_the_request: bool,
 }
 
+impl EvaluatedOperand {
+    /// The value a FUNCTION CALL evaluates to, as an operand of whatever encloses that
+    /// call: whichever argument the call chose it from, the type of its result is settled
+    /// while the update is applied and not by the expression's text, so a refusal about it
+    /// states the fixed class sentence ([`mismatched_update_operand`]).
+    fn of_a_function_result(value: AttributeValue) -> Self {
+        Self {
+            value,
+            stated_by_the_request: false,
+        }
+    }
+}
+
 /// The refusal an update operand whose type its operator or function cannot take earns,
 /// decided by WHERE that type came from.
 ///
-/// A type the REQUEST spelled is a fact of the expression's own text, so AWS names the
-/// operator or function and that type. A type read from the stored ITEM is known only once
-/// the item is read, and AWS states its fixed class sentence for it
-/// ([`INCORRECT_UPDATE_OPERAND_TYPE_MESSAGE`]) — the same sentence `ADD` and `DELETE` state
-/// for a stored attribute their operand cannot be combined with, naming neither operand.
+/// A type the EXPRESSION'S TEXT spelled — a bound value written in that operand position —
+/// is a fact of the request alone, so AWS names the operator or function and that type. A
+/// type the update has to RESOLVE before it knows it — one read from the stored item, and
+/// the result of a function call, which stands for whichever of its arguments the item made
+/// it choose — is known only once the item is read, and AWS states its fixed class sentence
+/// for it ([`INCORRECT_UPDATE_OPERAND_TYPE_MESSAGE`]) — the same sentence `ADD` and `DELETE`
+/// state for a stored attribute their operand cannot be combined with, naming neither
+/// operand.
 pub(super) fn mismatched_update_operand(
     member: &str,
     operator_or_function: &str,
@@ -812,20 +829,19 @@ pub(super) fn evaluate_set_operand(
                 stated_by_the_request: false,
             })
             .ok_or_else(|| RequestError::Validation(MISSING_OPERAND_ATTRIBUTE_MESSAGE.to_string())),
-        SetOperand::IfNotExists(path, fallback) => match path.get(before) {
-            Some(value) => Ok(EvaluatedOperand {
-                value: value.clone(),
-                stated_by_the_request: false,
-            }),
-            None => evaluate_set_operand(member, fallback, before),
-        },
+        // The call evaluates to the stored value or to the fallback, and WHICH of them is
+        // settled by the item rather than by the expression, so its result is a function
+        // result either way ([`EvaluatedOperand::of_a_function_result`]).
+        SetOperand::IfNotExists(path, fallback) => {
+            let chosen = match path.get(before) {
+                Some(held) => held.clone(),
+                None => evaluate_set_operand(member, fallback, before)?.value,
+            };
+            Ok(EvaluatedOperand::of_a_function_result(chosen))
+        }
         SetOperand::ListAppend(first, second) => {
             let first = evaluate_set_operand(member, first, before)?;
             let second = evaluate_set_operand(member, second, before)?;
-            // The concatenation states what the request stated only where BOTH its
-            // operands did: a list the item held is what makes the result the item's.
-            let stated_by_the_request =
-                first.stated_by_the_request && second.stated_by_the_request;
             match (&first.value, &second.value) {
                 (AttributeValue::L(head), AttributeValue::L(tail)) => {
                     // The concatenation is bounded BEFORE it is built, and the result
@@ -844,10 +860,10 @@ pub(super) fn evaluate_set_operand(
                             ITEM_UPDATE_SIZE_EXCEEDED_MESSAGE.to_string(),
                         ));
                     }
-                    Ok(EvaluatedOperand {
-                        value: appended,
-                        stated_by_the_request,
-                    })
+                    // The concatenation is what the CALL evaluates to, so an enclosing
+                    // operator that cannot take a list is refused the way every function
+                    // result is ([`EvaluatedOperand::of_a_function_result`]).
+                    Ok(EvaluatedOperand::of_a_function_result(appended))
                 }
                 // `list_append` concatenates two lists, so the operand that is not a
                 // list is what the refusal names, whichever position it arrived in.
