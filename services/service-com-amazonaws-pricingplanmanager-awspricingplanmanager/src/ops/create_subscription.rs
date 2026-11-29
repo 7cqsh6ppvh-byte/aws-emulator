@@ -196,6 +196,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token,
         } = input;
 
+        // A request names a SET of resources, so no resource may be named more than once:
+        // the first thing weighed, ahead of every other member, out of the request alone
+        // ([`crate::state::requested_resources`]).
+        if let Some(refusal) = crate::state::duplicate_resource_refusal(&resource_arns) {
+            return Err(CreateSubscriptionErrorModeled::ValidationException(refusal).into());
+        }
+
         // What the request asks to subscribe to has to be a plan this service OFFERS:
         // the family first, then the tier within that family's plan. Both members are
         // plain strings, so the boundary validator cannot have narrowed them, and a plan
@@ -203,6 +210,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // missing. The gate runs before anything is read or written, so a refused call
         // leaves no subscription behind.
         if let Err(refusal) = crate::state::resolve_plan(&plan_family, &plan_tier) {
+            return Err(CreateSubscriptionErrorModeled::ValidationException(refusal).into());
+        }
+
+        // Now the plan is known, every resource it would cover has to be WRITTEN as the ARN
+        // of a resource of a kind that plan's family covers: an entry that is not names
+        // nothing a subscription could cover, so it is a malformed input rather than a
+        // resource that is absent. Ahead of the `clientToken` a replay carries, ahead of
+        // what another service holds about the named resources and ahead of the mint, so a
+        // refused call leaves nothing behind ([`crate::state::requested_resources`]).
+        if let Some(refusal) = crate::state::malformed_resource_refusal(&resource_arns) {
             return Err(CreateSubscriptionErrorModeled::ValidationException(refusal).into());
         }
 
@@ -232,7 +249,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = crate::state::now();
         let region = crate::state::request_region(ctx);
-
         // The members that say WHICH subscription this request asks for, which is what a
         // replayed `clientToken` is weighed against ([`crate::state::subscription_identity`]).
         let requested = crate::state::SubscriptionIdentity {

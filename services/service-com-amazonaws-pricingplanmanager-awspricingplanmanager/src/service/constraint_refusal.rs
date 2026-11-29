@@ -20,14 +20,16 @@
 //! collection member, because no other can produce the clause and the pass costs a second
 //! read of the body.
 
-use ::service_common::submitted_collections::{StatedClause, StatedClauseTable};
-use ::smithy_server_runtime::OperationRoutingTable;
+use ::service_common::submitted_collections::{
+    QuotingSubmittedCollections, StatedClause, StatedClauseTable,
+};
+use ::smithy_server_runtime::{Operation, OperationRoutingTable};
 
 /// The error code a constraint refusal of this `restJson1` service carries, unchanged from
 /// the one the framework's refusal channel already picks for it: a restated message has to
 /// travel with the code it would have travelled with, because a client branches on the
 /// code.
-const VALIDATION_EXCEPTION: &str = "ValidationException";
+pub(super) const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// The operations of this service whose input declares a bounded collection member, and so
 /// the only ones a clause quoting a collection can arise for: `CreateSubscription`,
@@ -39,11 +41,9 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 pub(super) fn routing_table<Eng: Send + Sync + 'static>(
     engine: &::std::sync::Arc<Eng>,
 ) -> OperationRoutingTable {
-    let mut stated = StatedClauseTable::new(StatedClause::under(VALIDATION_EXCEPTION));
+    let clause = StatedClause::under(VALIDATION_EXCEPTION);
+    let mut stated = StatedClauseTable::new(clause);
     stated
-        .quoting(crate::ops::create_subscription::CreateSubscription::new(
-            ::std::sync::Arc::clone(engine),
-        ))
         .quoting(
             crate::ops::associate_resources_to_subscription::AssociateResourcesToSubscription::new(
                 ::std::sync::Arc::clone(engine),
@@ -54,5 +54,23 @@ pub(super) fn routing_table<Eng: Send + Sync + 'static>(
                 ::std::sync::Arc::clone(engine),
             ),
         );
-    stated.finish()
+    let mut table = stated.finish();
+    // `CreateSubscription` is served through that same pass, with this service's statement
+    // about a request naming NO resource in front of it ([`super::empty_resource_set`]):
+    // that one refusal quotes a value only the request carries, while every other refusal
+    // of the same member is the pass's exactly as before. Filed under the operation's own
+    // modelled name, which is the key the protocol resolves.
+    type Create<Eng> = crate::ops::create_subscription::CreateSubscription<Eng>;
+    table.add_operation(
+        Create::<Eng>::NAME,
+        Box::new(
+            super::empty_resource_set::StatingAnEmptyResourceSet::<Create<Eng>, _>::new(
+                QuotingSubmittedCollections::new(
+                    Create::new(::std::sync::Arc::clone(engine)),
+                    clause,
+                ),
+            ),
+        ),
+    );
+    table
 }

@@ -1621,7 +1621,7 @@ async fn read_back(router: &MultiServiceRouter, arn: &str, case: &str) -> (Value
 ///
 /// The rows differ along everything the rule generalises over — the plan family and tier,
 /// which resources the subscription already covers and how many, how many join and in which
-/// order, the vendor and type of each one, and a resource the request names twice.
+/// order, and the vendor and type of each one.
 #[tokio::test]
 async fn associated_resources_join_the_subscription_and_read_back() {
     struct Case {
@@ -1672,12 +1672,12 @@ async fn associated_resources_join_the_subscription_and_read_back() {
             covering: vec![dist.clone(), acl.clone(), kvs.clone()],
         },
         Case {
-            label: "a resource the request names twice joins once",
+            label: "two resources of one kind join at once",
             family: "Route53",
             tier: "FREE",
             held: vec![zone.clone()],
-            named: vec![second_zone.clone(), second_zone.clone()],
-            covering: vec![zone.clone(), second_zone.clone()],
+            named: vec![second_zone.clone(), hosted_zone("Z3JOINS")],
+            covering: vec![zone.clone(), second_zone.clone(), hosted_zone("Z3JOINS")],
         },
         Case {
             label: "a second resource of a required kind",

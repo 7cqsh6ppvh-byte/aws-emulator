@@ -24,6 +24,16 @@ use crate::ops::types::{
 /// holds, so it lives on its own.
 pub mod resource_eligibility;
 
+/// Whether the entries of a `resourceArns` member are written as resource ARNs at all —
+/// the syntax gate every operation that takes resources to include in a subscription makes
+/// before it reads or writes anything.
+pub mod resource_arn_syntax;
+
+/// What the `resourceArns` a request names has to be — distinct resources, each written as
+/// a resource ARN — which is the whole of what the member is weighed on before anything is
+/// looked up.
+pub mod requested_resources;
+
 /// Which plans this service offers, and how it refuses a request for one it does not.
 pub mod plan_catalog;
 
@@ -44,6 +54,11 @@ pub use resource_eligibility::{
 pub use plan_catalog::{
     invalid_plan_name, invalid_plan_tier, resolve as resolve_plan, Plan, CLOUDFRONT_PLAN_CODE,
     PLAN_CATALOG, ROUTE_53_PLAN_CODE, ROUTE_53_PLAN_FAMILY,
+};
+
+pub use requested_resources::{
+    duplicate_refusal as duplicate_resource_refusal,
+    malformed_refusal as malformed_resource_refusal,
 };
 
 pub use subscription_resources::{

@@ -728,8 +728,8 @@ enum Replay {
 /// either way.
 ///
 /// The rows differ along which identifying member the replay changes — the plan family, the
-/// tier, the usage level, the approval mode, and the resource list by count, by membership,
-/// by order and by repetition — because the rule is about every member that says which
+/// tier, the usage level, the approval mode, and the resource list by count, by membership
+/// and by order — because the rule is about every member that says which
 /// subscription a request asks for, not about the one the recorded call changed.
 #[tokio::test]
 async fn a_client_token_replayed_with_other_parameters_is_the_modelled_conflict() {
@@ -742,16 +742,6 @@ async fn a_client_token_replayed_with_other_parameters_is_the_modelled_conflict(
             |mut body| {
                 let mut resources = resource_arns(&body);
                 resources.reverse();
-                body["resourceArns"] = json!(resources);
-                body
-            },
-            Replay::Original,
-        ),
-        (
-            "the same resources, one of them named twice",
-            |mut body| {
-                let mut resources = resource_arns(&body);
-                resources.push(resources[0].clone());
                 body["resourceArns"] = json!(resources);
                 body
             },

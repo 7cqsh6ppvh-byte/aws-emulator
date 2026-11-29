@@ -53,6 +53,7 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 mod constraint_refusal;
+mod empty_resource_set;
 
 use smithy_server_runtime::{http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service};
 use std::sync::Arc;

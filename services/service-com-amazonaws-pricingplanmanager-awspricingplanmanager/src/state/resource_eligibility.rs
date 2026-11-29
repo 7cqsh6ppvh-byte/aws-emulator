@@ -66,15 +66,15 @@ pub const CLOUDFRONT_PLAN_FAMILY: &str = "CloudFront";
 /// The ARN vendor of a CloudFront resource, and the resource type of a distribution and
 /// of a KeyValueStore: `arn:aws:cloudfront::<account>:distribution/<id>` and
 /// `arn:aws:cloudfront::<account>:key-value-store/<id>`.
-const CLOUDFRONT_VENDOR: &str = "cloudfront";
-const DISTRIBUTION_RESOURCE_TYPE: &str = "distribution";
-const KEY_VALUE_STORE_RESOURCE_TYPE: &str = "key-value-store";
+pub(super) const CLOUDFRONT_VENDOR: &str = "cloudfront";
+pub(super) const DISTRIBUTION_RESOURCE_TYPE: &str = "distribution";
+pub(super) const KEY_VALUE_STORE_RESOURCE_TYPE: &str = "key-value-store";
 
 /// The ARN vendor of a WAF web ACL, and the segment its resource field carries:
 /// `arn:aws:wafv2:<region>:<account>:<global|regional>/webacl/<name>/<id>`, so the
 /// namespace a web ACL lives in opens the resource field and the kind follows it.
-const WAFV2_VENDOR: &str = "wafv2";
-const WEB_ACL_SEGMENT: &str = "/webacl/";
+pub(super) const WAFV2_VENDOR: &str = "wafv2";
+pub(super) const WEB_ACL_SEGMENT: &str = "/webacl/";
 
 /// How this service states resources the plan TIER does not cover, as AWS words that
 /// refusal: one fixed sentence whose only variable part is the tier the subscription is on,

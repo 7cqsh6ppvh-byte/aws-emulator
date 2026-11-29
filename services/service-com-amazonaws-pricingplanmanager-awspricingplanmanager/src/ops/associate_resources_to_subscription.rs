@@ -190,6 +190,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token: _,
         } = input;
 
+        // The resources this request would add have to be the same kind of set
+        // `CreateSubscription` admits a subscription's own over: distinct resources, each
+        // written as the ARN of a resource. The member is the same one, so the same rules
+        // answer it — the set first, then each entry's form, both out of the request alone
+        // and before the record is weighed or anything is written. The plan whose resource
+        // kinds the forms belong to is the STORED subscription's here, not a member of this
+        // request, so nothing has to resolve before the forms are read
+        // ([`crate::state::requested_resources`]).
+        if let Some(refusal) = crate::state::duplicate_resource_refusal(&resource_arns)
+            .or_else(|| crate::state::malformed_resource_refusal(&resource_arns))
+        {
+            return Err(
+                AssociateResourcesToSubscriptionErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let now = crate::state::now();
         let region = crate::state::request_region(ctx);
 

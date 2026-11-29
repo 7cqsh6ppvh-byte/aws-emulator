@@ -1245,9 +1245,11 @@ fn set_effective_date(
 // Rule 3: a collection-length clause quotes the collection the request carried
 // ---------------------------------------------------------------------------
 
-/// Rule 3: a `resourceArns` outside its modelled `@length` is refused with AWS's constraint
-/// sentence quoting the LIST the request carried — the elements in order, comma-separated,
-/// in brackets — while a list at either published bound is accepted.
+/// Rule 3: a `resourceArns` longer than its modelled `@length` is refused with AWS's
+/// constraint sentence quoting the LIST the request carried — the elements in order,
+/// comma-separated, in brackets — while a list at either published bound is accepted. A
+/// request naming NO resource is not that clause at all: it asks for a subscription
+/// covering nothing, which no tier sells, and AWS states it as the refusal about the PLAN.
 ///
 /// The rows differ along which bound is broken and how far past it the request is, and the
 /// operations differ in which member the list sits on.
@@ -1261,21 +1263,30 @@ async fn a_resource_list_outside_its_bound_is_refused_quoting_the_list() {
     let ten: Vec<String> = eleven[..MAX_SUBSCRIPTION_RESOURCES].to_vec();
     let empty: Vec<String> = Vec::new();
 
-    // (case, the list the request carries, the requirement the clause states)
+    // (case, the list the request carries, the message it is refused with)
     let rows = [
         (
             "one element past the modelled maximum",
             eleven.clone(),
-            format!("Member must have length less than or equal to {MAX_SUBSCRIPTION_RESOURCES}"),
+            format!(
+                "1 validation error detected: Value '[{}]' at 'resourceArns' failed to \
+                 satisfy constraint: Member must have length less than or equal to \
+                 {MAX_SUBSCRIPTION_RESOURCES}",
+                eleven.join(", ")
+            ),
         ),
         (
-            "no element at all, below the modelled minimum",
+            // Naming no resource is a statement about the plan rather than about the
+            // member's bound, so the clause above is about the MAXIMUM alone.
+            "no element at all",
             empty,
-            "Member must have length greater than or equal to 1".to_string(),
+            "Resources are incompatible with plan tier 'PRO': modify resources or select a \
+             different tier."
+                .to_string(),
         ),
     ];
 
-    for (case, list, requirement) in &rows {
+    for (case, list, expected) in &rows {
         let refused = call(
             &router,
             "CreateSubscription",
@@ -1296,11 +1307,7 @@ async fn a_resource_list_outside_its_bound_is_refused_quoting_the_list() {
         );
         assert_eq!(
             refused.message(case),
-            format!(
-                "1 validation error detected: Value '[{}]' at 'resourceArns' failed to \
-                 satisfy constraint: {requirement}",
-                list.join(", ")
-            ),
+            *expected,
             "case {case:?}: unexpected message"
         );
     }
