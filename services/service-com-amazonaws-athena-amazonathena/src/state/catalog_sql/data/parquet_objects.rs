@@ -188,6 +188,7 @@ pub fn leaves_of(record: &Row) -> Vec<RecordLeaf> {
         .get_column_iter()
         .map(|(name, field)| RecordLeaf {
             name: glue_state::fold_name(name),
+            field: name.clone(),
             held: held_value(field),
         })
         .collect()
@@ -196,8 +197,13 @@ pub fn leaves_of(record: &Row) -> Vec<RecordLeaf> {
 /// ONE leaf of a Parquet record: the column name it was written under and the value it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordLeaf {
-    /// The name the file declares the leaf under, folded.
+    /// The name the file declares the leaf under, folded — what a column resolved BY NAME is
+    /// matched against, because a column name resolves without regard to case.
     pub name: String,
+    /// That same name exactly as the FILE declares it, which is how a failure about the leaf
+    /// names the field it was raised on: the field identity in such a message is the file
+    /// schema's own, not the catalog declaration's.
+    pub field: String,
     /// What it holds, or `None` for a leaf holding no value at all.
     pub held: Option<LeafValue>,
 }

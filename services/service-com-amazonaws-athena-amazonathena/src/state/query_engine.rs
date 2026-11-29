@@ -24,6 +24,10 @@
 /// rather than through the engine's binary double.
 mod exact_decimal;
 
+/// The row COUNT of an inner equi-join, asked for as the join key's own group counts rather
+/// than by building the joined rows.
+mod join_cardinality;
+
 /// The type a projected column has by the submitted statement's own signature for it,
 /// rather than by the values it produced.
 mod projection;
@@ -766,6 +770,11 @@ pub fn run_over(
     // value that is not a value of that type fails the query as Athena fails it.
     let checked = strict_casts::checked(sql);
     let sql = checked.as_deref().unwrap_or(sql);
+    // A statement whose whole answer is the ROW COUNT of an equi-join is asked for as that
+    // join's key groups, which is the same number from one pass over each side rather than
+    // from the pairs themselves; a statement that is anything else is run as submitted.
+    let counted = join_cardinality::counted(sql);
+    let sql = counted.as_deref().unwrap_or(sql);
     // A statement that asks for the PLAN of another one asks this engine for the plan rather
     // than for the instructions its own `EXPLAIN` answers with, and what comes back is
     // rendered as the one column Athena answers a plan in (see [`query_plan`]).

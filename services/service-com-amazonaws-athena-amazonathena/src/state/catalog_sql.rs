@@ -132,6 +132,24 @@ pub const ERROR_TYPE_VIEW: i32 = 1502;
 /// against and the execution settles FAILED with this type beside [`ERROR_CATEGORY_USER`].
 pub const ERROR_TYPE_GENERIC_USER: i32 = 1000;
 
+/// The `AthenaError$ErrorType` Athena publishes for a read whose STORAGE READER gave up part
+/// way through an object it was decoding: the file is one the table can be read through, and
+/// what stopped the read is a value it carries — the class whose messages carry the
+/// `HIVE_CURSOR_ERROR` prefix.
+///
+/// RECORDED behaviour: such an execution settles FAILED with this type beside
+/// [`ERROR_CATEGORY_USER`].
+pub const ERROR_TYPE_READ_GAVE_UP: i32 = 1001;
+
+/// The `AthenaError$ErrorType` Athena publishes for a statement or a file that CONTRADICTS
+/// the declaration it is read or written through: a self-describing object whose stored type
+/// the table's declaration contradicts (`HIVE_BAD_DATA`), and a statement whose own column
+/// layout contradicts the partitioning it declares (`HIVE_COLUMN_ORDER_MISMATCH`).
+///
+/// RECORDED behaviour: such an execution settles FAILED with this type beside
+/// [`ERROR_CATEGORY_USER`].
+pub const ERROR_TYPE_CONTRADICTED_DECLARATION: i32 = 1002;
+
 /// The `AthenaError$ErrorType` Athena publishes for a table DEFINITION the caller got
 /// wrong: a `CREATE EXTERNAL TABLE` whose storage the catalog cannot register the table
 /// on, such as a `LOCATION` that is not a folder, and a catalog entry a read cannot plan
@@ -222,10 +240,28 @@ pub const ERROR_TYPE_PATH_ALREADY_EXISTS: i32 = 1109;
 /// client reads off the message.
 const NOT_SUPPORTED: &str = "NOT_SUPPORTED";
 
+/// What Athena's message for a statement whose own COLUMN LAYOUT contradicts the partitioning
+/// it declares opens with: the class a `CREATE TABLE … AS <query>` whose partition keys are
+/// not the last columns the query projects belongs to. Fixed text, and the error code a client
+/// reads off the message.
+const HIVE_COLUMN_ORDER_MISMATCH: &str = "HIVE_COLUMN_ORDER_MISMATCH";
+
+/// What that message says after the code: the layout rule the statement broke, stated in front
+/// of the partition keys it declared. Fixed text; the keys are the one variable part.
+const PARTITION_KEYS_MUST_BE_LAST: &str = "Partition keys must be the last columns in the \
+     table and in the same order as the table properties:";
+
+/// What a statement whose output was STAGED before it failed says about the data it left
+/// behind: where the staged objects are, and that Athena will not remove them. Fixed text
+/// either side of the staging location, which is the one variable part.
+const CLEAN_THE_DATA_UP: (&str, &str) = (
+    "You may need to manually clean the data at location '",
+    "' before retrying. Athena will not delete data in your account.",
+);
+
 /// What Athena's message for a TABLE PROPERTY a statement cannot be performed under opens
-/// with: the class a `partitioned_by` that does not match the query's own columns, and a
-/// required property a statement left out, belong to. Fixed text, and the error code a
-/// client reads off the message.
+/// with: the class a required property a statement left out, and a destination that is no S3
+/// location, belong to. Fixed text, and the error code a client reads off the message.
 const INVALID_TABLE_PROPERTY: &str = "INVALID_TABLE_PROPERTY";
 
 /// Whether `database` — folded the way the Data Catalog folds a name — is a database the
@@ -744,16 +780,32 @@ impl Failure {
     /// A `CREATE TABLE … AS <query>` whose `partitioned_by` names columns that are not the
     /// LAST columns the query projects, in that order.
     ///
-    /// Athena's own class for a table property that cannot be honoured, in the words that
-    /// class states the layout rule in: fixed text naming the property, with the columns
-    /// the statement listed after it.
-    pub fn partition_keys_not_last(partitioned_by: &[String]) -> Self {
-        Self::user(format!(
-            "{INVALID_TABLE_PROPERTY}: Partition keys must be the last columns in the \
-             table and in the same order as the table property '{}': [{}]",
-            statement::PARTITIONED_BY_PROPERTY,
+    /// Hive's own class for a column layout that contradicts the declared partitioning, in the
+    /// words that class states the layout rule in: the code, the rule, the partition keys the
+    /// statement listed, and then the sentence naming the data the failed statement STAGED —
+    /// the prefix under the query's results location the objects of such a statement are
+    /// written under before they become the table's data, which Athena leaves where it is.
+    ///
+    /// `staged` is that prefix, and `None` where this submission resolved no results location
+    /// for one to be derived from: there is then no staged data to name, so the clean-up
+    /// sentence is left off rather than naming a location nothing was written to.
+    pub fn partition_keys_not_last(partitioned_by: &[String], staged: Option<&str>) -> Self {
+        let rule = format!(
+            "{HIVE_COLUMN_ORDER_MISMATCH}: {PARTITION_KEYS_MUST_BE_LAST} [{}]",
             partitioned_by.join(", ")
-        ))
+        );
+        let message = match staged {
+            Some(staged) => format!(
+                "{rule}. {}{staged}{}",
+                CLEAN_THE_DATA_UP.0, CLEAN_THE_DATA_UP.1
+            ),
+            None => rule,
+        };
+        Self::classified(
+            message,
+            ERROR_CATEGORY_USER,
+            ERROR_TYPE_CONTRADICTED_DECLARATION,
+        )
     }
 
     /// An `UNLOAD` that declares no `format` property, which that statement requires.
@@ -1273,26 +1325,41 @@ fn table_location(
     {
         return Ok(declared.to_string());
     }
-    let results = submission
-        .output_location
-        .map(str::trim)
-        .filter(|location| !location.is_empty())
-        .ok_or_else(|| {
-            Failure::emulator(
-                "this submission resolved no results location, so a table that declares \
-                 no external location of its own has nowhere for its data to go",
-            )
-        })?;
-    Ok(format!(
-        "{}/{TABLES_FOLDER}/{}",
-        results.trim_end_matches('/'),
-        submission.id
-    ))
+    // A table that declares no location of its own is written at the execution's own staging
+    // prefix, which is the same prefix a failure of such a statement names as the data it left
+    // behind ([`staged_location`]) — ONE derivation of it, so the two can never disagree.
+    staged_location(submission).ok_or_else(|| {
+        Failure::emulator(
+            "this submission resolved no results location, so a table that declares \
+             no external location of its own has nowhere for its data to go",
+        )
+    })
 }
 
 /// The folder of the query result location Athena writes a table that declared no
 /// `external_location` under.
 const TABLES_FOLDER: &str = "tables";
+
+/// Where the objects of a `CREATE TABLE … AS <query>` are STAGED: the prefix of the query's
+/// own results location this execution writes them under, which is the location a failure of
+/// such a statement names as the data it left behind.
+///
+/// The same prefix a table that declares no `external_location` is written at
+/// ([`table_location`]): it is the execution's own staging area under the results location,
+/// named after the query, whatever location the statement declares for the table itself.
+/// `None` where this submission resolved no results location, which leaves nothing for a
+/// prefix to be derived from.
+fn staged_location(submission: &Submission<'_>) -> Option<String> {
+    let results = submission
+        .output_location
+        .map(str::trim)
+        .filter(|location| !location.is_empty())?;
+    Some(format!(
+        "{}/{TABLES_FOLDER}/{}",
+        results.trim_end_matches('/'),
+        submission.id
+    ))
+}
 
 /// Write what the query produced, and perform what the statement DEFINES over it.
 ///
@@ -1566,7 +1633,10 @@ fn written_table<Eng: Send + Sync + 'static>(
     let columns = sheet_columns(result);
     let keys = table.partitioned_by.clone();
     if !partitions_are_last(&columns, &keys) {
-        return Err(Failure::partition_keys_not_last(&keys));
+        return Err(Failure::partition_keys_not_last(
+            &keys,
+            staged_location(submission).as_deref(),
+        ));
     }
     let data_columns = columns.len().saturating_sub(keys.len());
     let values = sheet_values(result);
@@ -2466,11 +2536,26 @@ fn resolved_sql<Eng: Send + Sync + 'static>(
         // each column apart, so a read of one goes through the columns the statement names
         // and no others — while a row-format object is read whole whatever it projects.
         let read_columns = statement::read_columns(&statement);
+        // How many times the statement reads each relation: a relation it names twice is
+        // SCANNED twice, because each read in the plan goes through the data at that
+        // location, so the data the query scanned counts every one of them.
+        let reads = statement::relation_reads(&statement, context);
         for source in &resolution.sources {
             hidden_columns.extend(source.hidden_columns());
             let (object, scanned) =
                 source.read(&store, &mut budget, &metadata, read_columns.as_ref())?;
-            scanned_bytes = scanned_bytes.saturating_add(scanned);
+            // The rows are held in the engine database ONCE whatever the plan does with
+            // them, so only what the repeat reads SCAN is charged for them.
+            let again = reads
+                .get(&source.relation.written)
+                .copied()
+                .unwrap_or(1)
+                .saturating_sub(1);
+            let repeated = scanned.saturating_mul(again);
+            budget.charge_repeat_scan(repeated)?;
+            scanned_bytes = scanned_bytes
+                .saturating_add(scanned)
+                .saturating_add(repeated);
             objects.push(object);
         }
     }

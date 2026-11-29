@@ -32,6 +32,9 @@ use parquet::file::properties::WriterProperties;
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::types::Type as SchemaType;
 use serde_json::{json, Value};
+use service_com_amazonaws_athena_amazonathena::state::catalog_sql::{
+    ERROR_TYPE_CONTRADICTED_DECLARATION, ERROR_TYPE_READ_GAVE_UP,
+};
 use service_com_amazonaws_athena_amazonathena::state::{
     QUERY_STATE_FAILED, QUERY_STATE_SUCCEEDED,
 };
@@ -328,8 +331,8 @@ async fn performed(router: &MultiServiceRouter, case: &str, sql: &str) {
     );
 }
 
-/// Run `sql`, require it to settle FAILED, and answer the reason it reported.
-async fn failure_of(router: &MultiServiceRouter, case: &str, sql: &str) -> String {
+/// Run `sql`, require it to settle FAILED, and answer the `Status` it reported.
+async fn failed_status(router: &MultiServiceRouter, case: &str, sql: &str) -> Value {
     let settled = settled(router, case, sql).await;
     assert_eq!(
         settled["Status"]["State"].as_str(),
@@ -337,7 +340,12 @@ async fn failure_of(router: &MultiServiceRouter, case: &str, sql: &str) -> Strin
         "case {case:?}: {sql} must fail, got {}",
         settled["Status"]
     );
-    settled["Status"]["StateChangeReason"]
+    settled["Status"].clone()
+}
+
+/// Run `sql`, require it to settle FAILED, and answer the reason it reported.
+async fn failure_of(router: &MultiServiceRouter, case: &str, sql: &str) -> String {
+    failed_status(router, case, sql).await["StateChangeReason"]
         .as_str()
         .unwrap_or_default()
         .to_string()
@@ -701,30 +709,42 @@ async fn a_declaration_the_stored_leaf_cannot_be_read_as_fails_the_query() {
     .await;
     let split = format!("s3://{BUCKET}/spills/part-0.parquet");
 
-    // (case, the declaration to replace the list with, the text the failure must carry, or
-    //  none where the read still answers)
-    let cases: Vec<(&str, &str, Option<String>)> = vec![
+    // One row: the declaration to replace the column list with, and the failure the read must
+    // report — its whole text and the error type its class publishes — or none where the read
+    // still answers.
+    type Row = (&'static str, &'static str, Option<(String, i32)>);
+
+    let cases: Vec<Row> = vec![
         (
             "text declared as a number, which is another type family",
             "ALTER TABLE spills REPLACE COLUMNS (id int, name int, size bigint)",
-            Some(format!(
-                "HIVE_BAD_DATA: Field name's type BINARY in parquet file {split} is \
-                 incompatible with type integer defined in table schema"
+            Some((
+                format!(
+                    "HIVE_BAD_DATA: Malformed Parquet file. Field name's type BINARY in parquet \
+                     file {split} is incompatible with type integer defined in table schema \
+                     [{split}]"
+                ),
+                ERROR_TYPE_CONTRADICTED_DECLARATION,
             )),
         ),
         (
             "a number declared as text, the same mismatch the other way",
             "ALTER TABLE spills REPLACE COLUMNS (id string, name string, size bigint)",
-            Some(format!(
-                "HIVE_BAD_DATA: Field id's type INT32 in parquet file {split} is \
-                 incompatible with type varchar defined in table schema"
+            Some((
+                format!(
+                    "HIVE_BAD_DATA: Malformed Parquet file. Field id's type INT32 in parquet \
+                     file {split} is incompatible with type varchar defined in table schema \
+                     [{split}]"
+                ),
+                ERROR_TYPE_CONTRADICTED_DECLARATION,
             )),
         ),
         (
             "a stored value the narrowed type has no room for",
             "ALTER TABLE spills REPLACE COLUMNS (id int, name string, size int)",
-            Some(format!(
-                "HIVE_CANNOT_OPEN_SPLIT: Error opening Hive split {split} (offset=0, length="
+            Some((
+                format!("HIVE_CURSOR_ERROR: Failed to read Parquet file: {split}"),
+                ERROR_TYPE_READ_GAVE_UP,
             )),
         ),
         (
@@ -737,16 +757,29 @@ async fn a_declaration_the_stored_leaf_cannot_be_read_as_fails_the_query() {
     for (case, change, expected) in cases {
         performed(&router, case, change).await;
         match expected {
-            Some(expected) => {
-                let reason = failure_of(&router, case, "SELECT id, name, size FROM spills").await;
-                assert!(
-                    reason.starts_with(&expected),
-                    "case {case:?}: expected a failure opening with {expected:?}, got {reason:?}"
+            Some((expected, error_type)) => {
+                let status = failed_status(&router, case, "SELECT id, name, size FROM spills").await;
+                let reason = status["StateChangeReason"].as_str().unwrap_or_default();
+                assert_eq!(
+                    reason, expected,
+                    "case {case:?}: expected the failure {expected:?}, got {reason:?}"
                 );
-                // Each one names the object the values it could not read are in.
-                assert!(
-                    reason.contains(&split),
-                    "case {case:?}: expected the failure to name {split:?}, got {reason:?}"
+                // The envelope says the same thing the reason does, and the class the failure
+                // belongs to: the caller's own input, of the type that class publishes.
+                let error = status["AthenaError"].clone();
+                assert_eq!(
+                    error["ErrorMessage"].as_str(),
+                    Some(expected.as_str()),
+                    "case {case:?}: expected the envelope to carry the same message, got {error}"
+                );
+                assert_eq!(
+                    (
+                        error["ErrorCategory"].as_i64(),
+                        error["ErrorType"].as_i64()
+                    ),
+                    (Some(2), Some(i64::from(error_type))),
+                    "case {case:?}: expected the user-error category and the type \
+                     {error_type}, got {error}"
                 );
             }
             None => {

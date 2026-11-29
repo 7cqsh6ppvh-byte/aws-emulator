@@ -29,7 +29,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_athena_amazonathena::state::catalog_sql::ERROR_TYPE_PATH_ALREADY_EXISTS;
+use service_com_amazonaws_athena_amazonathena::state::catalog_sql::{
+    ERROR_TYPE_CONTRADICTED_DECLARATION, ERROR_TYPE_PATH_ALREADY_EXISTS,
+};
 use service_com_amazonaws_athena_amazonathena::state::{
     DATA_MANIFEST_SUFFIX, QUERY_EXECUTION_COMPLETION, QUERY_STATE_FAILED, QUERY_STATE_SUCCEEDED,
 };
@@ -936,14 +938,34 @@ async fn the_partition_columns_must_be_the_last_columns_the_query_projects() {
             None => succeeded(case, &execution),
             Some(keys) => {
                 let reason = failure_reason(case, &execution);
+                // The clean-up sentence names the prefix of the query's own results location
+                // this execution stages a table's objects under.
                 let expected = format!(
-                    "INVALID_TABLE_PROPERTY: Partition keys must be the last columns in the \
-                     table and in the same order as the table property 'partitioned_by': \
-                     [{keys}]"
+                    "HIVE_COLUMN_ORDER_MISMATCH: Partition keys must be the last columns in \
+                     the table and in the same order as the table properties: [{keys}]. You \
+                     may need to manually clean the data at location \
+                     '{RESULTS}tables/{id}' before retrying. Athena will not delete data in \
+                     your account."
                 );
                 assert_eq!(
                     reason, expected,
                     "case {case:?}: expected the refusal {expected:?}, got {reason:?}"
+                );
+                // The class the refusal belongs to, which a client branches on instead of
+                // reading the message: the caller's own input, of Athena's published type for
+                // a declaration the statement's own layout contradicts.
+                let error = execution["Status"]["AthenaError"].clone();
+                assert_eq!(
+                    (
+                        error["ErrorCategory"].as_i64(),
+                        error["ErrorType"].as_i64()
+                    ),
+                    (
+                        Some(2),
+                        Some(i64::from(ERROR_TYPE_CONTRADICTED_DECLARATION))
+                    ),
+                    "case {case:?}: expected the user-error category and the \
+                     contradicted-declaration type, got {error}"
                 );
                 let written = listed_keys(&router, case, &format!("layout_{index}/")).await;
                 assert!(

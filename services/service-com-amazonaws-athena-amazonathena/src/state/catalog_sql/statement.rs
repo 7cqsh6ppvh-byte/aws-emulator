@@ -16,7 +16,7 @@
 //! the line and column the name it could not resolve appears at, and those are the
 //! parser's own, taken from the submitted text.
 
-use ::std::collections::HashSet;
+use ::std::collections::{HashMap, HashSet};
 use ::std::ops::ControlFlow;
 
 use ::service_com_amazonaws_glue_awsglue::state as glue_state;
@@ -2143,6 +2143,21 @@ pub fn relations_of<N: Visit>(node: &N, context: &QueryContext) -> Vec<Relation>
     collector.relations
 }
 
+/// How many times a parsed node READS each relation it names, by the name as the statement
+/// wrote it — the key [`Relation::written`] carries.
+///
+/// The same walk [`relations_of`] takes, counting every appearance instead of reporting each
+/// relation once: a relation a statement names twice is READ twice, which is two scans of the
+/// data at its location however many copies of its rows a reader holds.
+pub fn relation_reads<N: Visit>(node: &N, context: &QueryContext) -> HashMap<String, usize> {
+    let mut collector = Relations {
+        context: Some(context),
+        ..Relations::default()
+    };
+    let _ = node.visit(&mut collector);
+    collector.reads
+}
+
 /// Whether a parsed node NAMES the column `name` anywhere in it.
 ///
 /// A column a statement reads appears as an identifier, on its own or qualified by the
@@ -2270,6 +2285,9 @@ struct Relations<'c> {
     relations: Vec<Relation>,
     /// The written names already collected, so the walk stays linear.
     seen: HashSet<String>,
+    /// How many times each written name was read, counted over every appearance of it — which
+    /// is how many times the statement's plan scans the data that name addresses.
+    reads: HashMap<String, usize>,
     /// The names the statement defined for itself in a `WITH` clause.
     defined: HashSet<String>,
     /// How many query nodes the walk is inside.
@@ -2307,6 +2325,7 @@ impl Visitor for Relations<'_> {
         if relation.0.len() == 1 && self.defined.contains(&resolved.table) {
             return ControlFlow::Continue(());
         }
+        *self.reads.entry(resolved.written.clone()).or_default() += 1;
         if !self.seen.insert(resolved.written.clone()) {
             return ControlFlow::Continue(());
         }

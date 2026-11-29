@@ -380,10 +380,29 @@ impl Budget {
     ///
     /// Two limits, in this order, because they end the query differently: the cutoff the
     /// workgroup configured ABORTS it — the query is interrupted at the limit it was given
-    /// ([`Failure::scan_cutoff_exceeded`]) — while this emulator's own cap on what one query
-    /// reads FAILS it ([`Self::too_many_bytes`]). The configured limit is judged first, so a
-    /// scan past it reports the limit the caller set rather than a bound of this emulator.
+    /// ([`Failure::scan_cutoff_exceeded`]), which is what [`Self::charge_repeat_scan`] holds
+    /// every scan to — while this emulator's own cap on what one query MATERIALISES fails it
+    /// ([`Self::too_many_bytes`]). The configured limit is judged first, so a scan past it
+    /// reports the limit the caller set rather than a bound of this emulator.
     pub fn charge_scan(&mut self, relation: &Relation, bytes: usize) -> Result<(), Failure> {
+        self.charge_repeat_scan(bytes)?;
+        if bytes > self.bytes_left {
+            return Err(Self::too_many_bytes(relation));
+        }
+        self.bytes_left -= bytes;
+        Ok(())
+    }
+
+    /// Charge `bytes` of object data this query scanned AGAIN: data a read of one relation
+    /// already went through, which ANOTHER read of that same relation in the statement's plan
+    /// goes through a second time.
+    ///
+    /// It counts towards the data usage cutoff the workgroup configured, because that cutoff
+    /// bounds what the QUERY scans. It does not count towards this emulator's own cap on what
+    /// one query materialises: the rows the first read loaded are the rows the second one
+    /// reads, so scanning them again holds nothing more — which is the only thing
+    /// [`Self::charge_scan`] adds to this.
+    pub fn charge_repeat_scan(&mut self, bytes: usize) -> Result<(), Failure> {
         self.charge_deadline()?;
         self.scanned = self.scanned.saturating_add(bytes);
         if let Some(cutoff) = self.scan_cutoff {
@@ -391,10 +410,6 @@ impl Budget {
                 return Err(Failure::scan_cutoff_exceeded(cutoff));
             }
         }
-        if bytes > self.bytes_left {
-            return Err(Self::too_many_bytes(relation));
-        }
-        self.bytes_left -= bytes;
         Ok(())
     }
 
@@ -1263,15 +1278,21 @@ impl DataSource {
                 row.push(self.cell(column, value));
                 continue;
             }
-            let held = self.leaf_of(leaves, column, *position);
-            let Some(held) = held else {
+            let Some(leaf) = self.leaf_of(leaves, column, *position) else {
+                row.push(self.cell(column, None));
+                continue;
+            };
+            let Some(held) = leaf.held.as_ref() else {
                 row.push(self.cell(column, None));
                 continue;
             };
             // The file says what type it stores the leaf as, so whether this column may be
             // read from it at all is decided before the value is read as that column's type.
+            // The leaf's own field name goes with it: a refusal names the field the FILE
+            // declares, which is not the reading column's name where the leaf was resolved by
+            // ordinal position.
             if let Some(refusal) =
-                stored_types::refusal(split.at, split.body.len(), column, held)
+                stored_types::refusal(split.at, &leaf.field, column, held)
             {
                 return Err(refusal);
             }
@@ -1290,22 +1311,19 @@ impl DataSource {
         Ok(row)
     }
 
-    /// The leaf the column at `position` reads, or `None` when the record holds no value for
-    /// it; see [`Self::parquet_row`] for which leaf that is.
+    /// The leaf the column at `position` reads, or `None` when the record holds none for it;
+    /// see [`Self::parquet_row`] for which leaf that is.
     fn leaf_of<'l>(
         &self,
         leaves: &'l [parquet_objects::RecordLeaf],
         column: &DeclaredColumn,
         position: usize,
-    ) -> Option<&'l parquet_objects::LeafValue> {
+    ) -> Option<&'l parquet_objects::RecordLeaf> {
         if self.index_access {
-            return leaves.get(position).and_then(|leaf| leaf.held.as_ref());
+            return leaves.get(position);
         }
         let wanted = glue_state::fold_name(&column.name);
-        leaves
-            .iter()
-            .find(|leaf| leaf.name == wanted)
-            .and_then(|leaf| leaf.held.as_ref())
+        leaves.iter().find(|leaf| leaf.name == wanted)
     }
 
     /// One record as the row it holds: one value per MATERIALISED column, in the table's
@@ -1760,33 +1778,12 @@ fn is_hidden(key: &str) -> bool {
 /// ONE wording for every reason an object at a table's location cannot be opened at all — a
 /// file that is not the format the table's descriptor declares, and one that is not the
 /// compressed stream its own key names — because to the reader both are the same thing: a
-/// split it could not open.
+/// split it could not open. A failure the reader raises once it IS reading the object is not
+/// this class: it is reported as the read giving up, in the class that names the file it
+/// could not read (`stored_types`).
 fn cannot_open_split(split: &str, reason: &str) -> Failure {
-    split_failure(split, None, reason)
-}
-
-/// The same failure for a split the reader DID open and could not read through: the BYTE
-/// RANGE of the object the read was given is named beside it, which is how Hive names the
-/// split it was reading when something in it stopped the read.
-pub(super) fn cannot_read_split(split: &str, length: usize, reason: &str) -> Failure {
-    split_failure(split, Some(length), reason)
-}
-
-/// Where in its object a split begins. One object of a table's location is ONE split here —
-/// nothing divides an object into several — so a read of it begins at the object's first
-/// byte.
-const SPLIT_OFFSET: usize = 0;
-
-/// Hive's wording for a split a read could not get through, which both failures above are
-/// reported in: the class, the object, the byte range of it the read was given where that
-/// range is known, and what stopped the read.
-fn split_failure(split: &str, length: Option<usize>, reason: &str) -> Failure {
-    let range = match length {
-        Some(length) => format!(" (offset={SPLIT_OFFSET}, length={length})"),
-        None => String::new(),
-    };
     Failure::user(format!(
-        "HIVE_CANNOT_OPEN_SPLIT: Error opening Hive split {split}{range}: {reason}"
+        "HIVE_CANNOT_OPEN_SPLIT: Error opening Hive split {split}: {reason}"
     ))
 }
 
