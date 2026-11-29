@@ -67,6 +67,15 @@ pub(super) use crate::state::provisioning::efs_resources::{
     EFS_ACCESS_POINT, EFS_FILE_SYSTEM, EFS_MOUNT_TARGET,
 };
 
+// The four S3 Files types: their own NAMES, the ARN segments they publish and the names of
+// the attributes each publishes live beside the arms that provision them
+// ([`crate::state::provisioning::s3files_resources`]), so this catalogue and the provisioner
+// cannot name the same attribute differently.
+pub(super) use crate::state::provisioning::s3files_resources;
+pub(super) use crate::state::provisioning::s3files_resources::{
+    S3FILES_ACCESS_POINT, S3FILES_FILE_SYSTEM, S3FILES_FILE_SYSTEM_POLICY, S3FILES_MOUNT_TARGET,
+};
+
 /// Amazon EFS's ARN namespace, which its own model carries as `awsService.arnNamespace`
 /// (`elasticfilesystem`) — the service segment of a file system's and an access point's ARN.
 pub(super) const EFS_ARN_NAMESPACE: &str = "elasticfilesystem";
@@ -247,6 +256,29 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         EFS_MOUNT_TARGET => &[
             efs_resources::ID_ATTRIBUTE,
             efs_resources::IP_ADDRESS_ATTRIBUTE,
+        ],
+        // The four S3 Files types, each publishing the values its own create answers for one,
+        // in the sorted order a resource's attribute map holds them in: a file system's ARN,
+        // id and status, an access point's ARN, id and status, and a mount target's id and
+        // status beside the network placement that service chose. A FILE SYSTEM POLICY
+        // publishes none — the file system it is on is its whole identity, which its `Ref`
+        // returns.
+        S3FILES_FILE_SYSTEM => &[
+            s3files_resources::FILE_SYSTEM_ARN_ATTRIBUTE,
+            s3files_resources::FILE_SYSTEM_ID_ATTRIBUTE,
+            s3files_resources::STATUS_ATTRIBUTE,
+        ],
+        S3FILES_ACCESS_POINT => &[
+            s3files_resources::ACCESS_POINT_ARN_ATTRIBUTE,
+            s3files_resources::ACCESS_POINT_ID_ATTRIBUTE,
+            s3files_resources::STATUS_ATTRIBUTE,
+        ],
+        S3FILES_MOUNT_TARGET => &[
+            s3files_resources::AVAILABILITY_ZONE_ID_ATTRIBUTE,
+            s3files_resources::MOUNT_TARGET_ID_ATTRIBUTE,
+            s3files_resources::NETWORK_INTERFACE_ID_ATTRIBUTE,
+            s3files_resources::STATUS_ATTRIBUTE,
+            s3files_resources::VPC_ID_ATTRIBUTE,
         ],
         ECS_CLUSTER => &["Arn"],
         // A pipeline publishes the ARN CodePipeline keys it by and the VERSION that service
@@ -1170,6 +1202,18 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type == EFS_FILE_SYSTEM
         || resource_type == EFS_ACCESS_POINT
         || resource_type == EFS_MOUNT_TARGET
+        // The three S3 Files types that MINT a resource are in the same position:
+        // `CreateFileSystem`, `CreateAccessPoint` and `CreateMountTarget` each take no
+        // identifier for the resource they make — none of the four types declares a name at
+        // all, a file system's name being the `Name` tag of its own tag set — and each answers
+        // the identity that service assigned (the file system's ARN, the access point's
+        // `fsap-` id, the mount target's `fsmt-` id), which is what the type's `Ref` returns
+        // and the handle every later call of that service on the resource takes
+        // ([`crate::state::provisioning::s3files_resources`]). (A FILE SYSTEM POLICY is NOT
+        // one of them: its identity is the file system the declaration itself names.)
+        || resource_type == S3FILES_FILE_SYSTEM
+        || resource_type == S3FILES_ACCESS_POINT
+        || resource_type == S3FILES_MOUNT_TARGET
         // A SageMaker AI Studio DOMAIN is in the same position: `CreateDomain` takes the
         // domain's `DomainName` and no identifier for it, and answers the `d-…` `DomainId`
         // SageMaker assigned — "Ref returns the domain ID", which is the handle

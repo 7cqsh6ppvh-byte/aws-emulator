@@ -147,6 +147,28 @@ pub(super) const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
         resource_type: super::efs_resources::EFS_MOUNT_TARGET,
         required: &["FileSystemId", "SubnetId"],
     },
+    // The four S3 Files types are in the same position, and none of them declares a name
+    // CloudFormation could generate: a file system IS a bucket reached through a role, and
+    // `CreateFileSystem` declares both members required; an access point is a view INTO one
+    // file system; a policy is the document ON one, and `PutFileSystemPolicy` declares the
+    // file system and the document required; and a mount target is the file system reached
+    // from one subnet, both of which `CreateMountTarget` declares required.
+    RequiredProperties {
+        resource_type: super::s3files_resources::S3FILES_FILE_SYSTEM,
+        required: &["Bucket", "RoleArn"],
+    },
+    RequiredProperties {
+        resource_type: super::s3files_resources::S3FILES_ACCESS_POINT,
+        required: &["FileSystemId"],
+    },
+    RequiredProperties {
+        resource_type: super::s3files_resources::S3FILES_FILE_SYSTEM_POLICY,
+        required: &["FileSystemId", "Policy"],
+    },
+    RequiredProperties {
+        resource_type: super::s3files_resources::S3FILES_MOUNT_TARGET,
+        required: &["FileSystemId", "SubnetId"],
+    },
     // `AWS::Glue::TableOptimizer`: an optimizer is a resource OF a catalog table, so every
     // member `CreateTableOptimizer` declares required — the catalog, the database and the
     // table that identify it, the type of optimizer it is, and the configuration it runs

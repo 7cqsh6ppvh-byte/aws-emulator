@@ -9,8 +9,10 @@
 //! ResourceNotFoundException httpError 404) — when the owner reports it absent, leaving
 //! no resource behind. The requirement is the model's own:
 //! `CreateFileSystemRequest$bucket` documents "The bucket must exist and be in the same
-//! Amazon Web Services Region as the file system". Only EXISTENCE is resolved here,
-//! because that is the half the modelled error channel can express.
+//! Amazon Web Services Region as the file system". Only EXISTENCE is varied here, because
+//! that is the half the modelled not-found channel expresses: every bucket this suite
+//! creates is VERSIONED ([`create_bucket`]), which is the other precondition that same
+//! read settles, so no row is refused for anything but the bucket's absence.
 //!
 //! This suite needs TWO services on one engine — s3files reaches S3 through the
 //! in-process callback, so a single-service router has no S3 to ask and the bucket a row
@@ -150,10 +152,17 @@ fn s3files(
 }
 
 /// `PUT /<bucket>` — S3's `CreateBucket`, naming the Region this suite is signed for as
-/// its location constraint.
+/// its location constraint, followed by the `PutBucketVersioning` that turns object
+/// versioning on.
 ///
 /// A create sent to a REGIONAL endpoint has to name one: the unspecified constraint means
 /// us-east-1, so S3 refuses a create that leaves it out anywhere else.
+///
+/// The bucket is VERSIONED because a file system's bucket has to be — S3 Files refuses a
+/// create over a bucket S3 does not report `Enabled` for — so a bucket this setup leaves
+/// unversioned would be refused for its versioning rather than resolved for its existence,
+/// which is not what any row below is about. Every row therefore varies only whether the
+/// bucket exists and what its ARN names it by.
 fn create_bucket(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtime, bucket: &str) {
     let answer = send(
         router,
@@ -171,6 +180,24 @@ fn create_bucket(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtime,
         answer.status, 200,
         "setup: CreateBucket({bucket:?}) must succeed, got {} / {:?}",
         answer.status, answer.body
+    );
+    let versioned = send(
+        router,
+        runtime,
+        "s3",
+        "PUT",
+        &format!("/{bucket}?versioning"),
+        "application/xml",
+        bytes::Bytes::from(
+            "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+             <Status>Enabled</Status></VersioningConfiguration>"
+                .to_string(),
+        ),
+    );
+    assert_eq!(
+        versioned.status, 200,
+        "setup: PutBucketVersioning({bucket:?}) must succeed, got {} / {:?}",
+        versioned.status, versioned.body
     );
 }
 

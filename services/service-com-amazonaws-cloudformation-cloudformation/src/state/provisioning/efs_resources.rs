@@ -34,7 +34,9 @@
 //! ([`apply_available_settings`], reached from [`readiness`] exactly as
 //! [`crate::state::provisioner::directory_service_directories`] applies the flags its own
 //! create cannot carry): `BackupPolicy` is `PutBackupPolicy`, `FileSystemPolicy` (with
-//! `BypassPolicyLockoutSafetyCheck`) is `PutFileSystemPolicy`, `LifecyclePolicies` is
+//! `BypassPolicyLockoutSafetyCheck`) is `PutFileSystemPolicy` — whose policy travels as the
+//! TEXT a string member carries, which is the one rendering of a declared document every
+//! provider of this layer shares ([`policy_document_text`]) — `LifecyclePolicies` is
 //! `PutLifecycleConfiguration` and `FileSystemProtection` is `UpdateFileSystemProtection`.
 //! `CreationToken` is required by the create and is no property of the type, so it is
 //! derived from the resource's own computed identity ([`creation_token`]) — stable across
@@ -58,8 +60,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use super::{
-    applicable_tags, call_rest_json_named, key_value_tag_list, modelled_declaration, Created,
-    ModelledScalar, Readiness, Refusal, Removal,
+    applicable_tags, call_rest_json_named, key_value_tag_list, modelled_declaration,
+    policy_document_text, Created, ModelledScalar, Readiness, Refusal, Removal,
 };
 use crate::state::provisioner::tags_of;
 use crate::state::StoredResource;
@@ -832,7 +834,10 @@ async fn apply_available_settings(
         .filter(|value| !value.is_null())
     {
         let mut request = Map::new();
-        request.insert(POLICY_MEMBER.to_string(), Value::String(policy_text(policy)));
+        request.insert(
+            POLICY_MEMBER.to_string(),
+            Value::String(policy_document_text(policy)),
+        );
         if let Some(bypass) = declared.get(BYPASS_POLICY_LOCKOUT) {
             request.insert(
                 BYPASS_POLICY_LOCKOUT.to_string(),
@@ -923,17 +928,6 @@ async fn delete_file_system_policy(
         Ok(_) => Ok(()),
         Err(refusal) if refusal.code == POLICY_NOT_FOUND => Ok(()),
         Err(refusal) => Err(refusal),
-    }
-}
-
-/// The policy document as `PutFileSystemPolicy$Policy` takes it: a string, which is what that
-/// member is ("The `FileSystemPolicy` that you're creating", `@length` 1..20000). A template
-/// writes the policy as a document, so a document is rendered as its JSON text and a policy
-/// already written as text travels as it stands.
-fn policy_text(policy: &Value) -> String {
-    match policy {
-        Value::String(text) => text.clone(),
-        document => document.to_string(),
     }
 }
 
@@ -1401,14 +1395,14 @@ mod tests {
     #[test]
     fn a_declared_policy_reaches_the_put_as_text() {
         let document = serde_json::json!({"Version": "2012-10-17", "Statement": []});
-        let text = policy_text(&document);
+        let text = policy_document_text(&document);
         assert_eq!(
             text,
             document.to_string(),
             "case \"a declared document\": expected its JSON text, got {text:?}"
         );
         let written = Value::String("{\"Version\":\"2012-10-17\"}".to_string());
-        let text = policy_text(&written);
+        let text = policy_document_text(&written);
         assert_eq!(
             text, "{\"Version\":\"2012-10-17\"}",
             "case \"a policy written as text\": expected it unchanged, got {text:?}"

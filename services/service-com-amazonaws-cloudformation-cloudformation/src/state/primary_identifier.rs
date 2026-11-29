@@ -368,6 +368,21 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         crate::state::provisioning::efs_resources::EFS_MOUNT_TARGET => {
             crate::state::provisioning::efs_resources::ID_ATTRIBUTE
         }
+        // The three S3 Files types whose identity that service assigns, each identified by what
+        // its own create answered: the ARN of a FILE SYSTEM — admitted wherever that service's
+        // API takes one — and the `fsap-` and `fsmt-` ids of an access point and a mount
+        // target. (A FILE SYSTEM POLICY is identified by the file system it is on, which is the
+        // `FileSystemId` its own declaration states, so the name convention below answers for
+        // it.)
+        crate::state::provisioning::s3files_resources::S3FILES_FILE_SYSTEM => {
+            crate::state::provisioning::s3files_resources::FILE_SYSTEM_ARN_ATTRIBUTE
+        }
+        crate::state::provisioning::s3files_resources::S3FILES_ACCESS_POINT => {
+            crate::state::provisioning::s3files_resources::ACCESS_POINT_ID_ATTRIBUTE
+        }
+        crate::state::provisioning::s3files_resources::S3FILES_MOUNT_TARGET => {
+            crate::state::provisioning::s3files_resources::MOUNT_TARGET_ID_ATTRIBUTE
+        }
         // A SageMaker AI Studio DOMAIN, identified by the `d-…` `DomainId` that service minted
         // ("Ref returns the domain ID") — the handle every call on the domain and on a member of
         // it takes; the domain's own `DomainName` is only what it is called. (Its two MEMBER

@@ -98,6 +98,9 @@ use super::provisioner::redshift_serverless::{
 use super::provisioner::ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW_TARGET;
 use super::provisioning::sagemaker_studio::SAGEMAKER_SPACE;
 use super::provisioning::ec2_ipam::{EC2_IPAM, EC2_IPAM_POOL, EC2_IPAM_SCOPE};
+use super::provisioning::s3files_resources::{
+    S3FILES_ACCESS_POINT, S3FILES_FILE_SYSTEM, S3FILES_FILE_SYSTEM_POLICY, S3FILES_MOUNT_TARGET,
+};
 use super::template::{
     DeclaredResource, Template, ACMPCA_CERTIFICATE, ACMPCA_CERTIFICATE_AUTHORITY,
     ACMPCA_CERTIFICATE_AUTHORITY_ACTIVATION, ACMPCA_PERMISSION, AIOPS_INVESTIGATION_GROUP,
@@ -1036,6 +1039,18 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::S3::BucketPolicy",
     "AWS::S3::MultiRegionAccessPoint",
     "AWS::S3::StorageLens",
+    // Amazon S3 Files, whose namespace segment is that model's own sdk identity
+    // (`smithy_query(query="service_info",
+    // model_path="services/service-com-amazonaws-s3files-s3files/smithy-model/\
+    // com-amazonaws-s3files-s3files.json")`: `sdkId: S3Files`, `arnNamespace: s3files`). All
+    // four are created in the owning control plane
+    // (`super::provisioning::s3files_resources`), through that service's own
+    // `CreateFileSystem`, `CreateAccessPoint`, `PutFileSystemPolicy` and
+    // `CreateMountTarget`.
+    S3FILES_ACCESS_POINT,
+    S3FILES_FILE_SYSTEM,
+    S3FILES_FILE_SYSTEM_POLICY,
+    S3FILES_MOUNT_TARGET,
     // Amazon S3 Tables
     "AWS::S3Tables::Namespace",
     "AWS::S3Tables::Table",

@@ -324,6 +324,13 @@ mod ec2_spot_fleet;
 /// three, whose identity their creates answer, and the replacement rules the properties one
 /// cannot take anew).
 pub(in crate::state) mod efs_resources;
+/// The four `AWS::S3Files::*` types an S3 Files estate is declared with — the file system, an
+/// access point of one, the resource policy on one and the mount target a VPC reaches it
+/// through: created in the S3 Files control plane itself ([`s3files_resources`]). Visible to
+/// the rest of this service's state for the same reason [`efs_resources`] is: the types' own
+/// NAMES and the names of the attributes each publishes live here, beside the arms that
+/// provision them.
+pub(in crate::state) mod s3files_resources;
 /// The Amazon EC2 VPC-network types a stack declares, created in Amazon EC2 itself, beside
 /// the readers of that service's own answers that their arms are built from: visible to the
 /// rest of this service's state because the reading of a describe's RESULT SET
@@ -601,6 +608,20 @@ pub(super) fn key_value_tag_list(tags: &[(String, String)]) -> Value {
             .map(|(key, value)| serde_json::json!({ "Key": key, "Value": value }))
             .collect(),
     )
+}
+
+/// One POLICY DOCUMENT as the TEXT a string member takes it: a service that models a resource
+/// policy as a string ("The `FileSystemPolicy` that you're creating", `PutFileSystemPolicy`'s
+/// own `Policy`/`policy`) takes the document's JSON text, while a template may declare it
+/// either as a document or as a string already.
+///
+/// The ONE rendering of that for the per-type providers beside this algorithm, so two of them
+/// cannot come to send the same declared document differently.
+pub(super) fn policy_document_text(policy: &Value) -> String {
+    match policy {
+        Value::String(text) => text.clone(),
+        document => document.to_string(),
+    }
 }
 
 /// Whether two tag sets are the same SET: a tag set is keyed by its keys, so the order the two
@@ -1544,6 +1565,11 @@ pub(super) enum Owner {
     /// system, an access point of one, and the mount target a VPC's subnet reaches it through.
     /// Which of them it is travels with the owner, so the algorithm resolves the type once.
     EfsResource(efs_resources::Kind),
+    /// One of the four `AWS::S3Files::*` types [`s3files_resources`] creates in the S3 Files
+    /// control plane: the file system, an access point of one, the resource policy on one, and
+    /// the mount target a VPC's subnet reaches it through. Which of them it is travels with
+    /// the owner, so the algorithm resolves the type once.
+    S3FilesResource(s3files_resources::Kind),
 }
 
 /// The owner of a template resource type, or `None` for a type this emulator leaves
@@ -1680,6 +1706,9 @@ pub(super) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = efs_resources::kind_of(resource_type) {
         return Some(Owner::EfsResource(kind));
+    }
+    if let Some(kind) = s3files_resources::kind_of(resource_type) {
+        return Some(Owner::S3FilesResource(kind));
     }
     if let Some(kind) = sagemaker_studio::kind_of(resource_type) {
         return Some(Owner::SageMakerStudio(kind));

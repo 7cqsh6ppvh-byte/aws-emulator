@@ -2209,6 +2209,13 @@ fn identity_depends_on_another_resource(resource_type: &str) -> bool {
             // publishes, can be computed before that role has one.
             | crate::state::provisioner::lake_formation_permissions::LAKEFORMATION_PERMISSIONS
             | crate::state::provisioner::lake_formation_permissions::LAKEFORMATION_PRINCIPAL_PERMISSIONS
+            // Two of the S3 Files types are two more: an access point's ARN nests inside the
+            // ARN of the FILE SYSTEM its `FileSystemId` names, and a file system POLICY is
+            // identified by that file system alone — and a template states either as a `Ref`
+            // to the file system of the same template, so neither can be computed before that
+            // file system has an identity.
+            | crate::state::provisioning::s3files_resources::S3FILES_ACCESS_POINT
+            | crate::state::provisioning::s3files_resources::S3FILES_FILE_SYSTEM_POLICY
     )
 }
 
@@ -3262,6 +3269,16 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     EFS_FILE_SYSTEM,
     EFS_ACCESS_POINT,
     EFS_MOUNT_TARGET,
+    // The three S3 Files types that publish return values of their own, each publishing the
+    // handles its own create answers with: the file system's ARN and the id inside it beside
+    // the status that service reports, the access point's ARN, id and status, and the mount
+    // target's id, status and the network placement that service chose for it. (The fourth,
+    // `AWS::S3Files::FileSystemPolicy`, publishes none and so is not here: the file system it
+    // is on is its whole identity, which its `Ref` returns, and this catalogue is the types
+    // whose published RETURN VALUES this emulator carries.)
+    crate::state::provisioning::s3files_resources::S3FILES_FILE_SYSTEM,
+    crate::state::provisioning::s3files_resources::S3FILES_ACCESS_POINT,
+    crate::state::provisioning::s3files_resources::S3FILES_MOUNT_TARGET,
     // The three Amazon SageMaker AI Studio types, each publishing the handles its own create
     // answers with: the domain's ARN, the `DomainId` that service minted and its Studio URL,
     // the user profile's ARN, and the space's ARN beside the address it is served at.

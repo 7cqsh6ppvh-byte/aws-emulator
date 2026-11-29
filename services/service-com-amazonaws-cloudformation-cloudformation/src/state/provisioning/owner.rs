@@ -310,6 +310,15 @@ impl Owner {
             Self::EfsResource(kind) => {
                 efs_resources::create(ctx, region, kind, resource, propagated).await
             }
+            // A file system and an access point are each taggable: the `tags` member each
+            // one's create takes is the `Tags` property its type publishes, so the resource
+            // carries the tags CloudFormation gives it beside its own. A MOUNT TARGET and a
+            // FILE SYSTEM POLICY are not: neither type publishes a tag property, and the
+            // `ResourceId` of that service's tagging calls admits only the other two
+            // ([`s3files_resources::create`]).
+            Self::S3FilesResource(kind) => {
+                s3files_resources::create(ctx, region, kind, resource, propagated).await
+            }
             // All three Studio types are taggable: each publishes a `Tags` property and its
             // create takes that list, so the domain, the user profile and the space a stack
             // creates carry the tags CloudFormation gives them beside the declared ones
@@ -387,6 +396,14 @@ impl Owner {
             // ([`efs_resources::readiness`]).
             Self::EfsResource(kind) => {
                 efs_resources::readiness(ctx, region, kind, physical_resource_id, declared).await
+            }
+            // The three S3 Files resources that are minted come up `creating` too — a file
+            // system that is not `available` takes no mount target and no access point — so
+            // that arm asks; a FILE SYSTEM POLICY is a document on a file system rather than a
+            // resource with a lifecycle, and is in force the moment its put answers
+            // ([`s3files_resources::readiness`]).
+            Self::S3FilesResource(kind) => {
+                s3files_resources::readiness(ctx, region, kind, physical_resource_id).await
             }
             // A provisioning template and a role alias each EXIST from the moment their
             // create answers ([`iot_provisioning_resources::ready`]).
@@ -597,6 +614,14 @@ impl Owner {
             // assigned it — are the ones its own create answered, so there is nothing left to
             // read once one is up.
             Self::EfsResource(_) => Ok(efs_resources::ready_attributes()),
+            // Each S3 Files resource's published handles — the file system's id and ARN, the
+            // access point's id and ARN, the mount target's id and the network placement that
+            // service chose — are the ones its own create answered; its STATUS is the one the
+            // resource was created in, so that one value is read again once the resource is up
+            // ([`s3files_resources::ready_attributes`]).
+            Self::S3FilesResource(kind) => {
+                s3files_resources::ready_attributes(ctx, region, kind, physical_resource_id).await
+            }
             // A provisioning template's `TemplateArn` and a role alias's `RoleAliasArn` are
             // the ones their own creates answered with, so there is nothing left to read once
             // either is up.
@@ -805,6 +830,10 @@ impl Owner {
             Self::EfsResource(kind) => {
                 efs_resources::removal(ctx, region, kind, physical_resource_id).await
             }
+            // Each S3 Files delete takes the resource away as it answers — a read of the
+            // handle then answers that service's modelled 404 — so none of the four waits for
+            // anything ([`s3files_resources::removal`]).
+            Self::S3FilesResource(_) => Ok(s3files_resources::removal()),
             Self::IotProvisioningResource(_) => Ok(iot_provisioning_resources::removal()),
             // `DeleteThing` takes the thing's record away as it answers too
             // ([`iot_thing::removal`]).
@@ -1046,6 +1075,14 @@ impl Owner {
             // Amazon EFS minted. Every other property is create-only and replaces it instead.
             Self::EfsResource(kind) => {
                 efs_resources::update(ctx, region, kind, resource, declared).await
+            }
+            // An S3 Files mount target takes its security groups anew through the call that
+            // service publishes for exactly that, and a FILE SYSTEM POLICY its whole document
+            // through the put that "creates or replaces" one; a file system and an access
+            // point are immutable beside their tags, so a changed declaration of either
+            // replaces the resource instead ([`s3files_resources::update`]).
+            Self::S3FilesResource(kind) => {
+                s3files_resources::update(ctx, region, kind, resource, declared).await
             }
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::update(ctx, region, kind, resource, declared).await
@@ -1299,6 +1336,13 @@ impl Owner {
             Self::EfsResource(kind) => {
                 efs_resources::retag(ctx, region, kind, resource, declared, propagated).await
             }
+            // The tags of an S3 Files file system and of an access point that already exist
+            // are reconciled the same way, through that service's own `TagResource` and
+            // `UntagResource`; a mount target and a file system policy are not taggable at all
+            // ([`s3files_resources::retag`]).
+            Self::S3FilesResource(kind) => {
+                s3files_resources::retag(ctx, region, kind, resource, declared, propagated).await
+            }
             // The tags of a provisioning template and of a role alias that already exist are
             // reconciled by no arm here yet either, so nothing is asked about them.
             Self::IotProvisioningResource(_) => Ok(()),
@@ -1495,6 +1539,13 @@ impl Owner {
             // ([`efs_resources::delete`]).
             Self::EfsResource(kind) => {
                 efs_resources::delete(ctx, region, kind, resource).await
+            }
+            // S3 Files takes no snapshot of any of its four resources on the way out either:
+            // there is no such call, so a `Snapshot` deletion policy on one of them deletes
+            // the resource — or, for a file system policy, takes the document off the file
+            // system — with no snapshot invented for it ([`s3files_resources::delete`]).
+            Self::S3FilesResource(kind) => {
+                s3files_resources::delete(ctx, region, kind, resource).await
             }
             // Nor of a provisioning template or a role alias, for the same reason.
             Self::IotProvisioningResource(kind) => {
@@ -1749,6 +1800,9 @@ impl Owner {
             Self::EfsResource(kind) => {
                 efs_resources::actual_configuration(ctx, region, kind, resource).await?
             }
+            Self::S3FilesResource(kind) => {
+                s3files_resources::actual_configuration(ctx, region, kind, resource).await?
+            }
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::actual_configuration(ctx, region, kind, resource)
                     .await?
@@ -1988,6 +2042,8 @@ impl Owner {
             Self::SsmPatchBaseline => message.to_string(),
             // And so do Amazon EFS's three providers.
             Self::EfsResource(_) => message.to_string(),
+            // And so do S3 Files' four providers.
+            Self::S3FilesResource(_) => message.to_string(),
             // And so do Amazon SageMaker AI's three Studio providers.
             Self::SageMakerStudio(_) => message.to_string(),
         }

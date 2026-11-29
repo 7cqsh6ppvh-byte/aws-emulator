@@ -550,6 +550,23 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // Attempt Count: …)`).
     ("route53", "Route53", SdkDiagnostic::Attempts),
     ("s3", "S3", SdkDiagnostic::Attempts),
+    // S3 Files' SDK names it by that model's own `sdkId` (`S3Files`,
+    // `smithy_query(query="service_info")` on that service's model), which is also the
+    // namespace segment its resource types are spelled with. The shape is the ATTEMPT-counting
+    // one, as the recorded `ResourceStatusReason` of an `AWS::S3Files::FileSystem` declared
+    // over a bucket whose object versioning is suspended carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check
+    // `cloudformation__s3files.deploy-s3files-filesystem-unversioned-bucket-rejected`, whose
+    // reason reads `Resource handler returned message: "<the service's sentence> (Service:
+    // S3Files, Status Code: 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …,
+    // HandlerErrorCode: InvalidRequest)`). The four resource types this emulator provisions
+    // over this signing name are all that service's
+    // ([`crate::state::provisioning::s3files_resources`]).
+    (
+        super::s3files_resources::S3FILES_SIGNING_NAME,
+        "S3Files",
+        SdkDiagnostic::Attempts,
+    ),
     // AWS Secrets Manager's SDK names it `SecretsManager` — that model's own `sdkId` (`Secrets
     // Manager`, `smithy_query(query="service_info")` on that service's model) written as one
     // word, which is also the `cloudFormationName` the type names of its resources carry. The

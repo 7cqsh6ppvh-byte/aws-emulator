@@ -14,9 +14,13 @@
 //! ([`crate::state::PROVISIONING_SPAN`]).
 //!
 //! The `bucket` ARN names a resource of ANOTHER service, and the model documents that
-//! it "must exist", so it is resolved against S3 — through the in-process callback, see
-//! [`crate::state::bucket_is_absent`] — BEFORE anything is persisted; a bucket S3
-//! reports absent is the modelled 404 `ResourceNotFoundException`.
+//! it "must exist", so it is resolved against S3 — through the one in-process reading of
+//! that question this tree has, see [`crate::state::bucket_is_absent`] — BEFORE anything
+//! is persisted; a bucket S3 reports absent is the modelled 404
+//! `ResourceNotFoundException`. The same hop settles the bucket's object VERSIONING
+//! ([`crate::state::bucket_versioning_is_disabled`]): a file system writes every change
+//! through as a new object version, so a bucket S3 does not report `Enabled` for cannot
+//! back one and the create is the modelled 400 `ValidationException`.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`. The
 //! members this answers with are projected from the stored record by
@@ -210,6 +214,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if crate::state::bucket_is_absent(ctx, &region, &input.bucket).await {
             return Err(CreateFileSystemErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::BUCKET_NOT_FOUND_MESSAGE),
+            )
+            .into());
+        }
+
+        // And the bucket has to be one S3 keeps object VERSIONS for: a file system writes
+        // every change through as a new version, so a bucket whose versioning S3 reports
+        // as anything but enabled cannot back one. Resolved against S3 the same way, and
+        // before anything is persisted, so a refused create leaves no file system behind.
+        if crate::state::bucket_versioning_is_disabled(ctx, &region, &input.bucket).await {
+            return Err(CreateFileSystemErrorModeled::ValidationException(
+                crate::state::invalid(crate::state::BUCKET_VERSIONING_REQUIRED_MESSAGE),
             )
             .into());
         }

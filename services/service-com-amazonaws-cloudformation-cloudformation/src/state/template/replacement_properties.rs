@@ -160,6 +160,32 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // groups and nothing else — so a declaration restating one of them asks for a
         // DIFFERENT mount target.
         EFS_MOUNT_TARGET => &["FileSystemId", "IpAddress", "SubnetId"],
+        // An S3 Files FILE SYSTEM keeps everything it was made with: the bucket it is scoped
+        // to, the prefix inside that bucket, the key it is encrypted under and the role it
+        // reaches S3 through are members of `CreateFileSystem` and of no call that changes a
+        // file system — that service publishes no update of one at all
+        // (`smithy_query(query="digest")` on that model) — so a declaration restating one of
+        // them asks for a DIFFERENT file system, which CloudFormation replaces.
+        s3files_resources::S3FILES_FILE_SYSTEM => &["Bucket", "KmsKeyId", "Prefix", "RoleArn"],
+        // An ACCESS POINT keeps everything it was created with too: `CreateAccessPoint` takes
+        // the file system, the POSIX user and the root directory, and the only call that
+        // changes an access point afterwards is a tagging call.
+        s3files_resources::S3FILES_ACCESS_POINT => {
+            &["FileSystemId", "PosixUser", "RootDirectory"]
+        }
+        // A MOUNT TARGET is placed where its create placed it: the file system it serves, the
+        // subnet it is in, the addresses it answers at and the address family it answers over
+        // are members of `CreateMountTarget` and of no call that changes one —
+        // `UpdateMountTarget` takes the security groups and nothing else — so a declaration
+        // restating one of them asks for a DIFFERENT mount target.
+        s3files_resources::S3FILES_MOUNT_TARGET => {
+            &["FileSystemId", "IpAddressType", "Ipv4Address", "Ipv6Address", "SubnetId"]
+        }
+        // A FILE SYSTEM POLICY is the document ON one file system, and the file system is its
+        // whole identity: a declaration naming another file system is a policy on a different
+        // resource, while the DOCUMENT itself is what `PutFileSystemPolicy` "creates or
+        // replaces" in place.
+        s3files_resources::S3FILES_FILE_SYSTEM_POLICY => &["FileSystemId"],
         // A session is encrypted under the key it was created with: `encryptionKeyArn` is a
         // member of `CreateSession` and of no member of `UpdateSession` (which takes a
         // session's identifier and its metadata alone), so a declaration naming another key

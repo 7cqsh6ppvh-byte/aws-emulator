@@ -1952,6 +1952,115 @@ pub(crate) fn return_values(
             attributes.insert(efs_resources::IP_ADDRESS_ATTRIBUTE.to_string(), address);
             (id, attributes)
         }
+        // The four S3 Files types, three of whose identities that service MINTS and whose
+        // published return values are built around them
+        // ([`crate::state::provisioning::s3files_resources`] creates each one and re-points
+        // these stand-ins at what S3 Files answered).
+        //
+        // "Ref returns the ARN of the file system"; Fn::GetAtt: FileSystemArn, FileSystemId,
+        // Status. The id is the `fs-` + hexadecimal form every member of that service's API
+        // admits for a file system
+        // (`^(arn:aws[-a-z]*:s3files:[0-9a-z-:]+:file-system/fs-[0-9a-f]{17,40}\
+        // |fs-[0-9a-f]{17,40})$`), never the name CloudFormation computed: the type declares
+        // no name at all and `CreateFileSystem` takes none. The STATUS is that service's to
+        // report, so a declaration carries the stand-in every value only the owning service
+        // can produce is resolved against until its create has answered.
+        S3FILES_FILE_SYSTEM => {
+            let id = generated_service_id(
+                s3files_resources::FILE_SYSTEM_ID_PREFIX,
+                name,
+                s3files_resources::S3FILES_ID_HEX_DIGITS,
+            );
+            let arn = s3files_resources::file_system_arn(region, &id);
+            attributes.insert(
+                s3files_resources::FILE_SYSTEM_ARN_ATTRIBUTE.to_string(),
+                arn.clone(),
+            );
+            attributes.insert(s3files_resources::FILE_SYSTEM_ID_ATTRIBUTE.to_string(), id);
+            attributes.insert(
+                s3files_resources::STATUS_ATTRIBUTE.to_string(),
+                service_assigned_document(name, s3files_resources::STATUS_ATTRIBUTE),
+            );
+            (arn, attributes)
+        }
+        // "Ref returns the ID of the access point"; Fn::GetAtt: AccessPointArn,
+        // AccessPointId, Status — the `fsap-` form that service's own `AccessPointId` admits,
+        // with the ARN built on it nesting inside the ARN of the file system the declaration
+        // names it on, which is the one place that id lives.
+        S3FILES_ACCESS_POINT => {
+            let id = generated_service_id(
+                s3files_resources::ACCESS_POINT_ID_PREFIX,
+                name,
+                s3files_resources::S3FILES_ID_HEX_DIGITS,
+            );
+            let file_system = properties
+                .get(s3files_resources::FILE_SYSTEM_ID_PROPERTY)
+                .and_then(|value| text(value, scope, 0, budget))
+                .filter(|declared| !declared.is_empty())
+                .map(|declared| {
+                    s3files_resources::bare_file_system_id(&declared).to_string()
+                })
+                .unwrap_or_else(|| {
+                    generated_service_id(
+                        s3files_resources::FILE_SYSTEM_ID_PREFIX,
+                        name,
+                        s3files_resources::S3FILES_ID_HEX_DIGITS,
+                    )
+                });
+            attributes.insert(
+                s3files_resources::ACCESS_POINT_ARN_ATTRIBUTE.to_string(),
+                s3files_resources::access_point_arn(region, &file_system, &id),
+            );
+            attributes.insert(
+                s3files_resources::ACCESS_POINT_ID_ATTRIBUTE.to_string(),
+                id.clone(),
+            );
+            attributes.insert(
+                s3files_resources::STATUS_ATTRIBUTE.to_string(),
+                service_assigned_document(name, s3files_resources::STATUS_ATTRIBUTE),
+            );
+            (id, attributes)
+        }
+        // "Ref returns the ID of the mount target"; Fn::GetAtt: AvailabilityZoneId,
+        // MountTargetId, NetworkInterfaceId, Status, VpcId — the `fsmt-` form that service's
+        // own `MountTargetId` admits, with every value beside it one only that service can
+        // report: the zone it placed the target in, the interface it attached, the state it is
+        // in and the VPC the declared subnet belongs to.
+        S3FILES_MOUNT_TARGET => {
+            let id = generated_service_id(
+                s3files_resources::MOUNT_TARGET_ID_PREFIX,
+                name,
+                s3files_resources::S3FILES_ID_HEX_DIGITS,
+            );
+            attributes.insert(
+                s3files_resources::MOUNT_TARGET_ID_ATTRIBUTE.to_string(),
+                id.clone(),
+            );
+            for attribute in [
+                s3files_resources::AVAILABILITY_ZONE_ID_ATTRIBUTE,
+                s3files_resources::NETWORK_INTERFACE_ID_ATTRIBUTE,
+                s3files_resources::STATUS_ATTRIBUTE,
+                s3files_resources::VPC_ID_ATTRIBUTE,
+            ] {
+                attributes.insert(
+                    attribute.to_string(),
+                    service_assigned_document(name, attribute),
+                );
+            }
+            (id, attributes)
+        }
+        // "Ref returns the ID of the file system": a FILE SYSTEM POLICY is no resource of that
+        // service's own but the IAM resource policy ON one, which `PutFileSystemPolicy`
+        // addresses by the file system alone — so the file system the declaration names is the
+        // resource's whole identity, and the type publishes no attribute of its own.
+        S3FILES_FILE_SYSTEM_POLICY => {
+            let file_system = properties
+                .get(s3files_resources::FILE_SYSTEM_ID_PROPERTY)
+                .and_then(|value| text(value, scope, 0, budget))
+                .filter(|declared| !declared.is_empty())
+                .unwrap_or_else(|| name.to_string());
+            (file_system, attributes)
+        }
         // "Ref returns the Amazon Resource Name (ARN)"; Fn::GetAtt: Name. A service ARN
         // carries the CLUSTER that hosts it (`service/<cluster>/<name>`), which the
         // declaration names by short name or by cluster ARN and which defaults to the

@@ -678,14 +678,12 @@ pub const BUCKET_NOT_FOUND_MESSAGE: &str = "The bucket you specified does not ex
 ///
 /// `CreateFileSystemRequest$bucket` documents the requirement — "The bucket must exist
 /// and be in the same Amazon Web Services Region as the file system" — so a file system
-/// may only be minted for a bucket the owning service actually holds. S3 is reached the
-/// way the framework documents a handler reaching another emulated service
-/// ([`smithy_server_runtime::OperationContext::callback`]): an AWS SDK client over the
-/// in-process callback's HTTP client and credentials provider, exactly as `scheduler`
-/// resolves a schedule's execution role against IAM. The question is put with
-/// `HeadBucket`, the operation S3 documents for it ("You can use this operation to
-/// determine if a bucket exists"). This crate therefore names no other service crate,
-/// and signing, addressing, encoding and the typed `NotFound` all come from the SDK.
+/// may only be minted for a bucket the owning service actually holds. The question is put
+/// through the ONE reading of it this tree has
+/// ([`service_common::s3_client::bucket_is_absent`], which asks S3's own `HeadBucket` over
+/// the in-process transport and classifies the answer), so this service and every other
+/// service pointed at a bucket cannot come to read the same answer differently. All this
+/// adds is which NAME the `bucket` ARN resolves to ([`bucket_name_of`]).
 ///
 /// `false` means the create may proceed. That INCLUDES every answer that is not S3
 /// reporting the bucket absent — a router with no S3 mounted, or any other failure to
@@ -699,62 +697,75 @@ pub async fn bucket_is_absent(
     let Some(bucket) = bucket_name_of(bucket_arn) else {
         return false;
     };
-    let config = ::aws_sdk_s3::Config::builder()
-        .behavior_version(::aws_sdk_s3::config::BehaviorVersion::latest())
-        .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .region(::aws_sdk_s3::config::Region::new(region.to_string()))
-        .endpoint_url(format!("https://s3.{region}.amazonaws.com"))
-        // The emulator serves one endpoint for every service, so the bucket travels in
-        // the path rather than in a per-bucket host the router could not resolve.
-        .force_path_style(true)
-        // The transport is in-process: there is nothing to retry, time out or watch for
-        // a stalled stream, and each of those would need a sleep implementation this
-        // client is not given. The same goes for caching the identity: the credentials
-        // are handed over directly.
-        .retry_config(::aws_sdk_s3::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_s3::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_s3::config::IdentityCache::no_cache())
-        .stalled_stream_protection(
-            ::aws_sdk_s3::config::StalledStreamProtectionConfig::disabled(),
-        )
-        .build();
-    let answer = ::aws_sdk_s3::Client::from_conf(config)
-        .head_bucket()
+    ::service_common::s3_client::bucket_is_absent(ctx, region, bucket).await
+}
+
+/// The message S3 Files answers when the `bucket` ARN names a bucket whose object
+/// versioning is not enabled.
+///
+/// The HTTP 400 and the `ValidationException` code are what a client branches on; this is
+/// the fixed sentence the service states the condition in, and it carries no value out of
+/// the request.
+pub const BUCKET_VERSIONING_REQUIRED_MESSAGE: &str =
+    "Your bucket must have versioning enabled to create a file system.";
+
+/// Whether S3 reports that the bucket named by the `bucket` ARN does not have object
+/// versioning enabled.
+///
+/// A file system keeps its bucket and its own namespace in step by writing every change as
+/// a new object VERSION, so the bucket a file system is scoped to has to be one S3 keeps
+/// versions for: a bucket S3 reports `Suspended` for — or reports no versioning status for
+/// at all, which is a bucket that was never versioned — cannot back one, and the create is
+/// refused rather than minting a file system over a bucket that cannot serve it.
+///
+/// The question is put with `GetBucketVersioning`, the operation S3 publishes for it
+/// ("Returns the versioning state of a bucket"), over the ONE in-process Amazon S3 client
+/// this tree builds ([`service_common::s3_client::s3_client`]) — the same hop the bucket's
+/// existence is resolved through, so the two cannot be configured differently.
+///
+/// `region` ends up in that client's endpoint URL, and it is the Region the request was
+/// SIGNED for — which [`request_region`] has already held to the characters a Region label
+/// admits, so a caller cannot steer the authority it addresses. The endpoint is only the
+/// address the callback's transport routes on IN PROCESS: no socket is opened, no name is
+/// resolved and nothing leaves this process.
+///
+/// `false` means the create may proceed. That INCLUDES every answer that is not S3
+/// reporting a state other than enabled — a router with no S3 mounted, or any other
+/// failure to ask: nothing is then known about the bucket, and a refusal has to be
+/// grounded in what S3 answered, never assumed. That is the same reading
+/// [`bucket_is_absent`] gives its own question.
+pub async fn bucket_versioning_is_disabled(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    bucket_arn: &str,
+) -> bool {
+    let Some(bucket) = bucket_name_of(bucket_arn) else {
+        return false;
+    };
+    match ::service_common::s3_client::s3_client(ctx.callback(), region)
+        .get_bucket_versioning()
         .bucket(bucket)
         .send()
-        .await;
-    match answer {
-        // S3 holds the bucket.
-        Ok(_) => false,
-        // S3 says this account holds no such bucket: the refusal is grounded.
-        Err(error) if bucket_reported_absent(&error) => true,
-        // Any other answer is this emulator failing to ask, not S3 reporting a missing
-        // bucket, so it refuses nothing — and it is worth a warning, because a
-        // deployment with no S3 to ask is one where this gate does not run.
+        .await
+    {
+        // S3 answered: the bucket backs a file system exactly when it is versioned
+        // (`BucketVersioningStatus`: `Enabled` | `Suspended`, and no status at all for a
+        // bucket that has never been versioned).
+        Ok(reported) => {
+            reported.status() != Some(&::aws_sdk_s3::types::BucketVersioningStatus::Enabled)
+        }
+        // Any other answer is this emulator failing to ask, not S3 reporting a versioning
+        // state, so it refuses nothing — and it is worth a warning, because a deployment
+        // with no S3 to ask is one where this gate does not run.
         Err(error) => {
             ::tracing::warn!(
                 %bucket_arn,
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "the file system's bucket could not be resolved against S3"
+                "the file system bucket's versioning could not be resolved against S3"
             );
             false
         }
     }
-}
-
-/// Whether an S3 `HeadBucket` failure is S3 reporting that the bucket does not exist
-/// (`NotFound`, the only error that operation models), as opposed to the call not
-/// reaching S3.
-fn bucket_reported_absent(
-    error: &::aws_sdk_s3::error::SdkError<
-        ::aws_sdk_s3::operation::head_bucket::HeadBucketError,
-        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
-    >,
-) -> bool {
-    error
-        .as_service_error()
-        .is_some_and(::aws_sdk_s3::operation::head_bucket::HeadBucketError::is_not_found)
 }
 
 /// A `FileSystemArn`: `arn:aws:s3files:<region>:<account>:file-system/<fileSystemId>`,
