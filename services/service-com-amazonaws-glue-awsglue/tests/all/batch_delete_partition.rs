@@ -22,7 +22,9 @@
 //! partition value, and the way one item can fail.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_glue_awsglue::state::messages::PARTITION_NOT_FOUND;
+use service_com_amazonaws_glue_awsglue::state::messages::{
+    BATCH_PARTITION_NOT_FOUND, PARTITION_NOT_FOUND,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::error_messages::assert_refusal;
@@ -433,8 +435,9 @@ async fn an_item_the_table_holds_no_partition_for_fails_only_itself() {
             );
             assert_eq!(
                 detail["ErrorMessage"].as_str(),
-                Some(PARTITION_NOT_FOUND),
-                "case {case}: error {position} must carry the partition miss wording, got {entry}"
+                Some(BATCH_PARTITION_NOT_FOUND),
+                "case {case}: error {position} must carry the batch's partition miss wording, \
+                 got {entry}"
             );
             assert_eq!(
                 detail["__type"].as_str(),

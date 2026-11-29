@@ -144,13 +144,19 @@ struct Row {
 /// order of the keys against the order the partitions were created in, whether a key is
 /// repeated, and the form and length of a partition value (a date, a Region, digits, a
 /// value with spaces, a non-ASCII value, values differing only in case, and a value at
-/// each published length bound).
+/// each length bound a single value can fill).
 #[tokio::test]
 async fn a_batch_read_answers_the_requested_keys_it_holds_partitions_for() {
     let router = emulator();
 
     let shortest = "v".repeat(MIN_VALUE_LENGTH);
-    let longest = "w".repeat(MAX_VALUE_LENGTH);
+    // The longest value a ONE-value partition can be addressed by. A partition's values are
+    // limited in AGGREGATE as well as one by one, and the aggregate counts one byte per value
+    // on top of each value's own bytes
+    // (`service_com_amazonaws_glue_awsglue::state::MAX_PARTITION_VALUES_AGGREGATE_BYTES`,
+    // pinned by `crate::partition_value_byte_limit`), so a single value fills that ceiling one
+    // byte short of its own published length bound.
+    let longest = "w".repeat(MAX_VALUE_LENGTH - 1);
     // A request carrying many keys, every other one of which is stored: the count axis of
     // `PartitionsToGet` (length 0..1000, from `smithy_query` on `BatchGetPartition`).
     let many_stored: Vec<Vec<String>> = (0..32).map(|n| vals(&[&format!("{}", n * 2)])).collect();
@@ -228,12 +234,12 @@ async fn a_batch_read_answers_the_requested_keys_it_holds_partitions_for() {
             ],
         },
         Row {
-            case: "a value at each published length bound",
+            case: "a value at each length bound a single value can fill",
             keys: vec!["k"],
             stored: vec![vals(&[&shortest]), vals(&[&longest])],
             requested: vec![
                 vals(&[&shortest]),
-                vals(&[&"w".repeat(MAX_VALUE_LENGTH - 1)]),
+                vals(&[&"w".repeat(MAX_VALUE_LENGTH - 2)]),
                 vals(&[&longest]),
             ],
             expected: vec![vals(&[&shortest]), vals(&[&longest])],

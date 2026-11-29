@@ -9,9 +9,11 @@
 //! and not a direct call into a handler.
 //!
 //! The rule under test: the refusal that a named job run does not exist is the service's
-//! FIXED sentence for that miss — the same text for every request, carrying no part of
-//! the request (neither the run id asked for nor the job name it was asked through) —
-//! alongside HTTP 400 and `EntityNotFoundException`.
+//! FIXED sentence for that miss on the surface that answers it — the same text for every
+//! request, carrying no part of the request (neither the run id asked for nor the job name
+//! it was asked through) — alongside HTTP 400 and `EntityNotFoundException`. The single-run
+//! surface and the BATCH stop's per-entry detail each answer their own sentence, so the two
+//! are pinned apart here.
 //!
 //! Each test is a table whose rows differ along what the rule generalises over: the job
 //! name's value, length, casing and character set, the job's command kind, how the named
@@ -26,7 +28,10 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::JOB_RUN_ID_PREFIX;
 
-use crate::error_messages::{assert_refusal, assert_withholds, JOB_RUN_NOT_FOUND_MESSAGE};
+use crate::error_messages::{
+    assert_refusal, assert_withholds, BATCH_STOP_JOB_RUN_NOT_FOUND_MESSAGE,
+    JOB_RUN_NOT_FOUND_MESSAGE,
+};
 use crate::job_runs::{
     create_and_start, emulator_with_engine, far_future, get_run, job_body, set_due_instant,
     start_run,
@@ -182,10 +187,10 @@ async fn a_retry_of_an_absent_run_is_refused_with_the_fixed_sentence() {
     );
 }
 
-/// A stop naming a run the job does not hold reports the same sentence per run, in the
-/// `ErrorDetail` of that entry — while the runs it can reach in the same batch are still
-/// stopped. The rows are the ids of [`absent_run_ids`], each submitted alongside a run
-/// the job does hold.
+/// A stop naming a run the job does not hold reports the BATCH surface's own sentence per
+/// run, in the `ErrorDetail` of that entry — while the runs it can reach in the same batch
+/// are still stopped. The rows are the ids of [`absent_run_ids`], each submitted alongside a
+/// run the job does hold.
 #[tokio::test]
 async fn a_stop_of_an_absent_run_reports_the_fixed_sentence_per_run() {
     let (router, engine) = emulator_with_engine();
@@ -234,9 +239,14 @@ async fn a_stop_of_an_absent_run_reports_the_fixed_sentence_per_run() {
             .and_then(Value::as_str)
             .unwrap_or_default();
         assert_eq!(
+            message, BATCH_STOP_JOB_RUN_NOT_FOUND_MESSAGE,
+            "case {run_case:?}: expected ErrorMessage \
+             {BATCH_STOP_JOB_RUN_NOT_FOUND_MESSAGE:?}, got {message:?}"
+        );
+        assert_ne!(
             message, JOB_RUN_NOT_FOUND_MESSAGE,
-            "case {run_case:?}: expected ErrorMessage {JOB_RUN_NOT_FOUND_MESSAGE:?}, got \
-             {message:?}"
+            "case {run_case:?}: the batch entry must not reuse the single-run read's \
+             sentence, got {message:?}"
         );
         assert_withholds(run_case, message, &absent);
         assert_withholds(run_case, message, job_name);

@@ -1027,6 +1027,32 @@ pub fn federated_source_refusal(database: &DatabaseEntry) -> Option<String> {
     ))
 }
 
+/// The ceiling on a partition's values TAKEN TOGETHER, in bytes.
+///
+/// A published Glue quota rather than this emulator's own capacity: the values that address
+/// one partition are limited in aggregate, which is a limit a value list can exceed while
+/// every single value is inside its own modelled length. The aggregate is measured in BYTES
+/// ([`partition_values_aggregate_bytes`]), so a list of multi-byte characters reaches it on
+/// fewer characters than an ASCII one.
+pub const MAX_PARTITION_VALUES_AGGREGATE_BYTES: usize = 1_024;
+
+/// The aggregate size of a partition's `values`: the UTF-8 bytes of each value, plus one per
+/// value for the separator the catalog stores them under.
+///
+/// The ONE place the aggregate is measured, so every operation that takes a partition value
+/// list — the writes that store a partition and the reads and deletes that address one —
+/// holds it to the same number, and a list accepted by a create is accepted by the read that
+/// addresses the partition it created.
+pub fn partition_values_aggregate_bytes(values: &[String]) -> usize {
+    values.iter().map(|value| value.len() + 1).sum()
+}
+
+/// Whether `values` is over [`MAX_PARTITION_VALUES_AGGREGATE_BYTES`] taken together, which is
+/// what makes a partition value list invalid input whatever it is being used for.
+pub fn partition_values_over_aggregate_limit(values: &[String]) -> bool {
+    partition_values_aggregate_bytes(values) > MAX_PARTITION_VALUES_AGGREGATE_BYTES
+}
+
 /// Why a partition could not be created on a table.
 ///
 /// One refusal reason per way a create can fail ON the table it addresses, so the
@@ -1053,6 +1079,10 @@ pub enum PartitionCreateRefusal {
     /// ([`messages::PARTITIONS_IN_UNPARTITIONED_TABLE`]), because the service states the
     /// two conditions in two sentences.
     TableHasNoPartitionKeys,
+    /// The values are over the aggregate byte ceiling they are held to taken together
+    /// ([`MAX_PARTITION_VALUES_AGGREGATE_BYTES`]), so they address no partition the catalog
+    /// will hold — whatever each single value's own length is.
+    ValuesOverAggregateLimit,
     /// The table already holds a partition with those values.
     AlreadyExists,
     /// The store cannot hold another partition ([`MAX_PARTITIONS_PER_TABLE`],
@@ -1071,7 +1101,8 @@ impl PartitionCreateRefusal {
         match self {
             Self::ValuesRequired
             | Self::ValuesDoNotMatchPartitionKeys
-            | Self::TableHasNoPartitionKeys => "InvalidInputException",
+            | Self::TableHasNoPartitionKeys
+            | Self::ValuesOverAggregateLimit => "InvalidInputException",
             Self::AlreadyExists => "AlreadyExistsException",
             Self::LimitExceeded { .. } => "ResourceNumberLimitExceededException",
         }
@@ -1088,6 +1119,7 @@ impl PartitionCreateRefusal {
             Self::TableHasNoPartitionKeys => {
                 messages::PARTITIONS_IN_UNPARTITIONED_TABLE.to_string()
             }
+            Self::ValuesOverAggregateLimit => messages::partition_values_too_large(),
             Self::AlreadyExists => messages::PARTITION_ALREADY_EXISTS.to_string(),
             Self::LimitExceeded { limit } => {
                 format!("the Data Catalog already holds the maximum of {limit} partitions")
@@ -1141,6 +1173,11 @@ pub enum PartitionUpdateRefusal {
     /// (`UpdatePartitionRequest$PartitionInput`), so an update cannot move a partition to
     /// another address.
     ValuesCannotBeChanged,
+    /// The values are over the aggregate byte ceiling
+    /// ([`MAX_PARTITION_VALUES_AGGREGATE_BYTES`]), so they address no partition of this
+    /// table, exactly as a create carrying them stores none
+    /// ([`PartitionCreateRefusal::ValuesOverAggregateLimit`]).
+    ValuesOverAggregateLimit,
     /// The addressed table holds no partition at those values, so there is nothing to
     /// update.
     NotFound,
@@ -1152,7 +1189,9 @@ impl PartitionUpdateRefusal {
     /// raises.
     pub fn error_code(self) -> &'static str {
         match self {
-            Self::ValuesRequired | Self::ValuesCannotBeChanged => "InvalidInputException",
+            Self::ValuesRequired | Self::ValuesCannotBeChanged | Self::ValuesOverAggregateLimit => {
+                "InvalidInputException"
+            }
             Self::NotFound => "EntityNotFoundException",
         }
     }
@@ -1170,6 +1209,7 @@ impl PartitionUpdateRefusal {
             Self::ValuesCannotBeChanged => {
                 messages::PARTITION_VALUES_CANNOT_BE_CHANGED.to_string()
             }
+            Self::ValuesOverAggregateLimit => messages::partition_values_too_large(),
             Self::NotFound => messages::partition_to_update_not_found(values),
         }
     }
@@ -1195,6 +1235,11 @@ pub enum PartitionDeleteRefusal {
     /// (`PartitionValueList$Values`), matched exactly as a read matches them, so a list
     /// this table holds no partition for names no partition of it at all.
     NotFound,
+    /// The values are over the aggregate byte ceiling
+    /// ([`MAX_PARTITION_VALUES_AGGREGATE_BYTES`]), so they address no partition of any table,
+    /// exactly as a create carrying them stores none
+    /// ([`PartitionCreateRefusal::ValuesOverAggregateLimit`]).
+    ValuesOverAggregateLimit,
 }
 
 impl PartitionDeleteRefusal {
@@ -1204,21 +1249,34 @@ impl PartitionDeleteRefusal {
     pub fn error_code(self) -> &'static str {
         match self {
             Self::NotFound => "EntityNotFoundException",
+            Self::ValuesOverAggregateLimit => "InvalidInputException",
         }
     }
 
-    /// This refusal's wording, the one this service answers a partition miss with
-    /// wherever it reports one. See [`messages`] for how this crate's refusals are
-    /// worded.
+    /// This refusal's wording where the SINGLE-partition delete raises it. See [`messages`]
+    /// for how this crate's refusals are worded.
     pub fn message(self) -> String {
         match self {
             Self::NotFound => messages::PARTITION_NOT_FOUND.to_string(),
+            Self::ValuesOverAggregateLimit => messages::partition_values_too_large(),
+        }
+    }
+
+    /// This refusal's wording where a BATCH reports it per item, which for the miss is a
+    /// sentence of its own ([`messages::BATCH_PARTITION_NOT_FOUND`]): the batch surface and
+    /// the single-partition delete are recorded independently, so each answers the words its
+    /// own surface answers. A refusal of the value list ITSELF is the same invalid input
+    /// wherever it is reported.
+    pub fn batch_entry_message(self) -> String {
+        match self {
+            Self::NotFound => messages::BATCH_PARTITION_NOT_FOUND.to_string(),
+            Self::ValuesOverAggregateLimit => messages::partition_values_too_large(),
         }
     }
 
     /// This refusal as the per-item error shape a batch reports it in.
     pub fn to_error_detail(self) -> ErrorDetail {
-        catalog_error_detail(self.error_code(), self.message())
+        catalog_error_detail(self.error_code(), self.batch_entry_message())
     }
 }
 
@@ -1469,6 +1527,12 @@ impl TableEntry {
         if values.is_empty() {
             return Err(PartitionCreateRefusal::ValuesRequired);
         }
+        // The values are held to their aggregate ceiling before anything about this table is
+        // consulted: a list over it addresses no partition at all, whichever table it was
+        // sent to and whatever the table's keys are.
+        if partition_values_over_aggregate_limit(&values) {
+            return Err(PartitionCreateRefusal::ValuesOverAggregateLimit);
+        }
         if let Some(refusal) =
             PartitionCreateRefusal::for_value_count(self.partition_key_count(), values.len())
         {
@@ -1517,6 +1581,14 @@ impl TableEntry {
         if submitted.is_empty() {
             return Err(PartitionUpdateRefusal::ValuesRequired);
         }
+        // Held to the same aggregate ceiling a create's values are, on the list the entry
+        // ADDRESSES and on the one it submits: an update cannot move a partition to an
+        // address the catalog would not hold.
+        if partition_values_over_aggregate_limit(submitted)
+            || partition_values_over_aggregate_limit(values)
+        {
+            return Err(PartitionUpdateRefusal::ValuesOverAggregateLimit);
+        }
         if submitted != values {
             return Err(PartitionUpdateRefusal::ValuesCannotBeChanged);
         }
@@ -1541,6 +1613,11 @@ impl TableEntry {
     /// no definition, and neither the single-partition `DeletePartitionResponse` nor a
     /// batch's `PartitionError` carries one.
     pub fn delete_partition(&mut self, values: &[String]) -> Result<(), PartitionDeleteRefusal> {
+        // Held to the aggregate ceiling first: a list over it addresses no partition, so it
+        // is refused as the invalid input it is rather than reported as a miss.
+        if partition_values_over_aggregate_limit(values) {
+            return Err(PartitionDeleteRefusal::ValuesOverAggregateLimit);
+        }
         if self.partitions.remove(values).is_some() {
             Ok(())
         } else {

@@ -241,6 +241,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             },
                         )
                     }
+                    crate::state::PartitionDeleteRefusal::ValuesOverAggregateLimit => {
+                        DeletePartitionErrorModeled::InvalidInputException(InvalidInputException {
+                            message,
+                            from_federation_source: None,
+                        })
+                    }
                 }
                 .into())
             }

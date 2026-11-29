@@ -178,6 +178,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A partition's values are limited in aggregate, so a value list over that ceiling
+        // addresses no partition this catalog could hold and is refused as the invalid input
+        // it is — before the catalog is consulted, exactly as the create that would store
+        // such a partition refuses it ([`crate::state::partition_values_over_aggregate_limit`]).
+        if crate::state::partition_values_over_aggregate_limit(&input.partition_values) {
+            return Err(GetPartitionErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::partition_values_too_large()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
         let region = crate::state::request_region(ctx.parts());
         // Whether IAM lets the CALLER read this table's partitions is decided here, on the

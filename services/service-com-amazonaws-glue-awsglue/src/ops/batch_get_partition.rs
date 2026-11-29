@@ -214,6 +214,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A partition's values are limited in aggregate, and this read ADDRESSES partitions
+        // by those lists, so a request carrying one over the ceiling is invalid input. The
+        // whole call is refused rather than one key dropped: `UnprocessedKeys` reports keys
+        // this read did not get to, which is not what a key the service will never accept is
+        // ([`crate::state::partition_values_over_aggregate_limit`]).
+        if input
+            .partitions_to_get
+            .iter()
+            .any(|requested| crate::state::partition_values_over_aggregate_limit(&requested.values))
+        {
+            return Err(BatchGetPartitionErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::partition_values_too_large()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
         let region = crate::state::request_region(ctx.parts());
         // Whether IAM lets the CALLER read this table's partitions is decided here, on the

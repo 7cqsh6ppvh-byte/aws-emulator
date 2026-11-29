@@ -862,7 +862,7 @@ async fn a_start_past_the_workflows_concurrency_ceiling_is_refused() {
                 );
                 assert_eq!(
                     error_message(&body),
-                    format!("Concurrent runs exceeded for workflow: {name}."),
+                    format!("Concurrent runs exceeded for workflow: {name}"),
                     "case {case}: the refusal names the workflow whose ceiling was reached, \
                      got {body}"
                 );

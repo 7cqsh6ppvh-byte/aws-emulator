@@ -272,7 +272,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Err(match refusal {
                     crate::state::PartitionCreateRefusal::ValuesRequired
                     | crate::state::PartitionCreateRefusal::ValuesDoNotMatchPartitionKeys
-                    | crate::state::PartitionCreateRefusal::TableHasNoPartitionKeys => {
+                    | crate::state::PartitionCreateRefusal::TableHasNoPartitionKeys
+                    | crate::state::PartitionCreateRefusal::ValuesOverAggregateLimit => {
                         CreatePartitionErrorModeled::InvalidInputException(
                             InvalidInputException {
                                 message,

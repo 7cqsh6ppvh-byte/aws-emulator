@@ -521,7 +521,7 @@ async fn a_firing_past_the_workflow_concurrency_ceiling_is_refused() {
             "StartTrigger",
             &json!({ "Name": trigger }),
             "ConcurrentRunsExceededException",
-            &format!("Concurrent runs exceeded for workflow: {workflow}."),
+            &format!("Concurrent runs exceeded for workflow: {workflow}"),
         )
         .await;
         let ids = stored_run_ids(&engine, &workflow);

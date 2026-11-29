@@ -709,8 +709,7 @@ pub fn dynamodb_target_grant_missing(table: &str) -> String {
 }
 
 /// A job run addressed by the (job name, run id) PAIR that this endpoint holds no run
-/// under — the read (`GetJobRun`), the retry a start names (`StartJobRun$JobRunId`) and
-/// each entry of a stop the job holds no such run for (`BatchStopJobRun`).
+/// under — the read (`GetJobRun`) and the retry a start names (`StartJobRun$JobRunId`).
 ///
 /// Recorded CONSTANT, and the whole message: the service states the pair it could not
 /// resolve a run for — the job name and the run id — in fixed words and echoes back
@@ -720,7 +719,23 @@ pub fn dynamodb_target_grant_missing(table: &str) -> String {
 /// read, which resolves the run by the pair rather than the job first
 /// ([`crate::ops::get_job_run`]); only an operation that addresses the job DEFINITION
 /// reports the job itself as missing ([`JOB_NOT_FOUND`]).
+///
+/// The BATCH stop words the same absence as its own surface does
+/// ([`BATCH_STOP_JOB_RUN_NOT_FOUND`]), so this one is NOT the sentence a per-entry rejection
+/// carries.
 pub const JOB_RUN_NOT_FOUND: &str = "Job run not found for the given job name and runId.";
+
+/// The per-entry wording a BATCH stop (`BatchStopJobRun`) reports a run id the named job
+/// holds no run under with, in the `ErrorMessage` of that entry's `ErrorDetail` beside
+/// `ErrorCode` `EntityNotFoundException`.
+///
+/// Recorded CONSTANT, and the whole message: the sentence is fixed and echoes nothing back —
+/// the entry around the detail is what names the job and the run id
+/// ([`crate::ops::batch_stop_job_run`]). It is a DIFFERENT sentence from the one the
+/// single-run READ answers the same absence with ([`JOB_RUN_NOT_FOUND`]), recorded on its own
+/// surface, so a client can tell a per-entry rejection of a batch from a refusal of a read
+/// and neither may be reused for the other.
+pub const BATCH_STOP_JOB_RUN_NOT_FOUND: &str = "Job Run not found.";
 
 /// Each `BatchStopJobRun` entry for a run the named job DOES hold but whose current
 /// `JobRunState` leaves no stop to submit — a run that has already finished
@@ -2303,14 +2318,16 @@ pub fn no_starting_trigger(name: &str) -> String {
 pub const CONCURRENT_JOB_RUNS_EXCEEDED: &str = "Concurrent runs exceeded.";
 
 /// `StartWorkflowRun` for a workflow already running as many runs as it allows.
-/// DOCUMENTED template: `WorkflowRun$ErrorMessage` states this is the wording — "This
-/// error message describes any error that may have occurred in starting the workflow
-/// run. Currently the only error message is "Concurrent runs exceeded for workflow:
-/// `foo`."" — so the sentence is fixed and its one variable part is the workflow the
-/// request named. The start is refused with the operation's modelled
+///
+/// RECORDED template: the fixed text `Concurrent runs exceeded for workflow: ` around its one
+/// variable part, the workflow the request named, taken exactly as sent — and NO trailing
+/// full stop, which is where the recorded refusal differs from the way
+/// `WorkflowRun$ErrorMessage` quotes it in prose ("Currently the only error message is
+/// \"Concurrent runs exceeded for workflow: `foo`.\"", whose full stop closes the doc's own
+/// sentence). The start is refused with the operation's modelled
 /// `ConcurrentRunsExceededException`.
 pub fn concurrent_workflow_runs_exceeded(name: &str) -> String {
-    format!("Concurrent runs exceeded for workflow: {name}.")
+    format!("Concurrent runs exceeded for workflow: {name}")
 }
 
 /// A data quality rule recommendation run lookup
@@ -2668,11 +2685,42 @@ pub const PARTITION_VALUES_CANNOT_BE_CHANGED: &str =
          property can't be changed.";
 
 /// A partition read (`GetPartition`) for a value list the addressed table holds no
-/// partition for, and a delete (one item of `BatchDeletePartition`) of one, which has
+/// partition for, and the single-partition delete (`DeletePartition`) of one, which has
 /// none to remove. RECORDED
 /// constant: the whole sentence is fixed — it names neither the values the request
 /// addressed nor the table they were looked for in.
+///
+/// The BATCH delete answers the same absence in its own words
+/// ([`BATCH_PARTITION_NOT_FOUND`]), because each surface's wording is recorded on its own.
 pub const PARTITION_NOT_FOUND: &str = "Cannot find partition.";
+
+/// The per-entry wording a BATCH partition delete (`BatchDeletePartition`) reports a value
+/// set the table holds no partition for with, in the `ErrorMessage` of that entry's
+/// `ErrorDetail` beside `ErrorCode` `EntityNotFoundException`.
+///
+/// RECORDED constant, and the whole message: the sentence is fixed — no trailing full stop —
+/// and names neither the values the entry addressed (the entry's own `PartitionValues` does
+/// that) nor the table. It is a DIFFERENT sentence from the one the single-partition surface
+/// answers the same absence with ([`PARTITION_NOT_FOUND`]): the two are recorded
+/// independently, so a client can tell a per-entry rejection of a batch from a refusal of a
+/// single-partition call, and neither may be reused for the other.
+pub const BATCH_PARTITION_NOT_FOUND: &str = "Partition not found";
+
+/// A partition value list that is over the aggregate byte ceiling the values of one
+/// partition are held to taken together
+/// ([`super::MAX_PARTITION_VALUES_AGGREGATE_BYTES`]) — the writes that would store such a
+/// partition and the reads and deletes that address one.
+///
+/// RECORDED template: the fixed sentence names the LIMIT and nothing of the request — not the
+/// values, not how many bytes they came to and not the table — and carries no trailing full
+/// stop. The number is read off the constant the check enforces, so the sentence cannot drift
+/// from the ceiling it states.
+pub fn partition_values_too_large() -> String {
+    format!(
+        "Aggregated size of partition values cannot exceed {} bytes",
+        super::MAX_PARTITION_VALUES_AGGREGATE_BYTES
+    )
+}
 
 /// A partition UPDATE (`UpdatePartition`, one entry of `BatchUpdatePartition`) of a value
 /// list the addressed table holds no partition for, so there is nothing to write to.
