@@ -15,9 +15,9 @@
 //!    when the request does not, and every later read reports the stage the blueprint
 //!    holds. The rows span the absent case and both modelled values
 //!    (`smithy_query(shape="BlueprintStage")` -> `["DEVELOPMENT", "LIVE"]`).
-//! 3. `ListBlueprints` serves a NARROW item: the blueprint's identity, the version the item
-//!    names, and its creation instant — not the members a `GetBlueprint` read serves (the
-//!    stage, the last-modified instant, or the `@sensitive` `blueprintName`).
+//! 3. `ListBlueprints` serves an item carrying every `BlueprintSummary` member the stored
+//!    blueprint has a value for — including its two `date-time` members, `creationTime` and
+//!    `lastModifiedTime`, which is why the rule lives in this suite as well.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -291,18 +291,17 @@ async fn every_blueprint_door_serves_date_time_strings() {
     }
 }
 
-/// `ListBlueprints` serves the narrow list item, with its one timestamp as a date-time
-/// string. The rows differ in how many blueprints the store holds, in whether a version has
+/// `ListBlueprints` serves the summary item with BOTH of its timestamps as date-time
+/// strings. The rows differ in how many blueprints the store holds, in whether a version has
 /// been cut for the blueprint, and in the page size, because the projection is a property of
 /// the item and not of the page it lands in.
 #[tokio::test]
-async fn a_blueprint_listing_serves_only_the_narrow_item() {
-    // Source of the member set: the item a listing serves carries the blueprint's identity,
-    // the version the item names and its creation instant. `blueprintStage`,
-    // `lastModifiedTime` and the `@sensitive` `blueprintName`
-    // (`smithy_query(query="shape", shape="BlueprintSummary")`) belong to the full
-    // `Blueprint` a read serves.
-    const WIDER: [&str; 3] = ["blueprintStage", "blueprintName", "lastModifiedTime"];
+async fn a_blueprint_listing_serves_the_whole_summary_item() {
+    // Source of the member set: `smithy_query(query="shape", shape="BlueprintSummary")` ->
+    // `blueprintArn` (@required), `blueprintVersion`, `blueprintStage`, `blueprintName`,
+    // `creationTime` (@required) and `lastModifiedTime`. A stored blueprint holds a value
+    // for every one of them but `blueprintVersion`, which it has only once a version has
+    // been cut.
 
     let cases: &[(&str, usize, bool, Option<i64>)] = &[
         ("one, unversioned, whole page", 1, false, None),
@@ -345,6 +344,7 @@ async fn a_blueprint_listing_serves_only_the_narrow_item() {
         }
 
         let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut named: BTreeSet<String> = BTreeSet::new();
         let mut token: Option<String> = None;
         loop {
             let mut body = json!({});
@@ -368,7 +368,14 @@ async fn a_blueprint_listing_serves_only_the_narrow_item() {
                     .as_object()
                     .unwrap_or_else(|| panic!("case {case:?}: a list item is not an object: {item}"));
                 let members: BTreeSet<&str> = object.keys().map(String::as_str).collect();
-                let mut expected: BTreeSet<&str> = ["blueprintArn", "creationTime"].into();
+                let mut expected: BTreeSet<&str> = [
+                    "blueprintArn",
+                    "blueprintName",
+                    "blueprintStage",
+                    "creationTime",
+                    "lastModifiedTime",
+                ]
+                .into();
                 if *versioned {
                     expected.insert("blueprintVersion");
                 }
@@ -376,13 +383,9 @@ async fn a_blueprint_listing_serves_only_the_narrow_item() {
                     members, expected,
                     "case {case:?}: the list item carries the wrong member set: {item}"
                 );
-                for wider in WIDER {
-                    assert!(
-                        object.get(wider).is_none(),
-                        "case {case:?}: a list item must not carry {wider:?}: {item}"
-                    );
-                }
                 assert_date_time(item, "creationTime", case);
+                assert_date_time(item, "lastModifiedTime", case);
+                named.insert(string_at(item, "blueprintName", case));
                 seen.insert(string_at(item, "blueprintArn", case));
             }
             token = payload
@@ -397,6 +400,12 @@ async fn a_blueprint_listing_serves_only_the_narrow_item() {
         assert_eq!(
             seen, created,
             "case {case:?}: the listing did not report every stored blueprint"
+        );
+        let expected_names: BTreeSet<String> =
+            (0..*total).map(|index| format!("list-item-bp-{index}")).collect();
+        assert_eq!(
+            named, expected_names,
+            "case {case:?}: the listing did not report every blueprint's name"
         );
     }
 }

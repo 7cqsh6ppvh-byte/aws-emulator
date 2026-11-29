@@ -613,6 +613,19 @@ impl BlueprintRecord {
         stage == self.blueprint_stage || self.stage_copies.contains_key(stage)
     }
 
+    /// When this blueprint was last written AT `stage`, or `None` when it exists at
+    /// no such stage. [`Self::content_at`] without the stored schema, for a caller
+    /// that reports the instant and not the content — a listing of up to a modelled
+    /// page of items would otherwise clone every one of their schemas to drop them.
+    pub fn last_modified_at(&self, stage: &str) -> Option<::aws_smithy_types::DateTime> {
+        if stage == self.blueprint_stage {
+            return Some(self.last_modified_time);
+        }
+        self.stage_copies
+            .get(stage)
+            .map(|content| content.last_modified_time)
+    }
+
     /// Project this blueprint AS IT STANDS AT ONE STAGE onto the modeled
     /// `Blueprint` shape: that stage's schema and `lastModifiedTime` over the
     /// record's own identity. `None` when it exists at no such stage.
@@ -733,25 +746,45 @@ impl BlueprintRecord {
         })
     }
 
-    /// Project the record onto the NARROW `BlueprintSummary` item `ListBlueprints`
-    /// serves: a listing identifies each blueprint and says when it was created, and
-    /// nothing else.
+    /// Project the record onto the `BlueprintSummary` item `ListBlueprints` serves,
+    /// as the blueprint stands at the stage it was last written at.
     ///
-    /// `BlueprintSummary` models six optional-or-required members, but a listing fills
-    /// only `blueprintArn` (the identity), `blueprintVersion` (which snapshot of it the
-    /// item names) and `creationTime` (@required); `blueprintStage`, `lastModifiedTime`
-    /// and the `@sensitive` `blueprintName`
-    /// (`smithy_query(query="shape", shape="BlueprintSummary")` marks it so) belong to
-    /// the full `Blueprint` a read serves, not to an enumeration. A caller that needs
-    /// any of them reads the blueprint by ARN with `GetBlueprint`.
+    /// A listing is an ENUMERATION of the blueprints an account owns, so every member
+    /// `BlueprintSummary` declares and this record holds is filled from the record:
+    /// `blueprintArn` and `creationTime` (@required), `blueprintVersion` (the snapshot
+    /// the item names), `blueprintName` (the name the blueprint was created under),
+    /// `blueprintStage` and `lastModifiedTime`
+    /// (`smithy_query(query="shape", shape="BlueprintSummary")`). `blueprintName` is
+    /// `@sensitive`, which governs how the value is LOGGED, not whether it is
+    /// serialised: a caller enumerating blueprints keys the page by the name it
+    /// supplied at create, and this API offers no other ARN-from-name lookup.
     pub fn to_summary(&self) -> BlueprintSummary {
+        self.summary_at(&self.blueprint_stage, self.last_modified_time)
+    }
+
+    /// [`Self::to_summary`] for the blueprint AS IT STANDS AT ONE STAGE, the way
+    /// [`Self::to_blueprint_at`] is for a read: that stage's `lastModifiedTime` and the
+    /// stage the item names, over the record's own identity. `None` when it exists at
+    /// no such stage.
+    pub fn to_summary_at(&self, stage: &str) -> Option<BlueprintSummary> {
+        Some(self.summary_at(stage, self.last_modified_at(stage)?))
+    }
+
+    /// The summary projection over ONE stage's identity and write instant, shared by
+    /// [`Self::to_summary`] and [`Self::to_summary_at`] so the two cannot drift on
+    /// which members an item carries.
+    fn summary_at(
+        &self,
+        stage: &str,
+        last_modified_time: ::aws_smithy_types::DateTime,
+    ) -> BlueprintSummary {
         BlueprintSummary {
             blueprint_arn: self.blueprint_arn.clone(),
             blueprint_version: self.latest_version().map(|v| v.to_string()),
-            blueprint_stage: None,
-            blueprint_name: None,
+            blueprint_stage: Some(stage.to_string()),
+            blueprint_name: Some(self.blueprint_name.clone()),
             creation_time: self.creation_time,
-            last_modified_time: None,
+            last_modified_time: Some(last_modified_time),
         }
     }
 }

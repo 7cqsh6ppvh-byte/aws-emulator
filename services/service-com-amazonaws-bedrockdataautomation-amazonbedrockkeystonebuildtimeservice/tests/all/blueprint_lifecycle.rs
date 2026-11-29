@@ -605,17 +605,18 @@ async fn list_blueprints_pages_over_a_stable_order() {
                 );
             }
             for summary in &page {
-                // A list item carries the narrow projection a listing serves — the
-                // identity, the version it names and the creation instant — and not the
-                // members a `GetBlueprint` read serves.
+                // A list item identifies the blueprint and says when it was created and
+                // last written, so a caller can key the page by the name it supplied at
+                // create (`BlueprintSummary` declares `blueprintName`, `blueprintStage`
+                // and `lastModifiedTime` beside the two @required members).
                 assert!(
                     summary.get("creationTime").is_some(),
                     "case {case:?}: summary without creationTime: {summary:?}"
                 );
-                for wider in ["blueprintStage", "blueprintName", "lastModifiedTime"] {
+                for member in ["blueprintStage", "blueprintName", "lastModifiedTime"] {
                     assert!(
-                        summary.get(wider).is_none(),
-                        "case {case:?}: a list item must not carry {wider:?}: {summary:?}"
+                        summary.get(member).is_some(),
+                        "case {case:?}: a list item must carry {member:?}: {summary:?}"
                     );
                 }
                 seen.push(string_at(summary, "blueprintArn", &case));
@@ -722,8 +723,6 @@ async fn list_blueprints_honours_its_filters() {
             page.len()
         );
         if let Some(expected_stage) = filter.filter(|f| *f != "ALL") {
-            // The list item does not carry the stage, so what the filter selected is
-            // checked against the ARNs created at that stage.
             let selected: std::collections::BTreeSet<String> = page
                 .iter()
                 .map(|summary| string_at(summary, "blueprintArn", &case))
@@ -737,6 +736,15 @@ async fn list_blueprints_honours_its_filters() {
                 selected, of_stage,
                 "case {case:?}: the stage filter selected the wrong blueprints: {payload:?}"
             );
+            // A listing scoped to one stage serves each blueprint as it stands there,
+            // so every item names that stage.
+            for summary in page {
+                assert_eq!(
+                    string_at(summary, "blueprintStage", &case),
+                    *expected_stage,
+                    "case {case:?}: a scoped item names another stage: {summary:?}"
+                );
+            }
         }
     }
 

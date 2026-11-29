@@ -278,8 +278,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|_| matching.len() > page.len())
             .map(|record| crate::state::PageCursor::after(*record).to_token());
 
+        // A listing scoped to ONE stage serves each blueprint as it stands at that
+        // stage, the way a stage-scoped read does; an unscoped listing (and `ALL`)
+        // serves each as it stands at the stage it was last written at. Every record
+        // in the page already exists at the scoped stage — it is what the filter
+        // above keeps — so the fallback is unreachable rather than a looser answer.
+        let stage_scope = stage_filter.filter(|stage| *stage != STAGE_FILTER_ALL);
+
         Ok(ListBlueprintsOutput {
-            blueprints: page.iter().map(|record| record.to_summary()).collect(),
+            blueprints: page
+                .iter()
+                .map(|record| {
+                    stage_scope
+                        .and_then(|stage| record.to_summary_at(stage))
+                        .unwrap_or_else(|| record.to_summary())
+                })
+                .collect(),
             next_token,
         })
     }
