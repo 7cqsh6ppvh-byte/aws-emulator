@@ -176,14 +176,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `default` user is in the store from the moment it is built.
         let _ = ctx;
 
-        // A `MaxRecords` that cannot be a page size and a `Marker` this service
-        // did not mint are values the request cannot be served with, so each is
-        // refused with the `InvalidParameterValue` every paginated describe of
-        // this service answers one with. `MaxRecords` here documents no bounds
-        // (unlike the cluster and subnet-group describes), so any positive count
-        // is a page it serves.
+        // A `MaxRecords` outside the window this member serves and a `Marker`
+        // this service did not mint are values the request cannot be served
+        // with, so each is refused with the `InvalidParameterValue` every
+        // paginated describe of this service answers one with. `MaxRecords` here
+        // documents no minimum (unlike the cluster and subnet-group describes),
+        // so its window is one record up to the number a page of this service
+        // carries (`crate::state::capped_page_size`).
         let page_size =
-            crate::state::unbounded_page_size(input.max_records).map_err(invalid_parameter_value)?;
+            crate::state::capped_page_size(input.max_records).map_err(invalid_parameter_value)?;
         let resume_from = match input.marker.as_deref() {
             Some(marker) => match crate::state::decode_marker(marker) {
                 Some(key) => Some(key),

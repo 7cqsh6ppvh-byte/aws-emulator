@@ -81,6 +81,9 @@
 //! * [`enum_value`] — the code and the sentence a value outside a modelled enum is refused
 //!   with, per member, which the framework also decides before a handler runs; the sentence
 //!   for an event source type is [`event_source_type`]'s.
+//! * [`pattern_value`] — the code and the sentence a value outside a member's modelled
+//!   `@pattern` is refused with, per member, which the framework likewise decides before a
+//!   handler runs.
 //! * [`parameter_combination`] — the filters an operation serves only together with another
 //!   parameter, refused as the incompatible set they are BEFORE any member's value is read,
 //!   which is why no handler can decide them.
@@ -103,6 +106,7 @@ pub mod enum_value;
 pub mod event_source_type;
 pub mod identifier_length_rules;
 pub mod parameter_combination;
+pub mod pattern_value;
 pub mod query_error_envelope;
 pub mod refusal_messages;
 pub mod replication_group_not_found;
@@ -180,14 +184,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Two are this service's own: an ABSENT parameter,
-        // worded as [`absent_parameter`] states it, and a value outside a
-        // modelled enum, worded as [`enum_value`] states it per member — both as
-        // the bad parameter value ElastiCache calls them. Every other refusal
-        // keeps the framework's wording, which already names the value and the
-        // constraint it failed.
+        // service reword it. Three are this service's own: an ABSENT parameter,
+        // worded as [`absent_parameter`] states it, a value outside a modelled
+        // enum, worded as [`enum_value`] states it per member, and a value
+        // outside a member's modelled `@pattern`, worded as [`pattern_value`]
+        // states it per member — all three as the bad parameter value
+        // ElastiCache calls them. Every other refusal keeps the framework's
+        // wording, which already names the value and the constraint it failed.
         absent_parameter::absent_parameter_refusal(refusal)
             .or_else(|| enum_value::enum_value_refusal(refusal))
+            .or_else(|| pattern_value::pattern_value_refusal(refusal))
     }
 
     fn override_protocol(&self) -> Option<&dyn ServerHttpProtocol> {

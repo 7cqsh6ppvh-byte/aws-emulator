@@ -172,9 +172,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `MaxRecords` and `Marker` carry no modelled constraint, so the
         // boundary validator passes anything; this operation models
         // `InvalidParameterValueException` for a value it cannot serve, which is
-        // the channel for both.
+        // the channel for both. This member documents no minimum, and the
+        // ceiling is the number of records a page of this service carries, so
+        // the window is the one `crate::state::capped_page_size` states.
         let page_size =
-            crate::state::unbounded_page_size(input.max_records).map_err(invalid_parameter_value)?;
+            crate::state::capped_page_size(input.max_records).map_err(invalid_parameter_value)?;
         // A `Marker` only ever travels back unchanged, so one this service did
         // not mint is a bad parameter value rather than an empty page.
         let resume_from = match input.marker.as_deref() {

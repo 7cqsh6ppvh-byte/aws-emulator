@@ -2112,22 +2112,45 @@ pub fn serverless_snapshot_page_size(max_results: Option<i32>) -> Result<usize, 
     )
 }
 
-/// The page size a describe whose `MaxRecords` documents no bounds serves, or
+/// The smallest page a `MaxRecords` member whose own documentation states no
+/// minimum serves: one record. The members that DO state one publish
+/// [`MAX_RECORDS_MIN`] instead, which is why the floor is per member rather than
+/// one number for the service.
+pub const MAX_RECORDS_FLOOR: i32 = 1;
+
+/// The page size a describe whose `MaxRecords` documents no minimum serves, or
 /// the reason the requested one is refused.
 ///
 /// `DescribeServiceUpdates$MaxRecords` documents only "The maximum number of
 /// records to include in the response" — no "minimum 20; maximum 100" like the
 /// cluster and subnet-group describes carry (`smithy_query(query="doc",
-/// shape="DescribeServiceUpdatesMessage", member="MaxRecords")`) — so any
-/// positive count is a page it serves, and only a count that cannot be one is
-/// refused. [`MAX_RECORDS_DEFAULT`] is the page it serves when the request names
-/// no `MaxRecords` at all.
-pub fn unbounded_page_size(max_records: Option<i32>) -> Result<usize, String> {
-    unbounded_page_size_with_default(max_records, MAX_RECORDS_DEFAULT)
+/// shape="DescribeServiceUpdatesMessage", member="MaxRecords")`) — so the
+/// smallest page it serves is one record ([`MAX_RECORDS_FLOOR`]) rather than the
+/// twenty those members state. The CEILING is not the member's to widen: a page
+/// of this service carries at most [`MAX_RECORDS_MAX`] records, the maximum
+/// every `MaxRecords` member that publishes a window names, so a count past it
+/// is refused as the page size the service does not serve — with this
+/// operation's own bounds in the sentence, which is why the two numbers travel
+/// with the refusal rather than being stated once in it.
+/// [`MAX_RECORDS_DEFAULT`] is the page served when the request names no
+/// `MaxRecords` at all.
+pub fn capped_page_size(max_records: Option<i32>) -> Result<usize, String> {
+    page_size_bounded(
+        max_records,
+        "MaxRecords",
+        MAX_RECORDS_DEFAULT,
+        MAX_RECORDS_FLOOR,
+        MAX_RECORDS_MAX,
+    )
 }
 
-/// [`unbounded_page_size`], for a describe whose `MaxResults` documents its own
-/// default page (`DescribeServerlessCaches`: "The default is 50.").
+/// The page size a describe whose `MaxResults` documents its own default page
+/// and no window at all serves (`DescribeServerlessCaches`: "The default is
+/// 50."), or the reason the requested one is refused.
+///
+/// A different member from the `MaxRecords` the describes above page with, and
+/// one whose documentation publishes neither a minimum nor a maximum, so the
+/// only count refused here is one that could be no page at all.
 pub fn unbounded_page_size_with_default(
     max_records: Option<i32>,
     default: i32,
