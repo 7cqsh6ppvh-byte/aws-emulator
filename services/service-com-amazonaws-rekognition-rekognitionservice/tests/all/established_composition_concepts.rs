@@ -7,18 +7,22 @@
 //!
 //! THE RULE UNDER TEST: `Labels` is "an array of labels for the real-world objects detected", so
 //! a label is reported for a thing or concept the submitted frame was measured to CARRY and for
-//! nothing besides. A concept of how the frame is composed is established no more strongly than
-//! the weakest reading it needs — a repeat needs both agreeing parts and the boundaries that
-//! divide the content said to recur, and a rendering in one colour family needs both that family's
-//! cover and a range of tones to render in it — so a frame carrying none of what a concept is read
-//! off establishes none of that concept and is reported by nothing for it, rather than by the
-//! complete agreement an absence trivially measures. Two consequences a client observes, and the
-//! two this suite pins: the answer for a frame drawn in one flat colour holds the ONE concept its
-//! pixels establish and no further concept appended beside it, and because no concept is reported
-//! at a confidence its own reading did not establish, "Amazon Rekognition doesn't return any
-//! labels with confidence lower than this specified value" stays a filter a client can use — a
-//! concept nothing established is not waiting at the top of the scale where no `MinConfidence`
-//! removes it and `MaxLabels` prefers it over a real detection.
+//! nothing besides, at the share of the frame ITS OWN reading establishes it over — never at a
+//! reading belonging to another concept. A repeat needs both agreeing parts and the boundaries
+//! that divide the content said to recur, so a frame carrying no content for anything to recur in
+//! establishes none of the repeat and is reported by nothing for it; the single colour family is
+//! read off the share of the frame that family covers, so a frame drawn in one colour is the
+//! completest instance of it there is; and the unbroken surface is read off the share of the
+//! frame a step was measured over and found gentle, so the frame's outermost ring — where a
+//! central difference has no pixel on one side — establishes neither a boundary nor a surface.
+//! Two consequences a client observes, and the two this suite pins: a frame is reported by as
+//! many concepts as its own readings establish, each at its own measurement, so a cap over "the
+//! specified number of highest confidence labels" and a confidence floor both have a ranked,
+//! spread answer to narrow; and because no concept is reported at a confidence its own reading
+//! did not establish, "Amazon Rekognition doesn't return any labels with confidence lower than
+//! this specified value" stays a filter a client can use — a concept nothing established is not
+//! waiting at the top of the scale where no `MinConfidence` removes it and `MaxLabels` prefers it
+//! over a real detection.
 //!
 //! Every frame below is DRAWN by the test from known tones, and the table spans what the rule
 //! generalises over: the colour drawn (chromatic, achromatic, a hue two families share), the size
@@ -130,14 +134,36 @@ fn assert_shaped_concept(case: &str, label: &Value) {
     );
 }
 
+/// The share of a frame of this size a step can be measured over: every pixel but its outermost
+/// ring, which no central difference reaches. A frame drawn in one colour carries a gentle step
+/// everywhere a step was taken at all, so this is the confidence its unbroken surface is
+/// established at.
+fn measurable_share(width: u32, height: u32) -> f64 {
+    let inner = f64::from(width.saturating_sub(2)) * f64::from(height.saturating_sub(2));
+    inner / (f64::from(width) * f64::from(height)) * 100.0
+}
+
 // ---------------------------------------------------------------------------
 // What a flat frame establishes, and what it does not
 // ---------------------------------------------------------------------------
 
-/// One row of the flat-frame table: what was drawn and its bytes.
+/// One row of the flat-frame table: what was drawn, its size and its bytes.
 struct Flat {
     case: &'static str,
+    width: u32,
+    height: u32,
     bytes: Vec<u8>,
+}
+
+impl Flat {
+    fn drawn(case: &'static str, width: u32, height: u32, colour: [u8; 3], format: ImageFormat) -> Self {
+        Self {
+            case,
+            width,
+            height,
+            bytes: encoded(&flat(width, height, colour), format),
+        }
+    }
 }
 
 /// The rows, one per thing the rule generalises over: the colour drawn, whether it is chromatic,
@@ -145,41 +171,48 @@ struct Flat {
 /// frame flat but for a speck too small to divide any part of it.
 fn flat_frames() -> Vec<Flat> {
     vec![
-        Flat {
-            case: "a frame drawn flat in one chromatic colour",
-            bytes: encoded(&flat(64, 64, [200, 30, 30]), ImageFormat::Png),
-        },
-        Flat {
-            case: "the same frame in the other format the service reads",
-            bytes: encoded(&flat(64, 64, [200, 30, 30]), ImageFormat::Jpeg),
-        },
-        Flat {
-            case: "a frame drawn flat in white",
-            bytes: encoded(&flat(96, 96, [255, 255, 255]), ImageFormat::Png),
-        },
-        Flat {
-            case: "a frame drawn flat in black",
-            bytes: encoded(&flat(32, 48, [0, 0, 0]), ImageFormat::Png),
-        },
-        Flat {
-            case: "a larger frame drawn flat in a colour two families share a hue with",
-            bytes: encoded(&flat(200, 120, [120, 70, 20]), ImageFormat::Png),
-        },
-        Flat {
-            case: "a frame as small as a step can be measured in",
-            bytes: encoded(&flat(3, 3, [10, 10, 10]), ImageFormat::Png),
-        },
+        Flat::drawn(
+            "a frame drawn flat in one chromatic colour",
+            64,
+            64,
+            [200, 30, 30],
+            ImageFormat::Png,
+        ),
+        Flat::drawn(
+            "the same frame in the other format the service reads",
+            64,
+            64,
+            [200, 30, 30],
+            ImageFormat::Jpeg,
+        ),
+        Flat::drawn("a frame drawn flat in white", 96, 96, [255, 255, 255], ImageFormat::Png),
+        Flat::drawn("a frame drawn flat in black", 32, 48, [0, 0, 0], ImageFormat::Png),
+        Flat::drawn(
+            "a larger frame drawn flat in a colour two families share a hue with",
+            200,
+            120,
+            [120, 70, 20],
+            ImageFormat::Png,
+        ),
+        Flat::drawn(
+            "a frame as small as a step can be measured in",
+            3,
+            3,
+            [10, 10, 10],
+            ImageFormat::Png,
+        ),
     ]
 }
 
-/// A frame drawn in one flat colour is reported by the ONE concept its pixels establish — the
-/// unbroken surface all of it is — and by nothing appended beside it: the parts of such a frame
-/// agree with one another and one colour family covers it entirely, but it carries no boundary for
-/// content to recur across and no range of tones to render that family over, so neither the repeat
-/// nor the single tone is established by any part of it. Read at the floor of the scale, where the
-/// request narrows nothing away, so the answer is the whole measurement.
+/// A frame drawn in one flat colour is reported by the TWO concepts its pixels establish — the one
+/// colour family covering every pixel of it, and the unbroken surface measured over the share of
+/// it a step could be taken at — and by nothing appended beside them: the parts of such a frame
+/// agree with one another, but it carries no boundary for content to recur across, so the repeat
+/// is established by no part of it. The two are established to different degrees, so the answer is
+/// a ranked list rather than one reading at the top of the scale. Read at the floor of the scale,
+/// where the request narrows nothing away, so the answer is the whole measurement.
 #[tokio::test]
-async fn a_flat_frame_is_reported_by_the_one_concept_its_pixels_establish() {
+async fn a_flat_frame_is_reported_by_the_concepts_its_pixels_establish() {
     let router = harness();
     for frame in flat_frames() {
         let case = frame.case;
@@ -193,70 +226,99 @@ async fn a_flat_frame_is_reported_by_the_one_concept_its_pixels_establish() {
         );
         assert_eq!(
             names(&labels),
-            vec![TEXTURE.to_string()],
-            "case {case:?}: the frame carries no boundary and holds one tone, so the surface is \
-             the only concept of it anything established, got {labels:?}"
+            vec![MONOCHROME.to_string(), TEXTURE.to_string()],
+            "case {case:?}: one colour family covers all of the frame and no step in it is a \
+             boundary, so the single colour and the unbroken surface are the concepts of it its \
+             pixels established, highest first, got {labels:?}"
         );
-        assert_shaped_concept(case, &labels[0]);
+        for label in &labels {
+            assert_shaped_concept(case, label);
+        }
         assert_eq!(
             confidence(case, &labels[0]),
             PERCENT_MAX,
-            "case {case:?}: no step in the frame is a boundary, so all of it is one unbroken \
-             surface, got {labels:?}"
+            "case {case:?}: one colour family covers every pixel of the frame, got {labels:?}"
+        );
+        let surface = measurable_share(frame.width, frame.height);
+        assert!(
+            (confidence(case, &labels[1]) - surface).abs() <= 0.5,
+            "case {case:?}: the unbroken surface is established over the {surface} per cent of \
+             the frame a step was measured at, got {labels:?}"
+        );
+        assert!(
+            confidence(case, &labels[0]) > confidence(case, &labels[1]),
+            "case {case:?}: the two concepts are established to different degrees, so the answer \
+             a cap and a floor narrow is ranked and spread, got {labels:?}"
         );
     }
 }
 
 /// The same holds however the request narrows: a concept the frame established none of is absent
 /// at every floor, including the floor of the scale that removes nothing, and so can never be the
-/// highest-confidence label a cap keeps in preference to a real detection. Every published bound of
-/// `MinConfidence` and `MaxLabels` is covered, and one past each.
+/// highest-confidence label a cap keeps in preference to a real detection; a concept established
+/// only over part of the frame is removed by a floor above its own measurement. Every published
+/// bound of `MinConfidence` and `MaxLabels` is covered, and one past each.
 #[tokio::test]
 async fn a_concept_nothing_established_is_absent_at_every_floor_and_cap() {
     let router = harness();
-    let bytes = encoded(&flat(64, 64, [40, 180, 60]), ImageFormat::Png);
+    let (width, height) = (64_u32, 64_u32);
+    let bytes = encoded(&flat(width, height, [40, 180, 60]), ImageFormat::Png);
+    // The surface of this frame is established over the share of it a step was measured at, which
+    // is where a floor between the two measurements sits.
+    let surface = measurable_share(width, height);
+    let between = (surface + PERCENT_MAX) / 2.0;
     // (the case, the narrowing, the names the narrowing leaves of what was established)
     let cases: Vec<(&str, Value, Vec<&str>)> = vec![
-        ("no narrowing at all", json!({}), vec![TEXTURE]),
+        ("no narrowing at all", json!({}), vec![MONOCHROME, TEXTURE]),
         (
             "the floor of the scale, which removes nothing",
             json!({ "MinConfidence": PERCENT_MIN }),
-            vec![TEXTURE],
+            vec![MONOCHROME, TEXTURE],
         ),
         (
             "a floor just above the floor of the scale",
             json!({ "MinConfidence": 1.0 }),
-            vec![TEXTURE],
+            vec![MONOCHROME, TEXTURE],
         ),
         (
             "the default floor, named by the request",
             json!({ "MinConfidence": DEFAULT_MIN_CONFIDENCE }),
-            vec![TEXTURE],
+            vec![MONOCHROME, TEXTURE],
         ),
         (
-            "the top of the scale, which the measured surface still clears",
+            "a floor between the two measurements",
+            json!({ "MinConfidence": between }),
+            vec![MONOCHROME],
+        ),
+        (
+            "the top of the scale, which only the complete cover clears",
             json!({ "MinConfidence": PERCENT_MAX }),
-            vec![TEXTURE],
+            vec![MONOCHROME],
         ),
         (
             "the cap of one",
             json!({ "MaxLabels": 1, "MinConfidence": PERCENT_MIN }),
-            vec![TEXTURE],
+            vec![MONOCHROME],
         ),
         (
-            "a cap of two, which there is no second concept to fill",
+            "a cap of two",
             json!({ "MaxLabels": 2, "MinConfidence": PERCENT_MIN }),
-            vec![TEXTURE],
+            vec![MONOCHROME, TEXTURE],
+        ),
+        (
+            "a cap of three, which there is no third concept to fill",
+            json!({ "MaxLabels": 3, "MinConfidence": PERCENT_MIN }),
+            vec![MONOCHROME, TEXTURE],
         ),
         (
             "the published ceiling of the cap",
             json!({ "MaxLabels": MAX_LABELS_LIMIT, "MinConfidence": PERCENT_MIN }),
-            vec![TEXTURE],
+            vec![MONOCHROME, TEXTURE],
         ),
         (
             "a cap past that ceiling",
             json!({ "MaxLabels": MAX_LABELS_LIMIT + 1, "MinConfidence": PERCENT_MIN }),
-            vec![TEXTURE],
+            vec![MONOCHROME, TEXTURE],
         ),
     ];
     for (case, narrowing, expected) in cases {
@@ -271,13 +333,11 @@ async fn a_concept_nothing_established_is_absent_at_every_floor_and_cap() {
             "case {case:?}: a narrowing keeps labels of what was established and adds none, \
              got {labels:?}"
         );
-        for name in [PATTERN, MONOCHROME] {
-            assert!(
-                !names(&labels).contains(&name.to_string()),
-                "case {case:?}: the frame established none of {name:?}, so no floor or cap can \
-                 leave it in the answer, got {labels:?}"
-            );
-        }
+        assert!(
+            !names(&labels).contains(&PATTERN.to_string()),
+            "case {case:?}: the frame established none of {PATTERN:?}, so no floor or cap can \
+             leave it in the answer, got {labels:?}"
+        );
     }
 }
 
@@ -296,8 +356,7 @@ async fn each_concept_is_reported_where_the_readings_it_needs_establish_it() {
     let cases: Vec<(&str, RgbImage, Vec<&str>)> = vec![
         (
             // All of it is drifts rather than boundaries, so none of it is a boundary a repeat
-            // could be read across; the grey band through its middle covers most of it, over a
-            // range of tones wide enough to render that family in.
+            // could be read across; the grey band through its middle covers most of it.
             "a frame graded from dark to light",
             graded(120, 60),
             vec![TEXTURE, MONOCHROME],
@@ -305,21 +364,23 @@ async fn each_concept_is_reported_where_the_readings_it_needs_establish_it() {
         (
             // Bands two rows apart leave no pixel without a boundary beside it, so the whole
             // frame is content for the repeat its agreeing parts establish, while its two tones
-            // split it between two colour families.
+            // split it between two colour families, neither of which covers enough of it to
+            // clear the floor.
             "a finely repeated frame of two distant tones",
             striped(120, 120, 2, 40, 215),
             vec![PATTERN],
         ),
         (
-            // One colour family covers all of it, but over so narrow a range of tones that the
-            // rendering in that family does not clear the floor.
+            // One colour family covers all of it, and its bands leave no pixel unbroken, so the
+            // repeat and the single colour are both established and the surface is not.
             "a finely repeated frame of two tones of one family",
             striped(120, 120, 2, 110, 150),
-            vec![PATTERN],
+            vec![PATTERN, MONOCHROME],
         ),
         (
             // Its bands leave most of the frame unbroken, so the little their edges divide is
-            // all the content a repeat could be read in.
+            // all the content a repeat could be read in, and its two distant tones split it
+            // between two colour families.
             "a coarsely banded frame",
             striped(120, 120, 30, 40, 215),
             vec![TEXTURE],
@@ -348,14 +409,16 @@ async fn each_concept_is_reported_where_the_readings_it_needs_establish_it() {
     }
 }
 
-/// A frame whose pixels are too small for any reading to be taken off them establishes no concept
-/// at all, and is answered with the empty `Labels` list that leaves — at 200 with the model named,
-/// because the frame was decoded and measured; a refusal is for an image that could not be read.
+/// A frame too small for a step to be measured anywhere in it establishes neither the surface nor
+/// the repeat — both are read off its steps — and is reported by the colour reading that CAN be
+/// taken off it: one colour family covers every pixel of a frame drawn in one colour, however few
+/// its pixels are. It is answered at 200 with the model named, because the frame was decoded and
+/// measured; a refusal is for an image that could not be read.
 #[tokio::test]
-async fn a_frame_no_reading_can_be_taken_off_is_answered_with_no_label() {
+async fn a_frame_no_step_can_be_measured_in_is_reported_by_its_colour_reading_alone() {
     let router = harness();
-    // (the case, the frame): each holds one tone, so it renders no range of a colour family, and
-    // none of them has a pixel with a neighbour on each side for a step to be measured between.
+    // (the case, the frame): none of them has a pixel with a neighbour on each side for a step to
+    // be measured between.
     let cases: Vec<(&str, RgbImage)> = vec![
         ("a frame of a single pixel", flat(1, 1, [10, 10, 10])),
         ("a frame two pixels across and two down", flat(2, 2, [200, 30, 30])),
@@ -372,20 +435,29 @@ async fn a_frame_no_reading_can_be_taken_off_is_answered_with_no_label() {
             )
             .await,
         );
-        assert!(
-            labels.is_empty(),
-            "case {case:?}: nothing was established about how this frame is composed, so it is \
-             reported by nothing, got {labels:?}"
+        assert_eq!(
+            names(&labels),
+            vec![MONOCHROME.to_string()],
+            "case {case:?}: no step could be measured in this frame, so neither the surface nor \
+             the repeat was established and the colour its pixels carry is all it is reported \
+             by, got {labels:?}"
+        );
+        assert_shaped_concept(case, &labels[0]);
+        assert_eq!(
+            confidence(case, &labels[0]),
+            PERCENT_MAX,
+            "case {case:?}: one colour family covers every pixel of the frame, got {labels:?}"
         );
     }
 }
 
 /// The invariant, swept over GENERATED flat frames: whatever colour and size a frame drawn in one
-/// colour comes out at, the answer holds exactly the one concept its pixels establish — never a
-/// second concept at a confidence no floor removes. The seed of a failing case is named by its
-/// assertion, so the frame that failed is drawn again from it.
+/// colour comes out at, the answer holds the one colour family covering all of it and the unbroken
+/// surface measured over the part of it a step reached — never the repeat its pixels establish
+/// none of, and never two readings at the same point of the scale. The seed of a failing case is
+/// named by its assertion, so the frame that failed is drawn again from it.
 #[tokio::test]
-async fn a_swept_flat_frame_establishes_its_surface_and_nothing_besides() {
+async fn a_swept_flat_frame_establishes_its_colour_and_its_surface() {
     let router = harness();
     for case in 0..12_u64 {
         let seed = 0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(case + 1);
@@ -406,10 +478,17 @@ async fn a_swept_flat_frame_establishes_its_surface_and_nothing_besides() {
         );
         assert_eq!(
             names(&labels),
-            vec![TEXTURE.to_string()],
-            "case {drawn:?}: one flat colour establishes the unbroken surface it is and no \
-             other concept, got {labels:?}"
+            vec![MONOCHROME.to_string(), TEXTURE.to_string()],
+            "case {drawn:?}: one flat colour establishes the colour family covering it and the \
+             surface no step in it broke, and no other concept, got {labels:?}"
         );
-        assert_shaped_concept(&drawn, &labels[0]);
+        for label in &labels {
+            assert_shaped_concept(&drawn, label);
+        }
+        assert!(
+            confidence(&drawn, &labels[0]) > confidence(&drawn, &labels[1]),
+            "case {drawn:?}: the whole frame's colour cover is established over more of it than \
+             the surface a step could not be measured at its edge, got {labels:?}"
+        );
     }
 }

@@ -338,8 +338,8 @@ fn assert_close(case: &str, what: &str, measured: f64, expected: f64) {
 
 /// One label per ENTITY measured in the image, with every ancestor it brings with it and an
 /// instance per measured face. A frame no face was located in is reported by the concepts its
-/// own composition establishes instead — a flat frame is one unbroken surface, holding the one
-/// content over again, of a single tone — and never by the names of the colours covering it.
+/// own composition establishes instead — a flat frame is the one colour family covering it and
+/// the unbroken surface measured across it — and never by the names of the colours covering it.
 /// The same answer whichever format the image was encoded in and however it was submitted.
 #[tokio::test]
 async fn labels_report_the_entities_measured_in_the_image() {
@@ -1621,11 +1621,11 @@ fn graded(width: u32, height: u32) -> GrayImage {
     })
 }
 
-/// The concepts a frame drawn FLAT in one colour establishes: the one unbroken surface it is,
-/// and nothing else — a frame carrying no boundary holds no content for anything to recur in,
-/// and a frame of a single tone renders no range of its colour family's tones, so neither the
-/// repeat nor the single tone is established by any part of it.
-const FLAT_COMPOSITION: [&str; 1] = [TEXTURE];
+/// The concepts a frame drawn FLAT in one colour establishes: the one colour family covering
+/// every pixel of it, and the unbroken surface measured over the share of it a step could be
+/// taken at — and nothing else, because a frame carrying no boundary holds no content for
+/// anything to recur in, so the repeat is established by no part of it.
+const FLAT_COMPOSITION: [&str; 2] = [MONOCHROME, TEXTURE];
 
 /// One row of the vocabulary table: the frame the test drew, how it is submitted, which
 /// analyses are asked for, and the entities this service measures in it.
@@ -1670,10 +1670,10 @@ fn drawn_frames() -> Vec<Drawn> {
             features: None,
             // Only the one column where the two colours meet is a boundary, so almost all of
             // the frame is one unbroken surface — while that single boundary leaves next to no
-            // content for a repeat to be read in, and the two colours sit so close in tone that
-            // the frame renders next to no range of either family: neither of those two concepts
-            // comes near the default floor of 55 percent.
-            reported: vec![TEXTURE],
+            // content for a repeat to be read in, which does not come near the default floor of
+            // 55 percent; the larger of the two colour families covers three fifths of the
+            // frame, which clears it.
+            reported: vec![TEXTURE, MONOCHROME],
         },
         Drawn {
             what: "a frame graded from dark to light",
@@ -1683,7 +1683,7 @@ fn drawn_frames() -> Vec<Drawn> {
             // Every step in a grade is a drift rather than a boundary, so all of it is one
             // unbroken surface — which leaves no boundary for a repeat to be read in — while the
             // grey band in the middle of it covers more of the frame than the dark and light
-            // ends do, over a range of tones wide enough to render in that family.
+            // ends do.
             reported: vec![TEXTURE, MONOCHROME],
         },
         Drawn {
@@ -1693,7 +1693,7 @@ fn drawn_frames() -> Vec<Drawn> {
             features: None,
             // The bands leave most of the frame unbroken, so the little of it their edges
             // divide is all the content a repeat could be read in, and the two tones split the
-            // frame evenly between two families: neither the repeat nor the single tone clears
+            // frame evenly between two families: neither the repeat nor the single colour clears
             // the floor.
             reported: vec![TEXTURE],
         },

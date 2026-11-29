@@ -9,11 +9,11 @@
 //! measured in it — each a fully shaped `Label` (a `Name` of the general-label taxonomy, the
 //! `Confidence` measured for it, its `Categories`, its `Parents`, its `Aliases` and its
 //! `Instances`) beside the `LabelModelVersion` of the detection that ran. How a frame is
-//! composed is read off the frame's own statistics, and each concept of it is established no
-//! more strongly than the WEAKEST reading it needs: the unbroken surface is the share of the
-//! frame no boundary divides, the repeat is its parts' agreement bounded by how much of it
-//! carries a boundary for content to recur in, and the single tone is one colour family's cover
-//! bounded by the range of tones the frame renders in it. What a reading established is reported
+//! composed is read off the frame's own statistics, and each concept of it is reported at the
+//! share of the frame ITS OWN reading establishes it over: the unbroken surface is the share of
+//! the frame measured to carry no boundary, the repeat is its parts' agreement bounded by how much
+//! of it carries a boundary for content to recur in, and the single colour is the share one colour
+//! family covers. What a reading established is reported
 //! at the share or agreement measured for it and NONE of it is silenced by a floor of the
 //! service's own: the only floor a reported label clears is the request's `MinConfidence` —
 //! "Amazon Rekognition doesn't return any labels with confidence lower than this specified
@@ -183,12 +183,14 @@ impl Draw {
 // The same statistics, measured by the test
 // ---------------------------------------------------------------------------
 
-/// How much of a frame carries NO boundary: the share of the pixels a central difference can be
-/// taken at whose steepest step, in any one colour channel, is gentler than
-/// [`BOUNDARY_GRADIENT`] — as a percentage, which is the confidence `Texture` is reported at.
-fn unbroken_share(frame: &RgbImage) -> f64 {
+/// How the steps across a frame DIVIDE it, each as a share of the frame's OWN pixels: how much of
+/// it carries a step gentler, in every colour channel, than [`BOUNDARY_GRADIENT`] — the
+/// confidence `Texture` is reported at — and how much of it carries a steeper one, which is the
+/// content a repeat is read in. A central difference needs a pixel on either side, so no step is
+/// taken at the frame's outermost ring and those pixels fall in neither share.
+fn steps(frame: &RgbImage) -> (f64, f64) {
     let (width, height) = (frame.width() as i64, frame.height() as i64);
-    let mut measured = 0_u64;
+    let mut steep = 0_u64;
     let mut gentle = 0_u64;
     for y in 1..height.max(1) - 1 {
         for x in 1..width.max(1) - 1 {
@@ -210,16 +212,19 @@ fn unbroken_share(frame: &RgbImage) -> f64 {
                     (horizontal * horizontal + vertical * vertical).sqrt()
                 })
                 .fold(0.0_f64, f64::max);
-            measured += 1;
             if steepest <= BOUNDARY_GRADIENT {
                 gentle += 1;
+            } else {
+                steep += 1;
             }
         }
     }
-    if measured == 0 {
-        return 0.0;
+    let frame = f64::from(frame.width()) * f64::from(frame.height());
+    if frame == 0.0 {
+        return (0.0, 0.0);
     }
-    (gentle as f64 / measured as f64 * 100.0).clamp(0.0, 100.0)
+    let share = |count: u64| (count as f64 / frame * 100.0).clamp(0.0, 100.0);
+    (share(gentle), share(steep))
 }
 
 /// How closely the PARTS of a frame hold the same content over again: the mean departure of
@@ -678,14 +683,15 @@ async fn a_swept_frame_is_never_answered_as_carrying_nothing() {
 // What each concept is reported at
 // ---------------------------------------------------------------------------
 
-/// Each composition concept is reported at the share or agreement MEASURED for it, bounded by
-/// the weakest reading it needs: the test takes the same two statistics off the same pixels, and
-/// the confidences reported are what it measured — the unbroken share for the surface, and the
-/// parts' agreement bounded by the boundary share for the repeat. A concept a reading
-/// establishes NONE of is not reported at all: a frame drawn in one colour carries no boundary
-/// for a repeat to be read in and holds no range of tones to render its colour family over, so
-/// neither the repeat nor the single tone is reported for it. The frames are PNG, so the pixels
-/// the service decodes are the pixels the test drew.
+/// Each composition concept is reported at the share or agreement ITS OWN reading measures over
+/// the frame: the test takes the same statistics off the same pixels, and the confidences reported
+/// are what it measured — the share of the frame measured to carry no boundary for the surface,
+/// the parts' agreement bounded by the share a boundary does divide for the repeat, and the share
+/// one colour family covers for the single colour. A concept a reading establishes NONE of is not
+/// reported at all: a frame drawn in one colour carries no boundary for a repeat to be read in, so
+/// the repeat is not reported for it, while the one colour family covering all of it is reported
+/// at the whole of the scale and its unbroken surface at the share of it a step was measured over.
+/// The frames are PNG, so the pixels the service decodes are the pixels the test drew.
 #[tokio::test]
 async fn each_concept_is_reported_at_the_share_measured_for_it() {
     let router = harness();
@@ -716,14 +722,13 @@ async fn each_concept_is_reported_at_the_share_measured_for_it() {
             .await,
             0.0,
         );
-        // The same two statistics, off the same pixels: the surface is the share of the frame
-        // no boundary divides, and the repeat is the parts' agreement bounded by the share a
-        // boundary does divide, because a repeat is content recurring.
-        let unbroken = unbroken_share(&frame);
-        let boundaries = 100.0 - unbroken;
+        // The same statistics, off the same pixels: the surface is the share of the frame
+        // measured to carry no boundary, and the repeat is the parts' agreement bounded by the
+        // share a boundary does divide, because a repeat is content recurring.
+        let (unbroken, divided) = steps(&frame);
         for (concept, expected) in [
             (TEXTURE, unbroken),
-            (PATTERN, part_agreement(&frame).min(boundaries)),
+            (PATTERN, part_agreement(&frame).min(divided)),
         ] {
             let reported = measured(&wide, concept);
             if expected == 0.0 {
@@ -756,17 +761,18 @@ async fn each_concept_is_reported_at_the_share_measured_for_it() {
         }
         let monochrome = measured(&wide, MONOCHROME);
         if one_colour {
-            assert!(
-                monochrome.is_none(),
-                "case {case:?}: a frame drawn in one colour renders no range of that colour's \
-                 tones, so it establishes none of the single tone, got {monochrome:?} \
+            assert_eq!(
+                monochrome,
+                Some(100.0),
+                "case {case:?}: one colour family covers every pixel of a frame drawn in one \
+                 colour, so the concept is established over the whole of it, got {monochrome:?} \
                  in {wide:?}"
             );
         } else if let Some(monochrome) = monochrome {
             assert!(
                 (0.0..100.0).contains(&monochrome),
-                "case {case:?}: the frame carries more than one colour family or more than one \
-                 tone, so neither covers all of it, got {monochrome}"
+                "case {case:?}: the frame carries more than one colour family, so none of them \
+                 covers all of it, got {monochrome}"
             );
         }
 

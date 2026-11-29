@@ -73,8 +73,8 @@ pub const COLORS_AND_COMPOSITION_CATEGORY: &str = "Colors and Visual Composition
 
 /// The composition concepts this service can measure, each the top of its own branch of that
 /// category: a frame carrying no boundary is one unbroken surface, a frame whose parts carry
-/// the same content over again is a repeat, and a frame one colour family covers carries a
-/// single tone.
+/// the same content over again is a repeat, and a frame one colour family covers is drawn in
+/// that one colour.
 pub const TEXTURE: &str = "Texture";
 pub const PATTERN: &str = "Pattern";
 pub const MONOCHROME: &str = "Monochrome";

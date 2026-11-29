@@ -45,31 +45,38 @@
 //! establish without a classifier, and which the published taxonomy holds concepts for in its
 //! colour-and-composition category ([`label_taxonomy::COLORS_AND_COMPOSITION_CATEGORY`]).
 //! "For each object, scene, and concept the API returns one or more labels", so a frame in which
-//! no object was located is reported by the concepts its own readings ESTABLISH, and by nothing
-//! else. A concept is established no more strongly than the WEAKEST reading it needs, so a frame
-//! carrying none of what a concept is read off establishes it at none of the scale and is not
-//! reported by it at all — rather than being reported by the full agreement that an absence
-//! trivially has:
+//! no object was located is reported by EVERY concept its own readings establish, and by nothing
+//! else. Each concept is reported at the share of the FRAME its OWN reading establishes it over
+//! — never at a reading that belongs to a different concept — so a frame carrying none of what a
+//! concept is read off is not reported by it at all, while a frame that is a complete instance of
+//! one is reported by it at the cover measured for it. A frame is therefore named by as many
+//! concepts as its pixels establish, each at its own measurement, which is what a cap over "the
+//! specified number of highest confidence labels" and a confidence floor have to narrow:
 //!
 //! * [`label_taxonomy::TEXTURE`] — how much of the frame is one unbroken surface: the share of
-//!   it carrying no step steep enough, in any colour channel, to be a boundary between two
-//!   things ([`BOUNDARY_GRADIENT`]), which is the confidence reported for it. A frame too small
-//!   for a step to be measured anywhere in it carries no such reading at all.
+//!   the frame's own pixels at which a step WAS measured and was gentler, in every colour
+//!   channel, than a boundary between two things ([`BOUNDARY_GRADIENT`]). A step is a central
+//!   difference, so none is measured at the frame's outermost ring, and a pixel nothing was
+//!   measured at establishes neither a boundary nor a surface: the reading covers the frame it is
+//!   a reading OF, so a wide frame establishes its surface more completely than a tiny one, and a
+//!   frame too small for a step to be measured anywhere in it carries no such reading at all.
 //! * [`label_taxonomy::PATTERN`] — how closely the parts of the frame hold the same content over
 //!   again: how little each part's own measured colour departs from the whole frame's, bounded
-//!   by how much of the frame carries a boundary ([`boundary_share`]). A repeat is content
-//!   RECURRING, so a frame carrying no content for anything to recur in establishes none of it,
-//!   however closely its undivided parts agree with one another. The bound is the share of the
-//!   frame's own pixels a boundary runs through, so a repeat drawn COARSELY — a few wide bands,
-//!   large blocks — is established the more faintly the fewer pixels its edges reach, which is
-//!   what this reading measures rather than the period of the repeat.
+//!   by how much of the frame carries a boundary ([`Steps::divided`]). A repeat is content
+//!   RECURRING, and both readings are readings OF the repeat, so a frame carrying no content for
+//!   anything to recur in establishes none of it, however closely its undivided parts agree with
+//!   one another. The bound is the share of the frame's own pixels a boundary runs through, so a
+//!   repeat drawn COARSELY — a few wide bands, large blocks — is established the more faintly the
+//!   fewer pixels its edges reach, which is what this reading measures rather than the period of
+//!   the repeat.
 //! * [`label_taxonomy::MONOCHROME`] — how much of the frame one colour family covers: the share
-//!   of it carrying the family most of it carries, bounded by the range of tones the frame
-//!   carries at all ([`tonal_span`], the span from its darkest pixel to its lightest). A picture
-//!   rendered in one colour is one drawn in the TONES of it, so a frame holding a single tone
-//!   renders no range of it and establishes none of the concept. The measurement reads the
-//!   frame's colours; the name reported is the concept's, because a colour family is a property
-//!   OF the picture and is reported under `ImageProperties`, where the model puts a property.
+//!   of it carrying the family most of it carries ([`one_family_share`]), which is what the
+//!   concept names and all it is read off. A picture drawn in ONE colour is covered by one family
+//!   entirely, so it is the most complete instance of the concept there is rather than the
+//!   absence of it, and a frame its families split between them establishes the concept only as
+//!   far as the largest of them reaches. The measurement reads the frame's colours; the name
+//!   reported is the concept's, because a colour family is a property OF the picture and is
+//!   reported under `ImageProperties`, where the model puts a property.
 //!
 //! What a reading DID establish is not silenced by a floor of this service's own. A concept
 //! measured WEAKLY is reported at the weak confidence measured for it, because how confident a
@@ -456,36 +463,34 @@ fn detected_labels(faces: &[FaceDetail], plane: &Plane, colors: Option<usize>) -
 
 /// The composition concepts a frame's own statistics ESTABLISH, in the order they are measured:
 /// how much of it is one unbroken surface, how much of it holds the same content over again, and
-/// how much of it is rendered in one colour family.
+/// how much of it is covered by one colour family.
 ///
-/// Each concept is reported at the share or agreement measured for it, and each is established
-/// no more strongly than the WEAKEST reading it needs: a repeat needs content for something to
-/// recur in, and a rendering in one colour family needs a range of tones to render. A reading
-/// that establishes NONE of its concept — a frame no boundary could be measured in at all, a
-/// frame carrying no boundary for a repeat to be read in, a frame holding a single tone — is no
-/// evidence of that concept, so nothing is reported for it rather than the full agreement the
-/// absence trivially measures. The floor a concept a reading DID establish has to clear is the
-/// request's own `MinConfidence` ([`narrowed`]) and never one this service keeps to itself.
+/// Each concept is reported at the share or agreement ITS OWN reading measures over the frame,
+/// and at nothing a reading of another concept measures: the surface is the share of the frame
+/// measured to carry no boundary, the repeat is its parts' agreement over the content its own
+/// boundaries divide it into, and the single colour family is the share that family covers. A
+/// reading that establishes NONE of its concept — a frame no step could be measured in at all, a
+/// frame carrying no content for a repeat to be read in — is no evidence of that concept, so
+/// nothing is reported for it. A frame whose pixels establish several of the concepts is reported
+/// by each of them, at the several shares measured for them, and the floor a concept a reading DID
+/// establish has to clear is the request's own `MinConfidence` ([`narrowed`]) and never one this
+/// service keeps to itself.
 fn composition_entities(plane: &Plane) -> Vec<Measured> {
-    // One pass for the boundaries: both the surface and the repeat are read off it.
-    let boundaries = boundary_share(plane);
+    // One pass for the steps across the frame: both the surface and the repeat are read off it.
+    let steps = measured_steps(plane);
     let readings = [
-        // How much of the frame no boundary divides.
-        (
-            label_taxonomy::TEXTURE,
-            boundaries.map(|share| 100.0 - share),
-        ),
+        // How much of the frame was measured to carry no boundary.
+        (label_taxonomy::TEXTURE, steps.map(|steps| steps.unbroken)),
         // How closely its parts hold the same content over again, which is a repeat only of
         // the content its boundaries divide it into.
         (
             label_taxonomy::PATTERN,
-            boundaries.map(|share| part_agreement(plane).min(share)),
+            steps.map(|steps| part_agreement(plane).min(steps.divided)),
         ),
-        // How much of it one colour family covers, which is a rendering in that family only
-        // over the range of tones the frame carries at all.
+        // How much of it one colour family covers.
         (
             label_taxonomy::MONOCHROME,
-            Some(one_family_share(plane).min(tonal_span(plane))),
+            Some(one_family_share(plane)),
         ),
     ];
     readings
@@ -506,11 +511,24 @@ fn composition_entities(plane: &Plane) -> Vec<Measured> {
         .collect()
 }
 
-/// How much of a frame carries a BOUNDARY: the share of the pixels a gradient can be measured
-/// at whose own step is steeper than [`BOUNDARY_GRADIENT`], as a percentage, or `None` for a
-/// frame too small for a step to be measured anywhere in it — which is no reading at all rather
-/// than a reading of none.
-fn boundary_share(plane: &Plane) -> Option<f32> {
+/// How the steps across a frame DIVIDE it: how much of the frame a boundary between two things
+/// runs through, and how much of it was measured to be one unbroken surface.
+///
+/// Both are shares of the WHOLE frame, because each is a reading of that frame's own composition.
+/// A step is a central difference, so none is measured at the frame's outermost ring, and a pixel
+/// no step was measured at establishes neither a boundary nor a surface: it falls in neither
+/// share, which is why the two do not add up to the whole of the scale.
+#[derive(Debug, Clone, Copy)]
+struct Steps {
+    /// The share of the frame a boundary runs through, as a percentage.
+    divided: f32,
+    /// The share of the frame measured to carry no boundary, as a percentage.
+    unbroken: f32,
+}
+
+/// The steps measured across a frame, or `None` for a frame too small for a step to be measured
+/// anywhere in it — which is no reading at all rather than a reading of none.
+fn measured_steps(plane: &Plane) -> Option<Steps> {
     let region = Region::whole(plane);
     let mut measured = 0_u64;
     let mut steep = 0_u64;
@@ -520,25 +538,11 @@ fn boundary_share(plane: &Plane) -> Option<f32> {
             steep += 1;
         }
     }
-    (measured > 0).then(|| percent_of(steep as f64, measured as f64))
-}
-
-/// The range of tones the WHOLE frame carries, as a percentage of the scale a tone is measured
-/// on: the span from its darkest pixel to its lightest, whichever colour family each of them
-/// belongs to. A frame drawn in ONE tone spans none of the scale, so it carries no range of tones
-/// for any colour family to be rendered over.
-fn tonal_span(plane: &Plane) -> f32 {
-    if plane.pixels() == 0 {
-        return 0.0;
-    }
-    let mut darkest = f64::MAX;
-    let mut lightest = f64::MIN;
-    for index in 0..plane.pixels() {
-        let tone = plane.luma_at(index);
-        darkest = darkest.min(tone);
-        lightest = lightest.max(tone);
-    }
-    percent_of(lightest - darkest, 255.0)
+    let frame = plane.pixels() as f64;
+    (measured > 0).then(|| Steps {
+        divided: percent_of(steep as f64, frame),
+        unbroken: percent_of((measured - steep) as f64, frame),
+    })
 }
 
 /// The steepest step at one pixel: the gradient magnitude of the COLOUR CHANNEL that changes
