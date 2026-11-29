@@ -89,7 +89,11 @@ async fn queue(chain: &Chain, name: &str, topic_arn: &str) -> (String, String) {
 
 /// A topic called `name`, and a queue subscribed to it: the topic's ARN and the url the
 /// delivery is then observed on.
-async fn topic_with_subscriber(chain: &Chain, name: &str) -> (String, String) {
+///
+/// `pub(crate)`, not private: a sibling suite drives the same publish-and-observe chain
+/// (`tests/all/sns_publish_document_message.rs`) rather than standing up a second copy
+/// of it, and `tests/all/main.rs` is one crate root.
+pub(crate) async fn topic_with_subscriber(chain: &Chain, name: &str) -> (String, String) {
     let topic = element(&sns(chain, "CreateTopic", &[("Name", name)]).await, "TopicArn");
     let (url, queue_arn) = queue(chain, &format!("{name}-queue"), &topic).await;
     let subscription = element(
@@ -113,7 +117,9 @@ async fn topic_with_subscriber(chain: &Chain, name: &str) -> (String, String) {
 }
 
 /// Every message waiting on the queue at `url`, as the body text each carries.
-async fn drain(chain: &Chain, url: &str) -> Vec<String> {
+///
+/// `pub(crate)` for the same reason [`topic_with_subscriber`] is.
+pub(crate) async fn drain(chain: &Chain, url: &str) -> Vec<String> {
     let received = chain
         .sqs(
             "ReceiveMessage",

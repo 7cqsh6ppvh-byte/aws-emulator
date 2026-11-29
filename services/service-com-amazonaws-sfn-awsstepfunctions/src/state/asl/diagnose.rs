@@ -2344,9 +2344,9 @@ fn diagnose_state<'a>(
     } else {
         diagnose_jsonpath_state(name, state, state_type, &here, into);
     }
-    // The members a `Task` state's own API cannot be called without, judged against the
-    // payload template that state builds its request in — which is the one its own query
-    // language declares.
+    // The members a `Task` state's own API cannot be called without, and the members it
+    // ADMITS at all, judged against the payload template that state builds its request
+    // in — which is the one its own query language declares.
     diagnose_task_parameters(state, state_type, language, &here, into);
     // A variable the state ASSIGNS is one the definition declares AT this state, so a
     // read of it here names nothing the definition leaves undeclared: a field that reads
@@ -2795,8 +2795,13 @@ fn diagnose_task_parameters(
 ///
 /// An integration no set is stated for is judged on nothing, so its definition is created
 /// exactly as before and every field of its request is judged by the service the call is
-/// made to. Only the template's own members are judged: what a member CARRIES is that
-/// member's own shape in the invoked model, which this service does not state.
+/// made to. Which SPELLINGS of a member a field may use is the integration FAMILY's own
+/// fact ([`crate::state::integration::Spelling`]): the optimized family's parameters are
+/// the integration's own convention, so a member written in another case there names no
+/// member of the request and is reported as the field it is, while the AWS SDK family's
+/// are an SDK request a client wrote and admit that SDK's own spelling beside it. Only
+/// the template's own members are judged: what a member CARRIES is that member's own
+/// shape in the invoked model, which this service does not state.
 fn diagnose_unsupported_parameters(
     template: &Map<String, Value>,
     resource: &str,
@@ -2804,14 +2809,15 @@ fn diagnose_unsupported_parameters(
     here: &str,
     into: &mut Diagnosis,
 ) {
-    let Some(admitted) = crate::state::integration::admitted_parameters(resource) else {
+    let Some((admitted, spelling)) = crate::state::integration::admitted_parameters(resource)
+    else {
         return;
     };
-    let spelled = admitted.spellings();
+    let spelled = admitted.spellings(spelling);
     let declared: Vec<&str> = spelled.iter().map(String::as_str).collect();
     let at_template = nested_at(here, format_args!("/{member}"));
     for field in into.order().names(&at_template, template) {
-        if admitted.admits(field) {
+        if admitted.admits(field, spelling) {
             continue;
         }
         into.push(error(

@@ -1781,6 +1781,17 @@ const JSON_TEXT_MEMBERS: &[(&str, &[&str])] = &[
     // (`smithy_query(query="operation",operation="SendMessage",model_path="services/
     // service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`).
     ("sqs:sendMessage", &["MessageBody"]),
+    // `arn:aws:states:::sns:publish` takes the notification's message as the JSON
+    // document the notification carries, while `Publish`'s own `Message` member targets
+    // the `message` STRING shape
+    // (`smithy_query(query="operation",operation="Publish",model_path="services/
+    // service-com-amazonaws-sns-amazonsimplenotificationservice/smithy-model/
+    // com-amazonaws-sns-amazonsimplenotificationservice.json")`), so a message written as
+    // a document is serialized into that string and the subscriber receives its JSON
+    // text. It is the member the callback pattern's own token is carried in as well
+    // (`{"Input": …, "TaskToken.$": "$$.Task.Token"}`), which is a document by
+    // construction.
+    (SNS_PUBLISH_INTEGRATION, &["Message"]),
 ];
 
 /// The same conversion for a member the invoked operation types as a string that sits
@@ -4662,6 +4673,11 @@ pub use required_parameters::*;
 /// misspelling one is told at create time.
 mod admitted_parameters;
 pub use admitted_parameters::*;
+
+/// How a field of an integration's request NAMES a member of the invoked operation: the
+/// spellings each integration family writes a member in.
+mod parameter_members;
+pub use parameter_members::*;
 
 /// Which FORMS of `Resource` the language defines for a `Task` state, which a definition
 /// naming one is judged against at create time.

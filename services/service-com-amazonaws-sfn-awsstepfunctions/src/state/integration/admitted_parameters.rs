@@ -22,11 +22,16 @@
 //! definition is created exactly as before and its request is judged by the service the
 //! call is made to.
 //!
-//! An entry serves BOTH integration families and both spellings of a member: the AWS SDK
-//! family (`aws-sdk:<service>:<action>`) names the same operation as the optimized one,
-//! and a member is written in the spelling the invoked model gives it or in the
-//! integration's own ([`super::MemberCase`]), so both are admitted — the wire request is
-//! built from whichever of the two the template wrote ([`super::wire_request`]).
+//! An entry serves BOTH integration families, and which SPELLINGS of a member each of
+//! them admits is the family's own fact ([`Spelling`]). The OPTIMIZED family's parameters
+//! are the integration's own: a member is written as the invoked model spells it or in the
+//! integration's PascalCase convention ([`super::MemberCase`]), which for a model that
+//! already spells its members that way is one spelling — so a member written in the OTHER
+//! case there names no member of the request. The AWS SDK family's parameters are an SDK
+//! request a client wrote, which an SDK renders in its own lowerCamel spelling, so that
+//! spelling is admitted beside the two. The wire request is built from whichever spelling
+//! the template wrote ([`super::wire_request`]), so an admitted one reaches the call
+//! either way.
 
 use super::*;
 
@@ -46,43 +51,10 @@ pub struct AdmittedParameters {
     pub members: &'static [&'static str],
 }
 
-impl AdmittedParameters {
-    /// Whether `field` names one of the members this operation admits, under either
-    /// spelling of it ([`MemberCase`]).
-    ///
-    /// A member written for EVALUATION carries the `.$` suffix the JSONPath half of the
-    /// language marks such a field with, so the suffix is dropped before the name is
-    /// judged: what the field builds is still that member of the request.
-    #[must_use]
-    pub fn admits(&self, field: &str) -> bool {
-        let written = field.strip_suffix(".$").unwrap_or(field);
-        self.members.iter().any(|member| {
-            *member == written
-                || MemberCase::Pascal.spell(member) == written
-                || MemberCase::LowerCamel.spell(member) == written
-        })
-    }
-
-    /// Every member this operation admits, under the spelling the invoked model gives it
-    /// and under the integration's own, which is the set a misspelling is suggested out
-    /// of.
-    #[must_use]
-    pub fn spellings(&self) -> Vec<String> {
-        let mut spelled: Vec<String> = Vec::new();
-        for member in self.members {
-            for written in [
-                MemberCase::Pascal.spell(member),
-                MemberCase::LowerCamel.spell(member),
-            ] {
-                if !spelled.contains(&written) {
-                    spelled.push(written);
-                }
-            }
-        }
-        spelled
-    }
-}
-
+/// Which SPELLINGS of a member each family writes it in, and the reading of one field
+/// against the members below, are stated beside this table
+/// ([`super::parameter_members`]).
+///
 /// The integrations whose invoked operation's input members this service states.
 ///
 /// Each list is the WHOLE input of that operation as the `smithy_query` named below
@@ -231,14 +203,16 @@ pub const ADMITTED_PARAMETERS: &[AdmittedParameters] = &[
     },
 ];
 
-/// The members the call `resource` names may carry, and `None` for a `Resource` that
-/// names no call at all or one no entry is stated for.
+/// The members the call `resource` names may carry and the spellings its own family
+/// writes them in, and `None` for a `Resource` that names no call at all or one no entry
+/// is stated for.
 ///
 /// The `Resource` is read by the ONE reading of it this service has ([`read`]), so a
 /// definition is judged against the same call its execution would make — exactly as the
-/// required-member half of the rule reads it ([`required_parameters`]).
+/// required-member half of the rule reads it ([`required_parameters`]) — and the family
+/// that decides the spellings is that reading's own ([`Call::family`]).
 #[must_use]
-pub fn admitted_parameters(resource: &str) -> Option<&'static AdmittedParameters> {
+pub fn admitted_parameters(resource: &str) -> Option<(&'static AdmittedParameters, Spelling)> {
     let call = read(resource).ok()?;
     // A `Resource` whose work is an HTTP REQUEST (this service's own HTTP Task, the API
     // Gateway invoke) or the invocation of a Lambda FUNCTION by its ARN calls no
@@ -246,7 +220,9 @@ pub fn admitted_parameters(resource: &str) -> Option<&'static AdmittedParameters
     if call.endpoint.is_some() || call.invokes.is_some() {
         return None;
     }
-    ADMITTED_PARAMETERS.iter().find(|entry| {
-        entry.namespace == call.api.namespace && entry.operation == call.operation
-    })
+    let spelling = spelling_of(call.family);
+    ADMITTED_PARAMETERS
+        .iter()
+        .find(|entry| entry.namespace == call.api.namespace && entry.operation == call.operation)
+        .map(|entry| (entry, spelling))
 }
