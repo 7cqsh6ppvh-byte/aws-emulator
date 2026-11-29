@@ -1394,17 +1394,25 @@ pub fn federation_source_not_registered(source: &str) -> String {
 /// `CreateCatalog` for a `Name` the account already holds a catalog under.
 ///
 /// RECORDED constant, and the whole message: fixed text that names the resource kind,
-/// withholds the requested name and closes on the last letter of its last word — this
-/// surface's own sentence, which carries no terminal full stop.
+/// withholds the requested name, and closes on a full stop.
 ///
-/// The terminal character belongs to the CONDITION that is worded, not to a family the
-/// sentences are normalised into: the sibling already-exists sentences of this service
-/// ([`DATABASE_ALREADY_EXISTS`], [`CONNECTION_ALREADY_EXISTS`], [`CRAWLER_ALREADY_EXISTS`],
-/// [`REGISTRY_ALREADY_EXISTS`], [`TABLE_ALREADY_EXISTS`]) and the catalog surface's own miss
-/// sentence ([`CATALOG_NOT_FOUND`]) each keep theirs, and this one keeps its own. Pinned per
-/// surface by `tests/all/catalog_duplicate_create_wording.rs`, so normalising any of them
-/// onto one closing character fails a test.
-pub const CATALOG_ALREADY_EXISTS: &str = "Catalog already exists";
+/// DECIDED here, because two recordings of this ONE condition disagree about that closing
+/// stop and no request or stored value tells them apart: the period-terminated sentence is
+/// the one this surface answers. Every already-exists condition the Data Catalog words is
+/// the resource kind followed by the same clause and a full stop
+/// ([`DATABASE_ALREADY_EXISTS`], [`TABLE_ALREADY_EXISTS`], [`PARTITION_ALREADY_EXISTS`],
+/// [`CONNECTION_ALREADY_EXISTS`], [`CRAWLER_ALREADY_EXISTS`], [`REGISTRY_ALREADY_EXISTS`]),
+/// and the catalog surface's own miss sentence ([`CATALOG_NOT_FOUND`]) closes the same way,
+/// so the catalog's duplicate sentence is read with the family it belongs to rather than as
+/// the single member of it that drops the stop.
+///
+/// The stop is NOT normalised across the OTHER conditions of this surface: a `Name` outside
+/// the character class a catalog name is built from
+/// ([`CATALOG_NAME_NOT_ALLOWED`]) still closes on the last letter of its last word.
+///
+/// Pinned, with that decision, by `tests/all/catalog_already_exists_terminal_stop.rs`, so
+/// re-editing the closing character fails a test rather than moving the divergence.
+pub const CATALOG_ALREADY_EXISTS: &str = "Catalog already exists.";
 
 /// `CreateCatalog` whose `Name` is the account's own id. Stated by the model: the
 /// catalog's name "Cannot be the same as the account ID" (`Catalog$Name`), because

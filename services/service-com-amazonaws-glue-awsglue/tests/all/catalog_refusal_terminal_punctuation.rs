@@ -8,8 +8,8 @@
 //! punctuation included — so the punctuation is a property of the single condition and is
 //! never normalised across the conditions of one surface. The catalog surface is where that
 //! is visible in one table: its refusal of a name outside the character class a catalog name
-//! is built from and its duplicate-name sentence end on the last letter of their last word,
-//! while its own miss sentence and one of its other input refusals end on a full stop.
+//! is built from ends on the last letter of its last word, while its duplicate-name sentence,
+//! its own miss sentence and one of its other input refusals end on a full stop.
 //!
 //! This suite's axis is the CONDITION, which is what no other suite of this crate spans:
 //! the duplicate-name sentence beside the catalog miss asked by each of the three operations
@@ -43,10 +43,10 @@ const ENTITY_NOT_FOUND: &str = "EntityNotFoundException";
 const INVALID_INPUT: &str = "InvalidInputException";
 
 /// The whole `Message` a `CreateCatalog` for a name the account already holds answers: fixed
-/// text that names the resource kind, withholds the requested name, and closes on the last
-/// letter of its last word — this condition's own punctuation, which the sibling
-/// already-exists surfaces of this service do not share.
-const CATALOG_ALREADY_EXISTS: &str = "Catalog already exists";
+/// text that names the resource kind, withholds the requested name, and closes on a full stop
+/// — like the sibling already-exists sentences of this service and like this surface's own
+/// miss sentence, and unlike the character-class refusal below.
+const CATALOG_ALREADY_EXISTS: &str = "Catalog already exists.";
 
 /// The whole `Message` the catalog read, update and delete answer for an id holding no
 /// catalog: the same surface, period-terminated too.
@@ -88,8 +88,8 @@ struct Condition {
 /// The conditions of the catalog surface, each with the sentence the service words IT with:
 /// the duplicate name, the surface's own miss asked by each of the three operations that
 /// resolve a catalog, and the two input refusals of the create itself — the table whose rows
-/// end on different characters (the duplicate-name and character-class refusals on their last
-/// word, the rest on a full stop).
+/// end on different characters (the character-class refusal on its last word, the rest on a
+/// full stop).
 fn conditions() -> Vec<Condition> {
     vec![
         Condition {
@@ -155,8 +155,8 @@ async fn given_catalog(router: &MultiServiceRouter, name: &str) {
 }
 
 /// Every refusal of the catalog surface carries the sentence for its OWN condition, whole
-/// and character for character — the duplicate-name and character-class sentences ending on
-/// their last word beside the miss sentence ending on a full stop — whatever the requested
+/// and character for character — the character-class sentence ending on its last word beside
+/// the duplicate-name and miss sentences ending on a full stop — whatever the requested
 /// name is spelled like, and none of the refusals reaches the store.
 #[tokio::test]
 async fn each_catalog_refusal_reproduces_the_sentence_for_its_own_condition() {

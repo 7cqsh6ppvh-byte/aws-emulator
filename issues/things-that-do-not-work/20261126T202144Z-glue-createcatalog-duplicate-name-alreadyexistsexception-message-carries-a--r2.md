@@ -14,6 +14,22 @@ Issue-Commit: 41f45c3261c18c20ba6cde2b04a98f3773ee8053
 CreateCatalog
 
 ## Description
+RECONCILED — DO NOT ACT ON CAUSE 1: this cause asks for the OPPOSITE of what check
+glue.create-catalog-duplicate-name-rejected records for the very same refusal, and the two
+recordings are of one and the same condition, told apart by nothing in the request or in the
+store. The reconciliation was decided at the fix of
+issues/things-that-now-work/20261127T210614Z-glue-createcatalog-duplicate-name-alreadyexistsexception-message-is-served.md
+in favour of the PERIOD-TERMINATED sentence `Catalog already exists.`, because every
+already-exists condition this service words is the resource kind followed by the same clause
+and a full stop (`Database already exists.`, `Table already exists.`, `Partition already
+exists.`, `Connection already exists.`, `Crawler already exists.`, `Registry already
+exists.`) and the catalog surface's own miss sentence (`Catalog not found.`) closes the same
+way — so the catalog's duplicate sentence is read with the family it belongs to rather than
+as the single member of it that drops the stop. The decision is recorded beside the constant
+in services/service-com-amazonaws-glue-awsglue/src/state/messages.rs and guarded by
+services/service-com-amazonaws-glue-awsglue/tests/all/catalog_already_exists_terminal_stop.rs.
+Dropping the stop again re-opens that check; nothing else in this issue's check is affected.
+
 REOPENS 20261124T113921Z-glue-createcatalog-s-duplicate-name-alreadyexistsexception-message-carries.md: its fix left the call refused. The refusal class itself is right (HTTP 400 / AlreadyExistsException); what that fix was supposed to correct — the message TEXT of that refusal — is diverging again, so check glue.catalog-duplicate-create-rejected is failing on the same assertion the resolved issue recorded. The earlier 20261122T104827Z-glue-createcatalog-duplicate-name-alreadyexistsexception-message-carries-a.md claimed the same fix, and the still-open 20261120T202955Z-glue-2-net-new-causes-checkschemaversionvalidity-s-json.md asks for the OPPOSITE punctuation in its (already reconciled, do-not-act) Cause 2 — that reconciliation note must stay in force; the recording in this check wins.
 
 Cause 1 of 1: CreateCatalog's duplicate-name AlreadyExistsException message has an extra terminal period.
