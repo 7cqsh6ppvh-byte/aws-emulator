@@ -61,7 +61,7 @@ fn encode(value: &str) -> String {
 }
 
 /// `GET /tags/{resourceArn}` — `ListTagsForResource`.
-async fn list_tags(router: &MultiServiceRouter, resource_arn: &str) -> (u16, Value) {
+pub(crate) async fn list_tags(router: &MultiServiceRouter, resource_arn: &str) -> (u16, Value) {
     call(router, "GET", &format!("/tags/{}", encode(resource_arn)), None).await
 }
 

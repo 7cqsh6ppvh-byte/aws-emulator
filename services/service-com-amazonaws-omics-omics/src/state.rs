@@ -14,7 +14,8 @@
 //! (`CreateMultipartReadSetUpload`) and the **parts** uploaded into it
 //! (`UploadReadSetPart` / `ListReadSetUploadParts`), and the **read set** that upload's
 //! completion forms (`CompleteMultipartReadSetUpload` / `GetReadSetMetadata` /
-//! `ListReadSets`). Each resource is stored exactly once, keyed by the numeric id
+//! `ListReadSets`), and the **reference store** that holds reference genomes
+//! (`CreateReferenceStore` / `GetReferenceStore`). Each resource is stored exactly once, keyed by the numeric id
 //! the model's `^[0-9]+$` patterns describe (a version by its name, inside its
 //! workflow's record), so every operation reads and writes the one record.
 //!
@@ -37,6 +38,11 @@ use crate::ops::types::{
 /// digests, the sequence counts, the alignment and the S3 location of each file.
 mod read_set_ingest;
 pub use read_set_ingest::*;
+
+/// The reference store that holds reference genomes, and how its id, ARN and refusals
+/// are formed.
+mod reference_stores;
+pub use reference_stores::*;
 
 /// The ARN service namespace for this service (`arnNamespace`/sigv4 name `omics`).
 pub const ARN_SERVICE: &str = "omics";
@@ -603,8 +609,12 @@ pub const MAX_TAGS: usize = 50;
 /// Emulator resource guard: the map is keyed by caller-supplied `requestId`, so it
 /// is capped at one entry per resource either store can hold, and a token whose
 /// resource is gone is reclaimed with it.
-pub const MAX_IDEMPOTENCY_TOKENS: usize =
-    MAX_WORKFLOWS + MAX_RUNS + MAX_SEQUENCE_STORES + MAX_RUN_CACHES + MAX_RUN_GROUPS;
+pub const MAX_IDEMPOTENCY_TOKENS: usize = MAX_WORKFLOWS
+    + MAX_RUNS
+    + MAX_SEQUENCE_STORES
+    + MAX_REFERENCE_STORES
+    + MAX_RUN_CACHES
+    + MAX_RUN_GROUPS;
 
 /// One stored private workflow: every member `GetWorkflow` reports.
 #[derive(Debug, Clone, Default)]
@@ -1456,6 +1466,8 @@ pub enum TaggedResource<'a> {
     RunCache(&'a str),
     /// A sequence store, by its `SequenceStoreId`.
     SequenceStore(&'a str),
+    /// A reference store, by its `ReferenceStoreId`.
+    ReferenceStore(&'a str),
     /// A resource of this service that no store here holds: an ARN naming a resource
     /// kind this emulator does not mint. It addresses nothing, so a call against it is
     /// answered "not found" rather than refused as a bad value.
@@ -1494,6 +1506,7 @@ pub fn tagged_resource(resource_arn: &str) -> Option<TaggedResource<'_>> {
         RUN_GROUP_RESOURCE_TYPE => TaggedResource::RunGroup(id),
         RUN_CACHE_RESOURCE_TYPE => TaggedResource::RunCache(id),
         SEQUENCE_STORE_RESOURCE_TYPE => TaggedResource::SequenceStore(id),
+        REFERENCE_STORE_RESOURCE_TYPE => TaggedResource::ReferenceStore(id),
         _ => TaggedResource::Unheld,
     })
 }
@@ -1521,6 +1534,7 @@ pub enum IdempotencyScope {
     CreateWorkflow,
     StartRun,
     CreateSequenceStore,
+    CreateReferenceStore,
     CreateRunCache,
     CreateRunGroup,
 }
@@ -1537,6 +1551,9 @@ pub struct ComAmazonawsOmicsOmicsState {
     /// Every sequence store, keyed by its numeric id, in creation order for the same
     /// reason.
     pub sequence_stores: BTreeMap<u64, SequenceStore>,
+    /// Every reference store, keyed by its numeric id, in creation order for the same
+    /// reason.
+    pub reference_stores: BTreeMap<u64, ReferenceStore>,
     /// Every multipart read set upload, keyed by its numeric upload id, in creation
     /// order for the same reason. Each record names the sequence store it writes into,
     /// so one store's uploads are the records that name it.
@@ -1563,6 +1580,7 @@ pub struct ComAmazonawsOmicsOmicsState {
     next_workflow_id: u64,
     next_run_id: u64,
     next_sequence_store_id: u64,
+    next_reference_store_id: u64,
     next_multipart_read_set_upload_id: u64,
     next_read_set_id: u64,
     next_run_cache_id: u64,
@@ -1850,6 +1868,10 @@ impl ComAmazonawsOmicsOmicsState {
                 let store = self.sequence_store(id)?;
                 (store.arn == resource_arn).then_some(&store.tags)
             }
+            TaggedResource::ReferenceStore(id) => {
+                let store = self.reference_store(id)?;
+                (store.arn == resource_arn).then_some(&store.tags)
+            }
             TaggedResource::Unheld => None,
         }
     }
@@ -1889,6 +1911,10 @@ impl ComAmazonawsOmicsOmicsState {
             }
             TaggedResource::SequenceStore(id) => {
                 let store = self.sequence_store_mut(id)?;
+                (store.arn == resource_arn).then_some(&mut store.tags)
+            }
+            TaggedResource::ReferenceStore(id) => {
+                let store = self.reference_store_mut(id)?;
                 (store.arn == resource_arn).then_some(&mut store.tags)
             }
             TaggedResource::Unheld => None,
@@ -1977,6 +2003,7 @@ impl ComAmazonawsOmicsOmicsState {
             IdempotencyScope::CreateWorkflow => self.workflows.contains_key(&id),
             IdempotencyScope::StartRun => self.runs.contains_key(&id),
             IdempotencyScope::CreateSequenceStore => self.sequence_stores.contains_key(&id),
+            IdempotencyScope::CreateReferenceStore => self.reference_stores.contains_key(&id),
             IdempotencyScope::CreateRunCache => self.run_caches.contains_key(&id),
             IdempotencyScope::CreateRunGroup => self.run_groups.contains_key(&id),
         };
@@ -1997,12 +2024,14 @@ impl ComAmazonawsOmicsOmicsState {
             let workflows = &self.workflows;
             let runs = &self.runs;
             let sequence_stores = &self.sequence_stores;
+            let reference_stores = &self.reference_stores;
             let run_caches = &self.run_caches;
             let run_groups = &self.run_groups;
             self.idempotency.retain(|key, id| match key.0 {
                 IdempotencyScope::CreateWorkflow => workflows.contains_key(id),
                 IdempotencyScope::StartRun => runs.contains_key(id),
                 IdempotencyScope::CreateSequenceStore => sequence_stores.contains_key(id),
+                IdempotencyScope::CreateReferenceStore => reference_stores.contains_key(id),
                 IdempotencyScope::CreateRunCache => run_caches.contains_key(id),
                 IdempotencyScope::CreateRunGroup => run_groups.contains_key(id),
             });
@@ -2457,6 +2486,8 @@ pub enum AuditOutcome {
     RunDeleted,
     /// A sequence store was minted and stored.
     SequenceStoreCreated,
+    /// A reference store was minted and stored.
+    ReferenceStoreCreated,
     /// A stored sequence store was removed from the store, with everything held inside it.
     SequenceStoreDeleted,
     /// A multipart read set upload was initiated and stored against a sequence store.
@@ -2517,6 +2548,7 @@ impl AuditOutcome {
             Self::RunStarted => "run-started",
             Self::RunDeleted => "run-deleted",
             Self::SequenceStoreCreated => "sequence-store-created",
+            Self::ReferenceStoreCreated => "reference-store-created",
             Self::SequenceStoreDeleted => "sequence-store-deleted",
             Self::MultipartReadSetUploadCreated => "multipart-read-set-upload-created",
             Self::ReadSetUploadPartStored => "read-set-upload-part-stored",
