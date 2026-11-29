@@ -763,17 +763,23 @@ pub fn check_serverless_v2_scaling(
     }
     if let Some(seconds) = seconds_until_auto_pause {
         if !SECONDS_UNTIL_AUTO_PAUSE_RANGE.contains(&seconds) {
-            return Err(ServerlessV2Rejection::Value(format!(
-                "invalid value {seconds} for \
-                 ServerlessV2ScalingConfiguration.SecondsUntilAutoPause: must be a value from \
-                 {} to {} seconds",
-                SECONDS_UNTIL_AUTO_PAUSE_RANGE.start(),
-                SECONDS_UNTIL_AUTO_PAUSE_RANGE.end()
-            )));
+            return Err(ServerlessV2Rejection::Value(
+                SECONDS_UNTIL_AUTO_PAUSE_OUT_OF_RANGE_MESSAGE.to_string(),
+            ));
         }
     }
     Ok(())
 }
+
+/// What a `SecondsUntilAutoPause` outside the idle period the member admits is refused with.
+///
+/// Entirely FIXED text: the service names the member and the range it takes — the bounds of
+/// [`SECONDS_UNTIL_AUTO_PAUSE_RANGE`], the domain the member's own documentation publishes
+/// ("Specify a value between 300 seconds (five minutes) and 86,400 seconds (one day)") — and
+/// substitutes nothing from the request, because the value the caller sent is the one thing it
+/// already knows and the way out is a value inside the range.
+pub const SECONDS_UNTIL_AUTO_PAUSE_OUT_OF_RANGE_MESSAGE: &str =
+    "SecondsUntilAutoPause must be from 300 to 86400 seconds.";
 
 /// How this service words the refusal of a member whose value has to be an ARN and is not
 /// one: `arn` is the value exactly as the request submitted it and `parameter` the member it

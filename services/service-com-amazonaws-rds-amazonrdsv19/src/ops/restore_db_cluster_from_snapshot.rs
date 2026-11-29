@@ -1082,13 +1082,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             performance_insights_enabled: input.enable_performance_insights,
             performance_insights_kms_key_id: input.performance_insights_kms_key_id.clone(),
             performance_insights_retention_period: input.performance_insights_retention_period,
-            serverless_v2_scaling: input.serverless_v2_scaling_configuration.as_ref().map(
-                |asked| ServerlessV2ScalingConfigurationInfo {
-                    min_capacity: asked.min_capacity,
-                    max_capacity: asked.max_capacity,
-                    seconds_until_auto_pause: asked.seconds_until_auto_pause,
-                },
-            ),
+            serverless_v2_scaling: input
+                .serverless_v2_scaling_configuration
+                .as_ref()
+                .map(crate::state::reported_serverless_v2_scaling),
             // The Aurora Serverless v1 scaling configuration, reported as the
             // `ScalingConfigurationInfo` of a cluster in the `serverless` engine mode. Only
             // what the request named is reported: the members it left out are RDS's own

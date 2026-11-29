@@ -1614,7 +1614,14 @@ pub const BACKTRACK_STATUS_COMPLETED: &str = "completed";
 /// How long an Aurora Serverless v2 DB instance may be idle before Aurora pauses it
 /// (`ServerlessV2ScalingConfiguration$SecondsUntilAutoPause`: "Specify a value between 300
 /// seconds (five minutes) and 86,400 seconds (one day)").
-pub const SECONDS_UNTIL_AUTO_PAUSE_RANGE: std::ops::RangeInclusive<i32> = 300..=86_400;
+pub const SECONDS_UNTIL_AUTO_PAUSE_RANGE: std::ops::RangeInclusive<i32> =
+    DEFAULT_SECONDS_UNTIL_AUTO_PAUSE..=86_400;
+
+/// The idle period a cluster that can pause APPLIES when its request named none
+/// (`ServerlessV2ScalingConfigurationInfo$SecondsUntilAutoPause`: "This value ranges between 300
+/// seconds (five minutes) and 86,400 seconds (one day). The default is 300 seconds"), which is
+/// also the floor of [`SECONDS_UNTIL_AUTO_PAUSE_RANGE`].
+pub const DEFAULT_SECONDS_UNTIL_AUTO_PAUSE: i32 = 300;
 
 /// The `PerformanceInsightsRetentionPeriod` the `advanced` Database Insights mode requires/// (`DatabaseInsightsMode`: "If you set this value to advanced, you must also set the
 /// PerformanceInsightsEnabled parameter to true and the

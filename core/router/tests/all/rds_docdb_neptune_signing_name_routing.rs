@@ -345,10 +345,11 @@ fn rds_docdb_and_neptune_route_apart_under_one_signing_name() {
                 },
                 Call {
                     // The identifier is an ARN the CALLER composes for the resource the
-                    // action is applied to, and Amazon RDS judges it as a parameter VALUE
-                    // rather than resolving it as a resource: a value that names no resource
-                    // of the account is the Query API's `InvalidParameterValue` at HTTP 400,
-                    // echoing the value the member carried whole.
+                    // action is applied to, and an ARN of a kind that carries pending
+                    // maintenance actions is RESOLVED as a resource: one naming no DB
+                    // instance of the account is the operation's modelled
+                    // `ResourceNotFoundFault` at HTTP 404, naming the identifier the ARN
+                    // carried.
                     case: "rds ApplyPendingMaintenanceAction on a missing resource ARN",
                     addressed: Addressed::Signed("rds"),
                     action: "ApplyPendingMaintenanceAction",
@@ -360,12 +361,12 @@ fn rds_docdb_and_neptune_route_apart_under_one_signing_name() {
                         ("ApplyAction", "system-update"),
                         ("OptInType", "immediate"),
                     ],
-                    expected_status: Some(400),
-                    expected_code: Some("InvalidParameterValue"),
+                    expected_status: Some(404),
+                    expected_code: Some("ResourceNotFoundFault"),
                     expected_body_contains: &[
                         "<ErrorResponse",
                         "<RequestId>",
-                        "Unknown resource: arn:aws:rds:us-east-1:000000000000:db:no-such-instance",
+                        "Resource not found: no-such-instance",
                     ],
                     expected_body_excludes: &[],
                 },

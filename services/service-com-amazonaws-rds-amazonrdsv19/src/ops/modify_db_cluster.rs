@@ -515,6 +515,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let engine = current.engine.clone();
         let current_engine_version = current.engine_version.clone();
         let status = current.status.clone();
+        // The Aurora Serverless v2 scaling configuration the cluster carries NOW, which a
+        // rescale states its changes over ([`crate::state::merged_serverless_v2_scaling`]).
+        let current_serverless_v2_scaling = current.serverless_v2_scaling.clone();
         // What the Secrets Manager calls below need, read from the SAME record every
         // refusal here was decided against: the master user the secret holds the password
         // of, the secret the cluster manages now, and the immutable id a new secret is
@@ -633,14 +636,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => None,
         };
-        // `ServerlessV2ScalingConfiguration`: the capacity a rescale asks for is held to
+        // `ServerlessV2ScalingConfiguration`: a rescale states the members it CHANGES, so what
+        // the cluster ends up with is the request's members over the ones it carries now
+        // ([`crate::state::merged_serverless_v2_scaling`]) — and that pair is what both the
+        // rule below and the cluster's own report are taken from.
+        //
+        // The capacity a rescale asks for is held to
         // the SAME rule the create provisions a cluster by
         // ([`crate::state::check_serverless_v2_scaling`]) — the capacity range the engine
         // version the cluster will be running publishes, the half-step increments the
         // member documents, and the floor that cannot exceed the ceiling. Checked before
         // the record is taken out of the store, so a capacity this service cannot run
         // leaves the cluster exactly as it was rather than being stored unexamined.
-        if let Some(asked) = &input.serverless_v2_scaling_configuration {
+        let rescaled_serverless_v2 = input
+            .serverless_v2_scaling_configuration
+            .as_ref()
+            .map(|asked| {
+                crate::state::merged_serverless_v2_scaling(
+                    current_serverless_v2_scaling.as_ref(),
+                    asked,
+                )
+            });
+        if let Some(asked) = &rescaled_serverless_v2 {
             let effective_version = resolved_engine_version
                 .clone()
                 .or_else(|| current_engine_version.clone());
@@ -718,6 +735,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             master_username,
             current_master_user_secret,
             resource_id,
+            rescaled_serverless_v2,
         }
         };
 
@@ -1006,13 +1024,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 seconds_before_timeout: value.seconds_before_timeout,
             });
         }
-        if let Some(value) = input.serverless_v2_scaling_configuration {
+        if let Some(rescaled) = &accepted.rescaled_serverless_v2 {
             changed = true;
-            record.serverless_v2_scaling = Some(ServerlessV2ScalingConfigurationInfo {
-                min_capacity: value.min_capacity,
-                max_capacity: value.max_capacity,
-                seconds_until_auto_pause: value.seconds_until_auto_pause,
-            });
+            // The configuration the cluster REPORTS from now on, with the auto-pause member
+            // the report's own rule shows: raising the minimum off zero removes it, and
+            // taking the minimum back to zero reports the idle period the cluster will apply
+            // ([`crate::state::reported_serverless_v2_scaling`]).
+            record.serverless_v2_scaling =
+                Some(crate::state::reported_serverless_v2_scaling(rescaled));
         }
         // "The configuration setting for the log types to be enabled for export to
         // CloudWatch Logs": the enabled set is the stored one plus what the request
@@ -1163,4 +1182,9 @@ struct AcceptedModification {
     current_master_user_secret: Option<crate::state::ManagedMasterSecret>,
     /// `DbClusterResourceId`, which a newly minted secret is named after.
     resource_id: String,
+    /// The Aurora Serverless v2 scaling configuration the rescale leaves the cluster with:
+    /// the members the request stated over the ones the cluster carried
+    /// ([`crate::state::merged_serverless_v2_scaling`]), decided under the guard that read
+    /// them, or `None` where the request rescaled nothing.
+    rescaled_serverless_v2: Option<ServerlessV2ScalingConfiguration>,
 }

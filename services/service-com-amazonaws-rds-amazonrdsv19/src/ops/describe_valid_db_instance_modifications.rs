@@ -479,7 +479,9 @@ pub struct RequestedStorage<'a> {
 ///   or throughput on a type that takes none, outside the range it publishes, or at a
 ///   ratio outside the one it publishes;
 /// * `SupportsStorageAutoscaling`: an autoscaling ceiling on storage the instance does not
-///   own, or one below the storage it already has;
+///   own, one past the ceiling the engine itself scales to, or one that does not clear the
+///   storage it already has by the published headroom
+///   ([`crate::state::storage_autoscaling::check_max_allocated_storage`]);
 /// * `ValidProcessorFeatures`: a processor feature on a class that exposes none, a feature
 ///   it does not publish, or a value outside the ones it allows;
 /// * `SupportsDedicatedLogVolume`: a dedicated log volume on an engine offered none;
@@ -553,14 +555,21 @@ pub fn check_storage_modification(requested: RequestedStorage<'_>) -> Result<(),
                  which Amazon RDS does not scale for this instance"
             ));
         }
-        let allocated = requested
-            .allocated_storage
-            .or(requested.current_allocated_storage);
-        if allocated.is_some_and(|allocated| ceiling < allocated) || ceiling > engine_cap {
+        if ceiling > engine_cap {
             return Err(format!(
                 "Invalid max storage size for engine name {engine} and storage type \
                  {storage_type}: {ceiling}"
             ));
+        }
+        // The threshold has to leave Amazon RDS room to scale INTO: the published rule's
+        // headroom over the allocation the instance ends up with, which is the one this
+        // service holds every operation that carries the pair to
+        // ([`crate::state::storage_autoscaling::check_max_allocated_storage`]).
+        if let Some(allocated) = requested
+            .allocated_storage
+            .or(requested.current_allocated_storage)
+        {
+            crate::state::storage_autoscaling::check_max_allocated_storage(allocated, ceiling)?;
         }
     }
 

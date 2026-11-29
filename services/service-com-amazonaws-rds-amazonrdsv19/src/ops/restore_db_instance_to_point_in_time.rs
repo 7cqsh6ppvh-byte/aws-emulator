@@ -799,6 +799,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .map_err(RestoreDBInstanceToPointInTimeError::invalid_parameter_value)?;
             }
+            // `MaxAllocatedStorage` is the ceiling Amazon RDS autoscales the restored
+            // instance's storage TO, held to the published headroom over the allocation it ends
+            // up with — the request's, else the source's
+            // ([`crate::state::storage_autoscaling::check_max_allocated_storage`]).
+            if let Some(ceiling) = input.max_allocated_storage {
+                if let Some(allocated) = input.allocated_storage.or(source.allocated_storage) {
+                    crate::state::storage_autoscaling::check_max_allocated_storage(
+                        allocated, ceiling,
+                    )
+                    .map_err(RestoreDBInstanceToPointInTimeError::invalid_parameter_combination)?;
+                }
+            }
             let db_parameter_group_name = input
                 .db_parameter_group_name
                 .clone()

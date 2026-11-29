@@ -60,6 +60,46 @@ pub const STORAGE_INCREMENT_SHARE: i32 = 10;
 /// converted from.
 const BYTES_PER_GIB: i64 = 1024 * 1024 * 1024;
 
+/// How far ABOVE the storage an instance has allocated its autoscaling ceiling has to sit, as a
+/// percentage of that allocation: the maximum storage threshold must be at least 10 percent above
+/// the allocated storage (Amazon RDS User Guide, "Managing capacity automatically with Amazon RDS
+/// storage autoscaling", the page `MaxAllocatedStorage` points at).
+pub const MIN_AUTOSCALING_HEADROOM_PERCENT: i32 = 10;
+
+/// The smallest `MaxAllocatedStorage` an instance holding `allocated_gib` of storage accepts: the
+/// allocation plus [`MIN_AUTOSCALING_HEADROOM_PERCENT`] of it, rounded UP, because the member
+/// counts whole gibibytes and a threshold a fraction of a gibibyte short of the headroom is still
+/// short of it.
+#[must_use]
+pub fn min_max_allocated_storage(allocated_gib: i32) -> i32 {
+    let allocated = i64::from(allocated_gib.max(0));
+    let scaled = allocated * i64::from(100 + MIN_AUTOSCALING_HEADROOM_PERCENT) + 99;
+    i32::try_from(scaled / 100).unwrap_or(i32::MAX)
+}
+
+/// What a `MaxAllocatedStorage` that leaves less than that headroom is refused with: the fixed
+/// sentence Amazon RDS answers, which names neither the value nor the allocation — the one way out
+/// is a higher threshold, and the percentage is the published rule
+/// ([`MIN_AUTOSCALING_HEADROOM_PERCENT`]).
+pub const MAX_ALLOCATED_STORAGE_HEADROOM_MESSAGE: &str =
+    "The maximum allocated storage must be increased by at least 10 percent.";
+
+/// Hold a requested autoscaling ceiling to the headroom the published rule requires over the
+/// storage the instance ends up with.
+///
+/// `MaxAllocatedStorage` is "the upper limit in gibibytes (GiB) to which Amazon RDS can
+/// automatically scale the storage of the DB instance", and autoscaling only has room to work when
+/// the ceiling is at least [`MIN_AUTOSCALING_HEADROOM_PERCENT`] above the allocation — so a lower
+/// threshold is refused rather than stored, whichever operation carries the pair: the create that
+/// provisions the instance, the modification that re-aims it, the replica and the restores. One
+/// rule and one sentence, so no two of them can drift.
+pub fn check_max_allocated_storage(allocated_gib: i32, max_gib: i32) -> Result<(), String> {
+    if max_gib < min_max_allocated_storage(allocated_gib) {
+        return Err(MAX_ALLOCATED_STORAGE_HEADROOM_MESSAGE.to_string());
+    }
+    Ok(())
+}
+
 /// How much of an instance's allocated storage is still FREE, as a share of it, given the
 /// `used_bytes` its engine has allocated.
 ///

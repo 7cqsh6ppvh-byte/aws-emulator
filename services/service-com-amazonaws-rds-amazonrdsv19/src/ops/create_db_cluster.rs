@@ -713,17 +713,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         // `ServerlessV2ScalingConfiguration`: the serverless capacity range the cluster
-        // scales in, which the cluster reports back from its record. Whether the resolved
+        // scales in, which the cluster reports back from its record — with the auto-pause
+        // member the report's own rule shows
+        // ([`crate::state::reported_serverless_v2_scaling`]). Whether the resolved
         // engine version can be configured with it — a range it publishes at all, and this
         // configuration inside that range — is the capability check below, beside the
         // engine mode's.
-        let serverless_v2_scaling = input.serverless_v2_scaling_configuration.as_ref().map(
-            |asked| ServerlessV2ScalingConfigurationInfo {
-                min_capacity: asked.min_capacity,
-                max_capacity: asked.max_capacity,
-                seconds_until_auto_pause: asked.seconds_until_auto_pause,
-            },
-        );
+        let serverless_v2_scaling = input
+            .serverless_v2_scaling_configuration
+            .as_ref()
+            .map(crate::state::reported_serverless_v2_scaling);
 
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;

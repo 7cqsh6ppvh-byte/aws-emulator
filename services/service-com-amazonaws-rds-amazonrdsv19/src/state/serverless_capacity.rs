@@ -240,13 +240,18 @@ fn serverless_clusters(store: &RdsState) -> Vec<ClusterCapacity> {
                 ready_at: cluster.ready_at,
                 min_capacity,
                 seconds_until_auto_pause: Duration::from_secs(
-                    u64::try_from(scaling.seconds_until_auto_pause.unwrap_or(
-                        *super::SECONDS_UNTIL_AUTO_PAUSE_RANGE.start(),
-                    ))
+                    u64::try_from(
+                        scaling
+                            .seconds_until_auto_pause
+                            .unwrap_or(super::DEFAULT_SECONDS_UNTIL_AUTO_PAUSE),
+                    )
                     .unwrap_or_default(),
                 ),
-                // Auto-pause is the feature a cluster asks for by naming a minimum of 0 ACUs.
-                can_pause: min_capacity <= PAUSED_CAPACITY,
+                // Auto-pause is the feature a cluster asks for by naming a minimum of 0 ACUs,
+                // read through the one reading of that condition this crate has
+                // ([`super::serverless_v2_auto_pause_applies`]), which is also what decides
+                // whether the cluster REPORTS an idle period at all.
+                can_pause: super::serverless_v2_auto_pause_applies(scaling.min_capacity),
                 connected,
                 serverless_members: members
                     .iter()

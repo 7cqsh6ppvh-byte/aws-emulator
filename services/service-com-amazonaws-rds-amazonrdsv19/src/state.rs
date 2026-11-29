@@ -384,6 +384,10 @@ mod instance_connections;
 // idle one is owed, and the CloudWatch series both are published as.
 pub mod serverless_capacity;
 pub use serverless_capacity::ServerlessCapacityPublisher;
+// The Aurora Serverless v2 scaling configuration a DB cluster REPORTS for itself, which is the
+// one a request asked for with the auto-pause member the service's own rule shows.
+mod serverless_v2_scaling;
+pub use serverless_v2_scaling::*;
 // The Aurora Serverless v1 CAPACITY a DB cluster in the `serverless` engine mode runs on: the
 // ACUs it holds, the scaling a call owes it, and the values each Aurora engine publishes.
 mod serverless_v1_capacity;
@@ -3470,6 +3474,11 @@ pub struct RdsResourceArn<'a> {
     /// The resource's identifier.
     pub identifier: &'a str,
 }
+
+/// The ARN resource type of a DB CLUSTER, as Amazon RDS spells it in an ARN
+/// (`arn:aws:rds:<region>:<account>:cluster:<identifier>`) — the companion of
+/// [`DB_INSTANCE_ARN_RESOURCE_TYPE`], which is the DB instance's.
+pub const DB_CLUSTER_ARN_RESOURCE_TYPE: &str = "cluster";
 
 /// The RDS resource `value` names, or `None` when `value` is not an ARN of this service at
 /// all.

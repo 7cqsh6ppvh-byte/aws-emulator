@@ -1123,11 +1123,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             serverless_v2_scaling: input
                 .serverless_v2_scaling_configuration
                 .as_ref()
-                .map(|asked| ServerlessV2ScalingConfigurationInfo {
-                    min_capacity: asked.min_capacity,
-                    max_capacity: asked.max_capacity,
-                    seconds_until_auto_pause: asked.seconds_until_auto_pause,
-                })
+                .map(crate::state::reported_serverless_v2_scaling)
                 .or_else(|| source.serverless_v2_scaling.clone()),
             // The Aurora Serverless v1 scaling configuration, reported as the
             // `ScalingConfigurationInfo` of a cluster in the `serverless` engine mode: the

@@ -688,6 +688,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .map_err(CreateDBInstanceReadReplicaError::invalid_parameter_value)?;
             }
+            // `MaxAllocatedStorage` is the ceiling Amazon RDS autoscales the replica's storage
+            // TO, held to the published headroom over the allocation the replica ends up with
+            // — the request's, else the source's, which is what it inherits
+            // ([`crate::state::storage_autoscaling::check_max_allocated_storage`]).
+            if let Some(ceiling) = input.max_allocated_storage {
+                if let Some(allocated) = input.allocated_storage.or(source.allocated_storage) {
+                    crate::state::storage_autoscaling::check_max_allocated_storage(
+                        allocated, ceiling,
+                    )
+                    .map_err(CreateDBInstanceReadReplicaError::invalid_parameter_combination)?;
+                }
+            }
             // The replica is a copy of the source: every setting it reports is the source's
             // unless this request names its own, which is what "Default: Inherits from the
             // source DB instance" says for the members that document a default at all.

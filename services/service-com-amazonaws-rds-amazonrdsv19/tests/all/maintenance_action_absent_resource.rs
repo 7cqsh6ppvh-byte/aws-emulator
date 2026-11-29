@@ -3,21 +3,24 @@
 //! What `ApplyPendingMaintenanceAction` answers a `ResourceIdentifier` that names no
 //! resource of the account.
 //!
-//! RULE: which answer such a value earns follows the resource KIND it names. A value that is
-//! not a DB cluster ARN of this service is judged as a PARAMETER VALUE: the Query API's
-//! `InvalidParameterValue` at HTTP 400 and the fixed text `Unknown resource: ` followed by the
-//! value the member carried, WHOLE — the ARN itself, never the resource identifier parsed out
-//! of it. A DB CLUSTER ARN naming no cluster of the request's region is REPORTED absent
-//! instead, with the operation's modelled not-found fault
-//! (`smithy_query(query="operation",operation="ApplyPendingMaintenanceAction")` lists
-//! `ResourceNotFoundFault` at 404) and the fixed text `Resource not found: ` followed by the
-//! cluster identifier the ARN carries — the cluster is resolved as a resource, so the report
-//! names the resource rather than the parameter. That half of the rule is the second test
+//! RULE: which answer such a value earns follows the resource KIND it names. An ARN of a kind
+//! that CARRIES pending maintenance actions — a DB instance (`db`) or a DB cluster (`cluster`) —
+//! naming none the request's region holds is REPORTED absent, with the operation's modelled
+//! not-found fault (`smithy_query(query="operation",
+//! operation="ApplyPendingMaintenanceAction")` lists `ResourceNotFoundFault` at 404, "The
+//! specified resource ID was not found") and the fixed text `Resource not found: ` followed by
+//! the resource identifier the ARN carries — the resource is resolved as a resource, so the
+//! report names the resource rather than the parameter. That half of the rule is the second test
 //! below.
 //!
+//! Every OTHER value names no such resource in any account, and is judged as a PARAMETER VALUE:
+//! the Query API's `InvalidParameterValue` at HTTP 400 and the fixed text `Unknown resource: `
+//! followed by the value the member carried, WHOLE — the ARN itself, never the resource
+//! identifier parsed out of it.
+//!
 //! The rows of the first test span what the parameter half generalises over: the resource type
-//! the ARN names (a DB instance, a snapshot, a reserved-instance id, a cluster snapshot), the
-//! partition, the account and the region the ARN names, the length and the case of the
+//! the ARN names (a snapshot, a reserved-instance id, a cluster snapshot, an event
+//! subscription), the partition and the account the ARN names, the length and the case of the
 //! identifier inside it, another vendor's ARN, and values that are no ARN at all (a bare name,
 //! a near-miss of a stored identifier, a word of no identifier shape, a value carrying the
 //! error envelope's own metacharacters). Each row asserts both halves of the sentence: that it
@@ -58,7 +61,7 @@ const STORED: &str = "emu-maint-absent-stored";
 /// digits or hyphens (`smithy_query(query="doc",shape="CreateDBInstanceMessage",
 /// member="DBInstanceIdentifier")`). Used as the identifier of an ARN that names nothing, so
 /// the echo is asserted at the far end of the length the member admits.
-fn longest_identifier() -> String {
+pub(crate) fn longest_identifier() -> String {
     let mut identifier = String::from("emu-maint-absent-");
     while identifier.len() < 63 {
         identifier.push('a');
@@ -104,11 +107,6 @@ async fn every_identifier_that_names_no_resource_is_refused_as_a_parameter_value
     // (case, the value the request carries, the identifier an RDS ARN carries inside it)
     let rows: Vec<(&str, String, Option<String>)> = vec![
         (
-            "a DB instance ARN for an instance never created",
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:emu-maint-absent-db"),
-            Some("emu-maint-absent-db".to_string()),
-        ),
-        (
             "a DB snapshot ARN, a resource type that carries no maintenance action",
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:emu-maint-absent-snap"),
             Some("emu-maint-absent-snap".to_string()),
@@ -124,33 +122,28 @@ async fn every_identifier_that_names_no_resource_is_refused_as_a_parameter_value
             Some("emu-maint-absent-ri".to_string()),
         ),
         (
-            "the stored instance's ARN in another account",
-            format!("arn:aws:rds:{REGION}:210987654321:db:{STORED}"),
-            Some(STORED.to_string()),
+            "an event subscription ARN",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:es:emu-maint-absent-es"),
+            Some("emu-maint-absent-es".to_string()),
         ),
         (
-            "the stored instance's ARN in another region",
-            format!("arn:aws:rds:eu-west-1:{ACCOUNT}:db:{STORED}"),
-            Some(STORED.to_string()),
+            "a DB snapshot ARN in the China partition",
+            format!("arn:aws-cn:rds:cn-north-1:{ACCOUNT}:snapshot:emu-maint-absent-cn"),
+            Some("emu-maint-absent-cn".to_string()),
         ),
         (
-            "the stored instance's ARN in the China partition",
-            format!("arn:aws-cn:rds:cn-north-1:{ACCOUNT}:db:{STORED}"),
-            Some(STORED.to_string()),
+            "a DB snapshot ARN in another account",
+            format!("arn:aws:rds:{REGION}:210987654321:snapshot:emu-maint-absent-acct"),
+            Some("emu-maint-absent-acct".to_string()),
         ),
         (
-            "a DB instance ARN in a GovCloud partition",
-            format!("arn:aws-us-gov:rds:us-gov-west-1:{ACCOUNT}:db:emu-maint-absent-gov"),
-            Some("emu-maint-absent-gov".to_string()),
-        ),
-        (
-            "a DB instance ARN whose identifier is as long as the member admits",
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{long}"),
+            "a snapshot ARN whose identifier is as long as the member admits",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:{long}"),
             Some(long.clone()),
         ),
         (
-            "a DB instance ARN whose identifier differs from the stored one only in case",
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:EMU-MAINT-ABSENT-OTHER"),
+            "a snapshot ARN whose identifier differs from the stored one only in case",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:EMU-MAINT-ABSENT-OTHER"),
             Some("EMU-MAINT-ABSENT-OTHER".to_string()),
         ),
         (
@@ -169,9 +162,9 @@ async fn every_identifier_that_names_no_resource_is_refused_as_a_parameter_value
             None,
         ),
         (
-            "a near-miss of the stored instance's ARN",
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED}-2"),
-            Some(format!("{STORED}-2")),
+            "a near-miss of the stored instance's name, which is no ARN either",
+            format!("{STORED}-2"),
+            None,
         ),
         (
             "a word of no identifier shape at all",
@@ -180,8 +173,8 @@ async fn every_identifier_that_names_no_resource_is_refused_as_a_parameter_value
         ),
         (
             "a value carrying the error envelope's own metacharacters",
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:<probe&echo>"),
-            None,
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:<probe&echo>"),
+            Some("<probe&echo>".to_string()),
         ),
     ];
 
@@ -250,7 +243,7 @@ async fn every_identifier_that_names_no_resource_is_refused_as_a_parameter_value
     );
 }
 
-/// The code and the fixed text a DB CLUSTER ARN naming no cluster is REPORTED absent with,
+/// The code and the fixed text an ARN naming no MAINTAINED resource is REPORTED absent with,
 /// written out here rather than read off the crate under test.
 pub(crate) const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
 pub(crate) const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
@@ -259,16 +252,18 @@ pub(crate) const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
 /// cluster it names rather than because the account holds no cluster at all.
 const STORED_CLUSTER: &str = "emu-maint-absent-live-cluster";
 
-/// RULE, the other half: a DB cluster ARN that names no cluster of the request's region is
-/// REPORTED absent — the modelled `ResourceNotFoundFault` at HTTP 404, naming the cluster
+/// RULE, the other half: an ARN of a kind that CARRIES pending maintenance actions — a DB
+/// instance (`db`) or a DB cluster (`cluster`) — that names none the request's region holds is
+/// REPORTED absent: the modelled `ResourceNotFoundFault` at HTTP 404, naming the resource
 /// IDENTIFIER the ARN carries rather than the whole value.
 ///
-/// The rows span what that half generalises over: the identifier's length and case, the
-/// partition, account and region the ARN names, a near-miss of the stored cluster, and the
-/// identifier of a stored DB INSTANCE spelled under the cluster resource type — the kind the
-/// ARN names is what decides the answer, not what the account happens to hold.
+/// The rows span what that half generalises over: the resource KIND the ARN names, the
+/// identifier's length and case, the partition, account and region the ARN names, a near-miss of
+/// a stored resource, and each stored resource's identifier spelled under the OTHER kind's
+/// resource type — the kind the ARN names is what decides which store the lookup goes to, not
+/// what the account happens to hold.
 #[tokio::test]
-async fn a_db_cluster_arn_that_names_no_cluster_is_reported_absent() {
+async fn an_arn_that_names_no_maintained_resource_is_reported_absent() {
     let router = emulator();
     expect_ok(
         "the one cluster the account holds",
@@ -343,6 +338,49 @@ async fn a_db_cluster_arn_that_names_no_cluster_is_reported_absent() {
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:{STORED}"),
             STORED.to_string(),
         ),
+        (
+            "a DB instance ARN for an instance never created",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:emu-maint-absent-db"),
+            "emu-maint-absent-db".to_string(),
+        ),
+        (
+            "a near-miss of the stored instance",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED}-2"),
+            format!("{STORED}-2"),
+        ),
+        (
+            "the stored instance's ARN in another region",
+            format!("arn:aws:rds:eu-west-1:{ACCOUNT}:db:{STORED}"),
+            STORED.to_string(),
+        ),
+        (
+            "the stored instance's ARN in another account",
+            format!("arn:aws:rds:{REGION}:210987654321:db:{STORED}"),
+            STORED.to_string(),
+        ),
+        (
+            "a DB instance ARN in a GovCloud partition",
+            format!("arn:aws-us-gov:rds:us-gov-west-1:{ACCOUNT}:db:emu-maint-absent-gov"),
+            "emu-maint-absent-gov".to_string(),
+        ),
+        (
+            "a DB instance ARN whose identifier is as long as the member admits",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{long}"),
+            long.clone(),
+        ),
+        (
+            "a DB instance ARN whose identifier differs from the stored one only in case",
+            format!(
+                "arn:aws:rds:{REGION}:{ACCOUNT}:db:{}",
+                STORED.to_ascii_uppercase()
+            ),
+            STORED.to_ascii_uppercase(),
+        ),
+        (
+            "the stored cluster's identifier under the DB instance resource type",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED_CLUSTER}"),
+            STORED_CLUSTER.to_string(),
+        ),
     ];
 
     for (case, resource, identifier) in &rows {
@@ -356,7 +394,7 @@ async fn a_db_cluster_arn_that_names_no_cluster_is_reported_absent() {
         assert_eq!(
             message,
             format!("{RESOURCE_NOT_FOUND}{identifier}"),
-            "case {case:?}: expected the report to name the cluster {identifier:?}, got \
+            "case {case:?}: expected the report to name the resource {identifier:?}, got \
              {message:?}"
         );
         // The report names the resource, so the whole value the member carried has no place
@@ -364,7 +402,7 @@ async fn a_db_cluster_arn_that_names_no_cluster_is_reported_absent() {
         assert_ne!(
             message,
             format!("{RESOURCE_NOT_FOUND}{resource}"),
-            "case {case:?}: expected the cluster identifier and not the whole value, got \
+            "case {case:?}: expected the resource identifier and not the whole value, got \
              {message:?}"
         );
         let fault_type = text(&body, "Type");
@@ -374,19 +412,24 @@ async fn a_db_cluster_arn_that_names_no_cluster_is_reported_absent() {
         );
     }
 
-    // The control: the stored cluster's own ARN resolves, and is answered with its
-    // pending-action report rather than reported absent.
-    let resolved = expect_ok(
-        "the stored cluster's ARN",
-        apply(
-            &router,
-            &format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:{STORED_CLUSTER}"),
-        )
-        .await,
-    );
-    assert_eq!(
-        text(&resolved, "ResourceIdentifier"),
-        format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:{STORED_CLUSTER}"),
-        "expected the report to name the resolved cluster, got {resolved}"
-    );
+    // The control: each stored resource's own ARN resolves, and is answered with its
+    // pending-action report rather than reported absent — so the rows above are about the
+    // identifier and not about the call.
+    for (case, resource) in [
+        (
+            "the stored cluster's ARN",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:{STORED_CLUSTER}"),
+        ),
+        (
+            "the stored instance's ARN",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED}"),
+        ),
+    ] {
+        let resolved = expect_ok(case, apply(&router, &resource).await);
+        assert_eq!(
+            text(&resolved, "ResourceIdentifier"),
+            resource,
+            "case {case:?}: expected the report to name the resolved resource, got {resolved}"
+        );
+    }
 }

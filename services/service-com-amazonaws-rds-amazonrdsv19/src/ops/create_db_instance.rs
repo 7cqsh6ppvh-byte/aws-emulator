@@ -492,6 +492,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 allocated_storage,
             )
             .map_err(CreateDBInstanceError::invalid_parameter_value)?;
+            // `MaxAllocatedStorage` is the ceiling Amazon RDS autoscales the instance's storage
+            // TO, so it has to leave room above the allocation the instance is created with:
+            // the published headroom, the same rule `ModifyDBInstance`, the read replica and
+            // the restores hold the pair to
+            // ([`crate::state::storage_autoscaling::check_max_allocated_storage`]). A threshold
+            // under it is refused before anything is stored, so no instance comes up with an
+            // autoscaling ceiling Amazon RDS could not scale into.
+            if let Some(ceiling) = input.max_allocated_storage {
+                crate::state::storage_autoscaling::check_max_allocated_storage(
+                    allocated_storage,
+                    ceiling,
+                )
+                .map_err(CreateDBInstanceError::invalid_parameter_combination)?;
+            }
         }
         // `MasterUsername` carries the same documented constraints wherever it is taken —
         // the LENGTH its member publishes for the engine the account is created on, "first

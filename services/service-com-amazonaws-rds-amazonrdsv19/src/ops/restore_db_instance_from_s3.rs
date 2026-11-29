@@ -780,6 +780,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_value)?;
             }
+            // `MaxAllocatedStorage` is the ceiling Amazon RDS autoscales the restored
+            // instance's storage TO, held to the published headroom over the allocation the
+            // request names for it
+            // ([`crate::state::storage_autoscaling::check_max_allocated_storage`]).
+            if let (Some(ceiling), Some(allocated)) =
+                (input.max_allocated_storage, input.allocated_storage)
+            {
+                crate::state::storage_autoscaling::check_max_allocated_storage(allocated, ceiling)
+                    .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_combination)?;
+            }
             let db_parameter_group_name = input.db_parameter_group_name.clone().or_else(|| {
                 resolved_version.map(|entry| {
                     crate::state::default_db_parameter_group_name(entry.parameter_group_family)
