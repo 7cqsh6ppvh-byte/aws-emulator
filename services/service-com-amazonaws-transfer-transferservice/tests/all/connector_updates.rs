@@ -162,7 +162,9 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest() {
                     "MaxConcurrentConnections": 1,
                     "OrderedUserSecretVersionStages": ["AWSCURRENT"],
                 },
-                "EgressType": "SERVICE_MANAGED",
+                // The connector was created with no egress configuration, so it reports
+                // neither egress member, and no update names one here.
+                "EgressType": null,
                 "Status": "ACTIVE",
                 "LoggingRole": null,
                 // The members the service assigns itself are what the create resolved,
@@ -285,7 +287,9 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest() {
             &described,
             &json!({
                 "ConnectorId": connector_id,
-                "EgressType": "SERVICE_MANAGED",
+                // Created with no egress configuration, so neither egress member is
+                // reported, whichever members an update names.
+                "EgressType": null,
                 "Status": "ACTIVE",
                 "As2Config": null,
                 "EgressConfig": null,
@@ -354,7 +358,9 @@ async fn an_as2_connectors_members_update_the_same_way() {
                     "MessageSubject": "invoices for the next period",
                 },
                 "Url": "https://partner.example.com/as2",
-                "EgressType": "SERVICE_MANAGED",
+                // Created with no egress configuration, so neither egress member is
+                // reported.
+                "EgressType": null,
                 "SftpConfig": null,
             }),
         ),

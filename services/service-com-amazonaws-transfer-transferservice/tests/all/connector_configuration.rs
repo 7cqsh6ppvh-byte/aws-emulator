@@ -2,12 +2,12 @@
 
 //! What `CreateConnector` persists, and what a described connector reports.
 //!
-//! Six rules, each asserted over a TABLE of inputs rather than one recorded call:
+//! Seven rules, each asserted over a TABLE of inputs rather than one recorded call:
 //!
 //! 1. a created connector is STORED: the call mints a `ConnectorId` of the modelled
 //!    shape, and a later `DescribeConnector` reports every member the caller supplied
 //!    exactly as supplied plus every member the service resolves — the ARN, the id, the
-//!    egress type, the status and the nested documented defaults
+//!    status and the nested documented defaults
 //!    ([`created_connectors_are_described_exactly_as_configured`]);
 //! 2. every member the SERVICE settles for itself is resolved at create time and
 //!    reported by every read — the address type, the security policy, the egress
@@ -25,7 +25,12 @@
 //!    ([`each_required_as2_config_member_is_required_on_its_own`]);
 //! 6. a `Url` that names no endpoint earns the sentence for ITS OWN condition — nothing
 //!    but path information, or a host that could never be resolved
-//!    ([`a_url_that_names_no_endpoint_earns_the_sentence_for_its_own_condition`]).
+//!    ([`a_url_that_names_no_endpoint_earns_the_sentence_for_its_own_condition`]);
+//! 7. a connector's egress members report the egress configuration it was CREATED with:
+//!    both `EgressType` and `EgressConfig` for a connector configured for VPC Lattice,
+//!    and neither for a connector created with no egress configuration at all, whose
+//!    egress the assigned `ServiceManagedEgressIpAddresses` report
+//!    ([`a_connector_reports_its_egress_type_only_with_the_configuration_that_selected_it`]).
 //!
 //! The rows differ along the protocol configuration (AS2 or SFTP), the egress type
 //! (service-managed or VPC Lattice), how many of the nested members the request
@@ -94,10 +99,11 @@ async fn describe_connector(emulator: &Emulator, case: &str, connector_id: &str)
 
 /// RULE: `CreateConnector` persists the connector it is given and answers a minted
 /// `ConnectorId`; `DescribeConnector` then reports every supplied member exactly as
-/// supplied and every member the service resolves — `Arn`, `ConnectorId`, `EgressType`
-/// (`VPC_LATTICE` with an `EgressConfig`, else the modelled default `SERVICE_MANAGED`),
-/// `Status` `ACTIVE`, the tag set as a list, and each nested member at the default its
-/// own model doc states.
+/// supplied and every member the service resolves — `Arn`, `ConnectorId`, the egress
+/// members for a connector whose create configured egress (`EgressType` `VPC_LATTICE`
+/// beside its `EgressConfig`, and neither member for a connector created with no egress
+/// configuration at all), `Status` `ACTIVE`, the tag set as a list, and each nested
+/// member at the default its own model doc states.
 ///
 /// The rows differ along the protocol configuration, the egress type, how many nested
 /// members the request supplies, which enum value each carries, the list lengths, and
@@ -131,7 +137,12 @@ async fn created_connectors_are_described_exactly_as_configured() {
                     "EncryptionAlgorithm": "NONE",
                     "SigningAlgorithm": "NONE",
                 },
-                "EgressType": "SERVICE_MANAGED",
+                // Created with no egress configuration, so neither egress member is
+                // reported: an absent `EgressType` is the modelled default
+                // `SERVICE_MANAGED`, and the service-managed addresses are what report
+                // this connector's egress (see
+                // `a_connector_reports_its_egress_type_only_with_the_configuration_that_selected_it`).
+                "EgressType": null,
                 "Status": "ACTIVE",
                 "Tags": [],
                 "SftpConfig": null,
@@ -188,7 +199,9 @@ async fn created_connectors_are_described_exactly_as_configured() {
                     "BasicAuthSecretId": "arn:aws:secretsmanager:us-east-1:000000000000:secret:as2-basic",
                     "PreserveContentType": "ENABLED",
                 },
-                "EgressType": "SERVICE_MANAGED",
+                // Created with no egress configuration, so neither egress member is
+                // reported.
+                "EgressType": null,
                 "Status": "ACTIVE",
                 "Tags": [
                     {"Key": "team", "Value": "edi"},
@@ -217,7 +230,9 @@ async fn created_connectors_are_described_exactly_as_configured() {
                     "MaxConcurrentConnections": 1,
                     "OrderedUserSecretVersionStages": ["AWSCURRENT"],
                 },
-                "EgressType": "SERVICE_MANAGED",
+                // Created with no egress configuration, so neither egress member is
+                // reported.
+                "EgressType": null,
                 "Status": "ACTIVE",
                 "As2Config": null,
                 "EgressConfig": null,
@@ -258,7 +273,9 @@ async fn created_connectors_are_described_exactly_as_configured() {
                     ],
                     "OrderedUserSecretVersionStages": ["AWSCURRENT", "AWSPREVIOUS"],
                 },
-                "EgressType": "SERVICE_MANAGED",
+                // Created with no egress configuration, so neither egress member is
+                // reported.
+                "EgressType": null,
                 "Status": "ACTIVE",
                 "IpAddressType": "IPV4",
             }),
@@ -450,6 +467,162 @@ async fn a_connectors_arn_carries_the_region_the_request_was_signed_for() {
             arn,
             format!("arn:aws:transfer:{region}:{ACCOUNT}:connector/{connector_id}"),
             "case {region:?}: expected the ARN to carry the signed region, got {arn:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rule 7: which egress members a described connector reports.
+// ---------------------------------------------------------------------------
+
+/// RULE: a connector's egress members report the egress configuration it was created
+/// with. `EgressType` is the "type of egress configuration for the connector" and
+/// `EgressConfig` is that configuration, so the two travel together: a connector created
+/// with a VPC Lattice egress configuration reports both, and a connector created with no
+/// egress configuration at all reports NEITHER — the member's modelled
+/// `@default("SERVICE_MANAGED")`
+/// (`smithy_query(query="shape",shape="DescribedConnector")`) is what an absent
+/// `EgressType` means to a client, and the `ServiceManagedEgressIpAddresses` such a
+/// connector was assigned are what report its egress.
+///
+/// The rows differ along the protocol configuration (AS2, SFTP), whether an egress
+/// configuration is supplied at all, which other members the create carries, and the port
+/// the egress configuration names (left to its documented default, and at the top of
+/// `PortNumber`'s modelled range) — so the member set is asserted over the class rather
+/// than for one create.
+#[tokio::test]
+async fn a_connector_reports_its_egress_type_only_with_the_configuration_that_selected_it() {
+    let emulator = Emulator::new();
+
+    // (case, the create, the `EgressType` the described connector must report — `None`
+    // for a connector that reports no egress member at all)
+    let rows: Vec<(&str, Value, Option<&str>)> = vec![
+        (
+            "AS2 over HTTPS, no egress configuration of any kind",
+            json!({
+                "AccessRole": ROLE,
+                "Url": "https://partner.example.com/as2",
+                "As2Config": {
+                    "LocalProfileId": LOCAL_PROFILE,
+                    "PartnerProfileId": PARTNER_PROFILE,
+                    "MdnResponse": "NONE",
+                    "Compression": "DISABLED",
+                    "EncryptionAlgorithm": "NONE",
+                    "SigningAlgorithm": "NONE",
+                },
+            }),
+            None,
+        ),
+        (
+            "AS2 over plain HTTP with a logging role and tags, no egress configuration",
+            json!({
+                "AccessRole": ROLE,
+                "LoggingRole": "arn:aws:iam::000000000000:role/transfer-logging",
+                "Url": "http://partner.example.com:8080/as2",
+                "IpAddressType": "DUALSTACK",
+                "As2Config": {
+                    "LocalProfileId": LOCAL_PROFILE,
+                    "PartnerProfileId": PARTNER_PROFILE,
+                    "Compression": "ZLIB",
+                    "EncryptionAlgorithm": "AES256_CBC",
+                    "SigningAlgorithm": "SHA384",
+                },
+                "Tags": [{"Key": "team", "Value": "edi"}],
+            }),
+            None,
+        ),
+        (
+            "SFTP to a partner endpoint, no egress configuration",
+            json!({
+                "AccessRole": ROLE,
+                "Url": "sftp://partner.example.com",
+                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+            }),
+            None,
+        ),
+        (
+            "SFTP over VPC Lattice, the port left to its documented default",
+            json!({
+                "AccessRole": ROLE,
+                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
+                "EgressConfig": {
+                    "VpcLattice": {"ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN},
+                },
+            }),
+            Some("VPC_LATTICE"),
+        ),
+        (
+            "SFTP over VPC Lattice at the top of PortNumber's modelled range (65535)",
+            json!({
+                "AccessRole": ROLE,
+                "SftpConfig": {"UserSecretId": "sftp", "MaxConcurrentConnections": 3},
+                "EgressConfig": {
+                    "VpcLattice": {
+                        "ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN,
+                        "PortNumber": 65535,
+                    },
+                },
+            }),
+            Some("VPC_LATTICE"),
+        ),
+    ];
+
+    for (case, request, expected) in rows {
+        let connector_id = create_connector(&emulator, case, request).await;
+        let described = describe_connector(&emulator, case, &connector_id).await;
+        let members = described.as_object().unwrap_or_else(|| {
+            panic!("case {case:?}: expected the described connector to be an object, got {described:?}")
+        });
+
+        match expected {
+            None => {
+                assert!(
+                    !members.contains_key("EgressType"),
+                    "case {case:?}: expected a connector created with no egress \
+                     configuration to carry no EgressType member at all, got {:?}",
+                    members.get("EgressType")
+                );
+                assert!(
+                    !members.contains_key("EgressConfig"),
+                    "case {case:?}: expected no EgressConfig either, got {:?}",
+                    members.get("EgressConfig")
+                );
+                // The egress such a connector HAS is the set of addresses the service
+                // assigned it, which is what a client reads to allow-list it.
+                assert_ipv4_addresses(
+                    case,
+                    member_of(&described, "ServiceManagedEgressIpAddresses"),
+                );
+            }
+            Some(egress_type) => {
+                assert_eq!(
+                    members.get("EgressType").and_then(Value::as_str),
+                    Some(egress_type),
+                    "case {case:?}: expected the egress type its configuration selected, \
+                     got {:?}",
+                    members.get("EgressType")
+                );
+                assert!(
+                    members.contains_key("EgressConfig"),
+                    "case {case:?}: expected the egress configuration beside the type it \
+                     selected, got {described:?}"
+                );
+                assert!(
+                    !members.contains_key("ServiceManagedEgressIpAddresses"),
+                    "case {case:?}: expected no service-managed addresses for a connector \
+                     whose traffic leaves through the customer's own VPC, got {:?}",
+                    members.get("ServiceManagedEgressIpAddresses")
+                );
+            }
+        }
+
+        // The member set is a fact of the stored connector rather than of how often it
+        // is read, so a second read answers exactly the same body.
+        let again = describe_connector(&emulator, case, &connector_id).await;
+        assert_eq!(
+            again, described,
+            "case {case:?}: two reads of one connector must answer the same member set, \
+             got {again:?} after {described:?}"
         );
     }
 }

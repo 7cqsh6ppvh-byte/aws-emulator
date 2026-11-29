@@ -187,8 +187,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             }),
             // `EgressType` is modelled `@required` with `@default("SERVICE_MANAGED")`, so
-            // every described connector carries one: the kind its stored configuration
-            // selected (`state::connector_egress_type`).
+            // the record carries the kind its stored configuration selected
+            // (`state::connector_egress_type`); whether the BODY reports the member is
+            // `ReportedConnector`'s decision, which leaves it out for a connector that
+            // reports no egress configuration.
             egress_type: stored.egress_type.clone(),
             // `ErrorMessage` carries "details when the connector is in ERRORED status";
             // nothing here leaves a connector in that status, so there is none.
@@ -197,6 +199,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ip_address_type: Some(stored.ip_address_type.clone()),
         };
 
-        Ok(DescribeConnectorOutput { connector })
+        Ok(DescribeConnectorOutput {
+            // The connector as a READ puts it on the wire: the egress type travels with
+            // the egress configuration that selected it, so a connector created with
+            // none reports neither member.
+            connector: ReportedConnector(connector),
+        })
     }
 }

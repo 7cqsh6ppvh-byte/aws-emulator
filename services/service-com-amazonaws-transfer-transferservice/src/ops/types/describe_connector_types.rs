@@ -20,7 +20,7 @@ pub struct DescribeConnectorInput {
 #[smithy_macros::smithy(shape = "com.amazonaws.transfer#DescribeConnectorResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeConnectorOutput {
-    pub connector: DescribedConnector,
+    pub connector: ReportedConnector,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.transfer#DescribedConnector")]
@@ -55,5 +55,291 @@ pub enum DescribedConnectorEgressConfig {
 pub struct DescribedConnectorVpcLatticeEgressConfig {
     pub resource_configuration_arn: String,
     pub port_number: Option<i32>,
+}
+
+use ::aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
+use ::aws_smithy_schema::Schema;
+use ::aws_smithy_types::{BigDecimal, BigInteger, DateTime, Document};
+
+/// The member name a connector's egress TYPE is reported under — the member a connector
+/// with no egress configuration carries none of (see [`ReportedConnector`]).
+const EGRESS_TYPE_MEMBER: &str = "EgressType";
+
+/// A [`DescribedConnector`] as a read of a connector puts it on the wire: the record,
+/// with the egress type left out for a connector that reports no egress configuration.
+///
+/// `EgressType` is the "type of egress configuration for the connector" and
+/// `EgressConfig` is that configuration, so the two travel together: a connector created
+/// with an egress configuration reports both, and a connector created with none reports
+/// neither — the member's modelled `@default`
+/// ([`crate::state::DEFAULT_CONNECTOR_EGRESS_TYPE`]) is what an absent `EgressType` means
+/// to a client, and the addresses such a connector was assigned
+/// (`ServiceManagedEgressIpAddresses`) are what report its egress. The stored record is
+/// unchanged: the type is held on the connector, which is what every cross-member rule of
+/// this service reads ([`crate::state::connector_egress_type`]), and only the BODY leaves
+/// the member out.
+///
+/// The model gives the member `@required`, so the generated shape holds it as a bare
+/// `String` and the generated serializer writes every such field unconditionally; this
+/// wrapper is what omits one, the same way [`ReportedWorkflowStep`] adds one. Everything
+/// else about the shape — its members, their wire names and its schema — stays the
+/// model's: this type delegates.
+#[derive(Debug, Clone, Default)]
+pub struct ReportedConnector(pub DescribedConnector);
+
+impl ReportedConnector {
+    /// The shape this reports is still `com.amazonaws.transfer#DescribedConnector`: the
+    /// wrapper changes how a connector is WRITTEN, never which shape it is.
+    pub const SCHEMA: Schema = DescribedConnector::SCHEMA;
+
+    /// Whether this connector has an egress type to report: exactly when it reports the
+    /// egress configuration that selected one. `ConnectorEgressConfig` is a union whose
+    /// only member is the VPC Lattice configuration, so a connector carrying one is a
+    /// `VPC_LATTICE` connector and a connector carrying none was created with no egress
+    /// configuration at all ([`crate::state::connector_egress_type`]).
+    fn reports_egress_type(&self) -> bool {
+        self.0.egress_config.is_some()
+    }
+}
+
+impl SerializableStruct for ReportedConnector {
+    fn serialize_members(&self, serializer: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        if self.reports_egress_type() {
+            return self.0.serialize_members(serializer);
+        }
+        self.0.serialize_members(&mut Without {
+            inner: serializer,
+            member: EGRESS_TYPE_MEMBER,
+        })
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for ReportedConnector {
+    fn deserialize(
+        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> Result<Self, SerdeError> {
+        Ok(Self(
+            <DescribedConnector as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(
+                deserializer,
+            )?,
+        ))
+    }
+}
+
+/// The serializer a record's members are written through when one of them is left out:
+/// every call is the codec's own, except the member named `member`, which is not written
+/// at all.
+///
+/// Only the members of the structure being written are subject to it. A nested structure,
+/// list or map is handed to the codec's own serializer unchanged, so nothing below the
+/// record can lose a member.
+struct Without<'a> {
+    inner: &'a mut dyn ShapeSerializer,
+    /// The Smithy member name that is not written, as the member's own schema spells it.
+    member: &'static str,
+}
+
+impl Without<'_> {
+    /// Whether `schema` is the member this walk leaves out.
+    fn omits(&self, schema: &Schema) -> bool {
+        schema.member_name() == Some(self.member)
+    }
+}
+
+impl ShapeSerializer for Without<'_> {
+    fn write_struct(
+        &mut self,
+        schema: &Schema,
+        value: &dyn SerializableStruct,
+    ) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_struct(schema, value)
+    }
+
+    fn write_list(
+        &mut self,
+        schema: &Schema,
+        write_elements: &dyn Fn(&mut dyn ShapeSerializer) -> Result<(), SerdeError>,
+    ) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_list(schema, write_elements)
+    }
+
+    fn write_map(
+        &mut self,
+        schema: &Schema,
+        write_entries: &dyn Fn(&mut dyn ShapeSerializer) -> Result<(), SerdeError>,
+    ) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_map(schema, write_entries)
+    }
+
+    fn write_boolean(&mut self, schema: &Schema, value: bool) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_boolean(schema, value)
+    }
+
+    fn write_byte(&mut self, schema: &Schema, value: i8) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_byte(schema, value)
+    }
+
+    fn write_short(&mut self, schema: &Schema, value: i16) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_short(schema, value)
+    }
+
+    fn write_integer(&mut self, schema: &Schema, value: i32) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_integer(schema, value)
+    }
+
+    fn write_long(&mut self, schema: &Schema, value: i64) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_long(schema, value)
+    }
+
+    fn write_float(&mut self, schema: &Schema, value: f32) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_float(schema, value)
+    }
+
+    fn write_double(&mut self, schema: &Schema, value: f64) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_double(schema, value)
+    }
+
+    fn write_big_integer(&mut self, schema: &Schema, value: &BigInteger) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_big_integer(schema, value)
+    }
+
+    fn write_big_decimal(&mut self, schema: &Schema, value: &BigDecimal) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_big_decimal(schema, value)
+    }
+
+    fn write_string(&mut self, schema: &Schema, value: &str) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_string(schema, value)
+    }
+
+    fn write_blob(&mut self, schema: &Schema, value: &[u8]) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_blob(schema, value)
+    }
+
+    fn write_timestamp(&mut self, schema: &Schema, value: &DateTime) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_timestamp(schema, value)
+    }
+
+    fn write_document(&mut self, schema: &Schema, value: &Document) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_document(schema, value)
+    }
+
+    fn write_null(&mut self, schema: &Schema) -> Result<(), SerdeError> {
+        if self.omits(schema) {
+            return Ok(());
+        }
+        self.inner.write_null(schema)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One described connector as a create stores one: `egress_type` the kind its
+    /// configuration selected, and the configuration itself when it has one.
+    fn connector(egress_type: &str, egress_config: bool) -> DescribedConnector {
+        DescribedConnector {
+            arn: "arn:aws:transfer:us-east-1:000000000000:connector/c-0123456789abcdef0"
+                .to_string(),
+            connector_id: Some("c-0123456789abcdef0".to_string()),
+            egress_type: egress_type.to_string(),
+            egress_config: egress_config.then(|| {
+                DescribedConnectorEgressConfig::VpcLattice(
+                    DescribedConnectorVpcLatticeEgressConfig {
+                        resource_configuration_arn: "arn:aws:vpc-lattice:us-east-1:000000000000:\
+                             resourceconfiguration/rcfg-0123456789abcdef0"
+                            .to_string(),
+                        port_number: Some(crate::state::DEFAULT_VPC_LATTICE_PORT),
+                    },
+                )
+            }),
+            status: crate::state::CONNECTOR_STATUS_ACTIVE.to_string(),
+            ..DescribedConnector::default()
+        }
+    }
+
+    /// RULE: a connector reports its egress type exactly when it reports the egress
+    /// configuration that selected one, so the member is written for a connector
+    /// configured for VPC Lattice and left out for one created with no egress
+    /// configuration at all. Asked of the records a create stores rather than of a body,
+    /// so the decision is pinned without a server.
+    #[test]
+    fn the_egress_type_is_reported_only_with_the_configuration_that_selected_it() {
+        let rows: [(&str, &str, bool, bool); 2] = [
+            (
+                "a connector created with no egress configuration",
+                crate::state::CONNECTOR_EGRESS_TYPE_SERVICE_MANAGED,
+                false,
+                false,
+            ),
+            (
+                "a connector created with a VPC Lattice egress configuration",
+                crate::state::CONNECTOR_EGRESS_TYPE_VPC_LATTICE,
+                true,
+                true,
+            ),
+        ];
+        for (case, egress_type, egress_config, expected) in rows {
+            let reported = ReportedConnector(connector(egress_type, egress_config));
+            let reports = reported.reports_egress_type();
+            assert_eq!(
+                reports, expected,
+                "case {case:?}: expected reports_egress_type {expected}, got {reports}"
+            );
+            assert_eq!(
+                reported.0.egress_type, egress_type,
+                "case {case:?}: the stored record keeps its egress type, got {:?}",
+                reported.0.egress_type
+            );
+        }
+    }
 }
 
