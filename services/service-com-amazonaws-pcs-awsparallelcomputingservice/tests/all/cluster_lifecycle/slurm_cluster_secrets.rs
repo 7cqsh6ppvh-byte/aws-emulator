@@ -19,7 +19,10 @@
 //!   `OwningService`, and refuses a caller's own `DeleteSecret`;
 //! * what the secret HOLDS is the key material, so `GetSecretValue` on the ARN a cluster
 //!   reports answers with it, under the version that cluster reports, and two clusters never
-//!   share a key;
+//!   share a key; the WHOLE value is the standard-alphabet base64 encoding of the key's raw
+//!   bytes and nothing else — no envelope, member name, quoting or surrounding whitespace — so
+//!   the strict decode the documented way of retrieving a cluster's key pipes it through yields
+//!   the key;
 //! * the keys are the CLUSTER's: a read never changes or re-mints them, an update that turns
 //!   the REST API on adds the JWT key without touching the shared key, and deleting the cluster
 //!   releases both secrets;
@@ -65,6 +68,10 @@ const POLL_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long one poll pass waits before looking again.
 const POLL_PAUSE: Duration = Duration::from_millis(20);
+
+/// The staging label Secrets Manager puts on a secret's current version, which is the version a
+/// cluster reports for a key it has just been given.
+const CURRENT_VERSION_STAGE: &str = "AWSCURRENT";
 
 /// One emulator carrying PCS AND Secrets Manager on the same shared engine.
 fn emulator() -> MultiServiceRouter {
@@ -187,18 +194,18 @@ fn reported_key(cluster: &Value, member: &str) -> (String, String) {
 }
 
 /// Assert that `secret_arn` names a secret THIS emulator holds, that it is a secret PCS owns,
-/// and that it carries `document_member`'s key material under the version the cluster reported
-/// — and answer that material.
+/// and that its value is the key material the cluster reports through `key_member`, staked at
+/// the version the cluster reported — and answer that value.
 async fn asserted_secret(
     secrets: &::aws_sdk_secretsmanager::Client,
     case: &str,
     cluster_id: &str,
     (secret_arn, secret_version): (&str, &str),
-    document_member: &str,
+    key_member: &str,
 ) -> String {
     assert!(
         !secret_arn.is_empty() && !secret_version.is_empty(),
-        "case {case:?}: expected a secretArn and a secretVersion for {document_member:?}, got \
+        "case {case:?}: expected a secretArn and a secretVersion for {key_member:?}, got \
          {secret_arn:?} and {secret_version:?}"
     );
     let described = secrets
@@ -260,25 +267,53 @@ async fn asserted_secret(
          {:?}",
         held.version_id()
     );
-    let document: Value = serde_json::from_str(held.secret_string().unwrap_or_default())
-        .unwrap_or_else(|error| {
-            panic!("case {case:?}: the secret at {secret_arn} holds no JSON document: {error}")
-        });
-    let material = document[document_member]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    let decoded = ::aws_smithy_types::base64::decode(&material).unwrap_or_else(|error| {
-        panic!(
-            "case {case:?}: expected {document_member:?} to carry base64 key material, got \
-             {material:?} ({error})"
-        )
-    });
+    let material = held.secret_string().unwrap_or_default().to_string();
+    let decoded = decoded_key_material(case, key_member, &material);
     assert!(
         !decoded.is_empty(),
-        "case {case:?}: expected {document_member:?} to carry key material, got {material:?}"
+        "case {case:?}: expected {key_member:?} to carry key material, got {material:?}"
     );
     material
+}
+
+/// The bytes one key secret's WHOLE value decodes to under the strict standard-alphabet base64
+/// decode the documented way of retrieving a cluster's key pipes that value straight through
+/// (`... --query SecretString --output text | base64 -d > slurm.key`).
+///
+/// The whole value has to satisfy it: an envelope around the key, a member name, quoting or
+/// surrounding whitespace all fail here, exactly as they fail for a client that follows that
+/// procedure. Re-encoding the bytes has to give the value back, which is what says the value is
+/// the encoding of the key's bytes and nothing besides.
+fn decoded_key_material(case: &str, key_member: &str, value: &str) -> Vec<u8> {
+    assert!(
+        !value.is_empty(),
+        "case {case:?}: expected {key_member:?} to hold base64 key material, got an empty value"
+    );
+    let stray: Vec<char> = value
+        .trim_end_matches('=')
+        .chars()
+        .filter(|character| {
+            !(character.is_ascii_alphanumeric() || *character == '+' || *character == '/')
+        })
+        .collect();
+    assert!(
+        stray.is_empty(),
+        "case {case:?}: expected {key_member:?}'s whole value to be standard-alphabet base64 and \
+         nothing else, got {value:?} carrying {stray:?}"
+    );
+    let decoded = ::aws_smithy_types::base64::decode(value).unwrap_or_else(|error| {
+        panic!(
+            "case {case:?}: expected {key_member:?}'s value to decode as base64, got {value:?} \
+             ({error})"
+        )
+    });
+    assert_eq!(
+        ::aws_smithy_types::base64::encode(&decoded),
+        value,
+        "case {case:?}: expected {key_member:?}'s value to be exactly the base64 encoding of the \
+         key's bytes, got {value:?}"
+    );
+    decoded
 }
 
 /// Poll until the secret at `secret_arn` has left Secrets Manager, asserting on every look that
@@ -408,7 +443,7 @@ async fn every_cluster_reports_slurm_keys_naming_secrets_this_emulator_holds() {
             case,
             &cluster_id,
             (&read_auth.0, &read_auth.1),
-            "slurm_key",
+            "authKey",
         )
         .await;
         every_key.push((format!("{case} authKey"), auth_material));
@@ -436,7 +471,7 @@ async fn every_cluster_reports_slurm_keys_naming_secrets_this_emulator_holds() {
             case,
             &cluster_id,
             (&read_jwt.0, &read_jwt.1),
-            "jwt_key",
+            "jwtAuth.jwtKey",
         )
         .await;
         every_key.push((format!("{case} jwtKey"), jwt_material));
@@ -452,6 +487,161 @@ async fn every_cluster_reports_slurm_keys_naming_secrets_this_emulator_holds() {
             "case {:?} and {:?}: expected different key material, got the same",
             every_key[left].0, every_key[right].0
         );
+    }
+}
+
+/// One row of the key-value table: how a cluster comes to hold its keys, and which of its
+/// members then report one.
+struct KeyValueCase {
+    case: &'static str,
+    cluster: &'static str,
+    /// The `slurmConfiguration` the create carries, when it carries one.
+    slurm: Option<Value>,
+    /// Whether an `UpdateCluster` turns the Slurm REST API on after the create, so the row
+    /// covers a key minted by an UPDATE beside the ones a create mints.
+    enabled_by_update: bool,
+    /// Whether the cluster then reports `slurmConfiguration.jwtAuth.jwtKey`.
+    jwt_key: bool,
+}
+
+/// The rows, spanning what the rule generalises over: which KEY the secret holds (the shared
+/// Slurm key, the JWT key), and which call MINTED it (a create that asked for nothing, a create
+/// that enabled the Slurm REST API, an update that enabled it afterwards).
+fn key_value_cases() -> Vec<KeyValueCase> {
+    vec![
+        KeyValueCase {
+            case: "the shared key of a create that names no Slurm configuration",
+            cluster: "value-no-slurm",
+            slurm: None,
+            enabled_by_update: false,
+            jwt_key: false,
+        },
+        KeyValueCase {
+            case: "both keys of a create that enables the Slurm REST API",
+            cluster: "value-rest-standard",
+            slurm: Some(json!({ "slurmRest": { "mode": "STANDARD" } })),
+            enabled_by_update: false,
+            jwt_key: true,
+        },
+        KeyValueCase {
+            case: "a JWT key an update minted",
+            cluster: "value-rest-turned-on",
+            slurm: Some(json!({ "slurmRest": { "mode": "NONE" } })),
+            enabled_by_update: true,
+            jwt_key: true,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_reported_key_secret_holds_the_bare_base64_key_and_nothing_else() {
+    let router = emulator();
+    let secrets = secrets_manager(&router);
+
+    for row in key_value_cases() {
+        let case = row.case;
+        ok(
+            &router,
+            case,
+            "CreateCluster",
+            create_request(&KeyCase {
+                case,
+                cluster: row.cluster,
+                slurm: row.slurm.clone(),
+                jwt_key: row.jwt_key,
+            }),
+        )
+        .await;
+        let mut cluster = active_cluster(&router, case, row.cluster).await;
+        if row.enabled_by_update {
+            ok(
+                &router,
+                case,
+                "UpdateCluster",
+                json!({
+                    "clusterIdentifier": row.cluster,
+                    "slurmConfiguration": { "slurmRest": { "mode": "STANDARD" } },
+                }),
+            )
+            .await;
+            cluster = active_cluster(&router, case, row.cluster).await;
+        }
+
+        let members: Vec<&str> = if row.jwt_key {
+            vec!["authKey", "jwtAuth"]
+        } else {
+            vec!["authKey"]
+        };
+        for member in members {
+            let (secret_arn, secret_version) = reported_key(&cluster, member);
+            assert!(
+                !secret_arn.is_empty() && !secret_version.is_empty(),
+                "case {case:?}: expected {member:?} to report a secret, got {cluster}"
+            );
+
+            // Every way the documented retrieval can name the version resolves to the one value
+            // the cluster's key lives in, and that value is the key's bytes base64-encoded and
+            // nothing besides.
+            let mut answers: Vec<(&str, String)> = Vec::new();
+            for (how, answer) in [
+                (
+                    "the secret id alone",
+                    secrets
+                        .get_secret_value()
+                        .secret_id(&secret_arn)
+                        .send()
+                        .await,
+                ),
+                (
+                    "the version the cluster reports",
+                    secrets
+                        .get_secret_value()
+                        .secret_id(&secret_arn)
+                        .version_id(&secret_version)
+                        .send()
+                        .await,
+                ),
+                (
+                    "the current staging label",
+                    secrets
+                        .get_secret_value()
+                        .secret_id(&secret_arn)
+                        .version_stage(CURRENT_VERSION_STAGE)
+                        .send()
+                        .await,
+                ),
+            ] {
+                let answer = answer.unwrap_or_else(|error| {
+                    panic!(
+                        "case {case:?}: GetSecretValue on {member:?}'s secret {secret_arn} by \
+                         {how} failed: {error}"
+                    )
+                });
+                assert_eq!(
+                    answer.version_id(),
+                    Some(secret_version.as_str()),
+                    "case {case:?}: expected GetSecretValue by {how} to answer the version \
+                     {member:?} reports, got {:?}",
+                    answer.version_id()
+                );
+                let value = answer.secret_string().unwrap_or_default().to_string();
+                let decoded = decoded_key_material(case, member, &value);
+                assert!(
+                    !decoded.is_empty(),
+                    "case {case:?}: expected {member:?}'s value read by {how} to decode to key \
+                     material, got {value:?}"
+                );
+                answers.push((how, value));
+            }
+            let (first_how, first_value) = answers[0].clone();
+            for (how, value) in &answers[1..] {
+                assert_eq!(
+                    value, &first_value,
+                    "case {case:?}: expected {member:?}'s value read by {how} to be the one read \
+                     by {first_how}, got {value:?}"
+                );
+            }
+        }
     }
 }
 
@@ -506,7 +696,14 @@ async fn an_update_that_enables_the_slurm_rest_api_adds_the_jwt_key() {
         auth_before,
         "case {case:?}: expected the shared Slurm key to be left exactly as it was, got {updated}"
     );
-    asserted_secret(&secrets, case, &cluster_id, (&jwt.0, &jwt.1), "jwt_key").await;
+    asserted_secret(
+        &secrets,
+        case,
+        &cluster_id,
+        (&jwt.0, &jwt.1),
+        "jwtAuth.jwtKey",
+    )
+    .await;
 
     // A later update neither re-mints a key the cluster already holds nor drops one.
     let settled = active_cluster(&router, case, cluster).await;
@@ -677,7 +874,7 @@ async fn an_update_that_disables_the_slurm_rest_api_takes_the_jwt_key_off() {
             case,
             &cluster_id,
             (&jwt_before.0, &jwt_before.1),
-            "jwt_key",
+            "jwtAuth.jwtKey",
         )
         .await;
         assert!(
@@ -712,7 +909,7 @@ async fn an_update_that_disables_the_slurm_rest_api_takes_the_jwt_key_off() {
             case,
             &cluster_id,
             (&auth_before.0, &auth_before.1),
-            "slurm_key",
+            "authKey",
         )
         .await;
 
@@ -740,7 +937,7 @@ async fn an_update_that_disables_the_slurm_rest_api_takes_the_jwt_key_off() {
                 case,
                 &cluster_id,
                 (&jwt_before.0, &jwt_before.1),
-                "jwt_key",
+                "jwtAuth.jwtKey",
             )
             .await;
             continue;

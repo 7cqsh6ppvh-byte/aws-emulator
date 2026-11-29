@@ -18,12 +18,22 @@
 //! THE RULE this module implements: what a cluster reports for either key names a secret this
 //! emulator REALLY HOLDS. Each secret is created through Secrets Manager's own `CreateSecret`,
 //! so `GetSecretValue` on the ARN a cluster reports answers with the key material, and the
-//! version a cluster reports is the version that service staked. Secrets Manager is reached
+//! version a cluster reports is the version that service staked.
+//!
+//! Secrets Manager is reached
 //! the way this service reaches every other — over the in-process callback
 //! ([`smithy_server_runtime::OperationContext::callback`]), so this crate names no other
 //! service's crate and nothing leaves the process; the Region the request was signed for is
 //! read as a Region LABEL before it can reach an endpoint authority, exactly as
 //! [`super::ec2_client`] reads it.
+//!
+//! WHAT such a secret holds is the key material and NOTHING ELSE: the whole value is the
+//! standard-alphabet base64 encoding of the generated key's raw bytes ([`generated_key`]), with
+//! no envelope, member name, quoting or surrounding whitespace around it. That is what the
+//! documented way of retrieving a cluster's key relies on — the value read out of
+//! `GetSecretValue` is piped straight through a base64 decoder into the controller's key file —
+//! so a client that follows it writes the shared key's bytes rather than the text of a document
+//! carrying them.
 //!
 //! WHO creates it matters as much as that it exists. Such a secret is PCS's OWN: it is named
 //! under the prefix AWS reserves for the service that manages a secret
@@ -75,14 +85,6 @@ pub fn auth_key_secret_name(cluster_id: &str) -> String {
 pub fn jwt_key_secret_name(cluster_id: &str) -> String {
     format!("{MANAGED_SECRET_NAME_PREFIX}slurm-jwt-{cluster_id}")
 }
-
-/// The member of a cluster secret's JSON document the shared Slurm key is carried under. The
-/// document is what a client reads the key material out of, and the key is binary, so it is
-/// carried base64-encoded ([`generated_key`]).
-const AUTH_KEY_DOCUMENT_MEMBER: &str = "slurm_key";
-
-/// The member of the JWT secret's document the JWT key is carried under, written the same way.
-const JWT_KEY_DOCUMENT_MEMBER: &str = "jwt_key";
 
 /// How many bytes of key material one generated Slurm key carries: a 256-bit shared key, which
 /// is the width of the HMAC-SHA256 token signing the Slurm REST API's JSON web tokens use and
@@ -330,7 +332,6 @@ pub async fn mint<Eng: Send + Sync + 'static>(
             &secrets,
             cluster_arn,
             &auth_key_secret_name(cluster_id),
-            AUTH_KEY_DOCUMENT_MEMBER,
         )
         .await
         .map(|(secret_arn, secret_version)| SlurmAuthKey {
@@ -349,7 +350,6 @@ pub async fn mint<Eng: Send + Sync + 'static>(
             &secrets,
             cluster_arn,
             &jwt_key_secret_name(cluster_id),
-            JWT_KEY_DOCUMENT_MEMBER,
         )
         .await
         .map(|(secret_arn, secret_version)| JwtKey {
@@ -433,9 +433,9 @@ fn secrets_region(cluster_arn: &str) -> Option<String> {
         .filter(|region| !region.is_empty())
 }
 
-/// Create one secret holding a freshly generated key under `document_member`, and report the
-/// ARN Secrets Manager allocated and the version it staked — `None` when the secret was not
-/// created, or was created without either.
+/// Create one secret whose value IS a freshly generated key, and report the ARN Secrets Manager
+/// allocated and the version it staked — `None` when the secret was not created, or was created
+/// without either.
 async fn created<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -443,7 +443,6 @@ async fn created<Eng: Send + Sync + 'static>(
     secrets: &::aws_sdk_secretsmanager::Client,
     cluster_arn: &str,
     name: &str,
-    document_member: &str,
 ) -> Option<(String, String)> {
     let key = generated_key(secrets).await?;
     // The secret is one PCS OWNS, so the create is made as PCS's OWN service principal acting
@@ -459,7 +458,7 @@ async fn created<Eng: Send + Sync + 'static>(
         .create_secret()
         .name(name)
         .client_request_token(fresh_version_token())
-        .secret_string(key_document(document_member, &key))
+        .secret_string(&key)
         .send()
         .await;
     let created = match created {
@@ -479,9 +478,9 @@ async fn created<Eng: Send + Sync + 'static>(
     ))
 }
 
-/// The key material one secret holds: [`SLURM_KEY_BYTES`] bytes from Secrets Manager's OWN
-/// generator (`GetRandomPassword`), carried base64-encoded, so a client that reads the secret
-/// decodes the document member into the bytes the daemons share.
+/// The key material one secret holds, which is the secret's WHOLE value: [`SLURM_KEY_BYTES`]
+/// bytes from Secrets Manager's OWN generator (`GetRandomPassword`), base64-encoded, so a
+/// client that reads the secret decodes that value straight into the bytes the daemons share.
 ///
 /// The generator is asked for one character per byte with no punctuation and no space, so the
 /// material is the same width whatever the generator is asked for, and the codec is the
@@ -506,11 +505,6 @@ async fn generated_key(secrets: &::aws_sdk_secretsmanager::Client) -> Option<Str
             None
         }
     }
-}
-
-/// The JSON document one key secret holds: the key material under the member naming the key.
-fn key_document(document_member: &str, key: &str) -> String {
-    ::serde_json::json!({ document_member: key }).to_string()
 }
 
 /// A version id for the secret version this call stakes.
