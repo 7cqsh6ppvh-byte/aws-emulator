@@ -14,10 +14,11 @@
 //! request:
 //!
 //! 1. The route reports the tag set the resource its `resourceArn` addresses carries —
-//!    the set the resource was created with, and the empty set for a resource created
-//!    with none — whatever the shape of that set, and for EVERY resource type the route
-//!    addresses, because the route addresses a resource by ARN alone and takes no
-//!    resource type.
+//!    the set the resource's create associated, and the empty set for a resource created
+//!    with none and carrying none, whatever the shape of that set, and for EVERY resource
+//!    type the route addresses, because the route addresses a resource by ARN alone and
+//!    takes no resource type. A resource whose create associates an entry of the service's
+//!    own carries that entry too (see [`template_tag_set`]).
 //! 2. It is a READ: the same ARN reports the same tag set however often it is asked, and
 //!    the resource's own reader keeps reporting that set too.
 //! 3. An ARN of a resource type the route addresses that this service holds no resource
@@ -260,6 +261,27 @@ pub(crate) async fn template_with_tags(router: &MultiServiceRouter, tags: &Value
         .to_string()
 }
 
+/// The complete tag set the replication configuration template `arn` carries after a
+/// create that named `requested`.
+///
+/// A created template's tag set is MORE than the create's own: the service records the
+/// template's ARN in it under `state::RESOURCE_ARN_TAG_KEY`, so every reader of that
+/// template — the create's body, a describe and this route — reports that entry beside the
+/// tags the create named. `crate::created_template_tag_set` is the suite about that rule;
+/// the suites that create a template on their way to something else build their
+/// expectation through this helper rather than keeping a second copy of the rule.
+pub(crate) fn template_tag_set(arn: &str, requested: &Value) -> Value {
+    let mut tags = requested
+        .as_object()
+        .expect("a JSON object of tags")
+        .clone();
+    tags.insert(
+        state::RESOURCE_ARN_TAG_KEY.to_string(),
+        Value::String(arn.to_string()),
+    );
+    Value::Object(tags)
+}
+
 /// Create a launch configuration template carrying `tags`, and answer its ARN.
 ///
 /// The tagging route does not address this resource type (see
@@ -400,9 +422,18 @@ async fn every_kind_of_resource_reports_its_own_tag_set_through_the_one_route() 
         );
     }
 
+    // A replication configuration template carries the entry the service records on it
+    // at create time as well, so what the route reports for it is the create's set
+    // through [`template_tag_set`].
+    let template_expected = template_tag_set(&template, &template_tags);
+
     for (case, arn, expected) in [
         ("a recovery plan", &plan, &plan_tags),
-        ("a replication configuration template", &template, &template_tags),
+        (
+            "a replication configuration template",
+            &template,
+            &template_expected,
+        ),
         ("a source server", &server, &server_tags),
     ] {
         let read = list_tags(&router, REGION, arn).await;
@@ -846,10 +877,30 @@ async fn a_write_reaches_every_kind_of_resource_through_the_one_route() {
         );
     }
 
-    for (case, arn, kind) in [
-        ("a recovery plan", &plan, "recovery-plan"),
-        ("a replication configuration template", &template, "template"),
-        ("a source server", &server, "source-server"),
+    // Each row carries the set its resource holds after the write and after the removal.
+    // They are the created set with the written key overlaid and the removed key taken
+    // off — plus, for a replication configuration template, the entry the service records
+    // on it at create time, which a write of another key and a removal of another key
+    // both leave where it is.
+    for (case, arn, after_write, after_removal) in [
+        (
+            "a recovery plan",
+            &plan,
+            json!({"kind": "recovery-plan", "added": "yes"}),
+            json!({"added": "yes"}),
+        ),
+        (
+            "a replication configuration template",
+            &template,
+            template_tag_set(&template, &json!({"kind": "template", "added": "yes"})),
+            template_tag_set(&template, &json!({"added": "yes"})),
+        ),
+        (
+            "a source server",
+            &server,
+            json!({"kind": "source-server", "added": "yes"}),
+            json!({"added": "yes"}),
+        ),
     ] {
         let answer = tag_resource(&router, REGION, arn, &json!({"added": "yes"})).await;
         assert_eq!(
@@ -859,8 +910,8 @@ async fn a_write_reaches_every_kind_of_resource_through_the_one_route() {
         let read = list_tags(&router, REGION, arn).await;
         assert_eq!(
             reported_tags(&read),
-            Some(&json!({"kind": kind, "added": "yes"})),
-            "case {case:?}: expected the written tag beside the created one, got {read:?}"
+            Some(&after_write),
+            "case {case:?}: expected {after_write}, got {read:?}"
         );
 
         let answer = untag_resource(&router, REGION, arn, &["kind"]).await;
@@ -871,8 +922,8 @@ async fn a_write_reaches_every_kind_of_resource_through_the_one_route() {
         let read = list_tags(&router, REGION, arn).await;
         assert_eq!(
             reported_tags(&read),
-            Some(&json!({"added": "yes"})),
-            "case {case:?}: expected only the written tag to remain, got {read:?}"
+            Some(&after_removal),
+            "case {case:?}: expected {after_removal}, got {read:?}"
         );
     }
 }

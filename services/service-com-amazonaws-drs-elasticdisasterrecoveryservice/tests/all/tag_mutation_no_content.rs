@@ -33,15 +33,20 @@ use crate::replication_configuration_template_lifecycle::{
     call_in, drs_with_engine, Answer, REGION,
 };
 use crate::resource_tags::{
-    list_tags, plan_with_tags, reported_tags, tag_resource, template_with_tags, untag_resource,
-    TAG_MUTATION_SUCCESS_STATUS,
+    list_tags, plan_with_tags, reported_tags, tag_resource, template_tag_set,
+    template_with_tags, untag_resource, TAG_MUTATION_SUCCESS_STATUS,
 };
 
-/// What a resource the route addresses looks like to this suite: how the case is named and
-/// the ARN the mutations are addressed to.
+/// What a resource the route addresses looks like to this suite: how the case is named,
+/// the ARN the mutations are addressed to, and the tag set it carries before them.
 struct Addressed {
     case: &'static str,
     arn: String,
+    /// The set the resource carries once created. It is the set the create named, plus —
+    /// for a resource whose create associates an entry of the service's own, as a
+    /// replication configuration template's does — that entry
+    /// (`crate::resource_tags::template_tag_set`).
+    carries: Value,
 }
 
 /// One resource of every type the route addresses AND this service holds, each created
@@ -76,14 +81,17 @@ async fn addressed_resources(
         Addressed {
             case: "a recovery plan",
             arn: plan,
+            carries: tags.clone(),
         },
         Addressed {
             case: "a replication configuration template",
+            carries: template_tag_set(&template, tags),
             arn: template,
         },
         Addressed {
             case: "a source server",
             arn: server,
+            carries: tags.clone(),
         },
     ]
 }
@@ -195,7 +203,7 @@ async fn a_served_tag_write_answers_no_content_for_every_addressed_resource() {
             let answer = tag_resource(&router, REGION, &resource.arn, written).await;
             assert_no_content(&case, &answer);
 
-            let expected = overlaid(&stored, written);
+            let expected = overlaid(&resource.carries, written);
             let read = list_tags(&router, REGION, &resource.arn).await;
             assert_eq!(
                 reported_tags(&read),
@@ -233,7 +241,7 @@ async fn a_served_tag_removal_answers_no_content_for_every_addressed_resource() 
             let answer = untag_resource(&router, REGION, &resource.arn, keys).await;
             assert_no_content(&case, &answer);
 
-            let expected = without(&stored, keys);
+            let expected = without(&resource.carries, keys);
             let read = list_tags(&router, REGION, &resource.arn).await;
             assert_eq!(
                 reported_tags(&read),

@@ -31,6 +31,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_drs_elasticdisasterrecoveryservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::resource_tags::template_tag_set;
+
 /// The region every request in this suite signs for. The service reads it from the
 /// SigV4 credential scope, so a template's ARN must carry THIS region and not the
 /// emulator's `us-east-1` default.
@@ -365,14 +367,31 @@ async fn create_persists_every_supplied_member_and_describe_reports_it() {
             "case {case}: unexpected ARN in {answer:?}"
         );
 
-        // Every member the request supplied comes back with the value it supplied.
+        // Every member the request supplied comes back with the value it supplied. The
+        // tag set is the one exception: a created template carries the entry the service
+        // records on it beside the tags the create named, so it is asserted through that
+        // rule's own helper right after the loop.
         for (member, sent) in body.as_object().expect("an object body") {
+            if member == "tags" {
+                continue;
+            }
             assert_eq!(
                 answer.member(member),
                 Some(sent),
                 "case {case}: member {member} was not stored as sent; got {answer:?}"
             );
         }
+        let arn = answer
+            .member("arn")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case}: no ARN in {answer:?}"))
+            .to_string();
+        let tags = template_tag_set(&arn, &body.get("tags").cloned().unwrap_or_else(|| json!({})));
+        assert_eq!(
+            answer.member("tags"),
+            Some(&tags),
+            "case {case}: expected the created template to carry {tags}, got {answer:?}"
+        );
 
         // And a read of that id reports exactly the record the create reported.
         let described = call(
@@ -389,18 +408,25 @@ async fn create_persists_every_supplied_member_and_describe_reports_it() {
         );
     }
 
-    // A template carries a tag set whether or not a create named one, so a create
-    // that sent no `tags` reports an empty map rather than an absent member.
+    // A template carries a tag set whether or not a create named one, so a create that
+    // sent no `tags` reports the one entry the service records on the template rather
+    // than an absent member.
     let minimal = call(
         &router,
         "DescribeReplicationConfigurationTemplates",
         &json!({"maxResults": 1}),
     )
     .await;
+    let minimal_arn = items(&minimal)[0]
+        .get("arn")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case minimal: no ARN in {minimal:?}"))
+        .to_string();
     assert_eq!(
         items(&minimal)[0].get("tags"),
-        Some(&json!({})),
-        "case minimal: no tags were supplied, so an empty set must be reported: {minimal:?}"
+        Some(&template_tag_set(&minimal_arn, &json!({}))),
+        "case minimal: no tags were supplied, so the service's own entry alone must be \
+         reported: {minimal:?}"
     );
     assert_eq!(
         items(&minimal)[0].get("autoReplicateNewDisks"),

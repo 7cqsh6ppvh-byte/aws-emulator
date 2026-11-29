@@ -82,8 +82,11 @@ pub struct ReplicationConfigurationTemplateRecord {
     pub data_plane_routing: Option<String>,
     pub create_public_ip: Option<bool>,
     pub staging_area_tags: HashMap<String, String>,
-    /// A template always carries a tag set, so a create that named none stores an
-    /// empty one: the service reports this member whether or not a client sent it.
+    /// The template's complete tag set: the tags its create named plus the entry the
+    /// service records itself (see [`created_template_tags`]). A template always
+    /// carries a tag set, so this member is reported whether or not a client sent one,
+    /// and it is the ONE set the tagging route reads and writes as well
+    /// (`crate::state::tags`).
     pub tags: HashMap<String, String>,
     pub pit_policy: Vec<PITPolicyRule>,
     /// A template always carries this setting — a create that named none stores the
@@ -281,6 +284,31 @@ pub fn field_validation_failed(message: String) -> ValidationException {
         reason: Some(FIELD_VALIDATION_FAILED.to_string()),
         field_list: None,
     }
+}
+
+/// The key of the entry this service itself records on a replication configuration
+/// template: the service keeps the template's own ARN in the template's tag set, so the
+/// entry can only be written once the id the ARN is built from has been minted.
+///
+/// A created template therefore carries this entry beside the tags its create named, and
+/// every reader of the template — the create's own body, a later describe, an update and
+/// the tagging route — reports it with them, because they all read the one stored set.
+pub const RESOURCE_ARN_TAG_KEY: &str = "resourceArn";
+
+/// The complete tag set a freshly minted replication configuration template carries: the
+/// tags the create named (an absent member is no tags at all), plus the service's own
+/// [`RESOURCE_ARN_TAG_KEY`] entry holding `arn`.
+///
+/// The service's entry records what the template IS, so it is written whatever the
+/// request named under that key — the value a reader finds there is the template's ARN
+/// and nothing else.
+pub fn created_template_tags(
+    arn: &str,
+    requested: Option<HashMap<String, String>>,
+) -> HashMap<String, String> {
+    let mut tags = requested.unwrap_or_default();
+    tags.insert(RESOURCE_ARN_TAG_KEY.to_string(), arn.to_string());
+    tags
 }
 
 /// Whether a replication configuration template replicates newly added disks when the

@@ -3,27 +3,34 @@
 //! The tag set a created replication configuration template carries, as the create's own
 //! 201 reports it.
 //!
-//! The rule: a create associates exactly the tag set its `tags` member names, and the 201
-//! reports that set — every key the request named with the value it named, and no key the
-//! request did not name, so a create that named no tags reports the empty set. The same
-//! set is what every later reader of that template reports, because a resource carries ONE
-//! tag set.
+//! The rule: a created template carries the tags its `tags` member named AND the entry the
+//! service records on the template itself — the template's own ARN, under the key
+//! `crate::state::RESOURCE_ARN_TAG_KEY`, which the service can only write once the id the
+//! ARN is built from is minted. The create's 201 reports that complete set, and so does
+//! every later reader of the template (the id-keyed
+//! `DescribeReplicationConfigurationTemplates` and the tagging route's
+//! `ListTagsForResource`), because a resource carries ONE tag set.
 //!
 //! The rows span what the rule generalises over: whether the member is sent at all, the
-//! size of the map (none, one, several, the documented maximum per resource), and the form
-//! of a key and of a value — a camelCase name, separators, non-ASCII, the empty string and
-//! the published maximum length. `TagsMap` is
-//! `map<TagKey length 0..256, TagValue length 0..256>`
+//! size of the map (none, one, several, the documented maximum per resource), the form of a
+//! key and of a value — a camelCase name, separators, non-ASCII, the empty string and the
+//! published maximum length — and a request that names the service's own key itself.
+//! `TagsMap` is `map<TagKey length 0..256, TagValue length 0..256>`
 //! (`smithy_query(query="shape", shape="TagsMap")`), so both published bounds are rows, and
 //! a value one code point past the maximum is refused by the service's body-schema check
 //! with nothing stored.
+//!
+//! The ARN the entry carries is built from the partition, Region and account the request
+//! was signed for and the id the service just minted, so no row asserts a literal ARN: each
+//! asserts the entry against the ARN the answer itself reports for the template.
 
 use serde_json::{json, Map, Value};
+use service_com_amazonaws_drs_elasticdisasterrecoveryservice::state;
 
 use crate::replication_configuration_template_lifecycle::{
     call, create_body, drs, initialize, items, REGION,
 };
-use crate::resource_tags::{list_tags, TAGS_PER_RESOURCE_LIMIT};
+use crate::resource_tags::{list_tags, template_tag_set, TAGS_PER_RESOURCE_LIMIT};
 
 /// The subnet every row names for its staging area. No EC2 is mounted beside this service
 /// in this suite, so the id is served as `staging_area_subnet.rs` pins.
@@ -50,11 +57,13 @@ fn owned(entries: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The tag sets a create associates, one per row: the case name and what the request's
-/// `tags` member carries (`None` for a request that omits the member).
+/// The tag sets a create names, one per row: the case name and what the request's `tags`
+/// member carries (`None` for a request that omits the member).
 fn rows() -> Vec<(&'static str, Option<Value>)> {
-    // The documented maximum one resource carries, built rather than written out.
-    let full_set: Vec<(String, String)> = (0..TAGS_PER_RESOURCE_LIMIT)
+    // The documented maximum one resource carries, built rather than written out. The
+    // entry the service records on the template counts towards it, so the request names
+    // one fewer.
+    let full_set: Vec<(String, String)> = (0..TAGS_PER_RESOURCE_LIMIT - 1)
         .map(|index| (format!("key{index:02}"), format!("value{index:02}")))
         .collect();
 
@@ -93,6 +102,13 @@ fn rows() -> Vec<(&'static str, Option<Value>)> {
             "the documented maximum number of tags per resource",
             Some(tag_map(&full_set)),
         ),
+        (
+            "the request names the key the service records itself",
+            Some(tag_map(&owned(&[
+                (state::RESOURCE_ARN_TAG_KEY, "a value of the client's own"),
+                ("Name", "nightly-dr"),
+            ]))),
+        ),
     ]
 }
 
@@ -105,12 +121,12 @@ fn body_with(tags: Option<&Value>) -> Value {
     create_body(SUBNET, Value::Object(extra))
 }
 
-/// The create's 201 reports exactly the tag set the request associated — no entry of it
-/// dropped and no entry the request never named — and so does every later reader of the
-/// template: the id-keyed `DescribeReplicationConfigurationTemplates` and the tagging
-/// route's `ListTagsForResource`.
+/// The create's 201 reports the complete tag set the created template carries — the tags
+/// the request named and the entry the service records on the template — and so does every
+/// later reader of it: the id-keyed `DescribeReplicationConfigurationTemplates` and the
+/// tagging route's `ListTagsForResource`.
 #[tokio::test]
-async fn create_reports_exactly_the_tag_set_the_request_associated() {
+async fn create_reports_the_complete_tag_set_the_created_template_carries() {
     let router = drs();
     initialize(&router).await;
 
@@ -126,16 +142,6 @@ async fn create_reports_exactly_the_tag_set_the_request_associated() {
             "case {case}: expected 201, got {answer:?}"
         );
 
-        // A template carries a tag set whether or not the request named one, so a
-        // request that named none is reported as the empty set.
-        let expected = sent.clone().unwrap_or_else(|| json!({}));
-        assert_eq!(
-            answer.member("tags"),
-            Some(&expected),
-            "case {case}: expected the 201 to report {expected}, got {:?}",
-            answer.member("tags")
-        );
-
         let id = answer
             .member("replicationConfigurationTemplateID")
             .and_then(Value::as_str)
@@ -146,6 +152,25 @@ async fn create_reports_exactly_the_tag_set_the_request_associated() {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("case {case}: no ARN in {answer:?}"))
             .to_string();
+
+        // A template carries a tag set whether or not the request named one, and it
+        // carries the service's own entry either way: the value of that entry is the ARN
+        // this very answer reports for the template, never a literal from any one run.
+        let expected = template_tag_set(&arn, &sent.clone().unwrap_or_else(|| json!({})));
+        assert_eq!(
+            answer.member("tags"),
+            Some(&expected),
+            "case {case}: expected the 201 to report {expected}, got {:?}",
+            answer.member("tags")
+        );
+        assert_eq!(
+            answer
+                .member("tags")
+                .and_then(|tags| tags.get(state::RESOURCE_ARN_TAG_KEY))
+                .and_then(Value::as_str),
+            Some(arn.as_str()),
+            "case {case}: the service's entry must carry the template's own ARN, got {answer:?}"
+        );
 
         let described = call(
             &router,

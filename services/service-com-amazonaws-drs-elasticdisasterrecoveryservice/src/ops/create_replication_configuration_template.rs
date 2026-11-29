@@ -6,6 +6,10 @@
 //! request supplied under that id, and answers 201 with the STORED record — so a
 //! following Describe/Update reads back exactly what was created.
 //!
+//! The stored tag set is more than the request's: the service records the template's own
+//! ARN in it (see [`crate::state::created_template_tags`]), so the 201, a later Describe
+//! and the tagging route all report the complete set the template carries.
+//!
 //! A request that leaves out a member a replication template cannot be created
 //! without is refused with the modelled `ValidationException` naming those members,
 //! before any id is minted (see [`absent_required_members`]).
@@ -346,8 +350,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The id is minted first because the ARN is derived from it, and the ARN
         // carries the region the caller signed for.
         let id = store.next_id("rct");
+        let arn = crate::state::replication_configuration_template_arn(&region, &id);
         let record = crate::state::ReplicationConfigurationTemplateRecord {
-            arn: crate::state::replication_configuration_template_arn(&region, &id),
             id: id.clone(),
             staging_area_subnet_id: input.staging_area_subnet_id,
             associate_default_security_group: input.associate_default_security_group,
@@ -364,8 +368,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             staging_area_tags: input.staging_area_tags,
             // A template carries a tag set and an auto-replicate setting whether or
             // not the request named them, so what is stored for an absent member is
-            // the service's own value for it — and that is what the 201 reports.
-            tags: input.tags.unwrap_or_default(),
+            // the service's own value for it — and that is what the 201 reports. The
+            // tag set a minted template carries is more than the request's own: the
+            // service records the template's ARN in it as well, which is why the ARN
+            // is built above rather than in this initializer.
+            tags: crate::state::created_template_tags(&arn, input.tags),
+            arn,
             pit_policy: input.pit_policy,
             auto_replicate_new_disks: input
                 .auto_replicate_new_disks
