@@ -26,11 +26,20 @@
 //! a refusal — it positions at the oldest untrimmed record, as the same member
 //! documents.
 //!
-//! The two refusals a `SequenceNumber` can draw are different claims and are decided
-//! apart: a number the addressed shard's own range does not cover, or a position the
-//! request leaves out altogether, is a bad argument (`ValidationException`), while
-//! `TrimmedDataAccessException` is reserved for a position inside that range which
-//! has fallen behind the shard's retention trim point.
+//! A `SequenceNumber` start point OLDER than the oldest record the addressed shard
+//! still retains is not a refusal either: it positions at that oldest record, the same
+//! place `TRIM_HORIZON` starts, exactly as a `Timestamp` older than the trim horizon
+//! does. The shard's advertised `StartingSequenceNumber` is where the shard BEGINS, not
+//! a lower bound the input has to satisfy — a consumer resuming from a checkpoint it
+//! did not mint itself (a parent or sibling shard's number, a watermark deliberately
+//! set a little early) is placed at the beginning of the shard and replays it.
+//!
+//! `TrimmedDataAccessException` is answered only where the position asked for has
+//! actually fallen behind the shard's retention trim point: the shard has trimmed, and
+//! what the caller named is older than what it still holds. A bad argument
+//! (`ValidationException`) stays what it was — a position the request leaves out
+//! altogether, a value that is not a number, a value below the numbering this service
+//! issues from, and a number past the end a CLOSED shard advertises.
 //!
 //! ## Shape of an operation
 //!
@@ -304,10 +313,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         kind == "AFTER_SEQUENCE_NUMBER",
                     ) {
                         ShardPosition::At(position) => position,
-                        // A number the shard's own range does not cover names no
-                        // position in it: a bad argument, not a checkpoint that fell
-                        // behind retention.
-                        ShardPosition::OutsideShardRange => {
+                        // A value that names no position in this shard: one below the
+                        // numbering this service issues from, or one past the end a
+                        // CLOSED shard advertises. A bad argument, not a checkpoint
+                        // that fell behind retention.
+                        ShardPosition::NoPositionInShard => {
                             return Err(crate::scaffolded::Scaffolded::validation(
                                 INVALID_SEQUENCE_NUMBER,
                             ))
@@ -371,10 +381,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The refusal a sequence number the addressed shard does not cover draws: it names
-/// no position in that shard, so the request can never work however long the caller
-/// waits. Fixed text — a bad argument is reported as what was wrong with it, and the
-/// caller already holds the shard id and the number it sent.
+/// The refusal a sequence number that names no position in the addressed shard draws:
+/// a value below the numbering this service issues from, or one past the end a closed
+/// shard advertises. The request can never work however long the caller waits. Fixed
+/// text — a bad argument is reported as what was wrong with it, and the caller already
+/// holds the shard id and the number it sent.
 const INVALID_SEQUENCE_NUMBER: &str = "Invalid SequenceNumber for the shard";
 
 /// The instant a modelled `Timestamp` member names, in milliseconds since the Unix
@@ -406,22 +417,31 @@ fn missing_member(member: &str) -> GetShardIteratorError {
 enum ShardPosition {
     /// The absolute record position the iterator is placed at.
     At(u64),
-    /// The number falls outside the shard's own `SequenceNumberRange`, so it names no
-    /// position in this shard at all — the number of another shard, or of no record.
-    OutsideShardRange,
-    /// Inside the shard's range, but before the oldest record the shard still
-    /// retains: the position the caller named has been trimmed.
+    /// The value names no position in this shard: it is below the numbering this
+    /// service issues from, so it names a position in no stream at all, or it sorts
+    /// after the `EndingSequenceNumber` a CLOSED shard advertises, so it names one past
+    /// everything that shard will ever hold.
+    NoPositionInShard,
+    /// Before the oldest record the shard still retains, on a shard that HAS trimmed:
+    /// the position the caller named has aged out of the retention window.
     BeforeTrimPoint,
 }
 
 /// The absolute position `AT_SEQUENCE_NUMBER` / `AFTER_SEQUENCE_NUMBER` names.
 ///
-/// A sequence number belongs to a shard only inside the range the shard itself
-/// advertises (`Shard$SequenceNumberRange`): at or after its
-/// `StartingSequenceNumber`, and at or before its `EndingSequenceNumber` where the
-/// shard is closed — an OPEN shard advertises none, so nothing beyond its newest
-/// record is outside it. A number past the newest record of an open shard therefore
-/// positions just past the end of the shard, the same place `LATEST` does.
+/// A start point is a position to read FROM, not a claim about which shard issued the
+/// number: a number BELOW everything the shard still retains asks for the whole shard,
+/// so it resolves to the oldest record the shard holds — the trim horizon — whether the
+/// request says `AT_` or `AFTER_`. The shard's advertised `StartingSequenceNumber` is
+/// where the shard begins, so a number under it is an earlier start point and nothing
+/// else; only a shard that has really trimmed can answer that the records back there
+/// are gone. What is NOT a start point is a value outside the numbering this service
+/// issues from: it names a position in no stream, let alone this shard.
+///
+/// At the other end, an OPEN shard advertises no `EndingSequenceNumber`, so a number
+/// past its newest record positions just past the end of the shard, the same place
+/// `LATEST` does; a CLOSED shard has an end, and a number after it names a position
+/// that shard will never reach.
 fn position_at_sequence_number(
     shard: &crate::state::StoredShard,
     sequence_number: &str,
@@ -429,19 +449,18 @@ fn position_at_sequence_number(
 ) -> ShardPosition {
     use std::cmp::Ordering;
 
-    if crate::state::compare_sequence_numbers(sequence_number, &shard.starting_sequence_number)
-        == Ordering::Less
-    {
-        return ShardPosition::OutsideShardRange;
+    if !crate::state::in_sequence_number_space(sequence_number) {
+        return ShardPosition::NoPositionInShard;
     }
     if shard.ending_sequence_number.as_deref().is_some_and(|ending| {
         crate::state::compare_sequence_numbers(sequence_number, ending) == Ordering::Greater
     }) {
-        return ShardPosition::OutsideShardRange;
+        return ShardPosition::NoPositionInShard;
     }
-    // Inside the range the shard advertises, but the records that far back are gone:
-    // a shard that has trimmed anything retains nothing older than its oldest
-    // remaining record, and one that has trimmed everything retains nothing at all.
+    // Older than everything the shard still holds, on a shard that HAS trimmed: the
+    // records back there are gone, which is what the trimmed refusal says. A shard that
+    // has trimmed nothing still holds its first record, so the same number is simply an
+    // early start point and falls through to the walk below, which lands on that record.
     if shard.trim_horizon() > 0
         && shard.records.front().is_none_or(|oldest| {
             crate::state::compare_sequence_numbers(sequence_number, &oldest.sequence_number)

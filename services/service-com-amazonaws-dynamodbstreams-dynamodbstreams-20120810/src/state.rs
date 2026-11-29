@@ -169,9 +169,24 @@ pub const MAX_RETAINED_STREAM_BYTES: i64 = 64 * 1024 * 1024;
 pub const EVENT_VERSION: &str = "1.1";
 
 /// `SequenceNumber` is a decimal string of 21..40 characters ("String contains
-/// numeric characters only"), so the monotonic counter is offset into the 21-digit
-/// range: every generated sequence number is exactly 21 digits.
-const SEQUENCE_NUMBER_BASE: u128 = 100_000_000_000_000_000_000;
+/// numeric characters only"), so every number this service issues is a 21-digit
+/// decimal: the FLOOR of that space is the smallest 21-digit number, and a value below
+/// it is not a number any stream of this service could have handed out.
+const SEQUENCE_NUMBER_SPACE_FLOOR: u128 = 100_000_000_000_000_000_000;
+
+/// How far above the floor of that space the monotonic counter starts.
+///
+/// A stream's numbering does not begin at the very bottom of the space it is drawn
+/// from, so the space keeps room BELOW the first number the service ever issues: a
+/// consumer that resumes a little earlier than a position it holds — one below a
+/// shard's own `StartingSequenceNumber`, say — still names a number of the issued form
+/// rather than falling out of the numbering altogether. Every issued number stays
+/// exactly 21 digits, since the headroom is orders of magnitude smaller than the space.
+const SEQUENCE_NUMBER_HEADROOM: u128 = 1_000_000_000;
+
+/// The number the counter's zeroth position renders as: offset into the 21-digit
+/// space, so every generated sequence number is exactly 21 digits.
+const SEQUENCE_NUMBER_BASE: u128 = SEQUENCE_NUMBER_SPACE_FLOOR + SEQUENCE_NUMBER_HEADROOM;
 
 /// The format version a shard-iterator token carries between its stream ARN and its
 /// opaque blob, as a DynamoDB Streams iterator does. It is the token FORMAT's
@@ -1245,6 +1260,23 @@ pub fn iso8601_label(at: SystemTime) -> String {
 #[must_use]
 pub fn format_sequence_number(n: u64) -> String {
     (SEQUENCE_NUMBER_BASE + u128::from(n)).to_string()
+}
+
+/// Whether `value` names a position in the numbering this service issues from.
+///
+/// Every sequence number it hands out is a 21-digit decimal
+/// ([`format_sequence_number`]), so a value whose magnitude is BELOW that space —
+/// fewer significant digits than the smallest number the numbering can produce — names
+/// no position in any shard of any stream, however it is padded. Leading zeros are not
+/// part of the value: the comparison is numeric.
+///
+/// A value INSIDE the space is a position, even one no record ever took and one earlier
+/// than the shard it is asked on still holds: where it lands is
+/// [`compare_sequence_numbers`]' business, not this predicate's.
+#[must_use]
+pub fn in_sequence_number_space(value: &str) -> bool {
+    compare_sequence_numbers(value, &SEQUENCE_NUMBER_SPACE_FLOOR.to_string())
+        != std::cmp::Ordering::Less
 }
 
 /// Compare two decimal sequence-number strings NUMERICALLY.
