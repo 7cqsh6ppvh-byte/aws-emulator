@@ -222,13 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // re-stamping its timestamp.
             crate::state::TokenOutcome::Replay(_) => {
                 let stored = guard.enrollment(&account_id);
-                return Ok(UpdateEnrollmentConfigurationOutput {
-                    status: stored.status,
-                    status_reason: stored.status_reason,
-                    last_updated_timestamp: stored
-                        .last_updated_timestamp
-                        .unwrap_or_else(crate::state::now),
-                });
+                return Ok(output_for(stored, crate::state::now()));
             }
             crate::state::TokenOutcome::ParameterMismatch => {
                 return Err(
@@ -297,10 +291,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Read back what was just stored, rather than echoing the request.
         let stored = guard.enrollment(&account_id);
-        Ok(UpdateEnrollmentConfigurationOutput {
-            status: stored.status,
-            status_reason: stored.status_reason,
-            last_updated_timestamp: stored.last_updated_timestamp.unwrap_or(stored_at),
-        })
+        Ok(output_for(stored, stored_at))
+    }
+}
+
+/// The response for an account's stored enrollment configuration. The ONE place
+/// this operation's output is built, so every path (a fresh write and an
+/// idempotent replay) answers from the same stored fields.
+///
+/// `lastUpdatedTimestamp` is REQUIRED on the response while a stored
+/// configuration carries one only once something has written it, so the
+/// projection has to name a value for a configuration that holds none: `at`
+/// stands in for the missing instant — the instant this call applied its write
+/// on the fresh path, and the instant it answered on a replay. Every call that
+/// writes a configuration stamps one, so a stored entry without one is not
+/// reachable over the wire; this keeps the required member present rather than
+/// reporting an instant (the epoch, say) at which nothing happened, the same
+/// stand-in rule the listing's projection follows
+/// ([`crate::state::EnrollmentConfig::to_account_info`]).
+fn output_for(
+    stored: crate::state::EnrollmentConfig,
+    at: ::aws_smithy_types::DateTime,
+) -> UpdateEnrollmentConfigurationOutput {
+    UpdateEnrollmentConfigurationOutput {
+        status: stored.status,
+        status_reason: stored.status_reason,
+        last_updated_timestamp: stored.last_updated_timestamp.unwrap_or(at),
     }
 }
