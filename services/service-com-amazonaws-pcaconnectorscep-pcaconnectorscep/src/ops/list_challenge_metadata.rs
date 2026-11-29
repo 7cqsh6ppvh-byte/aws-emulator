@@ -232,7 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `ResourceNotFoundException`.
 fn not_found(connector_arn: &str) -> ListChallengeMetadataError {
     ListChallengeMetadataErrorModeled::ResourceNotFoundException(
-        crate::state::resource_not_found(crate::state::RESOURCE_TYPE_CONNECTOR, connector_arn),
+        crate::state::resource_not_found(crate::state::ResourceKind::Connector, connector_arn),
     )
     .into()
 }

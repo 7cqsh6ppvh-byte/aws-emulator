@@ -180,7 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// ([`crate::state::resource_not_found`]): the KIND of resource this read was asked about.
 fn not_found(connector_arn: &str) -> GetConnectorError {
     GetConnectorErrorModeled::ResourceNotFoundException(crate::state::resource_not_found(
-        crate::state::RESOURCE_TYPE_CONNECTOR,
+        crate::state::ResourceKind::Connector,
         connector_arn,
     ))
     .into()

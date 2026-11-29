@@ -199,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `GetConnector` and `GetChallengeMetadata`.
 fn not_found(challenge_arn: &str) -> GetChallengePasswordError {
     GetChallengePasswordErrorModeled::ResourceNotFoundException(
-        crate::state::resource_not_found(crate::state::RESOURCE_TYPE_CHALLENGE, challenge_arn),
+        crate::state::resource_not_found(crate::state::ResourceKind::Challenge, challenge_arn),
     )
     .into()
 }

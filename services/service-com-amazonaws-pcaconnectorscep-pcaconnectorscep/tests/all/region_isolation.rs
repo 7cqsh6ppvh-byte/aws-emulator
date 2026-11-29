@@ -10,7 +10,8 @@
 //! identifies it by ARN answers as though it did not exist — a read with
 //! `ResourceNotFoundException` (HTTP 404) carrying that ARN as `ResourceId` and the kind of
 //! resource it was asked about as `ResourceType`, a create handed that ARN as a reference
-//! with that same 404 naming the request member it arrived in, a tagging call with the
+//! with that same 404, discriminating on that same kind while its sentence names the request
+//! member it arrived in, a tagging call with the
 //! tagging layer's
 //! own not-found refusal, a delete with the accepted no-op its 202 output is — and writes
 //! nothing.
@@ -411,15 +412,17 @@ async fn every_operation_refuses_an_arn_of_another_region() {
             case,
             "CreateChallenge",
             &connector_arn,
-            CONNECTOR_REFERENCE_MEMBER,
+            RESOURCE_TYPE_CONNECTOR,
         );
-        let answered = refused_create.body["ResourceType"]
-            .as_str()
-            .unwrap_or_default();
-        assert_eq!(
-            answered, CONNECTOR_REFERENCE_MEMBER,
-            "case {case:?} on CreateChallenge: expected the member the reference arrived in, \
-             got {answered:?}"
+        // The create was handed that ARN as a REFERENCE, so its sentence names the member it
+        // arrived in, where the reads above name the kind they were asked about.
+        assert!(
+            refused_create
+                .message()
+                .starts_with(&format!("{CONNECTOR_REFERENCE_MEMBER} was not found: ")),
+            "case {case:?} on CreateChallenge: expected the sentence to name the member the \
+             reference arrived in, got {:?}",
+            refused_create.message()
         );
         harness::assert_tagging_not_found(
             &list_tags(&router, foreign, &connector_arn).await,
