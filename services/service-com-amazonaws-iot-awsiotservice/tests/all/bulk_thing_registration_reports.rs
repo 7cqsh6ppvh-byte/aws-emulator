@@ -15,7 +15,7 @@
 //! is the presigned address of a real object of the emulator's own Amazon S3: following the
 //! link and reading the object's bucket and key with `GetObject` answer the same bytes. The
 //! links of one report are paged by `maxResults`/`nextToken`, and a `taskId` no caller started
-//! is refused (HTTP 400 `InvalidRequestException`).
+//! is reported missing (HTTP 404 `ResourceNotFoundException`).
 //!
 //! The table spans what the rule generalises over rather than one recorded run: how many
 //! lines the file has and which of them provision a thing, whether a line fails because the
@@ -48,6 +48,11 @@ const BUCKET: &str = "iot-bulk-registration-reports";
 /// The modelled error a refused listing carries (`@httpError 400`), as this service NAMES
 /// it in `x-amzn-errortype`: the shape name, a `:`, and the service's API doc namespace.
 const INVALID_REQUEST: &str = "InvalidRequestException:http://iot.amazonaws.com/doc/2015-10-02/";
+
+/// The shape this service reports a resource it does not hold with (`@httpError 404`), named
+/// bare in `x-amzn-errortype` the way the framework's serializer writes it — the
+/// bulk-provisioning plane qualifies no shape of its own.
+const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The two values of the modelled `ReportType` enum
 /// (`smithy_query(query="shape",shape="ReportType")`).
@@ -827,8 +832,8 @@ async fn the_links_of_a_report_are_paged_by_max_results() {
     );
 }
 
-/// The reports of a task nobody started are refused, and so is a link to an object no report
-/// holds.
+/// The reports of a task nobody started are reported missing, and so is a link to an object no
+/// report holds.
 #[tokio::test]
 async fn the_reports_of_a_task_nobody_started_are_refused() {
     let emulator = Emulator::new();
@@ -837,14 +842,14 @@ async fn the_reports_of_a_task_nobody_started_are_refused() {
         for report_type in [RESULTS, ERRORS] {
             let listed = emulator.list_reports(task_id, report_type, &[]).await;
             assert_eq!(
-                listed.status, 400,
-                "case {task_id:?}/{report_type}: expected 400, got {} {}",
+                listed.status, 404,
+                "case {task_id:?}/{report_type}: expected 404, got {} {}",
                 listed.status, listed.body
             );
             assert_eq!(
                 listed.error_code.as_deref(),
-                Some(INVALID_REQUEST),
-                "case {task_id:?}/{report_type}: expected {INVALID_REQUEST}, got {:?}",
+                Some(RESOURCE_NOT_FOUND),
+                "case {task_id:?}/{report_type}: expected {RESOURCE_NOT_FOUND}, got {:?}",
                 listed.error_code
             );
             assert_eq!(

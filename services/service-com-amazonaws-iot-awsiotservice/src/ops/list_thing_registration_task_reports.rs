@@ -63,6 +63,9 @@
 //!
 //! * `InternalFailureException` (HTTP 500) — An unexpected error has occurred.
 //! * `InvalidRequestException` (HTTP 400) — The request is not valid.
+//! * `ResourceNotFoundException` (HTTP 404) — widened in through `extra_errors` (see below):
+//!   the shape this SERVICE reports a resource that does not exist with, which this
+//!   operation's own error list omits.
 //! * `ThrottlingException` (HTTP 400) — The rate exceeds the limit.
 //! * `UnauthorizedException` (HTTP 401) — You are not authorized to perform this operation.
 
@@ -75,16 +78,29 @@ use super::types::*;
 // `ListThingRegistrationTaskReportsError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-iot-awsiotservice.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
+// The operation's MODELED errors, widened by `ResourceNotFoundException`. `#[operation_error]`
+// accepts only variants the model declares for this operation, plus any widened in with
+// `extra_errors`, so the scaffold's `NotImplemented` cannot live
 // here — hence the `ListThingRegistrationTaskReportsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.iot#ListThingRegistrationTaskReports")]
+//
+// `extra_errors` is deliberate: `taskId` is an @httpLabel, so a well-formed request can name
+// a task the account never started, and that is a statement about the RESOURCE rather than
+// about the request. This SERVICE models the not-found shape — `DescribeThingRegistrationTask`
+// and `StopThingRegistrationTask`, the other two operations addressing one task by its id,
+// both list it — and this operation's own error list omits it, so the widening keeps ONE
+// answer across the task resource instead of restating a miss as a request-validation
+// refusal.
+#[smithy_macros::operation_error(
+    "com.amazonaws.iot#ListThingRegistrationTaskReports",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum ListThingRegistrationTaskReportsErrorModeled {
     InternalFailureException(InternalFailureException),
     InvalidRequestException(InvalidRequestException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
     UnauthorizedException(UnauthorizedException),
 }
@@ -172,15 +188,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .thing_registration_tasks
             .get(&input.task_id)
             .ok_or_else(|| {
-                // The reports of a task nobody started are no reports at all. This operation
-                // models no not-found error — its errors are `InternalFailureException`,
-                // `InvalidRequestException`, `ThrottlingException` and
-                // `UnauthorizedException` — so the miss is the modelled
-                // `InvalidRequestException` (HTTP 400) carrying this family's own fixed
-                // sentence, the one every reader of a thing-registration task states a miss
-                // with (`crate::state::not_found`).
-                ListThingRegistrationTaskReportsErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
+                // The reports of a task nobody started are no reports at all, and a
+                // well-formed `taskId` that names no task is a statement about the RESOURCE,
+                // not about the request: it is refused the way every other reader of one
+                // thing-registration task refuses a miss — the not-found shape this service
+                // models (HTTP 404), widened onto this operation's error channel above,
+                // carrying this family's own fixed sentence (`crate::state::not_found`).
+                ListThingRegistrationTaskReportsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
                         message: Some(
                             crate::state::MISSING_THING_REGISTRATION_TASK_MESSAGE.to_string(),
                         ),

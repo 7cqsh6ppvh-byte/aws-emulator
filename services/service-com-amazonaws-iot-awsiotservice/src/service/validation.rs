@@ -31,7 +31,13 @@
 //!   short — which is the whole of what the caller sent for that member — is not reflected
 //!   back. A value and a length bound say the same thing twice, and this service's recorded
 //!   refusals of a member that broke its bound AND its expression together state neither
-//!   clause with a value;
+//!   clause with a value. The class splits the way the `@pattern` class does, along the same
+//!   kind of reference datum: the member that carries the ID OF A TASK
+//!   ([`LENGTH_BOUND_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`]) is stated WITH the id that
+//!   broke the bound — `Value '<value>' at '<member path>' failed to satisfy constraint:
+//!   Member must have length less than or equal to <bound>` — which is what this service's
+//!   recorded refusal of a task id longer than its maximum shows against its recorded
+//!   refusals of a certificate id, of a policy name and of a transfer's target account;
 //! * a COLLECTION member outside its `@length` is the one length clause that DOES state a
 //!   value, and the value is the collection ITSELF — a list as `[…]`, a map as `{…}`. The
 //!   framework's walk, which length-checks the member before it descends into the entries,
@@ -75,10 +81,12 @@
 //!
 //! Nothing here is keyed to an operation or to a submitted value, so one rule covers every
 //! `@required` member, every `@length` and `@range` bound, every `@pattern` and every enum
-//! of every operation alike — and the two splits the classes make are read off the SHAPE the
-//! model gives the member rather than off the request: the expressions published with the
-//! rejected value against every other expression, and the page size every paginated reader
-//! of this service carries against every other numeric member.
+//! of every operation alike — and the three splits the classes make are read off the SHAPE
+//! the model gives the member rather than off the request: the expressions published with the
+//! rejected value against every other expression, the page size every paginated reader of
+//! this service carries against every other numeric member, and the task id every
+//! task-running plane of this service addresses a run by against every other length-bound
+//! member.
 //!
 //! The error-shape NAME this chooses is the bare one, because naming it on the wire is not
 //! this seam's: the shape name a chosen refusal carries is reduced by the framework to the
@@ -241,6 +249,24 @@ const PATTERNS_STATED_WITH_THE_REJECTED_VALUE: &[&str] =
 /// clause.
 const NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] = &["maxResults", "pageSize"];
 
+/// The members whose `@length` clause this service states the rejected TEXT beside: the id of
+/// a TASK, under the one name this model gives it.
+///
+/// Like [`PATTERNS_STATED_WITH_THE_REJECTED_VALUE`] and
+/// [`NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`], which half of such a clause is stated
+/// is reference data about the MEMBER rather than something readable off the request: this
+/// service's recorded refusal of a task id longer than its maximum quotes the id that was
+/// rejected, while its recorded refusals of a certificate id, of a policy name, of a thing
+/// name, of a transfer's target account and of a transfer message past their own bounds name
+/// the bound alone. A task id is the member class the task-running planes of this model carry
+/// — bulk thing provisioning, the Device Defender audit, and the mitigation-action runs over
+/// an audit's findings
+/// (`smithy_query(query="shape",shape="TaskId,AuditTaskId,MitigationActionsTaskId")` are the
+/// types those members target, each a `@length`-bound string) — so a row here holds for every
+/// operation that addresses a task by its id, in whatever binding, and for either end of
+/// whatever bound its own id type declares; a member no row names keeps the valueless clause.
+const LENGTH_BOUND_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] = &["taskId"];
+
 /// The member a violation's path names, with any enclosing structures dropped: the page size
 /// of a reader is bound to the query string and so arrives at the top level, while the walk
 /// states a nested member as `<parent>.<member>`, and it is the MEMBER that carries the
@@ -251,21 +277,23 @@ fn member_of(path: &str) -> &str {
 
 /// Whether the clause for `violation` states no value: the member was ABSENT, so there is
 /// no value to quote; it fell outside a `@pattern` this service does not publish with the
-/// value that missed it, whose clause names the expression alone; it fell outside its
-/// `@length`, or outside the `@range` of a member this service does not publish with the
-/// number that broke it, whose clause names the bound; or it is one this service never
-/// discloses.
+/// value that missed it, whose clause names the expression alone; it fell outside the
+/// `@length` of a member this service does not publish with the text that broke it, or
+/// outside the `@range` of a member it does not publish with the number that broke it, whose
+/// clause names the bound; or it is one this service never discloses.
 ///
 /// What those classes have in common is that the clause already states the REQUIREMENT the
 /// value broke — an expression, a length bound, a numeric bound — so quoting the value says
 /// the same thing twice. The classes stated WITH a value are the one whose requirement is a
 /// SET of admissible values, which the framework already writes that way, a value outside
 /// one of the expressions this service publishes with it
-/// ([`PATTERNS_STATED_WITH_THE_REJECTED_VALUE`]) and a number outside the bound of one of the
-/// members it publishes with it ([`NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`]). The
-/// first of those is why this is asked about the violation rather than about its member path
-/// alone: the same member path states its value for this requirement and withholds it for the
-/// `@length` bound of the very same type.
+/// ([`PATTERNS_STATED_WITH_THE_REJECTED_VALUE`]), a number outside the bound of one of the
+/// members it publishes with it ([`NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`]) and text
+/// outside the length bound of one of the members it publishes with it
+/// ([`LENGTH_BOUND_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`]). The first of those is why this
+/// is asked about the violation rather than about its member path alone: the same member path
+/// states its value for this requirement and withholds it for the `@length` bound of the very
+/// same type.
 ///
 /// A `@length` broken by a COLLECTION is the one length clause stated WITH a value: the clause
 /// states the collection itself, because the walk's own rendering of one is a size no caller
@@ -287,9 +315,12 @@ fn states_no_value(violation: &Violation, quoting_a_collection: &HashSet<String>
             !NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE.contains(&member_of(&violation.path))
         }
         // The text that broke a length bound says the bound twice; the COLLECTION that
-        // broke one is the value the clause states.
+        // broke one is the value the clause states, and so is the id of a TASK — the member
+        // class this service's recordings state the rejected text beside.
         ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) => {
             !quoting_a_collection.contains(&violation.path)
+                && !LENGTH_BOUND_MEMBERS_STATED_WITH_THE_REJECTED_VALUE
+                    .contains(&member_of(&violation.path))
         }
         // The classes whose requirement is a SET of admissible values, or the elements
         // themselves, are stated BESIDE the value they rejected.
@@ -318,10 +349,12 @@ mod tests {
 
     /// RULE: a member the request did not carry, a member outside a `@pattern` this service
     /// does not publish with the value that missed it, a member whose own TEXT is outside
-    /// its `@length` and a member outside the `@range` of a member this service does not
-    /// publish with the rejected number are each stated with NO value; a value outside one
+    /// the `@length` of a member this service does not publish with the rejected text and a
+    /// member outside the `@range` of a member this service does not publish with the
+    /// rejected number are each stated with NO value; a value outside one
     /// of the expressions this service DOES publish with it, a page size outside its own
-    /// bound, a COLLECTION outside its `@length` (stated with the collection itself where
+    /// bound, a task id outside its own length bound, a COLLECTION outside its `@length`
+    /// (stated with the collection itself where
     /// the walk's summary determines it) and every other constraint class state the value
     /// the request submitted; and a `@pattern` is quoted without the whole-value anchors a
     /// model wraps it in, unless what they enclose carries an anchor of its own, in which
@@ -331,7 +364,8 @@ mod tests {
         // The rows span the classes the framework reports: an absent member, a value
         // outside a pattern (one whose expression this service publishes with the value and
         // one it does not, and an expression that anchors its own branches), one past each
-        // end of a length bound, one past each end of a range bound of a member stated
+        // end of a length bound of a member stated without its text and one of a member
+        // stated with it, one past each end of a range bound of a member stated
         // without its value and one of a member stated with it, and one outside an
         // enumerated set.
         let rows = [
@@ -392,6 +426,27 @@ mod tests {
                 violation("targetAwsAccount", ViolationKind::MinLength(12), Some("12345")),
                 "1 validation error detected: Value at 'targetAwsAccount' failed to satisfy \
                  constraint: Member must have length greater than or equal to 12",
+            ),
+            (
+                // The id of a TASK is the length class stated WITH the text that broke the
+                // bound, under the one name this model gives it, so this row stands for the
+                // bulk thing-provisioning task and for the audit and mitigation-action runs
+                // alike — at either end of whatever bound their own id types declare.
+                "a task id past its length maximum",
+                violation(
+                    "taskId",
+                    ViolationKind::MaxLength(40),
+                    Some("01234567890123456789012345678901234567890"),
+                ),
+                "1 validation error detected: Value '01234567890123456789012345678901234567890' \
+                 at 'taskId' failed to satisfy constraint: Member must have length less than \
+                 or equal to 40",
+            ),
+            (
+                "a task id short of its length minimum",
+                violation("taskId", ViolationKind::MinLength(1), Some("")),
+                "1 validation error detected: Value '' at 'taskId' failed to satisfy \
+                 constraint: Member must have length greater than or equal to 1",
             ),
             (
                 "a member past its range maximum",
