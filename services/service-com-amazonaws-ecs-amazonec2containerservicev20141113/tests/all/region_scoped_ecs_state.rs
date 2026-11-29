@@ -35,7 +35,7 @@ const CLUSTER_NOT_FOUND: &str = "ClusterNotFoundException";
 /// The Region pairs the rows run: the Region the resources are created in, and a Region that
 /// must hold none of them. Region codes from the AWS General Reference's Regions table,
 /// spanning three partitions, plus one pair whose two Regions differ only in their suffix.
-const REGION_PAIRS: [(&str, &str); 5] = [
+pub(crate) const REGION_PAIRS: [(&str, &str); 5] = [
     ("us-west-2", "us-east-2"),
     ("us-east-1", "eu-west-1"),
     ("eu-central-1", "ap-southeast-4"),
@@ -84,7 +84,7 @@ async fn call_in(
 }
 
 /// A call to `region`'s endpoint that must be answered 200, returning its body.
-async fn ok_in(
+pub(crate) async fn ok_in(
     router: &MultiServiceRouter,
     region: &str,
     operation: &str,
@@ -102,7 +102,7 @@ async fn ok_in(
 
 /// A call to `region`'s endpoint that must be refused 400, returning the modelled error code
 /// and the `message` the refusal carries.
-async fn refusal_in(
+pub(crate) async fn refusal_in(
     router: &MultiServiceRouter,
     region: &str,
     operation: &str,
@@ -159,7 +159,7 @@ async fn create_cluster_in(
 }
 
 /// Register one revision of `family` through `region`'s endpoint and return its ARN.
-async fn register_definition_in(
+pub(crate) async fn register_definition_in(
     router: &MultiServiceRouter,
     region: &str,
     family: &str,
