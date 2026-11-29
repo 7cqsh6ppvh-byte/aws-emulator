@@ -19,9 +19,21 @@
 //! which is the answer of an operation addressed by a `graphIdentifier` the request
 //! carries in its BODY or its URI and which reaches the service's own endpoint.
 //!
-//! The decision is taken on the ADDRESS ALONE: it does not depend on which operation was
+//! A graph only HAS such an endpoint once it has finished coming up: a graph whose first
+//! provisioning is still in flight is a record of the control plane with no per-graph
+//! address registered for it yet (`crate::state::Graph::has_data_plane_endpoint`), so an
+//! address naming it resolves to nothing to serve the request either, and the door refuses
+//! it as the resource the data plane cannot find — [`UNREGISTERED_ENDPOINT_STATUS`] with
+//! the error code [`UNREGISTERED_ENDPOINT_CODE`] and the sentence this service words a
+//! missing graph with ([`unregistered_endpoint_response`]). That is a DIFFERENT refusal
+//! from the one a graph whose endpoint IS registered and whose data plane is not serving
+//! right now gets (it is stopped, reconfiguring, snapshotting or on its way out): there the
+//! address resolves, so the request reaches the operation behind the door and is answered
+//! by its own serving gate.
+//!
+//! Both decisions are taken on the ADDRESS ALONE: neither depends on which operation was
 //! attempted, on the query text or language, on the query id, or on any other member — so
-//! every operation on that endpoint answers it identically, and it is reached ahead of
+//! every operation on that endpoint answers them identically, and they are reached ahead of
 //! every decision the operation behind the door takes (its own authorization decision,
 //! the arguments it accepts, and the store lookups it makes).
 //!
@@ -74,6 +86,17 @@ pub const ENDPOINT_AUTHENTICATION_CODE: &str = "AccessDeniedException";
 /// a caller refused at the door learns nothing about what the account holds.
 pub const ENDPOINT_AUTHENTICATION_MESSAGE: &str = "Authentication Failed";
 
+/// The HTTP status of the OTHER refusal this door states: the address named a graph of
+/// this account, and the data plane has no endpoint registered under it, which is the
+/// missing resource a 404 reports.
+pub const UNREGISTERED_ENDPOINT_STATUS: u16 = 404;
+
+/// The error class that refusal names, in `x-amzn-errortype` and in the `code` member of
+/// the body: the one this service reports a resource it cannot find with
+/// (`smithy_query(query="shape",shape="ResourceNotFoundException")`: "A specified resource
+/// could not be located", `@httpError 404`).
+pub const UNREGISTERED_ENDPOINT_CODE: &str = "ResourceNotFoundException";
+
 /// The member the error class travels under in the body, beside the header: what a client
 /// of this data plane branches on.
 const CODE_MEMBER: &str = "code";
@@ -117,6 +140,47 @@ pub fn unresolved_endpoint_response() -> RtResponse {
     response
 }
 
+/// The data plane's refusal of a request whose address names a graph with no endpoint
+/// registered for it: the status, the error class in the header a client resolves an error
+/// shape from, and the same envelope [`unresolved_endpoint_response`] states a failure in.
+///
+/// The sentence is the one every account-scoped graph lookup of this service words a graph
+/// it cannot find with (`crate::state::graph_not_found`), built from the account the
+/// address was resolved in and the identifier the request addressed — the two facts that
+/// say which namespace was searched and under what.
+///
+/// `requestId` is minted per response, for the reason [`unresolved_endpoint_response`]
+/// states.
+#[must_use]
+pub fn unregistered_endpoint_response(graph_identifier: &str) -> RtResponse {
+    let body = ::serde_json::json!({
+        CODE_MEMBER: UNREGISTERED_ENDPOINT_CODE,
+        REQUEST_ID_MEMBER: ::service_common::query_error_envelope::new_request_id(),
+        MESSAGE_MEMBER: crate::state::graph_not_found(graph_identifier).message,
+    });
+    let status = StatusCode::try_from(UNREGISTERED_ENDPOINT_STATUS)
+        .expect("the refusal's status is a constant");
+    let mut response = RtResponse::new(status, SdkBody::from(body.to_string()));
+    let headers = response.headers_mut();
+    headers.insert("content-type", JSON_CONTENT_TYPE);
+    headers.insert("x-amzn-errortype", UNREGISTERED_ENDPOINT_CODE);
+    response
+}
+
+/// What the address a host-prefixed request states resolves to — the one thing this door
+/// decides on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Address {
+    /// A graph with an endpoint of its own: the request is handed to the operation
+    /// behind the door, which decides everything else about it — including whether that
+    /// endpoint is serving right now.
+    Endpoint,
+    /// No graph of this account and Region holds this address.
+    NoGraph,
+    /// A graph of this account and Region, with no endpoint registered under it yet.
+    NoEndpoint,
+}
+
 /// One operation reached at a graph's OWN endpoint, served so the address is resolved
 /// before anything else about the request is decided.
 ///
@@ -156,14 +220,30 @@ impl<Eng: Send + Sync + 'static, Inner: Operation + ErasedOperation> ErasedOpera
             {
                 return response;
             }
-            if self.addresses_no_graph_endpoint(req, ctx) {
-                ::tracing::info!(
-                    operation = Inner::NAME,
-                    outcome = ENDPOINT_AUTHENTICATION_CODE,
-                    status = ENDPOINT_AUTHENTICATION_STATUS,
-                    "refused a request addressed to a graph endpoint that resolves to no graph"
-                );
-                return unresolved_endpoint_response();
+            match self.addressed(req, ctx) {
+                Address::Endpoint => {}
+                Address::NoGraph => {
+                    ::tracing::info!(
+                        operation = Inner::NAME,
+                        outcome = ENDPOINT_AUTHENTICATION_CODE,
+                        status = ENDPOINT_AUTHENTICATION_STATUS,
+                        "refused a request addressed to a graph endpoint that resolves to no graph"
+                    );
+                    return unresolved_endpoint_response();
+                }
+                Address::NoEndpoint => {
+                    let identifier = req
+                        .headers()
+                        .get(GRAPH_IDENTIFIER_HEADER)
+                        .unwrap_or_default();
+                    ::tracing::info!(
+                        operation = Inner::NAME,
+                        outcome = UNREGISTERED_ENDPOINT_CODE,
+                        status = UNREGISTERED_ENDPOINT_STATUS,
+                        "refused a request addressed to a graph with no endpoint registered yet"
+                    );
+                    return unregistered_endpoint_response(identifier);
+                }
             }
             self.operation.run(svc, req, ctx).await
         })
@@ -177,34 +257,37 @@ impl<Eng: Send + Sync + 'static, Inner: Operation + ErasedOperation> ErasedOpera
 }
 
 impl<Eng: Send + Sync + 'static, Inner> GraphEndpointGate<Eng, Inner> {
-    /// Whether the host prefix this request states resolves to NO graph of the Region it
-    /// was signed for — the one fact the door decides on.
+    /// What the host prefix this request states resolves to in the Region it was signed
+    /// for — the one fact the door decides on.
     ///
-    /// `false` for a request that states no address at all, which is the operation's own
-    /// refusal to word, and `false` when this engine carries no store of this service,
-    /// which the operation reports as the server fault it is: the door refuses a request
-    /// only when the store it read answers that there is nothing at that address.
+    /// [`Address::Endpoint`] for a request that states no address at all, which is the
+    /// operation's own refusal to word, and for an engine carrying no store of this
+    /// service, which the operation reports as the server fault it is: the door refuses a
+    /// request only when the store it read answers that the address leads nowhere.
     ///
     /// The store is taken and released HERE, before the operation behind the door takes it
     /// again: the guard is a plain mutex guard and the handler takes its own. The one write
     /// the lookup makes is materialising the transitions the clock had already made due,
     /// which were owed whether or not anybody called
-    /// (`crate::state::ComAmazonawsNeptunegraphAmazonneptunegraphState::settled_graph`).
-    fn addresses_no_graph_endpoint(
-        &self,
-        req: &RtRequest,
-        ctx: &OperationContext<'_>,
-    ) -> bool {
+    /// (`crate::state::ComAmazonawsNeptunegraphAmazonneptunegraphState::settled_graph`) —
+    /// so the graph this door reads is in the status the control plane reports at this
+    /// instant, and a graph whose provisioning has just fallen due has its endpoint from
+    /// the same instant on.
+    fn addressed(&self, req: &RtRequest, ctx: &OperationContext<'_>) -> Address {
         let Some(identifier) = req.headers().get(GRAPH_IDENTIFIER_HEADER) else {
-            return false;
+            return Address::Endpoint;
         };
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            return false;
+            return Address::Endpoint;
         };
         // A graph lives in exactly one Region, so the Region the request was signed for is
         // part of the address: a graph of another Region is not behind this host prefix.
         let region = crate::state::request_region(ctx);
         let (mut store, now) = crate::state::locked_store_now(&state);
-        store.settled_graph(identifier, &region, now).is_none()
+        match store.settled_graph(identifier, &region, now) {
+            None => Address::NoGraph,
+            Some(graph) if graph.has_data_plane_endpoint() => Address::Endpoint,
+            Some(_) => Address::NoEndpoint,
+        }
     }
 }

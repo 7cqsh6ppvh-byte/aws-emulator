@@ -35,6 +35,14 @@
 //! that endpoint — `ExecuteQuery` included — is refused there as an authentication
 //! failure (403 `AccessDeniedException` "Authentication Failed", in the data plane's own
 //! `code`/`requestId`/`message` envelope) before it decides anything of its own.
+//!
+//! Between those two lies the third: a graph whose FIRST provisioning is still in flight
+//! has no per-graph endpoint registered for it yet, so the door answers 404
+//! `ResourceNotFoundException` naming the account and the identifier, and the status gate
+//! above is never reached. That rule is driven by
+//! `tests/all/graph_data_plane_endpoint_registration.rs`; the rows below that set a graph
+//! up in `CREATING` therefore expect it, and every other row reaches the status gate
+//! because its graph finished coming up before the status under test was entered.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -59,18 +67,33 @@ const QUERY_TEXT: &str = "MATCH (n) RETURN n LIMIT 10";
 /// this service produces. Only `AVAILABLE` serves: in every other status the graph is
 /// provisioning, reconfiguring, importing, snapshotting, starting, winding down,
 /// stopped or on its way out, and nothing is behind its endpoint to answer.
-const STATUSES: &[(&str, bool)] = &[
-    ("CREATING", false),
-    ("AVAILABLE", true),
-    ("UPDATING", false),
-    ("SNAPSHOTTING", false),
-    ("IMPORTING", false),
-    ("STOPPING", false),
-    ("STOPPED", false),
-    ("STARTING", false),
-    ("RESETTING", false),
-    ("DELETING", false),
+/// The third column says whether the graph in that status HAS an endpoint of its own at
+/// all: only a graph still coming up for the first time (`CREATING`, as `graph_in_status`
+/// leaves it) has none, and a request to it is refused at the door before the status gate
+/// is reached.
+const STATUSES: &[(&str, bool, bool)] = &[
+    ("CREATING", false, false),
+    ("AVAILABLE", true, true),
+    ("UPDATING", false, true),
+    ("SNAPSHOTTING", false, true),
+    ("IMPORTING", false, true),
+    ("STOPPING", false, true),
+    ("STOPPED", false, true),
+    ("STARTING", false, true),
+    ("RESETTING", false, true),
+    ("DELETING", false, true),
 ];
+
+/// The whole sentence the door states for a graph with no endpoint registered yet: the
+/// account the address was resolved in and the identifier it named. Written out here
+/// rather than reached from the service's own builder so the suite states the expectation
+/// independently of the code under test.
+fn unregistered_message(graph_id: &str) -> String {
+    format!(
+        "No graph found for customer [{}] with graph id [{graph_id}]",
+        engine::emulator_account_id()
+    )
+}
 
 /// The operations bound to the per-graph data-plane host prefix, as (operation, the
 /// clause its refusal words, method, path), ordered so the one that WRITES comes last:
@@ -123,7 +146,7 @@ async fn data_plane_call(
 async fn every_data_plane_operation_is_refused_unless_the_graph_it_names_is_serving() {
     let (router, engine) = emulator();
 
-    for (graph_status, serving) in STATUSES {
+    for (graph_status, serving, registered) in STATUSES {
         let setup = format!("a graph in {graph_status}");
         let name = format!("plane-{}", graph_status.to_lowercase());
         let graph = graph_in_status(&router, &setup, graph_status, &name).await;
@@ -142,6 +165,26 @@ async fn every_data_plane_operation_is_refused_unless_the_graph_it_names_is_serv
                     code, 200,
                     "case {case:?}: a serving graph answers its own data plane, \
                      got {code}: {body}"
+                );
+                continue;
+            }
+            if !registered {
+                // The graph has no endpoint of its own yet, so the door answers before
+                // the status gate does: the resource the data plane cannot find.
+                assert_eq!(
+                    code, 404,
+                    "case {case:?}: expected 404, got {code}: {body}"
+                );
+                assert_eq!(
+                    body["code"].as_str(),
+                    Some("ResourceNotFoundException"),
+                    "case {case:?}: unexpected error code in {body}"
+                );
+                let actual = body["message"].as_str().unwrap_or_default();
+                let wanted = unregistered_message(&graph);
+                assert_eq!(
+                    actual, wanted,
+                    "case {case:?}: expected message {wanted:?}, got {actual:?}"
                 );
                 continue;
             }
@@ -202,16 +245,17 @@ async fn the_status_a_data_plane_refusal_names_is_the_one_the_graph_currently_re
         .unwrap_or_else(|| panic!("case creating the graph under test: no id in {created}"))
         .to_string();
 
-    // Provisioning: the plane is not up yet.
+    // Provisioning: the graph has no endpoint of its own yet, so the door answers the
+    // resource the data plane cannot find and the status gate is not reached at all.
     let (code, body) = data_plane_call(&router, "GET", "/queries?maxResults=10", &graph).await;
     assert_eq!(
-        code, 400,
-        "case a provisioning graph: expected 400, got {code}: {body}"
+        code, 404,
+        "case a provisioning graph: expected 404, got {code}: {body}"
     );
     let creating = body["message"].as_str().unwrap_or_default().to_string();
     assert_eq!(
         creating,
-        expected_message(&graph, "CREATING", "list queries on"),
+        unregistered_message(&graph),
         "case a provisioning graph: got {creating:?}"
     );
 
@@ -232,6 +276,33 @@ async fn the_status_a_data_plane_refusal_names_is_the_one_the_graph_currently_re
         "case a serving graph: expected the admitted query to be listed, got {listed}"
     );
 
+    // Reconfiguring: the endpoint IS registered now, so the refusal is the status gate's
+    // and names the status the record currently holds.
+    let (code, updating) = call(
+        &router,
+        "PATCH",
+        &format!("/graphs/{graph}"),
+        None,
+        Some(json!({"publicConnectivity": true})),
+    )
+    .await;
+    assert_eq!(
+        code, 200,
+        "case reconfiguring the graph under test: expected 200, got {code}: {updating}"
+    );
+    let (code, body) = data_plane_call(&router, "GET", "/queries?maxResults=10", &graph).await;
+    assert_eq!(
+        code, 400,
+        "case a reconfiguring graph: expected 400, got {code}: {body}"
+    );
+    let updating_message = body["message"].as_str().unwrap_or_default().to_string();
+    assert_eq!(
+        updating_message,
+        expected_message(&graph, "UPDATING", "list queries on"),
+        "case a reconfiguring graph: got {updating_message:?}"
+    );
+    wait_for_status(&router, "the reconfigured graph", &graph, "AVAILABLE").await;
+
     // Winding down: the same request again, while the stop the clock owes is in flight.
     let (code, stopping) = call(&router, "POST", &format!("/graphs/{graph}/stop"), None, None).await;
     assert_eq!(
@@ -250,9 +321,14 @@ async fn the_status_a_data_plane_refusal_names_is_the_one_the_graph_currently_re
         "case a stopping graph: got {stopping_message:?}"
     );
     assert_ne!(
-        stopping_message, creating,
-        "case one request across three statuses: the status in the refusal must come \
+        stopping_message, updating_message,
+        "case one request across four states: the status in the refusal must come \
          from the stored record, got {stopping_message:?} twice"
+    );
+    assert_ne!(
+        stopping_message, creating,
+        "case one request across four states: the refusal of a graph with no endpoint \
+         yet is not the status gate's, got {stopping_message:?} twice"
     );
 }
 

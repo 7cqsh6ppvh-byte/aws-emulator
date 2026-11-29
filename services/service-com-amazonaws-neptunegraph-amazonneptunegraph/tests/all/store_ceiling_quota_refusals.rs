@@ -364,6 +364,8 @@ fn fill_to(
                     tags: BTreeMap::new(),
                     deletes_at: None,
                     data: GraphData::empty(SystemTime::now()),
+                    // A filler graph is serving, so its own endpoint is registered.
+                    endpoint_registered: true,
                 });
             }
             FullStore::Snapshots => {

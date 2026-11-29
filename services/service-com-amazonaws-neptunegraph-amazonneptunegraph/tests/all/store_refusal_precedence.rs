@@ -408,6 +408,8 @@ fn fill_to(engine: &Arc<engine::InMemoryEngine>, which: Store, graph_id: &str, u
                     tags: BTreeMap::new(),
                     deletes_at: None,
                     data: GraphData::empty(SystemTime::now()),
+                    // A filler graph is serving, so its own endpoint is registered.
+                    endpoint_registered: true,
                 });
             }
             Store::Snapshots => {

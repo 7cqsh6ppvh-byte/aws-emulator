@@ -20,10 +20,13 @@
 //!    (`smithy_query(query="doc",shape="ExecuteQuery")`), so a caller whose identity
 //!    policies allow none of them is refused `AccessDeniedException` (403) naming the
 //!    principal, the three actions and the graph ARN — whatever the query says.
-//! 3. **then the graph's status.** A graph that EXISTS and is not serving is answered the
+//! 3. **then the graph's status.** A graph whose own endpoint IS registered — one that has
+//!    finished coming up at least once — and that is not serving right now is answered the
 //!    service's own `InternalServerErrorException` (500, the sentence
 //!    `crate::scaffolded::GRAPH_UNAVAILABLE_TEXT`) — the graph is still there, so starting
-//!    it serves the same query again.
+//!    it serves the same query again. A graph that has NEVER finished coming up has no
+//!    endpoint to address at all and is refused ahead of this gate, by the front door;
+//!    that rule is driven by `tests/all/graph_data_plane_endpoint_registration.rs`.
 //! 4. **then the query.** A query text the openCypher parser cannot read is refused
 //!    `ValidationException` (400) with the modelled `MALFORMED_QUERY` reason, the
 //!    position the parser could not continue at and the alternatives the grammar admits
@@ -605,7 +608,10 @@ async fn a_query_reaches_only_a_graph_whose_data_plane_is_serving() {
     // Every status this service puts a graph into, and whether a graph in it serves its
     // own endpoint. Source for the set: the modelled `GraphStatus` enum
     // (`smithy_query(query="shape",shape="GraphStatus")`) minus `FAILED`, which no path
-    // in this service produces.
+    // in this service produces. The graph under test came up first, so its endpoint is
+    // registered in every row and what each row reads is the SERVING gate; a graph that
+    // never came up is refused at the front door instead
+    // (`tests/all/graph_data_plane_endpoint_registration.rs`).
     let statuses: &[(&str, bool)] = &[
         ("CREATING", false),
         ("AVAILABLE", true),

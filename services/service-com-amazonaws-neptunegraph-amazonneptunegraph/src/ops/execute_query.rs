@@ -7,12 +7,14 @@
 //! the graph's own data plane is serving, and whether the query text parses.
 //!
 //! The request arrives at the GRAPH's own endpoint (`@endpoint hostPrefix
-//! "{graphIdentifier}."`), so that the address resolves to a graph of this Region at all
-//! is settled at that plane's front door ahead of this handler
+//! "{graphIdentifier}."`), so that the address resolves to an endpoint of this Region at
+//! all is settled at that plane's front door ahead of this handler
 //! (`crate::service::graph_endpoint`): a host prefix naming no such graph addresses no
 //! endpoint, and is refused there as an authentication failure rather than reported here
 //! as a missing resource — which this operation's modelled error set does not carry
-//! anyway.
+//! anyway — and one naming a graph whose first provisioning has not finished yet, which
+//! has no endpoint registered under it, is refused there as the resource the data plane
+//! cannot find.
 //!
 //! An accepted query is also ADMITTED to the store as a query in flight on its graph, so
 //! the three operations that report a graph's queries (`ListQueries`, `GetQuery`,
@@ -244,14 +246,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The query runs on the graph's OWN data endpoint — this operation is bound to
         // the host prefix `{graphIdentifier}.`
         // (`smithy_query(query="operation",operation="ExecuteQuery")` -> endpoint). That
-        // the address resolves to a graph of this Region at all was settled at the front
-        // door in front of this handler (`crate::service::graph_endpoint`): a host prefix
-        // naming no such graph is refused there as the authentication failure it is, so
-        // what is left to decide here is whether the graph that IS there is serving.
+        // the address resolves to an endpoint of this Region at all was settled at the
+        // front door in front of this handler (`crate::service::graph_endpoint`): a host
+        // prefix naming no such graph is refused there as the authentication failure it
+        // is, and one naming a graph that has not finished coming up — which therefore has
+        // no endpoint registered under it yet — as the resource the data plane cannot find,
+        // so what is left to decide here is whether the graph behind the endpoint that IS
+        // there is serving.
         //
-        // A graph that EXISTS and is not serving (it is still coming up, is
-        // reconfiguring, is stopping or is stopped) is still there — a read of it answers,
-        // and starting it brings the data plane back — so the query is refused as the
+        // A graph that EXISTS and is not serving (it is reconfiguring, is stopping or is
+        // stopped) is still there — a read of it answers, and starting it brings the data
+        // plane back — so the query is refused as the
         // server-side "not serving right now" it is
         // (`crate::scaffolded::GRAPH_UNAVAILABLE_CODE`), which a client retries, rather
         // than as a resource that is gone, which it cleans up after. Nothing about the

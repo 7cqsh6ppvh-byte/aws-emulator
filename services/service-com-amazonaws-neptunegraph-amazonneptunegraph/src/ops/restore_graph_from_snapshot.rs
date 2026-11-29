@@ -405,6 +405,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The restored graph holds the data the snapshot captured; the statistics
             // over it are the ones this graph came up with.
             data: captured_data.into_as_of(create_time),
+            // The graph is still coming up, so its own endpoint is not registered yet:
+            // it gets one when the provisioning the clock owes falls due (see
+            // `crate::state::Graph::endpoint_registered`).
+            endpoint_registered: false,
         };
 
         // Report the record that was stored, so this response cannot drift from what a

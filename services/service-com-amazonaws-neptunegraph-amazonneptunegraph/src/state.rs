@@ -529,6 +529,22 @@ pub struct Graph {
     /// contents (a summary of it, a query over it, an export of it) is computed
     /// from. A freshly created graph holds none.
     pub data: GraphData,
+    /// Whether this graph's OWN endpoint — the per-graph address every operation the
+    /// model binds to the host prefix `{graphIdentifier}.` is reached at — is
+    /// REGISTERED: whether that address resolves to anything at all.
+    ///
+    /// A graph gets its endpoint when its provisioning FINISHES, so a graph that has
+    /// not finished coming up for the first time has none, and keeps it from then on —
+    /// a graph that is stopped, reconfiguring or snapshotting still has an address,
+    /// with nothing serving behind it. That is the difference between the two refusals
+    /// a request to that address can get: nothing to resolve at all, versus an address
+    /// that resolves to a graph which cannot answer right now.
+    ///
+    /// It is a memory rather than a function of [`Graph::status`], because the statuses
+    /// a graph passes through while coming up for the first time (`CREATING` after
+    /// `CreateGraph` or a restore, `IMPORTING` after `CreateGraphUsingImportTask`) are
+    /// the same ones it re-enters later, when its endpoint is long registered.
+    pub endpoint_registered: bool,
 }
 
 impl Graph {
@@ -551,7 +567,24 @@ impl Graph {
         if now >= pending.due {
             self.status = pending.settled_status;
             self.pending = None;
+            // A graph that has reached the status it SERVES in has finished coming up,
+            // so its own endpoint is registered from this instant on (see
+            // [`Graph::endpoint_registered`]).
+            if self.status.is_serving() {
+                self.endpoint_registered = true;
+            }
         }
+    }
+
+    /// Whether this graph's OWN endpoint resolves at all — whether the per-graph
+    /// address a host-prefixed operation is sent to is registered for it.
+    ///
+    /// True for a graph that has finished coming up at least once, which a graph
+    /// currently SERVING has by definition done: the record's memory
+    /// ([`Graph::endpoint_registered`]) is what answers for the statuses in which the
+    /// graph has an address but nothing behind it.
+    pub fn has_data_plane_endpoint(&self) -> bool {
+        self.endpoint_registered || self.status.is_serving()
     }
 
     /// Report `transient` now and settle into `settled` [`PROVISIONING_SPAN`] after

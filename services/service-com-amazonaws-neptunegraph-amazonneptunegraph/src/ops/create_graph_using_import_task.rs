@@ -459,6 +459,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // read when that load lands in it; the statistics over that empty data are
             // the ones the graph came up with.
             data: crate::state::GraphData::empty(create_time),
+            // The graph has not finished coming up, so it has no endpoint of its own
+            // yet: it gets one when the load lands and it reaches AVAILABLE (see
+            // `crate::state::Graph::endpoint_registered`).
+            endpoint_registered: false,
         };
 
         let task_id = store.next_import_task_id();

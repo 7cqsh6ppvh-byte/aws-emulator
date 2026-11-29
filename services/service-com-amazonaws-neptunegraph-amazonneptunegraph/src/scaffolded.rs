@@ -282,7 +282,9 @@ impl<E> Scaffolded<E> {
     /// Use this rather than the modelled `ResourceNotFoundException` wherever an operation
     /// on a graph's own data plane finds the graph and finds it not serving: the graph is
     /// still there, so reporting the resource as missing would tell a client to clean up
-    /// after a graph a `StartGraph` brings back.
+    /// after a graph a `StartGraph` brings back. A graph with no endpoint registered under
+    /// it at all is a different answer, stated at that plane's front door
+    /// (`crate::service::graph_endpoint`) and never reached here.
     pub fn graph_unavailable() -> Self {
         Self::GraphUnavailable(GraphUnavailable)
     }

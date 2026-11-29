@@ -520,7 +520,8 @@ async fn a_summary_is_refused_for_a_graph_that_is_not_serving() {
 
     // (case, the status the graph is in when the summary is asked for) — a graph
     // that is still provisioning and one that has been stopped: in neither does the
-    // graph's own data endpoint serve.
+    // graph's own data endpoint serve, and the two are refused differently, because the
+    // graph that has never finished coming up has no endpoint registered for it at all.
     let (status, created) = call(
         &router,
         "POST",
@@ -533,17 +534,22 @@ async fn a_summary_is_refused_for_a_graph_that_is_not_serving() {
     let provisioning = created["id"].as_str().expect("an id").to_string();
     let (status, body) = summary(&router, &provisioning, None).await;
     assert_eq!(
-        status, 400,
-        "case a graph that is still CREATING: expected 400, got {status}: {body}"
+        status, 404,
+        "case a graph that is still CREATING: expected 404, got {status}: {body}"
     );
     assert_eq!(
-        error_code(&body),
-        "ValidationException",
+        body["code"].as_str(),
+        Some("ResourceNotFoundException"),
         "case a graph that is still CREATING: got {body}"
     );
-    assert!(
-        body["message"].as_str().unwrap_or_default().contains("CREATING"),
-        "case a graph that is still CREATING: expected the status in the message, got {body}"
+    let expected = format!(
+        "No graph found for customer [{}] with graph id [{provisioning}]",
+        engine::emulator_account_id()
+    );
+    assert_eq!(
+        body["message"].as_str(),
+        Some(expected.as_str()),
+        "case a graph that is still CREATING: expected {expected:?}, got {body}"
     );
 
     let stopped = available_graph(&router, "stopped-graph").await;

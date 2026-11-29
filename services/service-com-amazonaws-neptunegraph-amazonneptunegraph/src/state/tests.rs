@@ -1257,6 +1257,9 @@ fn sample_graph(id: &str, arn: &str, region: &str) -> Graph {
         pending: None,
         deletes_at: None,
         data: GraphData::empty(SystemTime::UNIX_EPOCH),
+        // A graph that is serving has finished coming up, so its own endpoint is
+        // registered.
+        endpoint_registered: true,
     }
 }
 
