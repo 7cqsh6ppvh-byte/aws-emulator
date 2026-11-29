@@ -638,6 +638,168 @@ async fn a_members_own_constraint_is_stated_with_its_value_path_and_requirement(
     }
 }
 
+/// The fewest values one comparison's `Values` list may hold, from the `@length` the model
+/// declares on the list shape that member targets
+/// (`smithy_query(query="shape",shape="Values")`: `"length": {"min": 1}`, carried on
+/// `DimensionValues$Values`).
+const MIN_VALUES_LENGTH: usize = 1;
+
+/// Where one comparison can sit inside a `filter`, and the dotted path the walk reports
+/// that comparison's `Values` member at from there.
+///
+/// A filter is a tree, so one member of it has as many paths as there are places a
+/// comparison can sit, and the clause names the one the value really arrived at — the
+/// paths [`positions`] drives every condition of this operation over, each continued to
+/// the list member.
+fn values_member_paths(offending: &Value) -> Vec<(&'static str, Value, &'static str)> {
+    vec![
+        (
+            "at the root",
+            offending.clone(),
+            "filter.dimensions.values",
+        ),
+        (
+            "inside And",
+            json!({"And": [offending.clone()]}),
+            "filter.and.1.member.dimensions.values",
+        ),
+        (
+            "inside Or, after a well-formed branch",
+            json!({"Or": [one_root(), offending.clone()]}),
+            "filter.or.2.member.dimensions.values",
+        ),
+        (
+            "inside Not",
+            json!({"Not": offending.clone()}),
+            "filter.not.dimensions.values",
+        ),
+        (
+            "two levels down, inside Or inside And",
+            json!({"And": [{"Or": [offending.clone()]}]}),
+            "filter.and.1.member.or.1.member.dimensions.values",
+        ),
+    ]
+}
+
+/// RULE 2 for the `@length` a LIST member's own target declares: a comparison whose
+/// `Values` holds nothing breaks [`MIN_VALUES_LENGTH`], a constraint the MODEL declares,
+/// so it is refused in front of the handler by the boundary walk's own clause — the member
+/// path the comparison was reached at, the requirement in the framework's words, and no
+/// value quoted (rule 5) — and never by a sentence this operation words for itself in the
+/// envelope of rule 1. One modelled requirement has one rendering in this service.
+///
+/// The rows differ along the dimension the comparison names (every value the model's
+/// `Dimension` enum declares), along the position the comparison occupies in the
+/// expression tree (the root and four nested places, a different member path each) and
+/// along what the comparison would have compared BY — including option sets this
+/// operation's own checks refuse, which the walk's refusal of the list precedes. The
+/// positive control is the list at its published bound: one value, the fewest it may hold,
+/// which is served.
+#[tokio::test]
+async fn an_empty_values_list_is_refused_by_the_clause_for_its_modelled_length() {
+    let router = harness().0;
+
+    // The clause for the list's own length, as rules 1, 2 and 5 state it.
+    let stated_at = |path: &str| {
+        format!(
+            "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
+             Member must have length greater than or equal to {MIN_VALUES_LENGTH}"
+        )
+    };
+
+    // How the envelope this service's OWN validation layer states a handler's condition in
+    // opens, read off that layer rather than restated here.
+    let own_envelope = stated_validation("probe");
+    let own_envelope_opens = own_envelope
+        .split_once("probe")
+        .expect("the service's own envelope wraps the sentence it is handed")
+        .0
+        .to_string();
+
+    // Every dimension the model declares, with the empty comparison at the root: which
+    // dimension was named is no part of the requirement broken.
+    for key in DIMENSION_VALUES {
+        let case = format!("{key} compared against no value");
+        let actual = refusal_message(
+            &router,
+            &case,
+            "GetFreeTierUsage",
+            &usage_request(comparison(key, &[], &[EQUALITY_OPTION])),
+        )
+        .await;
+        let expected = stated_at("filter.dimensions.values");
+        assert_eq!(
+            actual, expected,
+            "case {case}: expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    // Every position the comparison can occupy, each stated at its own member path.
+    let offending = comparison("SERVICE", &[], &[EQUALITY_OPTION]);
+    for (place, filter, path) in values_member_paths(&offending) {
+        let case = format!("an empty Values {place}");
+        let actual =
+            refusal_message(&router, &case, "GetFreeTierUsage", &usage_request(filter)).await;
+        let expected = stated_at(path);
+        assert_eq!(
+            actual, expected,
+            "case {case}: expected {expected:?}, got {actual:?}"
+        );
+        assert!(
+            !actual.contains(&own_envelope_opens),
+            "case {case}: expected the boundary's clause unwrapped, but it carries this \
+             service's own envelope opening {own_envelope_opens:?}: {actual:?}"
+        );
+    }
+
+    // What the comparison would have compared BY: every option the model declares, none at
+    // all, and several — the last two are counts this operation refuses for itself, and the
+    // list's own modelled length is refused before either is reached.
+    let mut option_sets: Vec<(String, Vec<&str>)> = MATCH_OPTION_VALUES
+        .iter()
+        .map(|option| (format!("compared by {option}"), vec![*option]))
+        .collect();
+    option_sets.push(("compared by no option".to_string(), Vec::new()));
+    option_sets.push((
+        "compared by two options".to_string(),
+        vec![EQUALITY_OPTION, MAGNITUDE_OPTION],
+    ));
+    for (case, options) in option_sets {
+        let case = format!("an empty Values {case}");
+        let actual = refusal_message(
+            &router,
+            &case,
+            "GetFreeTierUsage",
+            &usage_request(comparison(NUMERIC_DIMENSION, &[], &options)),
+        )
+        .await;
+        let expected = stated_at("filter.dimensions.values");
+        assert_eq!(
+            actual, expected,
+            "case {case}: expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    // The positive control, at the published bound: the fewest values the list may hold is
+    // served, for every dimension, compared by an option its values are comparable by.
+    for key in DIMENSION_VALUES {
+        let numeric = *key == NUMERIC_DIMENSION;
+        let value = if numeric { "0" } else { "us-east-1" };
+        let values = vec![value; MIN_VALUES_LENGTH];
+        let answered = ok(
+            &router,
+            "GetFreeTierUsage",
+            &usage_request(comparison(key, &values, &[EQUALITY_OPTION])),
+        )
+        .await;
+        assert!(
+            answered["freeTierUsages"].is_array(),
+            "case {key} compared against {MIN_VALUES_LENGTH} value(s): expected a served \
+             page, got {answered}"
+        );
+    }
+}
+
 /// The one `Dimension` whose value on a usage record is a number, so it is the one
 /// compared by magnitude (`smithy_query(query="shape",shape="Dimension")` declares the
 /// seven dimensions; `UsageRecord::dimension_value` answers which kind each takes).

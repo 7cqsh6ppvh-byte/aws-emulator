@@ -292,15 +292,6 @@ const ONE_MATCH_OPTION: &str = "Exactly one match option must be provided";
 /// sentence naming either would vary with an input the rule does not distinguish.
 const ONE_EXPRESSION_PER_OPERATOR: &str = "A logical operator must list at least one expression";
 
-/// What the service states when a comparison carries no value to compare against
-/// (`DimensionValues$Values`: "the results all match at least one of the specified
-/// values", so a comparison against nothing matches nothing).
-///
-/// Fixed for the reason [`ONE_MATCH_OPTION`] is: the condition is "the array holds
-/// no value", the same wherever the comparison sat and whichever dimension it
-/// named.
-const AT_LEAST_ONE_VALUE: &str = "At least one value must be provided";
-
 /// What the service states when the dimension a comparison names is not one a
 /// usage record carries a value for (`crate::state::dimension_kind`).
 ///
@@ -541,6 +532,14 @@ fn check_branches<'a>(
 /// ITSELF are stated in this service's own validation envelope, where a sentence
 /// names no path and no submitted value (see [`validation`] and
 /// [`crate::state::stated_validation`]).
+///
+/// What a `Values` list has to HOLD is not among them: `DimensionValues$Values`
+/// targets a list the model declares `@length(min: 1)` for, so a comparison that
+/// carries no value is refused by the constraint walk in front of this handler,
+/// in that walk's own clause and envelope — the refusal of a modelled constraint
+/// belongs to the one layer that states it (`crate::service::validation`'s rules
+/// 7 and 8), and this function neither restates its condition nor words a second
+/// sentence for it.
 fn check_dimension<'a>(
     dimensions: &'a DimensionValues,
     path: &str,
@@ -559,9 +558,11 @@ fn check_dimension<'a>(
         return Err(stated_verbatim(&message));
     }
 
-    if dimensions.values.is_empty() {
-        return Err(validation(AT_LEAST_ONE_VALUE));
-    }
+    // `Values` is a list the model declares `@length(min: 1)` for, which the
+    // framework enforces over the built input before `handle` runs and refuses
+    // in its own clause at this member's path: nothing about the emptiness of
+    // the list is checked or worded here, so this operation holds no second
+    // rendering of that requirement.
 
     let [option] = dimensions.match_options.as_slice() else {
         return Err(validation(ONE_MATCH_OPTION));
