@@ -83,7 +83,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// sees the delete under way. The span is never zero and nothing is slept for.
     ///
     /// Any move the clock still owed this discovery is superseded: a discovery on its way out
-    /// is not going to land in the state its creation was moving it to.
+    /// is not going to land in the state its creation or a modification of it was moving it to.
     ///
     /// The record STAYS in the store, because a discovery in either delete state still has a
     /// state to report — so its caller-chosen bytes stay charged to the store's budget, which
@@ -96,6 +96,8 @@ impl ComAmazonawsEc2Amazonec2State {
         discovery.state = Some(IPAM_RESOURCE_DISCOVERY_STATE_DELETE_IN_PROGRESS.to_string());
         let view = discovery.clone();
         self.ipam_resource_discovery_create_complete_at
+            .remove(discovery_id);
+        self.ipam_resource_discovery_modify_complete_at
             .remove(discovery_id);
         self.ipam_resource_discovery_delete_complete_at
             .insert(discovery_id.to_string(), Instant::now() + TRANSITION_DELAY);

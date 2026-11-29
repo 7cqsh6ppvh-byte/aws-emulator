@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyIpamResourceDiscovery
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyIpamResourceDiscovery`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyIpamResourceDiscovery::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: applies the request to the stored resource discovery the id names (see
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::modify_ipam_resource_discovery`]) — its
+//! description, the operating Regions it adds and removes and the organizational units it
+//! starts and stops excluding, each list resolved as the SET it is — and answers the record
+//! that write left behind, in `modify-in-progress` with the instant the clock owes it
+//! `modify-complete` recorded beside it. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +157,215 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyIpamResourceDiscovery` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyIpamResourceDiscoveryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyIpamResourceDiscovery"))
+        use crate::state;
+
+        // `ctx` carries request metadata only; this operation reads none of it — "The resource
+        // discovery Region" (`IpamResourceDiscovery$IpamResourceDiscoveryRegion`) was settled
+        // when the discovery was created and a modification cannot move it to another Region,
+        // which is also why `DescribeIpamResourceDiscoveries` reports a discovery whatever
+        // Region it is asked from. The store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // The request's own FORM first, before anything is resolved and before the DryRun arm
+        // below: "not a resource discovery id at all" is a malformed request rather than a
+        // discovery that does not exist, which is the order every resource of this crate asks
+        // the two questions in.
+        let discovery_id = input.ipam_resource_discovery_id.as_str();
+        state::require_well_formed_ipam_resource_discovery_id(discovery_id)?;
+
+        // "Add operating Regions to the resource discovery" (`AddOperatingRegions`) and
+        // "Remove operating Regions" (`RemoveOperatingRegions`). Both lists are read HERE,
+        // before anything is looked up or written, by the ONE reader every operation resolving
+        // an operating-Region list in this crate goes through — the one
+        // `CreateIpamResourceDiscovery` reads its own list by — so the two cannot disagree
+        // about which Region names a discovery may operate in, and each list is resolved as
+        // the SET it is. The model's `len 0..50` has already bounded how many may be named.
+        let add_operating_regions = state::ipam_operating_region_names(
+            input
+                .add_operating_regions
+                .iter()
+                .flatten()
+                .map(|added| added.region_name.as_deref()),
+        )?;
+        let remove_operating_regions = state::ipam_operating_region_names(
+            input
+                .remove_operating_regions
+                .iter()
+                .flatten()
+                .map(|removed| removed.region_name.as_deref()),
+        )?;
+
+        // One Region both added and removed asks for two incompatible things of the same
+        // Region, so the request is refused rather than one of the two silently winning — the
+        // reading `crate::ops::modify_ipam` has of an IPAM's two lists.
+        if let Some(conflicting) = add_operating_regions
+            .iter()
+            .find(|added| remove_operating_regions.contains(added))
+        {
+            return Err(state::invalid_parameter_combination(format!(
+                "The operating Region {conflicting} cannot be added and removed by the \
+                 same request"
+            )));
+        }
+
+        // "Add an Organizational Unit (OU) exclusion to your IPAM"
+        // (`AddOrganizationalUnitExclusions`) and "Remove an Organizational Unit (OU)
+        // exclusion" (`RemoveOrganizationalUnitExclusions`), read by the ONE reader of such a
+        // list, which holds each path to the form the member documents and keeps the list as
+        // the SET it is. The model's `len 0..10` has already bounded how many may be named.
+        let add_organizational_unit_exclusions = state::ipam_organizational_unit_exclusion_paths(
+            input
+                .add_organizational_unit_exclusions
+                .iter()
+                .flatten()
+                .map(|added| added.organizations_entity_path.as_deref()),
+        )?;
+        let remove_organizational_unit_exclusions =
+            state::ipam_organizational_unit_exclusion_paths(
+                input
+                    .remove_organizational_unit_exclusions
+                    .iter()
+                    .flatten()
+                    .map(|removed| removed.organizations_entity_path.as_deref()),
+            )?;
+
+        // One exclusion both added and removed asks for two incompatible things of the same
+        // organizational unit, exactly as one Region both added and removed does.
+        if let Some(conflicting) = add_organizational_unit_exclusions
+            .iter()
+            .find(|added| remove_organizational_unit_exclusions.contains(added))
+        {
+            return Err(state::invalid_parameter_combination(format!(
+                "The organizational unit exclusion {conflicting} cannot be added and removed \
+                 by the same request"
+            )));
+        }
+
+        let modification = state::IpamResourceDiscoveryModification {
+            ipam_resource_discovery_id: discovery_id.to_string(),
+            // "A resource discovery description" (`Description`).
+            description: input.description.clone(),
+            add_operating_regions,
+            remove_operating_regions,
+            add_organizational_unit_exclusions,
+            remove_organizational_unit_exclusions,
+        };
+
+        let service_state = state::require_service_state(&*self.engine)?;
+        let mut store = service_state.lock();
+        // The clock first, the way every other state-touching handler in this crate starts:
+        // what this modification is applied to is the discovery as it ACTUALLY stands rather
+        // than as the call before it left it.
+        store.materialize_due_transitions();
+
+        // "A resource discovery ID" (`IpamResourceDiscoveryId`): an id this account holds no
+        // discovery for has nothing to modify, which is this resource's own `NotFound` refusal
+        // every reader of an `IpamResourceDiscoveryId` in this crate answers.
+        let Some(current) = store.ipam_resource_discoveries.get(discovery_id).cloned() else {
+            return Err(state::invalid_ipam_resource_discovery_id_not_found(
+                discovery_id,
+            ));
+        };
+
+        // A discovery whose deletion has already been asked for no longer EXISTS for this
+        // action either, so a modification of it is refused as not found rather than applied to
+        // a record on its way out — the same reading `crate::ops::delete_ipam_resource_discovery`
+        // has of either delete state, so the two cannot disagree about which discoveries are
+        // still there to act on.
+        if state::ipam_resource_discovery_is_deleting(&current) {
+            return Err(state::invalid_ipam_resource_discovery_id_not_found(
+                discovery_id,
+            ));
+        }
+
+        // A resource discovery always operates in its own Region — it is one of its operating
+        // Regions from the moment it is created, and a discovery that did not operate there
+        // could monitor nothing in the Region it lives in — so the request to drop that one is
+        // refused rather than served.
+        if let Some(own_region) = current
+            .ipam_resource_discovery_region
+            .as_deref()
+            .filter(|home| {
+                modification
+                    .remove_operating_regions
+                    .iter()
+                    .any(|removed| removed == home)
+            })
+        {
+            return Err(state::invalid_parameter_value(format!(
+                "Value ({own_region}) for parameter removeOperatingRegion is invalid. The \
+                 Region of an IPAM resource discovery is always one of its operating Regions."
+            )));
+        }
+
+        // What this call would leave behind, computed by the ONE definition of what a
+        // modification does to a discovery, so what is checked here is exactly what the write
+        // stores.
+        let applied = modification.applied_to(&current);
+        let exclusions = modification.organizational_unit_exclusions_after(&current);
+
+        // "The resulting set of exclusions must not result in "overlap", meaning two or more
+        // OU exclusions must not exclude the same OU" (`AddOrganizationalUnitExclusions`): the
+        // question is asked of the set this call would LEAVE BEHIND, so an addition
+        // overlapping one the discovery already holds is refused exactly as two overlapping
+        // additions in one request are.
+        if let Some((one, other)) =
+            state::overlapping_ipam_organizational_unit_exclusions(&exclusions)
+        {
+            return Err(state::invalid_parameter_combination(format!(
+                "The organizational unit exclusions {one} and {other} must not exclude the \
+                 same organizational unit"
+            )));
+        }
+
+        // "There is a limit on the number of exclusions you can create"
+        // (`AddOrganizationalUnitExclusions`): the bound the model publishes on one request's
+        // list is also what the record may end up holding, so a sequence of requests cannot
+        // take a discovery past it.
+        if exclusions.len() > state::MAX_IPAM_ORGANIZATIONAL_UNIT_EXCLUSIONS {
+            return Err(state::resource_limit_exceeded(format!(
+                "An IPAM resource discovery excludes at most {max} organizational units, so it \
+                 cannot exclude the {wanted} this request would leave it excluding",
+                max = state::MAX_IPAM_ORGANIZATIONAL_UNIT_EXCLUSIONS,
+                wanted = exclusions.len(),
+            )));
+        }
+
+        // The budget is asked about the NET change: this call stores no further discovery, so
+        // the record ceiling cannot bound it, while the description, the Region names and the
+        // entity paths it sets are caller-chosen text.
+        let refund = state::ipam_resource_discovery_modifiable_bytes(&current);
+        let charge = state::ipam_resource_discovery_modifiable_bytes(&applied);
+        if store.would_exceed_stored_bytes_after_refund(charge, refund) {
+            return Err(state::resource_limit_exceeded(format!(
+                "This emulator holds {held} of at most {max} bytes of caller-supplied data, \
+                 so it cannot store this modification's {charge} bytes",
+                held = store.stored_bytes(),
+                max = state::MAX_STORED_BYTES,
+            )));
+        }
+
+        // Every parameter has been read and the discovery resolved, and nothing has been
+        // written yet: "If you have the required permissions, the error response is
+        // DryRunOperation" (`DryRun`), so a request that WOULD have worked stops here, and one
+        // that would have been refused was refused above with its own reason.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // Written through the store's ONE writer of such a modification, so what this answers
+        // is the stored record a later `DescribeIpamResourceDiscoveries` of the same discovery
+        // reports.
+        let Some(discovery) = store.modify_ipam_resource_discovery(&modification) else {
+            // Unreachable: the discovery was resolved above and the store is locked
+            // throughout.
+            return Err(state::internal_error(format!(
+                "the IPAM resource discovery '{discovery_id}' could not be read back after \
+                 its modification"
+            )));
+        };
+        Ok(ModifyIpamResourceDiscoveryOutput {
+            ipam_resource_discovery: Some(discovery),
+        })
     }
 }

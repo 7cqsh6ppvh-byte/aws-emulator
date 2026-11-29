@@ -3256,6 +3256,13 @@ mod ipam_verification_tokens;
 /// any primitive of this module.
 mod ipam_scope_modifications;
 pub use ipam_scope_modifications::*;
+/// What a `ModifyIpamResourceDiscovery` does to a stored IPAM resource discovery — the one
+/// reading of an organizational-unit exclusion list a request names, what applying a
+/// modification leaves behind, and the one writer that applies it — in a file of its own rather
+/// than as more lines here. Everything it declares is re-exported below, so a handler reaches
+/// these as `crate::state::<item>` like any primitive of this module.
+mod ipam_resource_discovery_modifications;
+pub use ipam_resource_discovery_modifications::*;
 mod ipam_policy_enablement;
 mod ipam_prefix_list_resolver_deletion;
 /// The CIDR selection RULES of an IPAM prefix list resolver — the one reading of the rule set a

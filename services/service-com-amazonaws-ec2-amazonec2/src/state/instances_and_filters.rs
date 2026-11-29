@@ -1136,6 +1136,11 @@ impl ComAmazonawsEc2Amazonec2State {
                 // The transition is applied once; nothing is owed on this discovery any more.
                 false
             });
+        // A resource discovery a `ModifyIpamResourceDiscovery` answered as
+        // `modify-in-progress` reaches `modify-complete` once its due instant has passed,
+        // whether or not anybody called — the same contract as its creation above, on the same
+        // clock, and the discovery's counterpart of the IPAM's own modification move.
+        self.materialize_due_ipam_resource_discovery_modifications(now);
         // A resource discovery `DeleteIpamResourceDiscovery` answered as `delete-in-progress`
         // reaches `delete-complete` once its due instant has passed, whether or not anybody
         // called — the other end of the same discovery's life, owed and applied exactly as its

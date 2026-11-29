@@ -3120,6 +3120,15 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// an IPAM is not listed here: it is completed by the one entry
     /// [`Self::ipam_create_complete_at`] holds for the IPAM it came up with.
     pub ipam_resource_discovery_create_complete_at: BTreeMap<String, Instant>,
+    /// When each resource discovery a `ModifyIpamResourceDiscovery` changed moves from
+    /// `modify-in-progress` to `modify-complete`, for the discoveries that have such a move
+    /// owed.
+    ///
+    /// The discovery counterpart of [`Self::ipam_modify_complete_at`], on the same clock and
+    /// for the same reason: the modify answers the discovery in the non-terminal
+    /// `modify-in-progress` state, so the clock owes it `modify-complete`
+    /// [`TRANSITION_DELAY`] later whether or not anybody calls again.
+    pub ipam_resource_discovery_modify_complete_at: BTreeMap<String, Instant>,
     /// When each deleted resource discovery's `delete-in-progress` -> `delete-complete`
     /// transition falls due, for the discoveries a `DeleteIpamResourceDiscovery` has deleted.
     ///
@@ -4414,6 +4423,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             ipam_resource_discovery_association_removal_at: BTreeMap::new(),
             ipam_resource_discovery_association_client_tokens: HashMap::new(),
             ipam_resource_discovery_create_complete_at: BTreeMap::new(),
+            ipam_resource_discovery_modify_complete_at: BTreeMap::new(),
             ipam_resource_discovery_delete_complete_at: BTreeMap::new(),
             ipam_resource_discovery_client_tokens: HashMap::new(),
             ipam_client_tokens: HashMap::new(),

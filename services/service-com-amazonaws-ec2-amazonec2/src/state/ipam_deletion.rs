@@ -213,6 +213,10 @@ impl ComAmazonawsEc2Amazonec2State {
         }
         if let Some(discovery_id) = ipam.default_resource_discovery_id.as_deref() {
             self.ipam_resource_discoveries.remove(discovery_id);
+            // A modification of that discovery the clock still owed is owed on a record the
+            // store no longer holds, so it goes with it.
+            self.ipam_resource_discovery_modify_complete_at
+                .remove(discovery_id);
         }
         if let Some(association_id) = ipam.default_resource_discovery_association_id.as_deref() {
             self.ipam_resource_discovery_associations.remove(association_id);
