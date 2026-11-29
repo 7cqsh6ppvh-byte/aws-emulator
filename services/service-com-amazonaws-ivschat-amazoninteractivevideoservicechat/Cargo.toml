@@ -38,6 +38,18 @@ aes-gcm = { version = "0.10", default-features = false, features = ["aes", "allo
 # The operating-system-seeded generator the chat-token key, nonces and per-token identifiers
 # are drawn from, so an issued token is not predictable from another one.
 rand = "0.9"
+# `state::chat_tokens`: the tree's one base64url coder and JOSE reading, which the compact
+# serialization of an issued chat token is encoded with and read back through — a path
+# dependency on this repository's own shared service crate, not a third-party component, and
+# the same coder the sibling Amazon IVS service renders its issued tokens through.
+service-common = { path = "../common" }
+# `state::chat_tokens`: the HMAC of RFC 7518 section 3.2, which authenticates an issued chat
+# token. An in-process COMPUTATION over data: it opens no listener, spawns nothing and reads
+# nothing off the host. It is the cryptography library this workspace already signs and
+# checks its tokens with (`service-common`'s JOSE reading and the sibling Amazon IVS
+# service), so it is already in this workspace's build and lockfile and no second
+# implementation of the primitive is written.
+ring = "0.17"
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
@@ -48,6 +60,9 @@ emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }
+# The suite reads an issued token's parts back with the SAME base64url coder the service
+# renders them through, rather than a second coder of its own.
+service-common = { path = "../common" }
 # The destination-resolution suite mounts the services that OWN a logging configuration's
 # destination beside this one on a single engine — exactly as the assembled emulator does —
 # because a create or update resolves the destination by calling them in process.
