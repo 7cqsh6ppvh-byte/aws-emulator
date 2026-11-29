@@ -23618,6 +23618,7 @@ dependencies = [
 name = "service-com-amazonaws-wellarchitected-wellarchitectedapiservicelambda"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
@@ -23629,6 +23630,7 @@ dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
+ "base64 0.22.1",
  "bytes",
  "hex",
  "http",

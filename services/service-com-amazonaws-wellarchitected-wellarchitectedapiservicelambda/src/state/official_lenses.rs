@@ -73,11 +73,13 @@
 //! version string still reports a later `UpdatedAt`. A row this catalog carries no published
 //! instant for reports the start of the day its version names, so the pair is never missing.
 //!
-//! The descriptions are the ones AWS's lens catalog publishes: the framework lens carries
-//! its own published sentence ([`super::FRAMEWORK_LENS_DESCRIPTION`]) and a specialised lens
-//! is described in the catalog's short form, `Best practices for <subject> workload` over the
-//! subject its `LensName` names — the form the Connected Mobility lens is published with. A
-//! test pins that form against each row's name, so a row cannot drift into prose of its own.
+//! The descriptions are the ones AWS's lens catalog publishes, each held as its ROW's own
+//! text rather than spelled from the row's name: AWS describes some of its lenses in the
+//! catalog's short form, `Best practices for <subject> workload` over the subject the
+//! `LensName` names ([`CATALOG_DESCRIPTION_PREFIX`] — the form the Connected Mobility lens
+//! is published with), and others with the paragraph that lens's own documentation opens
+//! with, so the form is a property of the lens and not of the catalog. The framework lens
+//! carries its own published sentence ([`super::FRAMEWORK_LENS_DESCRIPTION`]).
 //!
 //! The catalog is extensible by construction: adding a lens AWS publishes is adding a row
 //! here and its alias to [`super::AWS_OFFICIAL_LENS_ALIASES`].
@@ -234,11 +236,15 @@ pub const WELL_ARCHITECTED_PILLARS: &[(&str, &str)] = &[
 /// date names a revision inside that.
 pub const AUTHORED_CONTENT_REVISION: &str = "2025-01-15";
 
-/// The form AWS's lens catalog describes a SPECIALISED published lens in — `Best practices
-/// for <subject> workload`, the subject being what the lens's `LensName` names (the
-/// Connected Mobility lens is published as `Best practices for Connected Mobility
-/// workload`). Stated here as the two halves a row's `Description` is spelled from, so the
-/// catalog and the test that pins the form read the same words.
+/// One form AWS's lens catalog describes a published lens in — `Best practices for
+/// <subject> workload`, the subject being what the lens's `LensName` names (the Connected
+/// Mobility lens is published as `Best practices for Connected Mobility workload`). Stated
+/// here as the two halves such a row's `Description` reads, so the catalog and the test
+/// that reads a row in this form read the same words.
+///
+/// It is NOT the form every specialised row takes: a lens AWS describes with the paragraph
+/// its own documentation opens with carries that paragraph as its row's text instead (see
+/// this module's docs), which is why a row states its description rather than deriving it.
 pub const CATALOG_DESCRIPTION_PREFIX: &str = "Best practices for ";
 
 /// The tail of [`CATALOG_DESCRIPTION_PREFIX`]'s form.
@@ -620,7 +626,8 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // this catalog carries for it, so its row reports the day its version names.
         published_at: None,
         revised_at: None,
-        description: "Best practices for Data Analytics workload",
+        description:
+            "The Data Analytics Lens contains insights that AWS has gathered from real-world case studies, and helps you learn the key design elements of well-architected analytics workloads along with recommendations for improvement.",
         questions: ANALYTICS_LENS_QUESTIONS,
     },
     OfficialLens {
@@ -696,6 +703,25 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         revised_at: Some("2024-03-21T19:50:10Z"),
         description: "Best practices for Connected Mobility workload",
         questions: CONNECTED_MOBILITY_LENS_QUESTIONS,
+    },
+    OfficialLens {
+        alias: "containerbuild",
+        name: "Container Build Lens",
+        // The day AWS publishes the Container Build lens at.
+        version: "2024-03-26",
+        first_published: None,
+        // The instant AWS's lens catalog publishes this lens at, which it has not revised
+        // since: `CreatedAt` and `UpdatedAt` are the same instant, and neither is the start
+        // of the day the version names.
+        published_at: Some("2024-03-26T14:34:29Z"),
+        revised_at: Some("2024-03-26T14:34:29Z"),
+        // This lens is described in the catalog's LONG form — the sentence AWS's lens
+        // catalog publishes about what the lens covers — rather than in the short form
+        // [`CATALOG_DESCRIPTION_PREFIX`] spells: a row's description is that lens's own
+        // published text, so a row states it rather than deriving it from the name.
+        description:
+            "The Container Build Lens will focus specifically on the container design and build process.",
+        questions: CONTAINER_BUILD_LENS_QUESTIONS,
     },
     OfficialLens {
         alias: "devops",
@@ -1365,6 +1391,59 @@ const GAMES_LENS_QUESTIONS: &[FrameworkQuestion] = &[
         "Raise the utilization of session capacity",
         "Ship smaller updates to players",
         "Expire telemetry and replays nobody uses",
+    ]),
+];
+
+/// The Container Build Lens's question set: the lens's published focus areas — the design
+/// and build of a container image and the pipeline that produces it — as this emulator's
+/// content (see this module's docs), in pillar order.
+const CONTAINER_BUILD_LENS_QUESTIONS: &[FrameworkQuestion] = &[
+    authored_question!("operationalExcellence", "containerbuild-ops-01", "How do you manage your container image build process?", &[
+        "Build images from a declarative definition held in version control",
+        "Build an image once and promote that one artifact through environments",
+        "Rebuild images on a schedule so their base layers stay current",
+        "Record the provenance of every image a build produces",
+    ]),
+    authored_question!("operationalExcellence", "containerbuild-ops-02", "How do you manage the lifecycle of your container images?", &[
+        "Tag images so a running container names the build it came from",
+        "Expire images no deployment refers to",
+        "Keep a registry policy that says which images may be deployed",
+        "Monitor the build pipeline's own health",
+    ]),
+    authored_question!("security", "containerbuild-sec-01", "How do you secure the contents of your container images?", &[
+        "Choose a minimal base image and remove what the workload does not need",
+        "Scan every image for vulnerabilities before it is promoted",
+        "Run the container as a non-root user",
+        "Keep secrets out of image layers and build arguments",
+    ]),
+    authored_question!("security", "containerbuild-sec-02", "How do you secure your build environment?", &[
+        "Scope the build role's permissions to what the build writes",
+        "Isolate a build from the other builds that share the fleet",
+        "Sign images and verify the signature before deployment",
+        "Pin and verify the dependencies a build pulls in",
+    ]),
+    authored_question!("reliability", "containerbuild-rel-01", "How do you make your image builds reproducible?", &[
+        "Pin base images and dependencies to a digest",
+        "Keep the build free of unpinned network fetches",
+        "Fail a build whose output does not match its definition",
+        "Replicate images to the Regions that deploy them",
+    ]),
+    authored_question!("performance", "containerbuild-perf-01", "How do you keep image builds and pulls fast?", &[
+        "Order layers so the ones that change least are cached",
+        "Share a build cache between builds",
+        "Keep the image small enough to pull quickly at scale",
+        "Build for the architectures the workload runs on",
+    ]),
+    authored_question!("costOptimization", "containerbuild-cost-01", "How do you control the cost of building container images?", &[
+        "Right-size the build fleet to the build's work",
+        "Avoid rebuilding what has not changed",
+        "Expire stored images and build artifacts nothing uses",
+        "Attribute build and registry cost to the team that incurs it",
+    ]),
+    authored_question!("sustainability", "containerbuild-sus-01", "How do you reduce the footprint of your build pipeline?", &[
+        "Build only the images a change affects",
+        "Raise the utilization of the build fleet",
+        "Store fewer image revisions for less time",
     ]),
 ];
 

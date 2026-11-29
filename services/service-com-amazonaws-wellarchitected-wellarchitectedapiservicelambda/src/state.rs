@@ -143,6 +143,9 @@ mod store;
 /// language of the lens JSON format, evaluated against the choices an answer records.
 mod risk_rules;
 mod refusals;
+/// The OPAQUE value a paging `NextToken` of this service is handed out as — the sealing
+/// every cursor in [`refusals`] is minted and read through.
+mod cursor_token;
 mod prose_patterns;
 mod resource_policies;
 mod shares;
@@ -3509,6 +3512,7 @@ pub fn is_aws_official_lens(alias: &str) -> bool {
 /// resolve.
 pub const AWS_OFFICIAL_LENS_ALIASES: &[&str] = &[
     "connectedmobility",
+    "containerbuild",
     "dataanalytics",
     "devops",
     "financialservices",

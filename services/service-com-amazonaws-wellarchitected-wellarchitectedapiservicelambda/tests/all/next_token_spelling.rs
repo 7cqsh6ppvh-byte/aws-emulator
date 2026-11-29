@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP tests for the ONE rule every paginated read of this service shares
-//! about the `NextToken` it reads back: the token is this service's own opaque value, so a
-//! page is served only for the EXACT token the service handed out.
+//! about the `NextToken` it reads back: the token is this service's own OPAQUE value — the
+//! cursor sealed, not an encoding of it — so a page is served only for the EXACT token the
+//! service handed out.
 //!
-//! The rule pinned here, over a TABLE of spellings crossed with four paginated reads:
+//! The rule pinned here, over a TABLE of values crossed with four paginated reads:
 //!
 //! 1. A `NextToken` that is not byte-identical to one this service issued is a
-//!    `400 ValidationException` classified `CANNOT_PARSE` and naming `NextToken`, even
-//!    when it is a different spelling of the very cursor a page just handed out — the hex
-//!    spelled with upper-case digits, the JSON spelled with added whitespace, with an
-//!    escaped member name, with a member repeated, with a member the service does not
-//!    write, or with a number respelled. None of those is a value a caller can have been
+//!    `400 ValidationException` classified `CANNOT_PARSE` and naming `NextToken`, whether
+//!    it is the issued token altered (a character changed, truncated, lengthened, its
+//!    padding dropped, re-rendered in the other base64 alphabet) or a cursor document a
+//!    caller wrote and encoded itself. None of those is a value a caller can have been
 //!    handed, so none of them resumes an enumeration.
 //! 2. The token the service DID issue still resumes it: following the issued tokens
 //!    enumerates exactly what one full page reports, each item once, and the refusals in
@@ -20,8 +20,8 @@
 //! The rows differ along what the rule generalises over: which paginated read issued the
 //! token (four of them, each with a cursor of its own — a catalog key, a workload id, a
 //! profile ARN and a milestone number, so both a string-valued and a number-valued
-//! cursor), and HOW the spelling differs from the issued one (the hex digits' case, JSON
-//! whitespace, escapes, member order and count, number spelling).
+//! cursor), and HOW the value differs from the issued one (altered in five ways, or
+//! composed from a readable cursor document in two encodings).
 //!
 //! Requests go through the real `MultiServiceRouter`, so routing, restJson1
 //! (de)serialization, boundary constraint validation and the handler all run as they do in
@@ -29,6 +29,8 @@
 //! `super::workload_harness`; the per-operation `MaxResults` and refusal tables each
 //! operation's own suite pins are untouched.
 
+use base64::engine::general_purpose::URL_SAFE as BASE64;
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use super::workload_harness::{created_id, created_profile, minimal_create, Answer, Client};
@@ -142,104 +144,70 @@ async fn page_of(
     (ids, next_token)
 }
 
-/// `text` with every character spelled as a JSON `\uXXXX` escape — a spelling of the same
-/// string that the service's encoder never writes. Only ASCII is escaped this way, which
-/// is all a cursor of this service carries (a catalog key, an id, an ARN).
-fn escaped(text: &str) -> String {
-    text.chars()
-        .map(|character| {
-            assert!(
-                character.is_ascii(),
-                "a cursor carries ASCII only, got {character:?} in {text:?}"
-            );
-            format!("\\u{:04x}", character as u32)
-        })
-        .collect()
-}
-
-/// `token` with its first hexadecimal letter upper-cased: hex decoding is case-insensitive,
-/// so this is a mixed-case spelling of the same bytes.
-fn first_letter_upper_cased(token: &str) -> String {
-    let mut done = false;
-    token
-        .chars()
-        .map(|character| {
-            if !done && character.is_ascii_alphabetic() {
-                done = true;
-                character.to_ascii_uppercase()
-            } else {
-                character
-            }
-        })
-        .collect()
-}
-
-/// Every spelling of the cursor `issued` carries that the service's own encoder does not
-/// write: each one decodes to the same cursor, and none of them is a token any caller was
-/// handed. Answers (what a failing assertion calls the row, the `NextToken` to send).
+/// Every value a caller could compose that the service's own encoder does not write: the
+/// issued token altered, and the readable cursor document the token seals. None of them is
+/// a value any caller was handed, so none of them resumes an enumeration. Answers (what a
+/// failing assertion calls the row, the `NextToken` to send).
+///
+/// The forms are built from the issued token WITHOUT reading it: a token is sealed, so a
+/// caller cannot take it apart — which is the point of the rule — and what it can do is
+/// alter it, re-render it or write a cursor document of its own.
 fn other_spellings_of(issued: &str) -> Vec<(String, String)> {
-    let bytes = hex::decode(issued).expect("an issued NextToken is hex");
-    let text = String::from_utf8(bytes).expect("an issued NextToken carries UTF-8 JSON");
-    let cursor: Value = serde_json::from_str(&text).expect("an issued NextToken carries JSON");
-    let members = cursor
-        .as_object()
-        .unwrap_or_else(|| panic!("an issued cursor is a JSON object, got {text:?}"));
-    assert_eq!(
-        members.len(),
-        1,
-        "the cursors under test carry one member, got {text:?}"
-    );
-    let (name, member) = members
-        .iter()
-        .next()
-        .expect("a cursor carries at least one member");
-    let name_json = Value::String(name.clone()).to_string();
-    let member_json = member.to_string();
-
     let mut rows = vec![
-        ("upper-case hex".to_string(), issued.to_uppercase()),
-        ("mixed-case hex".to_string(), first_letter_upper_cased(issued)),
         (
-            "json with insignificant whitespace".to_string(),
-            hex::encode(
-                serde_json::to_string_pretty(&cursor).expect("a cursor renders as pretty JSON"),
-            ),
+            "the issued token with a character changed".to_string(),
+            with_the_first_character_changed(issued),
         ),
         (
-            "json with an escaped member name".to_string(),
-            hex::encode(format!("{{\"{}\":{member_json}}}", escaped(name))),
+            "the issued token truncated".to_string(),
+            issued.chars().take(issued.len().saturating_sub(4)).collect(),
         ),
         (
-            "json with the member repeated".to_string(),
-            hex::encode(format!(
-                "{{{name_json}:{member_json},{name_json}:{member_json}}}"
-            )),
+            "the issued token with four characters appended".to_string(),
+            format!("{issued}AAAA"),
         ),
         (
-            "json with a member the encoder does not write".to_string(),
-            hex::encode(format!("{{{name_json}:{member_json},\"zz\":0}}")),
+            // The cursor document in the clear, hex-encoded: a readable resume key is a
+            // value a caller can write itself, so it cannot be one that resumes a page.
+            "a hex-encoded cursor document".to_string(),
+            hex::encode(r#"{"q":"cloud-financial-management"}"#),
+        ),
+        (
+            // The same, base64-encoded: the rendering is not what makes a token a token.
+            "a base64-encoded cursor document".to_string(),
+            BASE64.encode(r#"{"i":"0123456789abcdef0123456789abcdef"}"#),
         ),
     ];
-    if let Some(number) = member.as_i64() {
-        // A number-valued cursor: the same value spelled with an exponent, and spelled
-        // with a fraction. JSON calls both the same number; neither is what the encoder
-        // writes.
+    // A token whose rendering ends in padding, with that padding dropped: the same bytes
+    // spelled the way the coder does not spell them.
+    if let Some(unpadded) = issued.strip_suffix('=') {
         rows.push((
-            "json with the number spelled with an exponent".to_string(),
-            hex::encode(format!("{{{name_json}:{number}e0}}")),
-        ));
-        rows.push((
-            "json with the number spelled with a fraction".to_string(),
-            hex::encode(format!("{{{name_json}:{number}.0}}")),
+            "the issued token with its padding dropped".to_string(),
+            unpadded.to_string(),
         ));
     }
-    if let Some(value) = member.as_str() {
+    // The same bytes in the standard base64 alphabet, where the coder writes the URL-safe
+    // one — only a row when the token carries a character the two alphabets spell apart.
+    // Only `_` is restyled: its standard counterpart `/` travels through a query component
+    // unchanged, where `+` would be form-decoded to a space before any handler sees it.
+    let restyled = issued.replace('_', "/");
+    if restyled != issued {
         rows.push((
-            "json with the member value escaped".to_string(),
-            hex::encode(format!("{{{name_json}:\"{}\"}}", escaped(value))),
+            "the issued token in the standard base64 alphabet".to_string(),
+            restyled,
         ));
     }
     rows
+}
+
+/// `token` with its first character replaced by another character of the coder's alphabet:
+/// a value one character away from the issued token, which is a value the service did not
+/// seal.
+fn with_the_first_character_changed(token: &str) -> String {
+    let mut characters = token.chars();
+    let first = characters.next().unwrap_or('A');
+    let replacement = if first == 'A' { 'B' } else { 'A' };
+    format!("{replacement}{}", characters.as_str())
 }
 
 /// The ids every read under test reports in one full page, for the walk to be checked

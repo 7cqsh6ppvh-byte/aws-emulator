@@ -21,6 +21,32 @@ Issue-Commit: c11f37d9666aeec66c301c48be9695cec998b743
 
 > _Note: this issue was identified against the code base at commit `c11f37d9666aeec66c301c48be9695cec998b743`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution and remaining residue (read this first)
+
+* Cause 1 (`ListLenses`): the catalog gained the `containerbuild` row — the whole of the
+  published metadata this report discloses for it (name, ARN, `LensVersion 2024-03-26`,
+  `CreatedAt`/`UpdatedAt` 1711463669) plus a question set, so the lens is discoverable,
+  applicable and reviewable — and it is served at the position the recording serves it at
+  (index 2, between `connectedmobility` and `dataanalytics`). A row's `Description` is now
+  its own published text in whichever form AWS describes that lens with, rather than a short
+  form spelled from its `LensName`. RESIDUE: the published `Description`, `LensVersion` and
+  publication instants of the other specialised rows are quoted nowhere — not in the model,
+  not in this report, and the replay withholds recorded values — so those rows still carry
+  the catalog short form and this catalog's own content revision. The 16th published alias,
+  `mergersandacquisitions`, likewise stays an alias this catalog holds no content row for.
+* Causes 2, 3 and 4 and the `Choices` half of cause 5 (framework `COST 1` choice prose): the
+  three rows whose published wording this report states are now carried verbatim, and
+  `..._culture` with them. Replay confirms `$.Answer.Choices[4]` and `[7]` now match the
+  recording on all three paths (`GetAnswer`, `UpdateAnswer`, `ListAnswers`). RESIDUE:
+  `Choices[6]`, `[8]` and the terminal `[9]` still differ — their published sentences are
+  only partially quoted here (`[9]` not at all), so the remaining words are not derivable.
+* `Answer$HelpfulResourceUrl` / `$ImprovementPlanUrl` are DECLINED, as in the predecessor
+  report: the recorded document addresses are quoted nowhere, and the model states no URL for
+  either member, so there is no value to derive — only one to invent.
+* Cause 5 (`$.NextToken`): FIXED. Every paging cursor in this service is now sealed with an
+  AEAD keyed for the lifetime of the process and rendered in base64, so a token restates no
+  internal resume key in cleartext and only a token this service issued opens.
+
 ## Operation
 ListLenses
 

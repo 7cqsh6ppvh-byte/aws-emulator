@@ -2,6 +2,8 @@
 
 use super::*;
 
+use super::cursor_token::{open_cursor, seal_cursor};
+
 /// The `(resource key, ShareId)` of the share in `shares` that the invitation
 /// `share_invitation_id` mediates, if that share was offered to `principal`.
 ///
@@ -215,13 +217,15 @@ pub fn context_content_fingerprint(content: &ContextContent) -> ::serde_json::Va
     })
 }
 
-/// Encode a paging cursor as an opaque, self-describing `NextToken`.
+/// Encode a paging cursor as an opaque `NextToken`.
 ///
-/// Hex of the JSON cursor: it satisfies the modelled `NextToken` pattern
-/// `^[A-Za-z0-9+/=_-]+$` and carries the whole cursor, so paging needs no
-/// server-side token table — a reporting operation must not write to state.
+/// The cursor SEALED ([`seal_cursor`]): the whole cursor travels in the token, so paging
+/// needs no server-side token table — a reporting operation must not write to state — and
+/// the sealing is what makes the value opaque, so the resume key inside it is not readable
+/// in a token a client stores or logs. The rendering satisfies the modelled `NextToken`
+/// pattern `^[A-Za-z0-9+/=_-]+$`.
 pub(super) fn encode_cursor(cursor: &::serde_json::Value) -> String {
-    hex::encode(cursor.to_string())
+    seal_cursor(cursor)
 }
 
 /// The `NextToken` for the one-member cursor `{key: value}`: the shared mint behind every
@@ -236,36 +240,30 @@ pub(super) fn encode_keyed_cursor(key: &str, value: &str) -> String {
     encode_cursor(&::serde_json::Value::Object(cursor))
 }
 
-/// The JSON a `NextToken` carries, or `None` when the token is not hex of a JSON value at
-/// all.
+/// The JSON a `NextToken` carries, or `None` when the token is not one this service issued.
 ///
-/// Decoding is only the first half of reading a token: `hex::decode` accepts upper-case
-/// digits where [`encode_cursor`] writes lower-case ones, and `::serde_json` accepts every
-/// spelling of one value (added whitespace, an escaped member name, a repeated or an extra
-/// member, a respelled number), so a value that decodes here is NOT yet a cursor this
-/// service handed out. Each `decode_*` below finishes the read by minting the token again
-/// from the cursor it understood and keeping it only when that token is the one it was
-/// given, byte for byte.
+/// [`open_cursor`] authenticates the token before it is read, so a value that opens here
+/// was sealed by this service and by nothing else: a token a caller composed itself — one
+/// that would decode to a well-formed cursor included — does not open, and neither does a
+/// token altered in any way since it was handed out. That is the whole check; each
+/// `decode_*` below only has to read the members its own cursor carries.
 pub(super) fn decode_cursor(token: &str) -> Option<::serde_json::Value> {
-    let bytes = hex::decode(token).ok()?;
-    ::serde_json::from_slice(&bytes).ok()
+    open_cursor(token)
 }
 
-/// The string a one-member cursor keyed `key` carries, or `None` when `token` is not the
-/// token this service issues for exactly that cursor.
+/// The string a one-member cursor keyed `key` carries, or `None` when `token` is not a
+/// token this service issued for a cursor of that key.
 ///
 /// A `NextToken` is this service's OWN opaque value, minted by [`encode_keyed_cursor`] and
-/// meaningful to nothing else, so the only token that carries a cursor is that token byte
-/// for byte: a caller holding one can do nothing with it but send it back as it was handed
-/// out. Every other string that happens to decode to the same cursor — a differently
-/// spelled hex or JSON, or a cursor carrying a member the encoder does not write — is a
-/// value no caller was ever handed, so it is not a resume point but a bad request.
+/// meaningful to nothing else, so a caller holding one can do nothing with it but send it
+/// back as it was handed out: every other value — including one a caller composed to carry
+/// the same resume key — is not a resume point but a bad request ([`decode_cursor`]). The
+/// KEY is checked as well as the sealing, so a cursor one paginated read issued is not a
+/// cursor for another.
 ///
-/// The shared read behind every single-keyed `decode_*` below, so none of them repeats
-/// either half of it.
+/// The shared read behind every single-keyed `decode_*` below, so none of them repeats it.
 pub(super) fn decode_keyed_cursor(token: &str, key: &str) -> Option<String> {
-    let value = decode_cursor(token)?.get(key)?.as_str()?.to_string();
-    (encode_keyed_cursor(key, &value) == token).then_some(value)
+    Some(decode_cursor(token)?.get(key)?.as_str()?.to_string())
 }
 
 /// Encode a `ListWorkloads` cursor: the `WorkloadId` last served, in the same opaque
@@ -319,12 +317,10 @@ pub fn encode_milestone_next_token(milestone_number: i32) -> String {
 }
 
 /// The `MilestoneNumber` a `ListMilestones` `NextToken` points just past, or `None`
-/// when the token is not one this service issued — the token minted again from the number
-/// read back, for the reason [`decode_keyed_cursor`] states.
+/// when the token is not one this service issued ([`decode_cursor`]).
 pub fn decode_milestone_next_token(token: &str) -> Option<i32> {
     let cursor = decode_cursor(token)?;
-    let milestone_number = i32::try_from(cursor.get("m")?.as_i64()?).ok()?;
-    (encode_milestone_next_token(milestone_number) == token).then_some(milestone_number)
+    i32::try_from(cursor.get("m")?.as_i64()?).ok()
 }
 
 /// Encode a `ListReviewTemplates` cursor: the `TemplateArn` last served, in the same
@@ -370,14 +366,12 @@ pub fn encode_profile_notification_next_token(workload_id: &str, profile_arn: &s
 }
 
 /// The `(WorkloadId, ProfileArn)` a `ListProfileNotifications` `NextToken` points just
-/// past, or `None` when the token is not one this service issued — the token minted again
-/// from the pair read back, for the reason [`decode_keyed_cursor`] states.
+/// past, or `None` when the token is not one this service issued ([`decode_cursor`]).
 pub fn decode_profile_notification_next_token(token: &str) -> Option<(String, String)> {
     let cursor = decode_cursor(token)?;
     let workload_id = cursor.get("w")?.as_str()?.to_string();
     let profile_arn = cursor.get("f")?.as_str()?.to_string();
-    (encode_profile_notification_next_token(&workload_id, &profile_arn) == token)
-        .then_some((workload_id, profile_arn))
+    Some((workload_id, profile_arn))
 }
 
 /// Encode a `ListNotifications` cursor: the `(resource key, lens alias)` of the last lens
@@ -393,14 +387,12 @@ pub fn encode_lens_notification_next_token(resource_key: &str, alias: &str) -> S
 }
 
 /// The `(resource key, lens alias)` a `ListNotifications` `NextToken` points just past, or
-/// `None` when the token is not one this service issued — the token minted again from the
-/// pair read back, for the reason [`decode_keyed_cursor`] states.
+/// `None` when the token is not one this service issued ([`decode_cursor`]).
 pub fn decode_lens_notification_next_token(token: &str) -> Option<(String, String)> {
     let cursor = decode_cursor(token)?;
     let resource_key = cursor.get("nr")?.as_str()?.to_string();
     let alias = cursor.get("nl")?.as_str()?.to_string();
-    (encode_lens_notification_next_token(&resource_key, &alias) == token)
-        .then_some((resource_key, alias))
+    Some((resource_key, alias))
 }
 
 /// Encode a `ListAgentContexts` cursor: the context `UUID` last served, in the same
@@ -579,13 +571,12 @@ pub fn encode_check_next_token(account_id: &str, check_id: &str) -> String {
 }
 
 /// The `(account id, check id)` a checks `NextToken` points just past, or `None` when the
-/// token is not one this service issued — the token minted again from the pair read back,
-/// for the reason [`decode_keyed_cursor`] states.
+/// token is not one this service issued ([`decode_cursor`]).
 pub fn decode_check_next_token(token: &str) -> Option<(String, String)> {
     let cursor = decode_cursor(token)?;
     let account_id = cursor.get("ca")?.as_str()?.to_string();
     let check_id = cursor.get("ck")?.as_str()?.to_string();
-    (encode_check_next_token(&account_id, &check_id) == token).then_some((account_id, check_id))
+    Some((account_id, check_id))
 }
 
 /// Encode a cursor over the Trusted Advisor checks of one best practice SUMMARIZED for

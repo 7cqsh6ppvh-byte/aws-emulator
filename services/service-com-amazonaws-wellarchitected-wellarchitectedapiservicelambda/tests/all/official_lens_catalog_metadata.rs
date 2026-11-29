@@ -10,10 +10,11 @@
 //! 1. `ListLenses` reports each AWS-official lens from its own catalog row: the row's
 //!    `LensVersion`, `UpdatedAt` at midnight of the day that version names, `CreatedAt` at
 //!    midnight of the day the lens was first published (never later than `UpdatedAt`), and
-//!    the description AWS's lens catalog publishes for it — the framework lens's own
-//!    published sentence, and for every other lens the catalog's short form
-//!    (`state::CATALOG_DESCRIPTION_PREFIX` … `state::CATALOG_DESCRIPTION_SUFFIX`) over the
-//!    subject its `LensName` names. The versions are therefore NOT one value shared by the
+//!    the description AWS's lens catalog publishes for it, which is that ROW's own text:
+//!    the catalog's short form (`state::CATALOG_DESCRIPTION_PREFIX` …
+//!    `state::CATALOG_DESCRIPTION_SUFFIX`) over the subject a `LensName` names for the
+//!    lenses AWS describes that way, and the paragraph the lens's own documentation opens
+//!    with for the rest. The versions are therefore NOT one value shared by the
 //!    catalog: the lenses report more than one.
 //! 2. Every surface that echoes a lens's identity echoes THAT lens's row: `GetLens`, a
 //!    workload's `ListLensReviews` summary and `GetLensReview`, and a review template's
@@ -153,19 +154,6 @@ fn instant_epoch_seconds(stamp: &str) -> f64 {
     parsed.as_secs_f64()
 }
 
-/// The description AWS's lens catalog publishes for the lens `name` names: the framework
-/// lens's own published sentence, and the catalog's short form for every other lens.
-fn catalog_description(name: &str) -> String {
-    match name.strip_suffix(state::LENS_NAME_SUFFIX) {
-        Some(subject) => format!(
-            "{}{subject}{}",
-            state::CATALOG_DESCRIPTION_PREFIX,
-            state::CATALOG_DESCRIPTION_SUFFIX
-        ),
-        None => state::FRAMEWORK_LENS_DESCRIPTION.to_string(),
-    }
-}
-
 /// Rule 1, over the whole AWS-official catalog.
 #[tokio::test]
 async fn every_official_lens_is_listed_with_its_own_version_instants_and_description() {
@@ -195,7 +183,7 @@ async fn every_official_lens_is_listed_with_its_own_version_instants_and_descrip
         );
         assert_eq!(
             text(&summary, "Description"),
-            catalog_description(official.name),
+            official.description,
             "case {case:?}: expected the catalog's description of this lens, got {summary:?}"
         );
 
@@ -273,7 +261,7 @@ async fn every_surface_that_reports_a_lens_reports_that_lens_own_name_and_versio
         );
         assert_eq!(
             text(&lens, "Description"),
-            catalog_description(official.name),
+            official.description,
             "case {case:?}: GetLens must report the catalog's description, got {lens:?}"
         );
         reported.push(("GetLens".to_string(), lens));

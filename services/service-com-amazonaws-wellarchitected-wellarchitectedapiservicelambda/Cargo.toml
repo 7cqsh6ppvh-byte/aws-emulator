@@ -26,8 +26,13 @@ tracing = { workspace = true }
 service-common = { path = "../common" }
 # Mints the 32-hex WorkloadId and fingerprints idempotent request parameters.
 sha2 = { workspace = true }
-# Hex codec for the minted ids and the opaque paging NextToken.
+# Hex codec for the minted ids.
 hex = { workspace = true }
+# Seals the paging cursor a `NextToken` carries, so the token a client is handed is opaque
+# and only a token this service minted opens. The AEAD, with nothing but the AES backend.
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+# Renders that sealed cursor in the base64 alphabet a `NextToken` travels in.
+base64 = "0.22"
 # Writes the PDF document a lens review is reported as (`GetLensReviewReport`), so the
 # report a caller decodes is produced by a PDF writer rather than hand-assembled bytes.
 pdf-writer = "0.13"
@@ -44,6 +49,9 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The suites that read a `NextToken` back render and compose values in the same base64
+# alphabet the service's sealed cursor travels in.
+base64 = "0.22"
 
 [lints]
 workspace = true

@@ -51,6 +51,7 @@ use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state
 const PUBLISHED_OFFICIAL_LENSES: &[(&str, &str, usize)] = &[
     ("wellarchitected", "AWS Well-Architected Framework", 57),
     ("connectedmobility", "Connected Mobility Lens", 8),
+    ("containerbuild", "Container Build Lens", 8),
     ("dataanalytics", "Data Analytics Lens", 7),
     ("devops", "DevOps Lens", 8),
     ("financialservices", "Financial Services Industry Lens", 7),
@@ -314,21 +315,23 @@ async fn list_lenses_reports_every_aws_official_lens() {
             (DESCRIPTION_LENGTH.0..=DESCRIPTION_LENGTH.1).contains(&description.len()),
             "case {alias:?}: Description is @length{DESCRIPTION_LENGTH:?}, got {description:?}"
         );
-        // The description must describe THIS lens: a specialised lens is published in the
-        // catalog's short form over the subject its name names, and the framework lens
-        // carries the published sentence that names the framework itself.
-        let expected_description = match name.strip_suffix(state::LENS_NAME_SUFFIX) {
-            Some(subject) => format!(
-                "{}{subject}{}",
-                state::CATALOG_DESCRIPTION_PREFIX,
-                state::CATALOG_DESCRIPTION_SUFFIX
-            ),
-            None => state::FRAMEWORK_LENS_DESCRIPTION.to_string(),
-        };
+        // The description must describe THIS lens, as the lens's own catalog row states it:
+        // AWS describes some of its lenses in the catalog's short form over the subject the
+        // name names and others with the paragraph that lens's documentation opens with, so
+        // the row carries the text rather than a form derived from the name.
+        let official = state::official_lens(alias)
+            .unwrap_or_else(|| panic!("case {alias:?}: the catalog must carry the lens"));
         assert_eq!(
-            description, expected_description,
+            description, official.description,
             "case {alias:?}: expected the catalog's description of this lens, got \
              {description:?}"
+        );
+        // Whichever form the row takes, it describes the lens by name: the short form names
+        // the subject the `LensName` names, and the long form opens with the lens's name.
+        let subject = name.strip_suffix(state::LENS_NAME_SUFFIX).unwrap_or(name);
+        assert!(
+            description.contains(subject),
+            "case {alias:?}: a lens's description must name the lens, got {description:?}"
         );
 
         // `UpdatedAt` is the instant AWS last revised this lens and `CreatedAt` the instant
@@ -345,8 +348,6 @@ async fn list_lenses_reports_every_aws_official_lens() {
             .map(::aws_smithy_types::DateTime::from_secs_f64)
             .and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
             .unwrap_or_default();
-        let official = state::official_lens(alias)
-            .unwrap_or_else(|| panic!("case {alias:?}: the catalog must carry the lens"));
         assert_eq!(
             rendered,
             official
