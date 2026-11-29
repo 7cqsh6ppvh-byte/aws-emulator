@@ -36,17 +36,25 @@
 //!    HTTP data plane reads too), or, for a handshake whose host names no api (the
 //!    emulator's own endpoint, or a custom domain fronting the api), by the stage segment of
 //!    its path;
-//! 2b. that api's `DisableExecuteApiEndpoint` has not turned this endpoint off. While it
-//!    has, the endpoint upgrades nothing and every handshake made at it is refused `403`
-//!    `{"message":"Forbidden"}` before a stage of the api is looked for
-//!    ([`default_endpoint_refusal`]);
 //! 3. that api holds a stage the path names, and that stage has a deployment released to
 //!    it; a step that resolves nothing is `403` `{"message":"Forbidden"}`, which is what
 //!    API Gateway answers for an api id it does not serve and for a stage that has no
 //!    deployment (the `execute-api` status taxonomy the REST data plane already states,
 //!    `service-com-amazonaws-apigateway-backplanecontrolservice/src/service/invoke.rs`);
+//! 3b. the `DisableExecuteApiEndpoint` that stage's DEPLOYMENT froze has not turned this
+//!    endpoint off. While it has, the endpoint upgrades nothing and every handshake made at
+//!    it is refused `403` before the authorizer or the connection request's own backend is
+//!    read ([`default_endpoint_refusal`]) — and a stage keeps answering exactly as it did
+//!    until a deployment released after the member changed is the one IT serves
+//!    ([`super::data_plane::serves_default_endpoint_as_deployed`]);
 //! 4. the AUTHORIZATION of the route that serves the connection request is applied before
-//!    anything that route fronts ([`connect_authorization`]): when that route's
+//!    anything that route fronts ([`connect_authorization`]): a route whose
+//!    `AuthorizationType` is `AWS_IAM` ("for using AWS IAM permissions",
+//!    `Route$AuthorizationType`) needs a caller that presents a credential, so a handshake
+//!    carrying none — and one whose credential did not authenticate where this emulator could
+//!    verify it — is `403` `{"message":"Forbidden"}` with nothing of the route reached, the
+//!    same question the HTTP plane asks of an `AWS_IAM` route's caller
+//!    ([`super::invoke::sigv4_authentication`]); and when that route's
 //!    `AuthorizationType` names an `Authorizer` of the api, every one of that authorizer's
 //!    `IdentitySource` expressions must be "present in the request, not null, and
 //!    non-empty" — "only when this is true does the authorizer invoke the authorizer
@@ -55,7 +63,8 @@
 //!    `401` `{"message":"Unauthorized"}`, and a route naming an authorizer the api does
 //!    not hold is a configuration this endpoint cannot serve, `500`
 //!    `{"message":"Internal server error"}`. Past that precondition the authorizer's own
-//!    function decides, and a DENY is `403` ([`connect_authorizer`]);
+//!    function decides, and a DENY is `403` ([`connect_authorizer`]). A route whose type is
+//!    `NONE` is "open access", which is what AWS serves such a handshake anonymously under;
 //! 5. the CONNECTION REQUEST itself is served by the `$connect` route's integration,
 //!    PERFORMED ([`integration`]), and the handshake completes only on a `2xx` reply: a reply
 //!    outside `2xx` refuses the handshake with the status that integration answered and the
@@ -132,10 +141,14 @@ use smithy_server_runtime::http;
 // endpoint's host and path, the identity-source lookup, and the `{"message": …}` envelope
 // every answer is rendered in. One owner, so the two planes cannot disagree about them.
 use super::data_plane::{
-    addresses_connections, api_id_of_host, authority_of, first_segment, forbidden, header_of,
-    json_response, path_of, presents_identity_source, query_parameters, UNAUTHORIZED_MESSAGE,
-    UNAUTHORIZED_STATUS, UNPLACEABLE_STATUS,
+    addresses_connections, api_id_of_host, authority_of, first_segment, header_of, json_response,
+    path_of, presents_identity_source, query_parameters, FORBIDDEN_MESSAGE, FORBIDDEN_STATUS,
+    UNAUTHORIZED_MESSAGE, UNAUTHORIZED_STATUS, UNPLACEABLE_STATUS,
 };
+// What the credential a connection request PRESENTED came to, which is what an `AWS_IAM`
+// `$connect` route needs to know about its caller: the one reading of that question in this
+// crate, shared with the HTTP plane's own `AWS_IAM` routes.
+use super::invoke::sigv4_authentication::Credential;
 use crate::state::{Api, ComAmazonawsApigatewayv2Apigatewayv2State, Stage};
 
 /// The `RouteKey` of the route a WebSocket api serves the CONNECTION REQUEST with — the
@@ -412,23 +425,48 @@ fn is_websocket(api: &Api) -> bool {
     api.protocol_type == crate::state::WEBSOCKET_PROTOCOL_TYPE
 }
 
-/// The refusal a handshake made at an api's DEFAULT endpoint owes when that endpoint is off,
-/// or `None` for an api that still serves on it
-/// ([`super::data_plane::serves_default_endpoint`]).
+/// The refusal a handshake made at an api's DEFAULT endpoint owes when the DEPLOYMENT the
+/// stage it names serves froze that endpoint off, or `None` for a stage that still serves on
+/// it ([`super::data_plane::serves_default_endpoint_as_deployed`]).
 ///
 /// `403` `{"message":"Forbidden"}`, the same answer the endpoint gives for an api or a stage
 /// it does not serve: an upgrade the endpoint does not accept is REFUSED rather than upgraded,
-/// and is refused before the stage, the authorizer or the connection request's own backend is
-/// read, so nothing of the api is reached through an endpoint that serves none of it.
-fn default_endpoint_refusal(api: &Api) -> Option<RtResponse> {
-    if super::data_plane::serves_default_endpoint(api) {
+/// and is refused before the authorizer or the connection request's own backend is read, so
+/// nothing behind the stage is reached through an endpoint that serves none of it.
+fn default_endpoint_refusal(
+    api: &Api,
+    deployed: &crate::state::DeployedConfiguration,
+    connection_id: &str,
+    request_id: &str,
+) -> Option<RtResponse> {
+    if super::data_plane::serves_default_endpoint_as_deployed(deployed) {
         return None;
     }
     tracing::debug!(
         api_id = %api.api_id,
-        "this api's default execute-api endpoint is disabled, so it upgrades nothing"
+        "this stage serves a deployment whose default execute-api endpoint is disabled, so it \
+         upgrades nothing"
     );
-    Some(forbidden())
+    Some(gateway_refusal(
+        FORBIDDEN_STATUS,
+        FORBIDDEN_MESSAGE,
+        connection_id,
+        request_id,
+    ))
+}
+
+/// A refusal this plane's GATEWAY states about one connection request: the status, the
+/// sentence, and the two members that name the call — the connection the handshake would have
+/// opened and the id of the request — which is the envelope every gateway answer of a WEBSOCKET
+/// api carries ([`super::data_plane::websocket_gateway_body`]), the refusal written on the
+/// api's own socket included ([`transport`]).
+fn gateway_refusal(
+    status: u16,
+    message: &str,
+    connection_id: &str,
+    request_id: &str,
+) -> RtResponse {
+    super::data_plane::websocket_json_response(status, message, connection_id, request_id)
 }
 
 /// Whether THIS service serves the request these parts came from as a WebSocket opening
@@ -476,11 +514,15 @@ fn claims<Eng: Send + Sync + 'static>(engine: &Eng, handshake: &Handshake<'_>) -
 /// api's records alone, which refuse exactly the configurations that can produce no reply for
 /// the connection request and let every other one through ([`dispatch::Admission`]).
 pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtResponse {
-    let offered = match offered_handshake(engine, req) {
+    let offered = match offered_handshake(engine, req, None) {
         Ok(offered) => offered,
         Err(answered) => return *answered,
     };
     let announced = offered.announced.clone();
+    // The two ids every gateway answer about this connection request names it by, kept here
+    // because the decision below is performed on the offer itself.
+    let connection_id = offered.connection.connection_id.clone();
+    let request_id = offered.request_id.clone();
     let refusal = match seam_transport(engine, &offered) {
         Some((callback, handle, permit)) => {
             let decided = super::invoke::awaited(&handle, async move {
@@ -496,7 +538,12 @@ pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtRes
                         "the task serving this connection request produced no answer for the \
                          handshake"
                     );
-                    Some(json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None))
+                    Some(gateway_refusal(
+                        UNPLACEABLE_STATUS,
+                        INTERNAL_MESSAGE,
+                        &connection_id,
+                        &request_id,
+                    ))
                 }
             }
         }
@@ -565,7 +612,12 @@ fn refused_by_the_records(offered: &OfferedHandshake) -> Option<RtResponse> {
                 "refusing a WebSocket opening handshake: the connection request's route can \
                  serve it no reply"
             );
-            Some(json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None))
+            Some(gateway_refusal(
+                UNPLACEABLE_STATUS,
+                INTERNAL_MESSAGE,
+                &offered.connection.connection_id,
+                &offered.request_id,
+            ))
         }
         dispatch::Admission::Admitted | dispatch::Admission::BackendDecides => None,
     }
@@ -609,7 +661,7 @@ pub async fn serve_with_transport<Eng: Send + Sync + 'static>(
     req: &RtRequest,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> RtResponse {
-    let offered = match offered_handshake(engine, req) {
+    let offered = match offered_handshake(engine, req, Some(ctx)) {
         Ok(offered) => offered,
         Err(answered) => return *answered,
     };
@@ -625,12 +677,16 @@ pub async fn serve_with_transport<Eng: Send + Sync + 'static>(
 /// Performing an integration is awaited, and no state guard may be held across an await, so
 /// what the two awaited steps need is taken out of the store here and nothing of it is read
 /// again. `Err` is the answer a step before them already settled: an api this endpoint no
-/// longer serves, an endpoint the api turned off, a stage it does not serve, and the refusal
-/// the connection request's own AUTHORIZATION owes by itself. It is boxed because a rendered
-/// response is a large value to move through a return.
+/// longer serves, a stage it does not serve, an endpoint the stage's deployment turned off,
+/// and the refusal the connection request's own AUTHORIZATION owes by itself. It is boxed
+/// because a rendered response is a large value to move through a return.
+/// `serving` is the context this handshake is being served under, and `None` for the seam that
+/// carries none ([`serve`]): it is what the credential an `AWS_IAM` `$connect` route requires is
+/// verified through ([`super::invoke::sigv4_authentication::credential`]).
 fn offered_handshake<Eng: Send + Sync + 'static>(
     engine: &Eng,
     req: &RtRequest,
+    serving: Option<&::smithy_server_runtime::OperationContext<'_>>,
 ) -> Result<OfferedHandshake, Box<RtResponse>> {
     let handshake = Handshake::of_request(req);
     let Some(state) = crate::state::service_state(engine) else {
@@ -643,19 +699,22 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
     let mut store = state.lock();
     // One id per connection request, minted before the request is served because the
     // event that serves it carries the id — the connection AWS mints for a handshake it
-    // then refuses is minted too.
+    // then refuses is minted too, and names it in the refusal.
     let connection_id = store.websocket_transport.mint_connection_id();
+    // And one id for the REQUEST itself, which every answer about this connection request
+    // names it by: the event the `$connect` route's integration is handed reports it, and so
+    // does each refusal below.
+    let request_id = crate::service::invoke::proxy_event::mint_request_id();
+    let refused = |status: u16, message: &str| {
+        Box::new(gateway_refusal(status, message, &connection_id, &request_id))
+    };
+    let forbidden = || refused(FORBIDDEN_STATUS, FORBIDDEN_MESSAGE);
     // Unreachable through the claim, which resolves the same api from the same store; the
     // api can still have been deleted between the claim and now, which is an api this
     // endpoint no longer serves.
     let Some(resolved) = resolve(&store, &handshake) else {
-        return Err(Box::new(forbidden()));
+        return Err(forbidden());
     };
-    // The DEFAULT endpoint the handshake was made at serves nothing while the api turned it
-    // off, so the upgrade is refused before a stage of it is even looked for.
-    if let Some(refusal) = default_endpoint_refusal(resolved.api) {
-        return Err(Box::new(refusal));
-    }
     // A stage the api does not hold, and a stage with no deployment released to it, are
     // both an endpoint that serves nothing: `403` `{"message":"Forbidden"}`.
     let Some(stage) = resolved.stage else {
@@ -664,7 +723,7 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
             stage = %resolved.stage_name,
             "the WebSocket handshake names no stage of this api"
         );
-        return Err(Box::new(forbidden()));
+        return Err(forbidden());
     };
     // What the stage serves is the configuration its deployment FROZE, so the connection
     // request is answered by the `$connect` route of that deployment and not by the api's
@@ -679,8 +738,19 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
             stage = %stage.stage_name,
             "the WebSocket handshake names a stage with no deployment released to it"
         );
-        return Err(Box::new(forbidden()));
+        return Err(forbidden());
     };
+    // The DEFAULT endpoint the handshake was made at serves nothing for a stage whose
+    // deployment froze that endpoint off, so the upgrade is refused before the authorizer or
+    // the connection request's own backend is reached.
+    if let Some(refusal) = default_endpoint_refusal(
+        resolved.api,
+        &deployment.configuration,
+        &connection_id,
+        &request_id,
+    ) {
+        return Err(Box::new(refusal));
+    }
     // A deployed stage: the handshake is authorized by the route that serves the connection
     // request, before anything that route fronts.
     let authorization = connect_authorization(
@@ -689,16 +759,17 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
         &deployment.configuration,
         |name: &str| req.headers().get(name).map(str::to_string),
         req.uri(),
+        super::invoke::sigv4_authentication::credential(req, serving),
     );
     let authorizer = match authorization {
         Ok(authorizer) => authorizer,
-        Err((status, message)) => return Err(Box::new(json_response(status, message, None))),
+        Err((status, message)) => return Err(refused(status, message)),
     };
     Ok(OfferedHandshake {
         connection: event::Connection {
             api_id: resolved.api.api_id.clone(),
             stage_name: stage.stage_name.clone(),
-            connection_id,
+            connection_id: connection_id.clone(),
             region: resolved.api.region.clone(),
             connected_at: ::std::time::SystemTime::now(),
             headers: super::data_plane::header_field_values(req.headers().iter()),
@@ -714,6 +785,7 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
         ),
         admission: dispatch::admission(&deployment.configuration),
         announced: resolved.api.api_endpoint.clone(),
+        request_id,
     })
 }
 
@@ -729,13 +801,19 @@ async fn refused_by_the_decision(
     offered: OfferedHandshake,
 ) -> Option<RtResponse> {
     let mut connection = offered.connection;
+    let request_id = offered.request_id;
+    // Taken by value, so the two awaited steps below may still fill in what the authorizer
+    // decided about this connection while the refusals name it.
+    let connection_id = connection.connection_id.clone();
+    let refused =
+        |status: u16, message: &str| gateway_refusal(status, message, &connection_id, &request_id);
     if let Some((authorizer, identity)) = offered.authorizer {
         match connect_authorizer::decided(callback, &connection, &authorizer, &identity).await {
             Ok(decided) => {
                 connection.authorizer_context = decided.context;
                 connection.authorizer_principal = decided.principal_id;
             }
-            Err((status, message)) => return Some(json_response(status, message, None)),
+            Err((status, message)) => return Some(refused(status, message)),
         }
     }
     // No `$connect` route: there is nothing to refuse the connection, and no integration was
@@ -747,9 +825,9 @@ async fn refused_by_the_decision(
         &connect,
         &event::Call::Connect,
         // The id of this connection request, as the event the integration is handed
-        // reports it: this endpoint completes no handshake, so there is no record of the
-        // call to join it to, and the call still names itself.
-        &crate::service::invoke::proxy_event::mint_request_id(),
+        // reports it: the same id every refusal below names the call by, so what the
+        // integration was told and what the client reads are one id.
+        &request_id,
     )
     .await
     {
@@ -763,7 +841,11 @@ async fn refused_by_the_decision(
                 "refusing a WebSocket opening handshake: the connection request's \
                  integration did not reply successfully"
             );
-            Some(refused_by_the_connection_request(&answered))
+            Some(refused_by_the_connection_request(
+                &answered,
+                &connection_id,
+                &request_id,
+            ))
         }
         Err(unserved) => {
             tracing::info!(
@@ -775,7 +857,7 @@ async fn refused_by_the_decision(
             );
             // The client reads the gateway's own sentence for a connection request whose
             // route produced no reply, whichever reason it was.
-            Some(json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None))
+            Some(refused(UNPLACEABLE_STATUS, INTERNAL_MESSAGE))
         }
     }
 }
@@ -792,6 +874,10 @@ struct OfferedHandshake {
     admission: dispatch::Admission,
     /// The address this api IS reached at, for the refusal an admitted handshake earns here.
     announced: String,
+    /// The id of this connection REQUEST, minted with the connection's own and named by every
+    /// answer about it: the event the `$connect` route's integration is handed reports it, and
+    /// so does each refusal the two awaited steps produce.
+    request_id: String,
 }
 
 /// The answer a handshake the CONNECTION REQUEST refused earns: the status its integration
@@ -799,10 +885,17 @@ struct OfferedHandshake {
 /// integration's own body bytes" — relayed as the bytes it returned.
 fn refused_by_the_connection_request(
     answered: &integration::Answered,
+    connection_id: &str,
+    request_id: &str,
 ) -> RtResponse {
     let Some(status) = dispatch::reply_status(answered.status_code.as_deref()) else {
         // A reply naming no status names no decision at all.
-        return json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None);
+        return gateway_refusal(
+            UNPLACEABLE_STATUS,
+            INTERNAL_MESSAGE,
+            connection_id,
+            request_id,
+        );
     };
     let body = answered.payload.clone().unwrap_or_default();
     let length = body.len().to_string();
@@ -829,9 +922,19 @@ pub(crate) type HandshakeRefusal = (u16, &'static str);
 ///
 /// The authorization of a route is applied before anything that route fronts, so this is what
 /// makes a refusal observable before any backend is reached: nothing the `$connect` route
-/// targets is reached by a handshake refused here. Two refusals are computed from the api's
-/// own records:
+/// targets is reached by a handshake refused here. Three refusals are computed here:
 ///
+/// * a route whose `AuthorizationType` is `AWS_IAM` — "AWS_IAM for using AWS IAM permissions"
+///   (`Route$AuthorizationType`) — needs a caller that presents a credential: a handshake
+///   carrying none at all, and one carrying a credential that did not AUTHENTICATE where this
+///   emulator could verify it ([`super::invoke::sigv4_authentication`]), are both `403`
+///   `{"message":"Forbidden"}`, the one refusal class the client reads, with the class written
+///   to this emulator's log instead. It is the same question the HTTP plane's `AWS_IAM` route
+///   asks of its own caller, asked here through the same reading, so a connection request to a
+///   route AWS admits nobody to unsigned is not admitted here either. What this does NOT do:
+///   no IAM authorization DECISION is made — AWS evaluates `execute-api:Invoke` for the
+///   principal that credential speaks for, and this emulator evaluates no policy, so the
+///   refusal an authenticated but unprivileged principal earns is not one it can produce;
 /// * an authorizer-backed route ([`crate::state::authorizer_type_authorizing`] pairs its
 ///   `AuthorizationType` with an authorizer type)
 ///   whose `AuthorizerId` names no authorizer of this api cannot be served at all — the
@@ -847,7 +950,9 @@ pub(crate) type HandshakeRefusal = (u16, &'static str);
 ///   response without calling the Lambda function" (`Authorizer$IdentitySource`).
 ///
 /// `Ok(None)` is a handshake no authorizer decides — the `$connect` route's
-/// `AuthorizationType` names none, or the deployment holds no such route at all. `Ok(Some)`
+/// `AuthorizationType` is `NONE` ("open access", which is what AWS serves such a handshake
+/// anonymously under), it is `AWS_IAM` and the caller's credential was accepted, or the
+/// deployment holds no such route at all. `Ok(Some)`
 /// is the authorizer whose function has yet to run and the identity-source VALUES its
 /// decision is about ("API Gateway uses the identity sources as the cache key"), which the
 /// caller then obtains over the transport it serves the connection request over
@@ -857,6 +962,13 @@ pub(crate) type HandshakeRefusal = (u16, &'static str);
 /// ([`crate::state::Deployment::configuration`]), so a stage pinned to an older deployment
 /// is authorized by the `$connect` route as it stood then; the authorizer that route names
 /// is the api's current record of it, which is where authorizer configuration lives.
+///
+/// `credential` is the verdict on what the handshake PRESENTED, read by the caller because each
+/// addressing of this plane is handed the request in its own shape: the service endpoint has the
+/// built request and, where it is serving one, the context whose authenticator verifies a
+/// signature, while the api's own socket read the handshake off the wire and can verify none, so
+/// it takes the verdict such a surface owes
+/// ([`super::invoke::sigv4_authentication::credential_where_nothing_can_verify`]).
 ///
 /// The work this adds per handshake is bounded, and so is the PRODUCT of its two factors:
 /// the route is found by one scan of the deployed routes, capped at
@@ -870,6 +982,7 @@ pub(crate) fn connect_authorization<H>(
     deployed: &crate::state::DeployedConfiguration,
     header: H,
     uri: &str,
+    credential: Credential,
 ) -> Result<Option<OwedDecision>, HandshakeRefusal>
 where
     H: Fn(&str) -> Option<String>,
@@ -881,13 +994,39 @@ where
     else {
         return Ok(None);
     };
+    if route.authorization_type == super::invoke::AUTHORIZATION_AWS_IAM {
+        return match credential {
+            Credential::Authenticated => Ok(None),
+            Credential::Absent => {
+                tracing::info!(
+                    api_id = %api.api_id,
+                    stage = %stage.stage_name,
+                    route_key = %route.route_key,
+                    "refusing a WebSocket opening handshake: its AWS_IAM connection request \
+                     presented no credential"
+                );
+                Err((FORBIDDEN_STATUS, FORBIDDEN_MESSAGE))
+            }
+            Credential::Unauthenticated(class) => {
+                tracing::info!(
+                    api_id = %api.api_id,
+                    stage = %stage.stage_name,
+                    route_key = %route.route_key,
+                    refused = %class,
+                    "refusing a WebSocket opening handshake: the credential its AWS_IAM \
+                     connection request presented did not authenticate"
+                );
+                Err((FORBIDDEN_STATUS, FORBIDDEN_MESSAGE))
+            }
+        };
+    }
     if crate::state::authorizer_type_authorizing(&route.authorization_type).is_none() {
-        // `NONE` is "open access" and `AWS_IAM` is decided by an IAM policy this emulator
-        // holds no records of, so neither has an authorization this module can apply. The
-        // other type that pairing names, `JWT`, cannot reach this data plane: a JWT
-        // authorizer is "supported only for HTTP APIs" and `validate_authorizer_config`
-        // refuses one on a WEBSOCKET api, so the identity-source rule below is only ever
-        // applied to the `REQUEST` authorizers it is the rule for.
+        // `NONE` is "open access", which is what AWS serves such a handshake anonymously
+        // under, so it has no authorization this module can apply. The other type that
+        // pairing names, `JWT`, cannot reach this data plane: a JWT authorizer is "supported
+        // only for HTTP APIs" and `validate_authorizer_config` refuses one on a WEBSOCKET
+        // api, so the identity-source rule below is only ever applied to the `REQUEST`
+        // authorizers it is the rule for.
         return Ok(None);
     }
     let Some(authorizer) = route

@@ -296,7 +296,7 @@ async fn handshake(
 /// (the api's one announced address serves both).
 pub(crate) async fn answered_over<S>(
     case: &str,
-    mut stream: S,
+    stream: S,
     authority: &str,
     query: &str,
     headers: &[(&str, &str)],
@@ -309,6 +309,26 @@ where
     } else {
         format!("/{STAGE}?{query}")
     };
+    answered_at(case, stream, authority, &path, headers).await
+}
+
+/// [`answered_over`] against any REQUEST TARGET of the announced socket, for a suite whose
+/// stage is not this one's ([`STAGE`]).
+///
+/// The one raw-wire reader of an opening handshake's answer in this crate: the bytes are
+/// written and read directly, rather than through a client library, because what a suite using
+/// it pins is the STATUS LINE and the BODY the client reads — a client library reports a
+/// refusal as an error and discards both.
+pub(crate) async fn answered_at<S>(
+    case: &str,
+    mut stream: S,
+    authority: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Answered
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let mut request = format!("GET {path} HTTP/1.1\r\n");
     for (name, value) in [
         ("host", authority),
@@ -344,14 +364,8 @@ where
     let (head, body) = answered
         .split_once("\r\n\r\n")
         .unwrap_or_else(|| panic!("case {case:?}: expected an HTTP response, got {answered:?}"));
-    let status = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: expected a status line, got {head:?}")
-        });
+    let status = status_of(head)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a status line, got {head:?}"));
     Answered {
         status,
         head: head.to_string(),
@@ -391,14 +405,18 @@ where
 
 /// Whether `bytes` carry a whole answer, so there is nothing left to wait for.
 ///
-/// The head decides: a `Content-Length` field says how many body bytes follow (zero included,
-/// which is a bodyless answer — a `101` among them), and an answer that declares none is whole
-/// once a complete JSON document has arrived, which is what a refusal the gateway states
-/// carries. Anything else is read on until the server has finished writing, so no answer is
-/// ever read as half of itself.
+/// The head decides: a `101` SWITCHED the protocol, so whatever follows its head is frames
+/// rather than a body and the answer is whole as soon as that head has arrived; a
+/// `Content-Length` field says how many body bytes follow (zero included, which is a bodyless
+/// answer); and an answer that declares neither is whole once a complete JSON document has
+/// arrived, which is what a refusal the gateway states carries. Anything else is read on until
+/// the server has finished writing, so no answer is ever read as half of itself.
 fn answered_in_full(bytes: &[u8]) -> bool {
     let text = String::from_utf8_lossy(bytes);
     text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+        if status_of(head) == Some(SWITCHING_PROTOCOLS) {
+            return true;
+        }
         let declared = head
             .lines()
             .filter_map(|line| line.split_once(':'))
@@ -409,6 +427,18 @@ fn answered_in_full(bytes: &[u8]) -> bool {
             None => !body.is_empty() && serde_json::from_str::<Value>(body).is_ok(),
         }
     })
+}
+
+/// The status a completed opening handshake carries (RFC 6455 §4.1), which is the one answer
+/// with nothing of its own behind the head.
+pub(crate) const SWITCHING_PROTOCOLS: u16 = 101;
+
+/// The status code of a response head, or `None` for bytes that are no status line.
+fn status_of(head: &str) -> Option<u16> {
+    head.lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
 }
 
 /// One row: the authorizer's identity sources, the stage's variables, what the handshake

@@ -15,7 +15,12 @@
 //! > refused `401` `{"message":"Unauthorized"}` with the authorizer never invoked. A route
 //! > may only name an authorizer its api holds, which its writers enforce, so the
 //! > authorization step always has a configuration to decide from; and a route whose
-//! > authorization is not an authorizer's (`NONE`, `AWS_IAM`) is not refused by this step.
+//! > authorization names no authorizer at all (`NONE`, "open access") is not refused by this
+//! > step.
+//!
+//! The other type that names no authorizer, `AWS_IAM`, is not this file's: it requires a
+//! CREDENTIAL of its caller rather than an identity source, which is
+//! `websocket_connect_iam_credential.rs`'s rule.
 //!
 //! That is `Authorizer$IdentitySource` verbatim: "These parameters are used to perform
 //! runtime validation for Lambda-based authorizers by verifying all of the
@@ -512,11 +517,12 @@ async fn an_absent_identity_source_refuses_the_connection_request_before_its_rou
 }
 
 #[tokio::test]
-async fn a_route_whose_authorization_is_not_an_authorizers_is_not_refused_by_this_step() {
+async fn a_route_whose_authorization_names_no_authorizer_is_not_refused_by_this_step() {
     // Each row carries an authorizer ON THE API whose identity source no handshake below
     // presents, so a `401` would mean the step was applied to a route that does not name
-    // it. `NONE` is "open access" and `AWS_IAM` is decided by an IAM policy this emulator
-    // holds no records of, so neither is this step's to refuse.
+    // it. `NONE` is "open access", so it is not this step's to refuse; the other type that
+    // names no authorizer, `AWS_IAM`, asks its caller for a CREDENTIAL instead and is
+    // `websocket_connect_iam_credential.rs`'s subject.
     const CASES: &[(&str, &str, RouteAuthorizer)] = &[
         ("open access, with no authorizer named", "NONE", RouteAuthorizer::None),
         (
@@ -524,7 +530,6 @@ async fn a_route_whose_authorization_is_not_an_authorizers_is_not_refused_by_thi
             "NONE",
             RouteAuthorizer::Created,
         ),
-        ("IAM authorization", "AWS_IAM", RouteAuthorizer::None),
     ];
 
     for (case, authorization_type, authorizer) in CASES {

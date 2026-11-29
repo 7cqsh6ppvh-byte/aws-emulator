@@ -63,7 +63,7 @@ const SIGNATURE_MISMATCH_CODE: &str = "SignatureDoesNotMatch";
 /// What the credential a request presented came to, for the route whose `AuthorizationType`
 /// requires one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Credential {
+pub(crate) enum Credential {
     /// The request presented none at all.
     Absent,
     /// It presented one this emulator accepts for this plane: either the signature verified
@@ -93,18 +93,14 @@ const SIGNATURE_MISMATCH: &str = "a signature that does not match";
 /// invoke. With no handle at all a credential cannot be verified and is REFUSED rather than
 /// admitted — unless this process verifies no signature at all, where every credential is
 /// accepted as presented.
-pub(super) fn credential(req: &RtRequest, serving: Option<&OperationContext<'_>>) -> Credential {
+pub(crate) fn credential(req: &RtRequest, serving: Option<&OperationContext<'_>>) -> Credential {
     if !super::carries_sigv4_credential(req) {
         return Credential::Absent;
     }
     let Some(ctx) = serving else {
-        return if ::emulator_server::request_authentication::authentication_enabled() {
-            Credential::Unauthenticated(UNVERIFIABLE)
-        } else {
-            Credential::Authenticated
-        };
+        return credential_where_nothing_can_verify(None);
     };
-    if !verifies_signatures(ctx) {
+    if !verifies_signatures(Some(ctx.callback())) {
         return Credential::Authenticated;
     }
     // Past the guard above this emulator DOES accept access keys, so the authenticator it accepts
@@ -137,17 +133,64 @@ pub(super) fn credential(req: &RtRequest, serving: Option<&OperationContext<'_>>
     }
 }
 
-/// Whether the emulator this request is served through verifies a signature at all: one of the
-/// credentials it VENDS is an AWS access key, which is what a SigV4 signature is verified against.
+/// The verdict a surface that can verify NO SIGNATURE owes the credential a caller presents to
+/// it — the seam that carries no request context ([`credential`] with `None`), and the socket a
+/// WEBSOCKET api's own data plane reads an opening handshake off
+/// (`crate::service::websocket::transport`), which the core hands a byte stream rather than a
+/// request served under a context, so no authenticator and no credential store is reachable
+/// from either.
 ///
-/// Read through the tree's one reading of that question
+/// What such a surface must NOT do is admit on the strength of a credential merely being
+/// PRESENT, which checks nothing: the verdict therefore reads nothing of the request. It is
+/// `Unauthenticated` wherever this emulator verifies signatures — a surface that cannot check
+/// must not be the one that admits, so a route requiring a credential is refused there rather
+/// than served to whoever reaches it — and `Authenticated` only on an emulator that verifies NO
+/// signature anywhere, where there is no check for this surface to be the exception to.
+///
+/// ONE verdict for both such surfaces, through the one reading of whether a signature is
+/// checked at all ([`verifies_signatures`]), so they cannot answer a caller differently.
+pub(crate) fn credential_where_nothing_can_verify(
+    served_through: Option<&::smithy_server_runtime::EmbeddedEmulator>,
+) -> Credential {
+    verdict_where_nothing_verifies(verifies_signatures(served_through))
+}
+
+/// [`credential_where_nothing_can_verify`] from the one fact it turns on, so both of its
+/// branches are decidable without an emulator.
+fn verdict_where_nothing_verifies(verifies_signatures: bool) -> Credential {
+    if verifies_signatures {
+        Credential::Unauthenticated(UNVERIFIABLE)
+    } else {
+        Credential::Authenticated
+    }
+}
+
+/// Whether the emulator a request is served through verifies a SIGNATURE at all: one of the
+/// credentials it VENDS is an AWS access key, which is what a SigV4 signature is verified
+/// against.
+///
+/// Asked of the HANDLE onto that emulator wherever the surface has one — the request path's own
+/// context, and the api's own socket, which the operation that opened it handed the same handle
+/// — through the tree's one reading of that question
 /// (`service_com_amazonaws_apigateway_backplanecontrolservice::state::accepts_access_keys`, whose
-/// own module states the rule), which the sibling `execute-api` data plane asks of the same handle
-/// — so neither plane can differ about whether a signature is checked.
-fn verifies_signatures(ctx: &OperationContext<'_>) -> bool {
-    ::service_com_amazonaws_apigateway_backplanecontrolservice::state::accepts_access_keys(
-        ctx.callback(),
-    )
+/// own module states the rule), which the sibling `execute-api` data plane asks of the same
+/// handle. `None` is the ONE surface that carries no handle either (the seam with no request
+/// context), where the process-wide switch that decides whether this emulator authenticates
+/// requests at all is what is left to ask.
+///
+/// One function for every surface of these planes, so none of them can differ about whether a
+/// signature is checked.
+fn verifies_signatures(
+    served_through: Option<&::smithy_server_runtime::EmbeddedEmulator>,
+) -> bool {
+    match served_through {
+        Some(callback) => {
+            ::service_com_amazonaws_apigateway_backplanecontrolservice::state::accepts_access_keys(
+                callback,
+            )
+        }
+        None => ::emulator_server::request_authentication::authentication_enabled(),
+    }
 }
 
 /// `req` as the request parts the emulator's own authenticator reads: the method, the URI and
@@ -167,13 +210,44 @@ fn parts_of(req: &RtRequest) -> Option<::http::request::Parts> {
 
 #[cfg(test)]
 mod tests {
-    //! The pure rule this module owns: a request that presents NO credential is told apart from
-    //! one that presents a credential to verify, and the classes a refusal is recorded as are
-    //! distinct. That an `AWS_IAM` route serves a correctly signed invoke and refuses a forged
-    //! one is pinned end to end, against an emulator whose authentication is ON, in
+    //! The pure rules this module owns: a request that presents NO credential is told apart from
+    //! one that presents a credential to verify, the classes a refusal is recorded as are
+    //! distinct, and the verdict a surface that can verify no signature owes. That an `AWS_IAM`
+    //! route serves a correctly signed invoke and refuses a forged one is pinned end to end,
+    //! against an emulator whose authentication is ON, in
     //! `core/router/tests/all/apigatewayv2_iam_route_verifies_its_callers_signature.rs`.
 
     use super::*;
+
+    /// RULE: a surface that can verify no signature REFUSES the credential a caller presents
+    /// wherever this emulator verifies signatures — it cannot tell a real one from a forged one,
+    /// and a surface that cannot check must not be the one that admits — and accepts one only
+    /// where no signature is verified anywhere, where it would be the only surface checking.
+    ///
+    /// Both branches are driven here rather than through an emulator, because what decides them
+    /// is one fact about the emulator and not anything in the request.
+    #[test]
+    fn a_surface_that_verifies_nothing_refuses_wherever_signatures_are_checked() {
+        let cases: &[(&str, bool, Credential)] = &[
+            (
+                "an emulator that verifies signatures",
+                true,
+                Credential::Unauthenticated(UNVERIFIABLE),
+            ),
+            (
+                "an emulator that verifies none",
+                false,
+                Credential::Authenticated,
+            ),
+        ];
+        for (case, verifies, expected) in cases {
+            let verdict = verdict_where_nothing_verifies(*verifies);
+            assert_eq!(
+                verdict, *expected,
+                "case {case:?}: expected {expected:?}, got {verdict:?}"
+            );
+        }
+    }
 
     /// A request carrying `headers`, as this plane is handed one.
     fn request(headers: &[(&str, &str)], query: &str) -> RtRequest {

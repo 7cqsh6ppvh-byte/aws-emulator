@@ -2,7 +2,8 @@
 
 //! What EVERY one of this service's data planes reads and answers with: how an endpoint's
 //! host and path are read, how an authorizer's identity source is looked up in a request,
-//! and the `{"message": …}` envelope an answer is rendered in.
+//! and the `{"message": …}` envelope an answer is rendered in — which on the WEBSOCKET plane
+//! names the call it is about as well ([`websocket_gateway_body`]).
 //!
 //! API Gateway v2 serves two protocols and a developer portal from one control plane, and
 //! each has a data plane of its own — [`super::websocket`] for the RFC 6455 opening
@@ -153,8 +154,18 @@ pub struct Readdressing<'r> {
 ///
 /// `Addressed::Refused(status, message)` — `refused_with` — for a target that does not render
 /// as one UNDER that endpoint, the one thing a path the CLIENT chose must not be able to
-/// leave. It is read back off the RENDERED URI rather than off the text that built it, so an
-/// escape the rendering resolves is seen.
+/// leave. Three readings make that so:
+///
+/// * the within-resource path is rooted at `/` or empty, so nothing the client sent can be
+///   appended to the last label of the endpoint itself (`…/{resource-id}` + `x`, which names
+///   another resource);
+/// * it carries no DOT SEGMENT, in the clear or percent-encoded
+///   (`service_common::data_plane_addressing::carries_a_dot_segment`, the tree's one reading of
+///   that question): `.`/`..` are not text to anything that resolves a reference — RFC 3986
+///   §5.2.4 REMOVES the segment ahead of `..` — so such a path leaves this endpoint at whatever
+///   hop resolves it, however it compared here;
+/// * and the RENDERED target's path is then the endpoint itself or a path under its own `/`,
+///   compared on that segment boundary rather than as a string prefix.
 ///
 /// The ONE statement of that composition, shared by every socket of this service that
 /// re-addresses — a custom domain name's ([`super::domain_name_socket`]), a portal's
@@ -173,13 +184,24 @@ pub fn readdressed_within(
         within,
         query,
     } = addressed;
+    let refused = || Addressed::Refused(refused_with.0, refused_with.1);
+    if !within.is_empty() && !within.starts_with('/') {
+        return refused();
+    }
+    if ::service_common::data_plane_addressing::carries_a_dot_segment(within) {
+        return refused();
+    }
     let prefix = format!("/{LOCAL_ENDPOINT_PREFIX}/{label}/{resource_id}");
+    let under = format!("{prefix}/");
     let uri = format!("https://{SERVICE_ENDPOINT_HOST}{prefix}{within}{query}");
     let stays_under = ::http::Uri::try_from(&uri)
-        .map(|rendered| rendered.path().starts_with(&prefix))
+        .map(|rendered| {
+            let path = rendered.path();
+            path == prefix || path.starts_with(&under)
+        })
         .unwrap_or(false);
     if !stays_under {
-        return Addressed::Refused(refused_with.0, refused_with.1);
+        return refused();
     }
     Addressed::At {
         uri,
@@ -249,7 +271,8 @@ pub fn bad_request() -> RtResponse {
     json_response(BAD_REQUEST_STATUS, BAD_REQUEST_MESSAGE, None)
 }
 
-/// Whether this api's DEFAULT `execute-api` endpoint serves anything at all.
+/// Whether an HTTP api's DEFAULT `execute-api` endpoint serves anything at all, read off the
+/// api's OWN record.
 ///
 /// "Specifies whether clients can invoke your API by using the default execute-api endpoint.
 /// By default, clients can invoke your API with the default
@@ -257,16 +280,43 @@ pub fn bad_request() -> RtResponse {
 /// a custom domain name to invoke your API, disable the default endpoint"
 /// (`Api$DisableExecuteApiEndpoint`): while the member is set, that endpoint serves NOTHING
 /// of the api — whatever stage, deployment, route or authorization the request would have
-/// resolved — and it serves again as soon as the member is cleared, because the member is a
-/// property of the ENDPOINT and not of the deployment a stage froze.
+/// resolved — and it serves again as soon as the member is cleared.
 ///
-/// Both api data planes read the member HERE, so neither can disagree with the other about an
-/// endpoint being off: an addressing that resolves an api is still this service's to answer,
-/// since the host or path the client used is one this very service announced for the api, and
-/// each plane answers it with ITS OWN answer for an api that serves nothing at the address
-/// asked for — the HTTP plane's [`not_found`], the WebSocket plane's [`forbidden`].
+/// For an HTTP api that takes effect on EVERY stage at once, needing no deployment: AWS
+/// documents disabling the default endpoint of an HTTP api with no redeployment step, so a
+/// stage still pinned to a deployment released before the change is refused too. A WEBSOCKET
+/// api's endpoint is gated on what its serving stage DEPLOYED instead
+/// ([`serves_default_endpoint_as_deployed`]), which is the one difference between the two
+/// planes' readings of this one member.
+///
+/// The HTTP data plane reads the member HERE, and each plane answers an endpoint that is off
+/// with ITS OWN answer for an api that serves nothing at the address asked for — the HTTP
+/// plane's [`not_found`], the WebSocket plane's [`forbidden`]. An addressing that resolves an
+/// api is still this service's to answer either way, since the host or path the client used is
+/// one this very service announced for the api.
 pub fn serves_default_endpoint(api: &crate::state::Api) -> bool {
     !api.disable_execute_api_endpoint
+}
+
+/// Whether a WEBSOCKET api's DEFAULT `execute-api` endpoint serves anything at all AT ONE
+/// STAGE, read off the configuration that stage's released deployment FROZE
+/// ([`crate::state::DeployedConfiguration`]).
+///
+/// The member is the same `Api$DisableExecuteApiEndpoint` the HTTP plane reads
+/// ([`serves_default_endpoint`]); what differs is WHICH copy of it decides. Disabling the
+/// default endpoint of a WebSocket api is a change its stages pick up through a DEPLOYMENT, so
+/// a stage keeps answering the opening handshake exactly as it did until a deployment released
+/// after the change is the one that stage serves — a stage whose `AutoDeploy` is on has one
+/// released to it by the service as soon as the api changes, while a stage pinned to a
+/// deployment of its caller's choosing keeps serving what that deployment froze until a new
+/// one is released to it.
+///
+/// Read by both addressings of the WebSocket plane — the api's own socket and this emulator's
+/// service endpoint — so neither can disagree with the other about an endpoint being off.
+pub fn serves_default_endpoint_as_deployed(
+    deployed: &crate::state::DeployedConfiguration,
+) -> bool {
+    !deployed.disable_execute_api_endpoint
 }
 
 /// The reference form a stage variable is interpolated into an integration's configuration
@@ -341,12 +391,61 @@ pub fn resolve_stage_variables(
     Some(resolved)
 }
 
+/// The two members a WEBSOCKET api's data plane names a CALL by beside the reason it carries
+/// under [`MESSAGE_MEMBER`]: the connection the call belongs to, and the id of the call
+/// itself. API Gateway's own `execute-api` answers on that plane — the refusal of an opening
+/// handshake, and the frame it sends for a message it cannot route or serve — are
+/// `{"message": …, "connectionId": …, "requestId": …}`.
+pub const CONNECTION_ID_MEMBER: &str = "connectionId";
+pub const REQUEST_ID_MEMBER: &str = "requestId";
+
+/// The body a WEBSOCKET api's data plane words a GATEWAY answer in: its reason, the connection
+/// it is about and the id of the call ([`CONNECTION_ID_MEMBER`], [`REQUEST_ID_MEMBER`]).
+///
+/// The ONE spelling of that envelope, so the refusal a client reads from an opening handshake
+/// and the frame it reads over an established connection carry the same members.
+pub fn websocket_gateway_body(message: &str, connection_id: &str, request_id: &str) -> String {
+    let envelope: BTreeMap<&str, &str> = [
+        (MESSAGE_MEMBER, message),
+        (CONNECTION_ID_MEMBER, connection_id),
+        (REQUEST_ID_MEMBER, request_id),
+    ]
+    .into_iter()
+    .collect();
+    ::serde_json::to_string(&envelope)
+        .unwrap_or_else(|_| ::serde_json::json!({ MESSAGE_MEMBER: message }).to_string())
+}
+
+/// [`json_response`] for a refusal the GATEWAY states on the WEBSOCKET plane, which names the
+/// call it refused ([`websocket_gateway_body`]).
+pub fn websocket_json_response(
+    status: u16,
+    message: &str,
+    connection_id: &str,
+    request_id: &str,
+) -> RtResponse {
+    rendered(
+        status,
+        websocket_gateway_body(message, connection_id, request_id).into_bytes(),
+        None,
+    )
+}
+
 /// One data-plane response: a status, a JSON `{"message": …}` body, and, for a refusal a
 /// client branches on, the error code in [`ERROR_TYPE_HEADER`].
 pub fn json_response(status: u16, message: &str, error_code: Option<&str>) -> RtResponse {
-    let body = ::serde_json::json!({ MESSAGE_MEMBER: message })
-        .to_string()
-        .into_bytes();
+    rendered(
+        status,
+        ::serde_json::json!({ MESSAGE_MEMBER: message })
+            .to_string()
+            .into_bytes(),
+        error_code,
+    )
+}
+
+/// One data-plane response carrying `body`: the status, that body as the JSON it is, and the
+/// error code a refusal a client branches on carries.
+fn rendered(status: u16, body: Vec<u8>, error_code: Option<&str>) -> RtResponse {
     let length = body.len();
     let mut response = RtResponse::new(
         StatusCode::try_from(status).unwrap_or(
@@ -720,6 +819,111 @@ mod tests {
     //! `tests/all/http_api_jwt_data_plane.rs`.
 
     use super::*;
+
+    /// RULE: a path the CLIENT chose is re-addressed only where it stays UNDER the resource's
+    /// own reserved endpoint — rooted at `/`, carrying no dot segment, and ending up on a
+    /// segment boundary of that endpoint — and every other path is refused by the socket
+    /// itself ([`readdressed_within`]).
+    #[test]
+    fn a_readdressed_path_stays_under_the_resources_own_endpoint() {
+        /// The label and id of the resource whose socket re-addresses, and the refusal its
+        /// endpoint space answers with: this reading is the same for every label, so one
+        /// stands for all of them.
+        const LABEL: &str = "execute-api";
+        const RESOURCE_ID: &str = "abc1230000";
+        const REFUSED: (u16, &str) = (FORBIDDEN_STATUS, FORBIDDEN_MESSAGE);
+
+        // The rows span what the guard generalises over: the paths of a served request (the
+        // endpoint itself, a stage, a deeper path, a query string carried on), against every
+        // way a path can leave the endpoint — a dot segment in the clear and percent-encoded,
+        // at the front and in the middle, and a path that is not rooted at all, which would
+        // extend the endpoint's own last label.
+        let cases: &[(&str, &str, bool)] = &[
+            ("the endpoint itself", "", true),
+            ("the root of the resource", "/", true),
+            ("a stage of it", "/live", true),
+            ("a path within a stage", "/live/orders/42", true),
+            ("a path whose segment merely contains a dot", "/live/a.b", true),
+            ("a path carrying a dot-dot segment", "/../x", false),
+            ("a dot-dot segment deeper in the path", "/live/../../x", false),
+            ("a single-dot segment", "/./live", false),
+            (
+                "a percent-encoded dot-dot segment",
+                "/%2e%2e/x",
+                false,
+            ),
+            (
+                "a percent-encoded dot-dot segment in upper case",
+                "/live/%2E%2E/x",
+                false,
+            ),
+            ("a path that is not rooted, so it extends the id", "evil", false),
+        ];
+
+        for (case, within, served) in cases {
+            let addressed = readdressed_within(
+                Readdressing {
+                    label: LABEL,
+                    resource_id: RESOURCE_ID,
+                    within,
+                    query: "",
+                },
+                REFUSED,
+            );
+            let prefix = format!("/{LOCAL_ENDPOINT_PREFIX}/{LABEL}/{RESOURCE_ID}");
+            match (&addressed, served) {
+                (super::super::websocket::endpoint_http::Addressed::At { uri, .. }, true) => {
+                    let path = ::http::Uri::try_from(uri.as_str())
+                        .map(|rendered| rendered.path().to_string())
+                        .unwrap_or_default();
+                    assert!(
+                        path == prefix || path.starts_with(&format!("{prefix}/")),
+                        "case {case:?}: expected a path under {prefix:?}, got {path:?}"
+                    );
+                }
+                (super::super::websocket::endpoint_http::Addressed::Refused(status, _), false) => {
+                    assert_eq!(
+                        *status, REFUSED.0,
+                        "case {case:?}: expected the endpoint space's own refusal"
+                    );
+                }
+                (addressed, served) => panic!(
+                    "case {case:?}: expected served={served}, got {addressed:?}"
+                ),
+            }
+        }
+    }
+
+    /// RULE: the query string a client sent is carried on unchanged, and cannot move the
+    /// request off the resource's endpoint however it is written.
+    #[test]
+    fn a_readdressed_query_string_is_carried_under_the_same_endpoint() {
+        let addressed = readdressed_within(
+            Readdressing {
+                label: "execute-api",
+                resource_id: "abc1230000",
+                within: "/live/orders",
+                query: "?token=abc&next=/../../x",
+            },
+            (FORBIDDEN_STATUS, FORBIDDEN_MESSAGE),
+        );
+        match addressed {
+            super::super::websocket::endpoint_http::Addressed::At { uri, .. } => {
+                let rendered = ::http::Uri::try_from(uri.as_str()).expect("a rendered target");
+                assert_eq!(
+                    rendered.path(),
+                    "/_aws/execute-api/abc1230000/live/orders",
+                    "the query string must not change the path the request is placed on"
+                );
+                assert_eq!(
+                    rendered.query(),
+                    Some("token=abc&next=/../../x"),
+                    "the query string is carried on as the client sent it"
+                );
+            }
+            addressed => panic!("expected the request placed on the api, got {addressed:?}"),
+        }
+    }
 
     #[test]
     fn execute_api_hosts_are_read_and_others_are_not() {

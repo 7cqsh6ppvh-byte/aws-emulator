@@ -1458,7 +1458,8 @@ impl Api {
     }
 
     /// The configuration a deployment of this api FREEZES: the routes, the integrations and
-    /// the models it holds right now, each integration with the responses that belong to it.
+    /// the models it holds right now, each integration with the responses that belong to it,
+    /// and whether its default `execute-api` endpoint was turned off at that moment.
     ///
     /// A deployment is "an immutable representation of an API that can be called by users"
     /// (the `Deployment` shape's own doc), so releasing one captures the api's routes,
@@ -1476,6 +1477,7 @@ impl Api {
             routes: self.routes.clone(),
             integrations: self.integrations.clone(),
             models: self.models.clone(),
+            disable_execute_api_endpoint: self.disable_execute_api_endpoint,
         }
     }
 
@@ -3098,6 +3100,17 @@ pub struct DeployedConfiguration {
     /// the route that selects it: a stage pinned to an older deployment validates against the
     /// schema as it stood then.
     pub models: BTreeMap<String, Model>,
+    /// The api's `DisableExecuteApiEndpoint` as it stood when this deployment was released.
+    ///
+    /// Frozen with the routes because a WEBSOCKET api's default endpoint is gated on what its
+    /// serving stage DEPLOYED rather than on the api's current record: turning that endpoint
+    /// off takes effect on such a stage only once a deployment released after the change is
+    /// the one the stage serves, so the value a handshake is refused by is the one its stage
+    /// froze (`crate::service::data_plane::serves_default_endpoint_as_deployed`). An HTTP
+    /// api's endpoint reads the api's own record instead and needs no deployment
+    /// (`crate::service::data_plane::serves_default_endpoint`), so no reader of an HTTP
+    /// api's stage reads this copy.
+    pub disable_execute_api_endpoint: bool,
 }
 
 impl Deployment {

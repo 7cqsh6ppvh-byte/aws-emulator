@@ -44,3 +44,74 @@ Actual (emulator): no response of any kind is produced on either plane within th
 7. Re-request both HTTP stages — expect 404 {"message":"Not Found"} on both. Re-handshake the WebSocket stage repeatedly — expect 101 each time.
 8. CreateDeployment on the WebSocket API and UpdateStage('live', DeploymentId=<new>), then re-handshake — expect 403 with a body holding connectionId, message='Forbidden', requestId.
 Observed: the run never produces any of these responses and is killed at the 60 s cap.
+
+## Resolution
+
+The report's premise — "the execute-api data plane produces no response at all for either
+protocol" — is not what this checkout does, and was already not the case when this report was
+filed: both planes ANSWER, promptly, on every address an api's default endpoint is reached at.
+What this change fixes is the part of the rule the report states that the planes got WRONG, and
+what it does not fix is one CAPABILITY of the core, which is why the check still reaches no
+verdict.
+
+Fixed — WHEN a change to `DisableExecuteApiEndpoint` reaches a stage, which is not the same
+question for the two protocols:
+
+* a WEBSOCKET api's `execute-api` endpoint is now refused by the member the SERVING STAGE'S
+  DEPLOYMENT froze, not by the api's current record, so a stage keeps completing the opening
+  handshake exactly as it did until a deployment released after the change is the one that stage
+  serves — released by the service for an `AutoDeploy` stage, and by `CreateDeployment` /
+  `UpdateStage` for a stage pinned by its caller. Before this change the handshake was refused
+  the instant the member was set, which is the HTTP rule applied to the wrong protocol
+  (`src/state.rs`'s `DeployedConfiguration::disable_execute_api_endpoint`,
+  `src/service/data_plane.rs::serves_default_endpoint_as_deployed`, read by
+  `src/service/websocket.rs` and `src/service/websocket/transport.rs`);
+* an HTTP api's stages are unchanged: they follow the api's own member, with no redeployment,
+  which is the asymmetry the report describes;
+* every refusal of an opening handshake the GATEWAY states now names the call it refused —
+  `connectionId`, `message`, `requestId` and nothing else, the same envelope this plane's frames
+  already carried (`src/service/data_plane.rs::websocket_gateway_body`). Before it, the body was
+  `{"message": …}` alone.
+
+Driven in `tests/all/disabled_execute_api_endpoint_deploy_gating.rs` over the pinned and
+`AutoDeploy` stage, both directions of the transition, both ways a later deployment reaches a
+pinned stage, the HTTP contrast, and every gateway refusal class a handshake can earn; the
+addressing table in `tests/all/disabled_execute_api_endpoint.rs` releases the deployment a
+WEBSOCKET stage now needs.
+
+Fixed alongside it, because the same handshake path answers for it: a `$connect` route whose
+`AuthorizationType` is `AWS_IAM` ("for using AWS IAM permissions", `Route$AuthorizationType`)
+now requires a CREDENTIAL of the client opening the connection, as the HTTP plane's `AWS_IAM`
+routes already did. At the addressing that serves a handshake under a request context — this
+emulator's service endpoint — a handshake carrying no credential is refused `403`
+`{"message":"Forbidden"}` with nothing the route fronts reached, and one that presents a
+credential is past the step, its signature verified through the same authenticator the HTTP
+plane asks (`src/service/websocket.rs::connect_authorization`, reading
+`src/service/invoke/sigv4_authentication.rs`). The api's own socket is handed a byte stream
+rather than a request under a context, so no authenticator is reachable from it: it reads no
+credential off the handshake at all — admitting on the strength of one merely being present
+would check nothing — and takes the verdict such a surface owes, refusing while this emulator
+verifies signatures and serving only while it verifies none. A `NONE` route stays open access,
+which is what AWS serves such a handshake anonymously under. Driven at both addressings in
+`tests/all/websocket_connect_iam_credential.rs`.
+
+NOT fixed, and not fixable from `services/`: beat 1 and beat 4 of this check need `101 Switching
+Protocols` at the address the check dials, which is the emulator's own SERVICE endpoint (this
+check's family rewrites the announced URI onto the endpoint under test). That door serves one
+BUFFERED request per call — `vendor/smithy-server-runtime/src/service.rs` has no upgrade seam and
+`vendor/smithy-server-runtime/src/multi_service_router.rs` strips `connection` and `upgrade` from
+every response — so the handshake is answered `501` naming the socket the api's `ApiEndpoint`
+announces, and the check's helper retries a `5xx` to its 60 s cap. That capability is owned by
+the still-open
+`issues/things-that-do-not-work/20261111T090000Z-apigatewayv2-iam-lambda-logs-the-front-door-cannot-upgrade-the-connect-handshake.md`
+and `20261112T190000Z-apigatewayv2-the-disableexecuteapiendpoint-check-still-hangs-on-the-front-door-upgrade.md`,
+both of which carry this check; answering `101` without such a seam would be a fabricated
+success, the client reading EOF behind the upgrade. A client that dials the announced
+`ApiEndpoint` as given needs nothing: the api's own socket completes the handshake, keeps
+completing it after `UpdateApi(DisableExecuteApiEndpoint=true)` until the stage is redeployed, and
+refuses it `403` with the `connectionId`/`message`/`requestId` body once it is.
+
+The replay therefore still reports `Error: Check timed out after 60.0s` — no status, no body and
+no verdict — exactly as it did before this change. A later reader should treat it as UNGRADED
+rather than as evidence either way; what the emulator answers for every leg it describes is
+pinned by the suites named above.

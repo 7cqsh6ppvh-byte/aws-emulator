@@ -12,11 +12,13 @@
 //! > is answered exactly as that endpoint answers a path of the api that serves nothing,
 //! > whatever stage, deployment, route or integration the address would otherwise have
 //! > resolved: `404` `{"message":"Not Found"}` for a request to an HTTP api, and `403`
-//! > `{"message":"Forbidden"}` for an RFC 6455 opening handshake made at a WEBSOCKET api's,
-//! > which is REFUSED rather than upgraded. Clearing the member makes the endpoint serve
-//! > again. The member is a property of the endpoint rather than of the configuration a
-//! > stage's deployment froze, so it takes effect on every stage of the api at once and needs
-//! > no redeployment.
+//! > `Forbidden` for an RFC 6455 opening handshake made at a WEBSOCKET api's, which is
+//! > REFUSED rather than upgraded. Clearing the member makes the endpoint serve again. An
+//! > HTTP api's stages follow the member itself, so it takes effect on every one of them at
+//! > once and needs no redeployment; a WEBSOCKET api's stages pick the change up through a
+//! > DEPLOYMENT, which is the asymmetry
+//! > `disabled_execute_api_endpoint_deploy_gating.rs` spans, so each row here releases one
+//! > to the WEBSOCKET stage that does not auto-deploy.
 //!
 //! What that refusal is NOT is the answer an address whose api id resolves to no api at all
 //! earns: the api here EXISTS, so its own protocol's plane refuses the request, while an id
@@ -231,9 +233,25 @@ async fn serve_api(
     }
 }
 
-/// Set `DisableExecuteApiEndpoint` on the api and read the member back, so each step of a
-/// case starts from a value the control plane reports.
-async fn set_disabled(emulator: &MultiServiceRouter, case: &str, api_id: &str, disabled: bool) {
+/// Set `DisableExecuteApiEndpoint` on the api, read the member back so each step of a case
+/// starts from a value the control plane reports, and release the deployment the api's
+/// protocol needs for the change to reach `stage`.
+///
+/// A WEBSOCKET api's stages read the member off the deployment they serve, so one that does
+/// not auto-deploy keeps serving what it froze until a deployment released after the change is
+/// the one it serves — that asymmetry is
+/// `disabled_execute_api_endpoint_deploy_gating.rs`'s own subject, and here it is simply
+/// satisfied so each row stays about the ENDPOINT. An HTTP api's stages need no deployment at
+/// all, and an `AutoDeploy` stage has one released to it by the service.
+async fn set_disabled(
+    emulator: &MultiServiceRouter,
+    case: &str,
+    api_id: &str,
+    disabled: bool,
+    protocol_type: &str,
+    stage: &str,
+    auto_deploy: bool,
+) {
     let (status, updated) = call(
         emulator,
         "PATCH",
@@ -250,6 +268,19 @@ async fn set_disabled(emulator: &MultiServiceRouter, case: &str, api_id: &str, d
         Some(disabled),
         "case {case:?}: UpdateApi must report the member it was given, got {updated}"
     );
+    if protocol_type != "HTTP" && !auto_deploy {
+        let (status, deployment) = call(
+            emulator,
+            "POST",
+            &format!("/v2/apis/{api_id}/deployments"),
+            Some(json!({ "stageName": stage })),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: CreateDeployment must answer 201, got {deployment}"
+        );
+    }
 }
 
 /// One row of the endpoint table: the api it stands up, and the address a client reaches it
@@ -462,7 +493,16 @@ async fn a_disabled_default_endpoint_serves_nothing_and_serves_again_when_it_is_
                 row.case
             );
             if step > 0 {
-                set_disabled(&emulator, &case, &served.api_id, disabled).await;
+                set_disabled(
+                    &emulator,
+                    &case,
+                    &served.api_id,
+                    disabled,
+                    row.protocol_type,
+                    row.stage,
+                    row.auto_deploy,
+                )
+                .await;
             }
             let answer = request(&emulator, row, &host, &path).await;
             if disabled {
@@ -551,7 +591,16 @@ async fn a_disabled_default_endpoint_refuses_the_handshake_on_the_apis_own_socke
                 row.case
             );
             if step > 0 {
-                set_disabled(&emulator, &case, &served.api_id, disabled).await;
+                set_disabled(
+                    &emulator,
+                    &case,
+                    &served.api_id,
+                    disabled,
+                    "WEBSOCKET",
+                    row.stage,
+                    row.auto_deploy,
+                )
+                .await;
             }
             let answered = handshake_at(&case, &authority, &format!("/{}", served.stage)).await;
             match (disabled, answered) {

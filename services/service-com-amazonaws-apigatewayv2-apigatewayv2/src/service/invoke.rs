@@ -213,8 +213,9 @@ mod request_parameters;
 mod response_parameters;
 mod service_action;
 /// Whether the SigV4 credential an `AWS_IAM` route's caller presented AUTHENTICATES, asked of
-/// the emulator's own authenticator under this plane's own signing name.
-mod sigv4_authentication;
+/// the emulator's own authenticator under this plane's own signing name — the same question the
+/// WEBSOCKET plane's `$connect` route asks of ITS caller, which is why it is `pub(crate)`.
+pub(crate) mod sigv4_authentication;
 /// WHICH identity provider a JWT authorizer's `Issuer` names, for a provider this emulator
 /// itself serves — the issuer such a provider mints its tokens under, which is the other name
 /// of the one provider the authorizer recorded.
@@ -265,7 +266,11 @@ const AUTHORIZATION_NONE: &str = "NONE";
 
 /// The `AuthorizationType` whose caller must sign the request: "AWS_IAM for using AWS IAM
 /// permissions" (`Route$AuthorizationType`).
-const AUTHORIZATION_AWS_IAM: &str = "AWS_IAM";
+///
+/// `pub(crate)` because the WEBSOCKET plane's `$connect` route carries the same type and asks
+/// the same of its caller (`crate::service::websocket::connect_authorization`), so the two
+/// planes read one spelling of it.
+pub(crate) const AUTHORIZATION_AWS_IAM: &str = "AWS_IAM";
 
 /// The `AuthorizationType` whose decision a JWT authorizer makes: "JWT for using JSON Web
 /// Tokens" (`Route$AuthorizationType`).
