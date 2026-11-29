@@ -45,3 +45,57 @@ Boot the emulator and replay athena__glue__s3.glue-job-failed-event-missing-targ
 7. glue.start_job_run(JobName=<job>) and poll glue.get_job_run(JobName, RunId) until JobRunState is terminal — AWS: FAILED. Emulator: no accepted terminal state is observed inside the budget.
 8. sqs.receive_message on the policied queue — AWS: one 'Glue Job State Change' message with detail.jobName == <job> and detail.state == 'FAILED'. Emulator: nothing; the long poll runs to its deadline and the check is killed at 60 s.
 9. sqs.receive_message on the unpolicied queue for 45 s — AWS: zero messages (silent drop).
+
+## Resolution
+
+Cause 1 is DECLINED: it is not a defect of this emulator. Every call in the chain is SERVED —
+nothing in it is refused — and every observation the check grades is produced, well inside the
+spans the service owes. What consumes the budget is the check's OWN fixed waits.
+
+Measured on this emulator, with Glue, IAM, Amazon S3, EventBridge and Amazon SQS on one engine
+and the recorded scenario driven call for call (`StartJobRun` on a `pythonshell` job whose
+script is `import sys` / `sys.exit(1)`, a rule narrowed to `detail.jobName` and
+`detail.state` `FAILED`, one target queue granting `events.amazonaws.com` `sqs:SendMessage`
+under `ArnEquals aws:SourceArn` = the rule, one with no policy at all):
+
+| observation | when |
+|---|---|
+| the whole control plane the check sets up first | 16 ms |
+| `StartJobRun` answers its `JobRunId` | 32 ms |
+| `GetJobRun` reports `STARTING` | at once |
+| `GetJobRun` reports `RUNNING` | 3.0 s after the start |
+| `GetJobRun` reports `FAILED`, `ErrorMessage` the script's own `SystemExit: 1` | 6.0 s after the start |
+| the `Glue Job State Change` envelope is on the PERMITTED queue (no Glue call made for it) | 6.0 s after the start |
+| the UNPERMITTED sibling queue | empty, for the whole window it is watched |
+
+So (a), (b) and (c) of the expectation all hold, 6 s after the start, and the publication is
+the service's own clock's work rather than a reader's. The same sequence over the WHOLE
+assembled router with request authentication ON — the configuration the emulator serves traffic
+in — is now pinned by `core/router/tests/all/glue_failed_job_run_event_target_policy.rs`, which
+drives four runs (a non-zero exit status, a raise, a zero exit status, a script that runs to its
+end) through IAM, Amazon S3, EventBridge and Amazon SQS and asserts both halves of the
+differential per run; it passes in 11.6 s including its absence window.
+
+Why the check still reaches no verdict, from its own two waits:
+
+* `_run_job_to_terminal_state` polls `GetJobRun` every 10 s, and a started run is never terminal
+  at the instant it is started — the span a transition is owed is never zero, so a client
+  reading straight after the start sees `STARTING`, which is what AWS reports too. The first
+  terminal observation therefore falls on the first poll after the start: 10 s, whatever the
+  service did in the 6 s inside it.
+* the negative half then holds the unpermitted queue for 45 s with
+  `receive_message(..., WaitTimeSeconds=10)`, and the long poll that begins before that window
+  closes runs its own 10 s out: up to 50 s.
+
+That is 55 s at best and 60 s at worst of client-side waiting, before the ~20 control-plane
+round trips and the client's own setup, against a 60 s per-check budget — which is why the cut
+lands where this issue's replay key says it does, inside the last drain of the absence window
+(`run#23`), past every observation the check polls an emulator response for. Nothing this
+emulator can do moves that boundary: its whole contribution is hidden inside the client's first
+poll interval, and the same instrumentation on the SUCCEEDED twin
+(`issues/things-that-now-work/20261125T182525Z-emr-glue-s3-2-net-new-causes-a--r2.md`) showed
+that collapsing every clock span of both services to 200 ms left that check's cut exactly where
+it was. The 60 s figure is this environment's per-check budget, not a requirement of the API.
+
+No behaviour was changed, because no observable of this chain diverges; the suite above is the
+evidence, so a later scan reads the measurement rather than re-deriving it.
