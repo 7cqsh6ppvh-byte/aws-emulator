@@ -200,18 +200,19 @@ async fn discover_poll_endpoint_announces_this_emulators_own_address_for_a_regis
     let elsewhere =
         register_agent(&router, OTHER_CLUSTER, "i-0e1e2e3e4e5e6e7e8", None, "fixture").await;
 
-    // The three members an agent discovers are addresses it DIALS afterwards, so each is this
-    // emulator's own BASE address — scheme and authority, with no plane path of ours on it,
-    // whatever that base is: the two agent-channel members with the root `/` they are recorded
-    // with, and the Service Connect configuration member bare. The rows below move that base along
-    // its forms (the unserved base, an IPv4 address with a port, an IPv6 literal with a port, a
-    // host name), which is what the rule generalises over: nothing of the announced value comes
-    // from the Region the request was signed for, from the resources it named, or from any host
-    // written into this service.
+    // The three members an agent discovers are addresses it DIALS afterwards, so each is on this
+    // emulator's own authority, whatever that base is — and they are three DISTINCT planes, so
+    // each is its own BASE address under that authority: the plane's own path prefix, with the
+    // root `/` after it for the two agent-channel members and bare for the Service Connect
+    // configuration member ([`crate::agent_announced_endpoint_form`] is that form's own suite).
+    // The rows below move that base along its forms (the unserved base, an IPv4 address with a
+    // port, an IPv6 literal with a port, a host name), which is what the rule generalises over:
+    // nothing of the announced value comes from the Region the request was signed for, from the
+    // resources it named, or from any host written into this service.
     let members = [
-        ("endpoint", "/"),
-        ("telemetryEndpoint", "/"),
-        ("serviceConnectEndpoint", ""),
+        ("endpoint", "/agent-communication/"),
+        ("telemetryEndpoint", "/agent-telemetry/"),
+        ("serviceConnectEndpoint", "/agent-service-connect"),
     ];
     let bases = [
         (
@@ -262,13 +263,13 @@ async fn discover_poll_endpoint_announces_this_emulators_own_address_for_a_regis
             let case = format!("{asked} while served at {served}");
             let case = case.as_str();
             let body = ok(&router, "DiscoverPollEndpoint", request.clone(), case).await;
-            for (member, root) in &members {
+            for (member, plane_base) in &members {
                 let answered = string(&body, member, case);
-                let wanted = format!("{expected}{root}");
+                let wanted = format!("{expected}{plane_base}");
                 assert_eq!(
                     answered, wanted,
-                    "case {case:?}: expected {member} to be this emulator's own base address \
-                     {wanted:?}, got {answered:?}"
+                    "case {case:?}: expected {member} to be this plane's base address on this \
+                     emulator {wanted:?}, got {answered:?}"
                 );
                 // The invariant each row is really about: the host announced is the one this
                 // emulator answers on, and never a host AWS publishes its own endpoints at.

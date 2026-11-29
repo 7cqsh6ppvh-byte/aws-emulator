@@ -8,15 +8,13 @@
 //!
 //! A daemon-deployment ARN carries the daemon whose rollout it is
 //! (`daemon-deployment/<cluster>/<daemon>/<id>`), so what the required member can identify is
-//! settled before any rollout is reported: a member that holds no usable ARN — an entry that is
-//! not shaped like such an ARN and could name no rollout of any account, one whose DAEMON this
-//! account does not hold (a cluster this endpoint never created, a cluster that holds no such
-//! daemon, a daemon of another Region or account), or no entry at all — asks about no rollout
-//! and is refused as the unusable parameter the member was given
-//! (`InvalidParameterException`). The id in the last segment is this service's own to mint, so
-//! an entry under a daemon this account DOES hold whose id nothing is stored under names a
-//! rollout of that daemon which is not there, and is reported on the modelled `failures`
-//! channel as that entry's own `MISSING` report, with the rollouts the request did resolve
+//! settled before any rollout is reported: a member that holds no usable identifier — an entry
+//! that is not shaped like such an ARN and could name no rollout of any account, or no entry at
+//! all — asks about no rollout and is refused as the unusable parameter the member was given
+//! (`InvalidParameterException`). A well-formed ARN is a usable identifier however much of it
+//! this store holds nothing under — an id nothing was minted for, a daemon the cluster does not
+//! hold, a cluster this endpoint never created — so each such entry is reported on the modelled
+//! `failures` channel as its own `MISSING` report, with the rollouts the request did resolve
 //! answered beside it.
 //!
 //! ## Shape of an operation
@@ -183,17 +181,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.advance_clock(now);
 
         // Each entry is "the ARN of the daemon deployment" and nothing else, so what this
-        // member can identify is settled before any rollout is reported: a member that holds
-        // no usable ARN — an entry that could name no rollout of ANY account, one naming a
-        // DAEMON this account does not hold, or no entry at all — asks about nothing and is
-        // refused for what it IS, as is one that names more rollouts than a call may ask about
-        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::daemon_arn_list_refusal`]).
-        // What an entry under a daemon this account DOES hold fails to RESOLVE to is left to
-        // the per-entry `failures` channel below.
-        if let Some(message) = guard.daemon_arn_list_refusal(
-            crate::state::DaemonArnListRead::DEPLOYMENTS,
-            &input.daemon_deployment_arns,
-        ) {
+        // member can IDENTIFY is settled before any rollout is reported: a member that holds no
+        // usable identifier — an entry that could name no rollout of ANY account, or no entry at
+        // all — asks about nothing and is refused for what it IS, as is one that names more
+        // rollouts than a call may ask about
+        // ([`crate::state::DaemonArnListRead::refusal`]). What an entry of that shape RESOLVES
+        // to is a different question, and it is the per-entry `failures` channel's below —
+        // whichever part of the identifier this store holds nothing under.
+        if let Some(message) =
+            crate::state::DaemonArnListRead::DEPLOYMENTS.refusal(&input.daemon_deployment_arns)
+        {
             return Err(
                 DescribeDaemonDeploymentsErrorModeled::InvalidParameterException(
                     InvalidParameterException {

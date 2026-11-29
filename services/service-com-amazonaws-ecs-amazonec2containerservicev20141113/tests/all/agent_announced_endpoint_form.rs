@@ -3,27 +3,26 @@
 //! The FORM of every endpoint `DiscoverPollEndpoint` announces to the Amazon ECS container
 //! agent, driven end to end over the shared wire harness in [`crate::ecs_wire`].
 //!
-//! The rule under test: each announced member (`endpoint`, `telemetryEndpoint`,
-//! `serviceConnectEndpoint` — the three the model declares on
-//! `DiscoverPollEndpointResponse`, each documented as "[t]he endpoint for the Amazon ECS agent
-//! to poll", "[t]he telemetry endpoint for the Amazon ECS agent" and "[t]he endpoint for the
-//! Amazon ECS agent to poll for Service Connect configuration") is a BASE address: the scheme and
-//! authority of an address this deployment answers on, carrying no path segment of this service's
-//! own. The agent appends the request path of the plane it is dialling to the value it was handed,
-//! so any segment baked into a member would reappear in every URL the agent derives from it.
+//! The rule under test: the three announced members (`endpoint`, `telemetryEndpoint`,
+//! `serviceConnectEndpoint` — the three the model declares on `DiscoverPollEndpointResponse`,
+//! documented as "[t]he endpoint for the Amazon ECS agent to poll", "[t]he telemetry endpoint for
+//! the Amazon ECS agent" and "[t]he endpoint for the Amazon ECS agent to poll for Service Connect
+//! configuration") are three DISTINCT base addresses, each on the authority this deployment is
+//! reached at, and each the same on a repeated call for the same container instance.
 //!
-//! The model constrains none of the three, so the base's exact spelling is recorded behaviour and
-//! differs per member: the two agent-channel members are announced with the root `/` and the
-//! Service Connect configuration member bare, with no path part at all. Either way what the agent
-//! resolves against it lands at the root of this deployment's address, which is what the rows
-//! below assert.
+//! Three channels announced at one address are one channel to the agent that discovered them, so
+//! an agent could not tell agent communication from telemetry; this deployment answers on ONE
+//! authority, so each plane carries its own path prefix under it, which keeps every announced
+//! address one this emulator is reached at. Each value is a BASE: the agent appends the request
+//! path of the plane it is dialling to it, so what it dials lands under that plane's prefix on
+//! this deployment and never under another plane's.
 //!
 //! The rows below move the base this emulator is served at along its forms (an unserved base, a
 //! loopback address with a port, an IPv6 literal with a port, a host name) and the request along
 //! the ways an agent may ask (its instance by id, by ARN, or unnamed; the cluster by name or by
-//! ARN), since the rule generalises over both: the announced value is the address this process
-//! is reached at and nothing of the request, the Region it was signed for or a host written into
-//! this service.
+//! ARN), since the rule generalises over both: the announced value is decided by the address this
+//! process is reached at and the plane alone, and by nothing of the request, of the Region it was
+//! signed for or of any host written into this service.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -36,19 +35,18 @@ use crate::ecs_wire::{
 const CLUSTER: &str = "announcedform";
 
 /// The members `DiscoverPollEndpointResponse` declares, from
-/// `smithy_query(query="operation",operation="DiscoverPollEndpoint")`, each with the path part of
-/// the base it is recorded with: the root `/` for the two agent-channel members, nothing at all
-/// for the Service Connect configuration member.
+/// `smithy_query(query="operation",operation="DiscoverPollEndpoint")`, each with the path part the
+/// base of its plane carries: the plane's own prefix, with the root `/` after it for the two
+/// agent-channel members and bare for the Service Connect configuration member.
 const ANNOUNCED_MEMBERS: [(&str, &str); 3] = [
-    ("endpoint", "/"),
-    ("telemetryEndpoint", "/"),
-    ("serviceConnectEndpoint", ""),
+    ("endpoint", "/agent-communication/"),
+    ("telemetryEndpoint", "/agent-telemetry/"),
+    ("serviceConnectEndpoint", "/agent-service-connect"),
 ];
 
 /// Paths an agent appends to a base it discovered — the agent-communication poll, the telemetry
 /// channel and the Service Connect configuration poll — used to check that resolving a path
-/// against an announced value puts that path at the ROOT of the address and not under a segment
-/// this service inserted.
+/// against an announced value puts that path under the plane's own base and nowhere else.
 const AGENT_RESOLVED_PATHS: [&str; 3] = ["v1/poll", "ws", "v1/service-connect/poll"];
 
 /// The path a URL carries after its authority: everything from the first `/` of the part after
@@ -76,7 +74,7 @@ async fn discover(router: &MultiServiceRouter, request: Value, case: &str) -> Va
 }
 
 #[tokio::test]
-async fn discover_poll_endpoint_announces_every_plane_as_a_base_address_of_this_deployment() {
+async fn discover_poll_endpoint_announces_every_plane_as_its_own_base_address_of_this_deployment() {
     let (mut router, instance_arn) = fixture().await;
     let instance_id = instance_arn
         .rsplit('/')
@@ -121,28 +119,37 @@ async fn discover_poll_endpoint_announces_every_plane_as_a_base_address_of_this_
             let case = format!("{request_form} while served at {served}");
             let case = case.as_str();
             let body = discover(&router, request.clone(), case).await;
-            for (member, root) in &ANNOUNCED_MEMBERS {
+            let mut announced: Vec<String> = Vec::new();
+            for (member, plane_base) in &ANNOUNCED_MEMBERS {
                 let answered = string(&body, member, case);
 
                 // The form: the scheme and authority of the address this deployment answers on,
-                // with the path part this member is recorded with and nothing else.
+                // with this plane's own base path under it and nothing else.
                 assert_eq!(
                     answered,
-                    format!("{base}{root}"),
-                    "case {case:?}: expected {member} to be the base address \
-                     {base:?}{root:?}, got {answered:?}"
+                    format!("{base}{plane_base}"),
+                    "case {case:?}: expected {member} to be this plane's base address \
+                     {base:?}{plane_base:?}, got {answered:?}"
                 );
                 assert_eq!(
                     path_of(&answered),
-                    *root,
-                    "case {case:?}: expected {member} to carry no path of this service's own, \
+                    *plane_base,
+                    "case {case:?}: expected {member} to carry this plane's base path, \
+                     got {answered:?}"
+                );
+                assert!(
+                    answered.starts_with("https://"),
+                    "case {case:?}: expected {member} to be an https base address, \
                      got {answered:?}"
                 );
 
                 // The reachability the form has to keep: the authority announced is the one this
                 // emulator is served at, and never a host AWS publishes its own endpoints at.
                 let authority = service_common::data_plane_addressing::url_authority(&answered)
-                    .trim_end_matches('/');
+                    .split('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
                 assert_eq!(
                     authority,
                     service_common::data_plane_addressing::url_authority(base),
@@ -150,24 +157,51 @@ async fn discover_poll_endpoint_announces_every_plane_as_a_base_address_of_this_
                      {answered:?}"
                 );
                 assert!(
-                    !service_common::data_plane_addressing::addresses_an_aws_endpoint(authority),
+                    !service_common::data_plane_addressing::addresses_an_aws_endpoint(&authority),
                     "case {case:?}: expected {member} not to name an AWS endpoint host, got \
                      {answered:?}"
                 );
 
-                // What the form is FOR: a path the agent appends to the value lands at the root
-                // of that address, so the agent dials what it asked for and nothing under a
-                // segment of ours.
+                // What the form is FOR: a path the agent appends to the value lands under THIS
+                // plane's base, so the agent dials the channel it discovered and no other.
                 for plane_path in &AGENT_RESOLVED_PATHS {
                     let separator = if answered.ends_with('/') { "" } else { "/" };
                     let dialled = format!("{answered}{separator}{plane_path}");
+                    let expected = format!("{}/{plane_path}", plane_base.trim_end_matches('/'));
                     assert_eq!(
                         path_of(&dialled),
-                        format!("/{plane_path}"),
+                        expected,
                         "case {case:?}: expected {plane_path:?} appended to {member} \
-                         {answered:?} to address it at the root, got {dialled:?}"
+                         {answered:?} to address it under {expected:?}, got {dialled:?}"
                     );
                 }
+
+                announced.push(answered);
+            }
+
+            // The rule the three members are three members FOR: no two planes are announced at
+            // the same address, so an agent keying a channel by the address it discovered keys
+            // three channels and not one.
+            for (first, second) in [(0, 1), (0, 2), (1, 2)] {
+                assert_ne!(
+                    announced[first], announced[second],
+                    "case {case:?}: expected {} and {} to be different addresses, both are {:?}",
+                    ANNOUNCED_MEMBERS[first].0, ANNOUNCED_MEMBERS[second].0, announced[first]
+                );
+            }
+
+            // And each is unchanged on a repeated call for the same container instance: the value
+            // is decided by the plane and this deployment's address, so nothing of a call enters
+            // it.
+            let again = discover(&router, request.clone(), case).await;
+            for (index, (member, _)) in ANNOUNCED_MEMBERS.iter().enumerate() {
+                let repeated = string(&again, member, case);
+                assert_eq!(
+                    repeated, announced[index],
+                    "case {case:?}: expected {member} to be the same address on a repeated \
+                     call, got {repeated:?} after {:?}",
+                    announced[index]
+                );
             }
         }
     }

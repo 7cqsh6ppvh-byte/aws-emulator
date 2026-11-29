@@ -9,15 +9,14 @@
 //!
 //! A daemon-revision ARN carries the daemon whose history the revision belongs to
 //! (`daemon-revision/<cluster>/<daemon>/<id>`), so what the required member can identify is
-//! settled before any revision is reported: a member that holds no usable ARN — an entry that
-//! is not shaped like such an ARN and could name no revision of any account, one whose DAEMON
-//! this account does not hold (a cluster this endpoint never created, a cluster that holds no
-//! such daemon, a daemon of another Region or account), or no entry at all — asks about no
-//! revision and is refused as the invalid revision ARN it is (`InvalidParameterException`). The
-//! id in the last segment is this service's own to mint, so an entry under a daemon this
-//! account DOES hold whose id nothing is stored under names a revision of that daemon which is
-//! not there, and is reported on the modelled `failures` channel as that entry's own `MISSING`
-//! report, with the revisions the request did resolve answered beside it.
+//! settled before any revision is reported: a member that holds no usable identifier — an entry
+//! that is not shaped like such an ARN and could name no revision of any account, or no entry at
+//! all — asks about no revision and is refused as the invalid revision ARN it is
+//! (`InvalidParameterException`). A well-formed ARN is a usable identifier however much of it
+//! this store holds nothing under — an id nothing was minted for, a daemon the cluster does not
+//! hold, a cluster this endpoint never created — so each such entry is reported on the modelled
+//! `failures` channel as its own `MISSING` report, with the revisions the request did resolve
+//! answered beside it.
 //!
 //! ## Shape of an operation
 //!
@@ -175,18 +174,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.advance_clock(::std::time::SystemTime::now());
 
         // Each entry is "the ARN of the daemon revision" and nothing else, so what this
-        // member can identify is settled before any revision is looked up: a member that
-        // holds no usable ARN — an entry that is not shaped like a revision's ARN and so
-        // could name no revision of ANY account, one naming a DAEMON this account does not
-        // hold, or no entry at all — asks about nothing and is refused as the unusable ARN the
-        // member was given, as is one that names more revisions than a call may ask about
-        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::daemon_arn_list_refusal`]).
-        // The `failures` channel answers for an entry under a daemon this account DOES hold
-        // whose id resolves to no revision.
-        if let Some(message) = guard.daemon_arn_list_refusal(
-            crate::state::DaemonArnListRead::REVISIONS,
-            &input.daemon_revision_arns,
-        ) {
+        // member can IDENTIFY is settled before any revision is looked up: a member that
+        // holds no usable identifier — an entry that is not shaped like a revision's ARN and
+        // so could name no revision of ANY account, or no entry at all — asks about nothing
+        // and is refused as the unusable ARN the member was given, as is one that names more
+        // revisions than a call may ask about
+        // ([`crate::state::DaemonArnListRead::refusal`]).
+        // The `failures` channel answers for every entry of that shape that RESOLVES to no
+        // stored revision, whichever part of it this store holds nothing under.
+        if let Some(message) =
+            crate::state::DaemonArnListRead::REVISIONS.refusal(&input.daemon_revision_arns)
+        {
             return Err(
                 DescribeDaemonRevisionsErrorModeled::InvalidParameterException(
                     InvalidParameterException {
@@ -208,8 +206,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             match guard.daemon_revisions.get(reference) {
                 Some(record) => daemon_revisions.push(record.view()),
-                // An entry under a daemon this account holds whose id resolves to no stored
-                // revision is a failure of its own entry, naming the ARN the caller sent.
+                // An entry that resolves to no stored revision is a failure of its own
+                // entry, naming the ARN the caller sent.
                 None => failures.push(crate::state::missing_failure(reference)),
             }
         }
