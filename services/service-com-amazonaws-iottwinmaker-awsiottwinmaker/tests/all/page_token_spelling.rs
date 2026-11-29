@@ -10,7 +10,7 @@
 //! exactly ONE rendering per cursor, so a paginated operation resumes only the
 //! value a caller was really handed, byte for byte — every other rendering of
 //! the same cursor is a token nothing minted and earns the 400
-//! `ValidationException` every paginated operation reports for a token it did
+//! `ValidationException` the operation that was asked reports for a token it did
 //! not mint, instead of being resumed as though the service had issued it.
 //!
 //! The rows differ along what the rule generalises over: WHICH paginated
@@ -59,10 +59,24 @@ const T0: &str = "2026-03-01T00:00:00Z";
 /// See [`T0`].
 const T1: &str = "2026-03-01T00:01:00Z";
 
-/// The ONE sentence every paginated operation of this service reports for a
-/// token it did not mint. Written out here rather than read from the crate, so
-/// this asserts the wording instead of restating the implementation.
+/// The ONE sentence every paginated LISTING of this service reports for a token
+/// it did not mint. Written out here rather than read from the crate, so this
+/// asserts the wording instead of restating the implementation.
 const REFUSAL: &str = "nextToken is not a token this listing minted";
+
+/// The operation whose refusal names the token instead: the data-plane history
+/// read words AWS's own refusal for a pagination token it did not issue.
+const HISTORY: &str = "GetPropertyValueHistory";
+
+/// What `operation` reports for a `nextToken` it did not issue. Every token
+/// below is one this service minted, so it is well within the bound the
+/// modelled `ErrorMessage` admits.
+fn refusal(operation: &str, token: &str) -> String {
+    match operation {
+        HISTORY => format!("Pagination token provided is invalid: {token}"),
+        _ => REFUSAL.to_string(),
+    }
+}
 
 /// The workspaces, component type, entities, scenes, tags, sync jobs, sync
 /// resources, metadata transfer jobs and time-series values every page below is
@@ -326,7 +340,7 @@ fn paginated_requests() -> Vec<Paginated> {
             }),
         ),
         paginated(
-            "GetPropertyValueHistory",
+            HISTORY,
             format!("/workspaces/{WORKSPACE}/entity-properties/history"),
             json!({
                 "entityId": "unit-1",
@@ -461,9 +475,10 @@ async fn a_page_token_rendered_another_way_is_not_one_this_listing_minted() {
                 "case {case:?}: expected a 400 ValidationException, got {refused:?}"
             );
             let reported = message(&refused);
+            let expected = refusal(request.operation, &respelt);
             assert_eq!(
-                reported, REFUSAL,
-                "case {case:?}: expected the message {REFUSAL:?}, got {reported:?}"
+                reported, expected,
+                "case {case:?}: expected the message {expected:?}, got {reported:?}"
             );
         }
 

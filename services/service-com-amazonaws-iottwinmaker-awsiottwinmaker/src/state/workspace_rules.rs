@@ -621,6 +621,7 @@ impl Workspace {
     pub fn component_property_values_violation(
         &self,
         component_type_id: Option<&str>,
+        component: &str,
         properties: &BTreeMap<String, PropertyRecord>,
     ) -> Option<String> {
         properties.iter().find_map(|(property_name, property)| {
@@ -634,7 +635,7 @@ impl Workspace {
                 .iter()
                 .chain(property.time_series.values().map(|held| &held.value))
                 .find_map(|value| {
-                    data_value_type_violation(property_name, resolved.as_ref(), value)
+                    data_value_type_violation(property_name, component, resolved.as_ref(), value)
                 })
         })
     }
@@ -664,12 +665,14 @@ impl Workspace {
     pub fn component_property_value_violation(
         &self,
         component_type_id: Option<&str>,
+        component: &str,
         property_name: &str,
         definition: Option<&crate::ops::types::PropertyDefinitionRequest>,
         value: &crate::ops::types::DataValue,
     ) -> Option<String> {
         data_value_type_violation(
             property_name,
+            component,
             self.refined_component_property_definition(component_type_id, definition, property_name)
                 .as_ref(),
             value,
@@ -982,12 +985,15 @@ impl Workspace {
     /// `member_path` is the member the properties hang off in the caller's own
     /// terms (`components.<name>`, `compositeComponents.<path>`, or the entry of
     /// a metadata document being transferred), so the refusal names the exact
-    /// place that has to be fixed. Shared by `CreateEntity`, `UpdateEntity` and
+    /// place that has to be fixed, and `component` is the component itself as the
+    /// request named it, which is what the refusal of a VALUE names it by.
+    /// Shared by `CreateEntity`, `UpdateEntity` and
     /// the writer that lands a transferred entity, so a component the control
     /// plane would refuse is not one a transfer stores.
     pub fn component_property_violation<'properties>(
         &self,
         component_type_id: Option<&str>,
+        component: &str,
         member_path: &str,
         properties: impl IntoIterator<
             Item = (
@@ -1026,6 +1032,7 @@ impl Workspace {
             if let Some(value) = property.value.as_ref() {
                 if let Some(violation) = self.component_property_value_violation(
                     component_type_id,
+                    component,
                     property_name,
                     property.definition.as_ref(),
                     value,

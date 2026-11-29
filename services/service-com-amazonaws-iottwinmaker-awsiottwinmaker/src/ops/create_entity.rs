@@ -400,6 +400,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             require_property_types(
                 workspace,
                 Some(&component_type_id),
+                &component_name,
                 &member,
                 component.properties.as_ref(),
             )?;
@@ -448,6 +449,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 resolved
                     .as_ref()
                     .map(|resolved| resolved.component_type_id.as_str()),
+                component_path,
                 &format!("compositeComponents.{component_path}"),
                 composite.properties.as_ref(),
             )?;
@@ -751,7 +753,8 @@ fn validation(message: String) -> CreateEntityErrorModeled {
 ///
 /// `member_path` is the request member the map hangs off (`components.<name>`,
 /// `compositeComponents.<path>`), so the refusal names the exact member the
-/// caller has to fix.
+/// caller has to fix; `component` is the component itself, which is what the
+/// refusal of a mistyped VALUE names it by.
 ///
 /// The requested properties are walked in property-NAME order, so a request
 /// carrying more than one property the rules refuse is always refused for
@@ -760,6 +763,7 @@ fn validation(message: String) -> CreateEntityErrorModeled {
 fn require_property_types(
     workspace: &crate::state::Workspace,
     component_type_id: Option<&str>,
+    component: &str,
     member_path: &str,
     properties: Option<&::std::collections::HashMap<String, PropertyRequest>>,
 ) -> Result<(), CreateEntityErrorModeled> {
@@ -767,6 +771,7 @@ fn require_property_types(
         properties.into_iter().flatten().collect();
     match workspace.component_property_violation(
         component_type_id,
+        component,
         member_path,
         properties
             .into_iter()

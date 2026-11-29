@@ -4,13 +4,16 @@
 //! not mint, end to end over HTTP.
 //!
 //! RULE under test: a paginated operation refuses a `nextToken` it cannot
-//! recognise with a 400 `ValidationException` whose message names the member and
-//! what is wrong with it — ONE sentence, the same whichever listing was asked —
-//! and the token's own bytes never reach the response: the value is opaque to
-//! the caller and modelled up to 17880 characters of any bytes
-//! (`smithy_query(query="shape",shape="NextToken")`: `@length(0..17880)`,
-//! `@pattern(".*")`), so copying it into an error body would hand a caller an
-//! echo channel and make one failure read a different way per operation.
+//! recognise with a 400 `ValidationException`, worded the way THAT operation
+//! words it — every LISTING of this service reports one sentence naming the
+//! member and what is wrong with it, and the token's own bytes never reach the
+//! response, while the data-plane history read reports AWS's own refusal for a
+//! pagination token it did not issue, which names the token it was given. The
+//! value is opaque to the caller and modelled up to 17880 characters of any
+//! bytes (`smithy_query(query="shape",shape="NextToken")`: `@length(0..17880)`,
+//! `@pattern(".*")`), so a listing copying it into an error body would hand a
+//! caller an echo channel, and the one refusal that does name it states it
+//! within the 2048 characters the modelled `ErrorMessage` admits.
 //!
 //! The rows differ along what the rule generalises over: WHICH paginated
 //! operation is asked (every one this service serves, account-level,
@@ -40,10 +43,43 @@ const OTHER_WORKSPACE: &str = "tokenRefusalWsTwo";
 /// latest-value and table reads.
 const SENSOR: &str = "com.example.sensorToken";
 
-/// The ONE sentence every paginated operation of this service reports for a
-/// token it did not mint. Written out here rather than read from the crate, so
-/// this asserts the wording instead of restating the implementation.
+/// The ONE sentence every paginated LISTING of this service reports for a token
+/// it did not mint. Written out here rather than read from the crate, so this
+/// asserts the wording instead of restating the implementation.
 const REFUSAL: &str = "nextToken is not a token this listing minted";
+
+/// The operation whose refusal names the token instead: the data-plane history
+/// read words AWS's own refusal for a pagination token it did not issue, which
+/// states the value that could not be resumed.
+const HISTORY: &str = "GetPropertyValueHistory";
+
+/// The greatest number of characters the modelled `ErrorMessage` admits
+/// (`@length(0..2048)`), which is what a refusal naming a token as wide as
+/// `NextToken`'s own 17880 characters is brought within.
+const ERROR_MESSAGE_MAX: usize = 2048;
+
+/// What `operation` reports for a `nextToken` it did not issue.
+fn refusal(operation: &str, token: &str) -> String {
+    if operation != HISTORY {
+        return REFUSAL.to_string();
+    }
+    let whole = format!("Pagination token provided is invalid: {token}");
+    let characters: Vec<char> = whole.chars().collect();
+    if characters.len() <= ERROR_MESSAGE_MAX {
+        return whole;
+    }
+    // Clamped the way every refusal of this service that names what the request
+    // named is: the leading characters and the trailing ones around a marked
+    // cut.
+    let kept = ERROR_MESSAGE_MAX - "...".chars().count();
+    let tail = kept / 2;
+    let head = kept - tail;
+    characters[..head]
+        .iter()
+        .chain("...".chars().collect::<Vec<char>>().iter())
+        .chain(characters[characters.len() - tail..].iter())
+        .collect()
+}
 
 /// The workspaces, component type, entities, scene, tags and sync job the
 /// paginated calls below are taken over.
@@ -216,7 +252,7 @@ fn paginated_requests() -> Vec<Paginated> {
             }),
         ),
         paginated(
-            "GetPropertyValueHistory",
+            HISTORY,
             format!("/workspaces/{WORKSPACE}/entity-properties/history"),
             json!({
                 "entityId": "unit-1",
@@ -304,13 +340,19 @@ async fn a_next_token_no_listing_minted_is_refused_without_echoing_it() {
                 "case {case:?}: expected a ValidationException, got {refused:?}"
             );
             let reported = message(&refused);
+            let expected = refusal(request.operation, &token);
             assert_eq!(
-                reported, REFUSAL,
-                "case {case:?}: expected the message {REFUSAL:?}, got {reported:?}"
+                reported, expected,
+                "case {case:?}: expected the message {expected:?}, got {reported:?}"
             );
             // Nothing of the token reaches the response, in `message` or in any
             // other member: the whole serialized body is searched for the token
             // and for a leading run of it, which catches a truncated echo too.
+            // The one operation whose own refusal NAMES the token is left out of
+            // that search: its message is the assertion above.
+            if request.operation == HISTORY {
+                continue;
+            }
             let serialized = refused.body.to_string();
             let probe: String = token.chars().take(48).collect();
             assert!(

@@ -329,7 +329,12 @@ fn data_type(entry: &Value, depth: usize) -> crate::ops::types::DataType {
 
 /// One value as the modelled `DataValue`, read to
 /// [`MAX_DOCUMENT_VALUE_DEPTH`] levels of nesting.
-fn data_value(entry: &Value, depth: usize) -> crate::ops::types::DataValue {
+///
+/// The ONE reading of a `DataValue` out of JSON this crate makes: a transferred
+/// document and the answer of a data connector ([`super::super::data_connector`])
+/// both carry the shape as the AWS JSON wire writes it, so both are read here
+/// rather than each reading the members for itself.
+pub fn data_value(entry: &Value, depth: usize) -> crate::ops::types::DataValue {
     let nested = depth < MAX_DOCUMENT_VALUE_DEPTH;
     crate::ops::types::DataValue {
         boolean_value: flag(entry, "booleanValue"),
@@ -492,7 +497,11 @@ fn property_json(entry: &crate::ops::types::PropertyRequest) -> Value {
 }
 
 /// One property definition as the document writes it.
-fn property_definition_json(entry: &crate::ops::types::PropertyDefinitionRequest) -> Value {
+///
+/// Also what a data connector is handed the definition of a property it serves
+/// as ([`super::super::data_connector`]): one rendering of the modelled shape,
+/// so the two cannot disagree about a member's name.
+pub fn property_definition_json(entry: &crate::ops::types::PropertyDefinitionRequest) -> Value {
     let mut written = Map::new();
     if let Some(declared) = &entry.data_type {
         written.insert("dataType".to_string(), data_type_json(declared, 0));
@@ -555,7 +564,10 @@ fn data_type_json(entry: &crate::ops::types::DataType, depth: usize) -> Value {
 
 /// One `DataValue` as the document writes it, to
 /// [`MAX_DOCUMENT_VALUE_DEPTH`] levels of nesting.
-fn data_value_json(entry: &crate::ops::types::DataValue, depth: usize) -> Value {
+///
+/// The counterpart of [`data_value`], shared with the data-connector payloads
+/// for the same reason.
+pub fn data_value_json(entry: &crate::ops::types::DataValue, depth: usize) -> Value {
     let mut written = Map::new();
     put_flag(&mut written, "booleanValue", entry.boolean_value);
     if let Some(number) = entry.double_value {

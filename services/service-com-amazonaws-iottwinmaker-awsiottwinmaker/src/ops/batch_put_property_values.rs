@@ -26,12 +26,27 @@
 //! `componentPath`, or by the `externalIdProperty` that names the component by
 //! its external id.
 //!
-//! `errorEntries` carries what goes wrong with ONE entry's VALUES once its
-//! reference has resolved — a value of another data type than the property's, a
-//! value carrying no instant, an instant that is no ISO 8601 DateTime, an entry
-//! carrying no values at all — so a batch mixing such an entry with servable ones
-//! is PARTIALLY applied, one `BatchPutPropertyError` per failed entry carrying
-//! the entry itself.
+//! An entry whose property is stored EXTERNALLY — `isStoredExternally`, "the
+//! property is stored externally" — is not this service's to record: its values
+//! live outside, so the write is DELEGATED to the component type's `dataWriter`
+//! connector ([`crate::state::data_connector_lambda`]) and that Lambda's verdict
+//! is what the entry comes to. The connector answers one error per entry it
+//! REFUSED, carrying its own `errorCode` and `errorMessage`
+//! ([`crate::state::connector_refusals`]), and each of them is relayed as an
+//! `ErrorEntry` against the request entry it refused — so a batch every entry of
+//! which the connector refused is still answered HTTP 200, with one
+//! `BatchPutPropertyError` per refused entry, and only what the connector
+//! ACCEPTED is recorded. A connector that could not be invoked, failed or did not
+//! answer in time refuses nothing of its own, so each entry it was to serve
+//! comes back as that failure: this operation models no connector error of its
+//! own, and an entry nothing wrote is not one to report as written.
+//!
+//! `errorEntries` carries that verdict, and what goes wrong with ONE entry's
+//! VALUES once its reference has resolved — a value of another data type than
+//! the property's, a value carrying no instant, an instant that is no ISO 8601
+//! DateTime, an entry carrying no values at all — so a batch mixing such an entry
+//! with servable ones is PARTIALLY applied, one `BatchPutPropertyError` per
+//! failed entry carrying the entry itself.
 //!
 //! That member is a report of the failures there ARE: it holds exactly one entry
 //! per failed entry, and so is the present, EMPTY list on a batch every entry of
@@ -199,66 +214,302 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the iottwinmaker store is unavailable".to_string()),
             })
         })?;
-        let mut state = state.lock();
-        let state = state.region_mut(&region);
-        let Some(workspace) = state.workspaces.get_mut(&input.workspace_id) else {
-            return Err(not_found(crate::state::workspace_not_found_message(
-                &input.workspace_id,
-            )));
+
+        // What the request comes to is decided in three steps: everything the
+        // store decides is settled under its LOCK, the connector hop is made
+        // with the lock RELEASED (a Lambda invocation is not work to hold the
+        // store through), and what the connector accepted is applied under the
+        // lock again.
+        let (mut reported, mut planned, delegated) = {
+            let mut state = state.lock();
+            let state = state.region_mut(&region);
+            let Some(workspace) = state.workspaces.get(&input.workspace_id) else {
+                return Err(not_found(crate::state::workspace_not_found_message(
+                    &input.workspace_id,
+                )));
+            };
+
+            // Resolved against the workspace as it stands, BEFORE anything is
+            // written: every entry is judged against the same state, so the
+            // order the entries arrive in cannot decide which of them are
+            // servable. The whole batch is at most `Entries`' modelled ten
+            // entries of at most ten values each.
+            //
+            // A reference this service cannot write through refuses the WHOLE
+            // request — the modelled 404 for an entity the workspace does not
+            // hold, the modelled 400 for a reference that resolves to no
+            // writable property — so a caller is never told its values were
+            // accepted when none of them could be.
+            //
+            // In TWO passes over the whole batch, outside in: what the
+            // reference NAMES is resolved for every entry first, and only then
+            // is what it resolved to judged writable — so a batch carrying both
+            // an unresolvable reference and a resolvable one addressing an
+            // unwritable property is refused for the reference, whichever order
+            // the entries arrive in.
+            let mut resolved = Vec::with_capacity(input.entries.len());
+            for entry in &input.entries {
+                resolved.push(resolve_reference(workspace, &input.workspace_id, entry)?);
+            }
+            for resolved in &resolved {
+                writable(workspace, &input.workspace_id, resolved)?;
+            }
+
+            // What is wrong with one entry's VALUES, on the other hand, is that
+            // entry's own failure: the entries whose values can be recorded are
+            // applied and the rest come back in `errorEntries`.
+            let mut planned: Vec<(usize, Plan)> = Vec::new();
+            let mut delegated: Vec<Delegated> = Vec::new();
+            let mut reported: Vec<(usize, BatchPutPropertyErrorEntry)> = Vec::new();
+            for (position, (entry, resolved)) in input.entries.iter().zip(resolved).enumerate() {
+                // Whose write this is — this service's own series, or the
+                // component type's write connector — is decided before the
+                // values are planned, because the plan consumes what decides
+                // it.
+                let writer = write_connector(workspace, &resolved);
+                match plan_values(resolved, entry) {
+                    Ok(plan) => match writer {
+                        Some(writer) => delegated.push(Delegated {
+                            position,
+                            writer,
+                            plan,
+                        }),
+                        None => planned.push((position, plan)),
+                    },
+                    Err(error) => {
+                        reported.push((position, entry_error(entry, error.code, error.message)))
+                    }
+                }
+            }
+            (reported, planned, delegated)
         };
 
-        // Resolved against the workspace as it stands, BEFORE anything is
-        // written: every entry is judged against the same state, so the order
-        // the entries arrive in cannot decide which of them are servable. The
-        // whole batch is at most `Entries`' modelled ten entries of at most ten
-        // values each.
-        //
-        // A reference this service cannot write through refuses the WHOLE
-        // request — the modelled 404 for an entity the workspace does not hold,
-        // the modelled 400 for a reference that resolves to no writable
-        // property — so a caller is never told its values were accepted when
-        // none of them could be.
-        //
-        // In TWO passes over the whole batch, outside in: what the reference
-        // NAMES is resolved for every entry first, and only then is what it
-        // resolved to judged writable — so a batch carrying both an unresolvable
-        // reference and a resolvable one addressing an unwritable property is
-        // refused for the reference, whichever order the entries arrive in.
-        let mut resolved = Vec::with_capacity(input.entries.len());
-        for entry in &input.entries {
-            resolved.push(resolve_reference(workspace, &input.workspace_id, entry)?);
-        }
-        for resolved in &resolved {
-            writable(workspace, &input.workspace_id, resolved)?;
-        }
-
-        // What is wrong with one entry's VALUES, on the other hand, is that
-        // entry's own failure: the entries whose values this service can record
-        // are applied and the rest come back in `errorEntries`.
-        let mut plans = Vec::new();
-        let mut error_entries = Vec::new();
-        for (entry, resolved) in input.entries.iter().zip(resolved) {
-            match plan_values(resolved, entry) {
-                Ok(plan) => plans.push(plan),
-                Err(error) => error_entries.push(BatchPutPropertyErrorEntry {
-                    errors: vec![BatchPutPropertyError {
-                        error_code: error.code.to_string(),
-                        // Already within this member's own `@length` maximum:
-                        // see [`ENTRY_ERROR_MESSAGE_MAX_CHARS`], which every
-                        // reason is clamped to where it is built.
-                        error_message: error.message,
-                        // The entry itself, so a caller matching errors to what
-                        // it sent does not have to count positions.
-                        entry: entry.clone(),
-                    }],
-                }),
+        // The connector hop, one invocation per write connector the batch
+        // reaches: the connector takes a BATCH of entries, so the entries one
+        // connector serves are handed to it together.
+        for (lambda_arn, positions) in connector_batches(&delegated) {
+            let entries: Vec<&Delegated> = positions
+                .iter()
+                .filter_map(|position| delegated.iter().find(|one| one.position == *position))
+                .collect();
+            let sent: Vec<::serde_json::Value> = entries
+                .iter()
+                .enumerate()
+                .map(|(sent_at, one)| {
+                    crate::state::writer_entry_json(sent_at, &input.entries[one.position])
+                })
+                .collect();
+            let payload = ::serde_json::json!({
+                "workspaceId": input.workspace_id,
+                "properties":
+                    crate::state::connector_properties_json(&written_definitions(&entries)),
+                "entries": sent,
+            });
+            let answered = crate::state::invoke_data_connector(
+                ctx,
+                crate::state::DATA_WRITER_FUNCTION,
+                &lambda_arn,
+                &payload,
+            )
+            .await;
+            let answered = match answered {
+                Ok(answered) => answered,
+                // The connector served no verdict, so none of the entries it
+                // was to write was written: each of them is reported as the
+                // failure it is rather than left to look accepted.
+                Err(failure) => {
+                    ::tracing::warn!(
+                        operation = "BatchPutPropertyValues",
+                        connector = %lambda_arn,
+                        reason = %failure.reason,
+                        "the dataWriter connector served no verdict"
+                    );
+                    for one in &entries {
+                        reported.push((
+                            one.position,
+                            entry_error(
+                                &input.entries[one.position],
+                                connector_error_code(&failure),
+                                failure.reason.clone(),
+                            ),
+                        ));
+                    }
+                    continue;
+                }
+            };
+            let mut refused: ::std::collections::BTreeSet<usize> =
+                ::std::collections::BTreeSet::new();
+            for refusal in crate::state::connector_refusals(&answered, &sent) {
+                let named = refusal.position.and_then(|sent_at| entries.get(sent_at));
+                let Some(entry) = named else {
+                    // A refusal naming no entry of this request is still the
+                    // connector's own, so it is relayed against the entry the
+                    // connector itself named rather than dropped.
+                    match crate::state::property_value_entry_of(&refusal.entry) {
+                        Some(entry) => reported.push((
+                            input.entries.len(),
+                            entry_error(&entry, &refusal.error_code, refusal.error_message),
+                        )),
+                        None => ::tracing::warn!(
+                            operation = "BatchPutPropertyValues",
+                            connector = %lambda_arn,
+                            error_code = %refusal.error_code,
+                            "the dataWriter connector refused an entry naming no property"
+                        ),
+                    }
+                    continue;
+                };
+                refused.insert(entry.position);
+                reported.push((
+                    entry.position,
+                    entry_error(
+                        &input.entries[entry.position],
+                        &refusal.error_code,
+                        refusal.error_message,
+                    ),
+                ));
+            }
+            // Everything the connector did not refuse it accepted, so those
+            // entries are recorded like any other.
+            for one in &entries {
+                if !refused.contains(&one.position) {
+                    planned.push((one.position, one.plan.clone()));
+                }
             }
         }
-        for plan in plans {
-            apply(workspace, plan);
+
+        // Applied in the order the entries arrived, so a batch writing the same
+        // instant of one property twice leaves the LATER entry's value, and
+        // under the lock again — the workspace may have moved while a connector
+        // was answering, which [`apply`] reports rather than panics on.
+        planned.sort_by_key(|(position, _)| *position);
+        {
+            let mut state = state.lock();
+            let state = state.region_mut(&region);
+            let Some(workspace) = state.workspaces.get_mut(&input.workspace_id) else {
+                return Err(not_found(crate::state::workspace_not_found_message(
+                    &input.workspace_id,
+                )));
+            };
+            for (_, plan) in planned {
+                apply(workspace, plan);
+            }
         }
 
-        Ok(BatchPutPropertyValuesOutput { error_entries })
+        // One report per failed entry, in the order the entries arrived.
+        reported.sort_by_key(|(position, _)| *position);
+        Ok(BatchPutPropertyValuesOutput {
+            error_entries: reported.into_iter().map(|(_, error)| error).collect(),
+        })
+    }
+}
+
+/// One entry the component type's write connector serves: where it sits in the
+/// request, the connector that serves it, and what it would record once the
+/// connector has accepted it.
+struct Delegated {
+    position: usize,
+    writer: Writer,
+    plan: Plan,
+}
+
+/// The write connector one entry is served by: the Lambda function to invoke,
+/// and the definition of the property the entry writes, which the connector is
+/// handed beside the entry.
+struct Writer {
+    lambda_arn: String,
+    property_name: String,
+    definition: crate::ops::types::PropertyDefinitionRequest,
+}
+
+/// The write connector that serves one resolved entry, or `None` for an entry
+/// this service records itself.
+///
+/// A property is the connector's to write exactly when its definition says its
+/// values are stored OUTSIDE this service
+/// ([`crate::state::property_is_stored_externally`]) and the component type
+/// declares a Lambda `dataWriter` for them: the values of such a property are
+/// set THROUGH that connector, so this service has nothing to record for it
+/// until the connector has taken them.
+fn write_connector(workspace: &crate::state::Workspace, resolved: &Resolved) -> Option<Writer> {
+    let definition = resolved.definition.clone()?;
+    if !crate::state::property_is_stored_externally(&definition) {
+        return None;
+    }
+    let lambda_arn = crate::state::data_connector_lambda(
+        workspace,
+        resolved.component_type_id.as_deref(),
+        &[crate::state::DATA_WRITER_FUNCTION],
+    )
+    .map(|(_, lambda_arn)| lambda_arn)?;
+    Some(Writer {
+        lambda_arn,
+        property_name: resolved.property_name.clone(),
+        definition,
+    })
+}
+
+/// The entries of the batch grouped by the write connector that serves them, in
+/// connector-ARN order and request order within one connector — so which
+/// invocation carries which entries does not depend on map iteration order.
+fn connector_batches(delegated: &[Delegated]) -> ::std::collections::BTreeMap<String, Vec<usize>> {
+    let mut batches: ::std::collections::BTreeMap<String, Vec<usize>> =
+        ::std::collections::BTreeMap::new();
+    for one in delegated {
+        batches
+            .entry(one.writer.lambda_arn.clone())
+            .or_default()
+            .push(one.position);
+    }
+    batches
+}
+
+/// The definitions of the properties one connector invocation is about, keyed by
+/// property name.
+fn written_definitions(
+    entries: &[&Delegated],
+) -> ::std::collections::BTreeMap<String, crate::ops::types::PropertyDefinitionRequest> {
+    entries
+        .iter()
+        .map(|one| {
+            (
+                one.writer.property_name.clone(),
+                one.writer.definition.clone(),
+            )
+        })
+        .collect()
+}
+
+/// The `errorCode` an entry carries when the connector that was to write it
+/// served no verdict: the name of the modelled failure the read-side data-plane
+/// operations declare for exactly that — a connector that failed, or one that
+/// did not answer in time — reported per entry because this operation declares
+/// neither and an entry nothing wrote is that entry's own failure.
+fn connector_error_code(failure: &crate::state::ConnectorFailure) -> &'static str {
+    match failure.timed_out {
+        true => "ConnectorTimeoutException",
+        false => "ConnectorFailureException",
+    }
+}
+
+/// One reported error against `entry`, with the reason brought within the bound
+/// the member it travels on admits ([`ENTRY_ERROR_MESSAGE_MAX_CHARS`]).
+fn entry_error(
+    entry: &PropertyValueEntry,
+    error_code: &str,
+    error_message: String,
+) -> BatchPutPropertyErrorEntry {
+    BatchPutPropertyErrorEntry {
+        errors: vec![BatchPutPropertyError {
+            error_code: error_code.to_string(),
+            error_message: crate::state::clamped_message(
+                error_message,
+                ENTRY_ERROR_MESSAGE_MAX_CHARS,
+            ),
+            // The entry itself, so a caller matching errors to what it sent does
+            // not have to count positions.
+            entry: entry.clone(),
+        }],
     }
 }
 
@@ -324,6 +575,7 @@ fn invalid_entry(message: String) -> EntryError {
 
 /// What one entry writes, where: the keys the store holds the addressed
 /// property under, and the values to record in its series.
+#[derive(Clone)]
 struct Plan {
     entity_id: String,
     component_name: String,
@@ -462,10 +714,21 @@ fn plan_values(resolved: Resolved, entry: &PropertyValueEntry) -> Result<Plan, E
             "The entry for property {property_name} carries no propertyValues to set."
         )));
     }
+    // The component the property belongs to, as a reference names it: the
+    // component's name, or the `componentPath` a composite component is
+    // addressed by, which is that name and the path below it.
+    let addressed = match &composite_path {
+        None => component_name.clone(),
+        Some(composite_path) => format!(
+            "{component_name}{}{composite_path}",
+            crate::state::COMPONENT_PATH_SEPARATOR
+        ),
+    };
     let mut values = Vec::with_capacity(requested.len());
     for value in requested {
         if let Some(violation) = crate::state::data_value_type_violation(
             &property_name,
+            &addressed,
             definition.as_ref(),
             &value.value,
         ) {

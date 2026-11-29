@@ -16,7 +16,10 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+# `tokio::time::timeout`, for the deadline a data-connector invocation is held to
+# (`src/state/data_connector.rs`), beside the blocking pool the history read shapes its
+# answer on.
+tokio = { workspace = true, features = ["time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
@@ -40,6 +43,13 @@ service-common = { path = "../common" }
 # there rather than deciding the transfer's outcome without it. Only the generated client
 # is needed — the emulator supplies the transport.
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The AWS SDK for AWS Lambda, driven over the in-process callback
+# (`OperationContext::callback`): a component type's DATA CONNECTORS — the `dataWriter`
+# that sets an externally stored property's values and the `dataReader` that reads them —
+# are Lambda functions of this emulator, so `src/state/data_connector.rs` invokes them
+# there rather than deciding what an external store holds without them. Only the generated
+# client is needed — the emulator supplies the transport.
+aws-sdk-lambda = { version = "1", default-features = false }
 # The IAM store every caller-supplied role is resolved against (a workspace's `role`, a
 # sync job's `syncRole`), to check the role's trust policy grants
 # iottwinmaker.amazonaws.com sts:AssumeRole before the resource is stored.
@@ -64,6 +74,15 @@ tokio = { workspace = true, features = ["time"] }
 # same engine.
 # DEV-ONLY for the tests; `src/` reaches the object store through the SDK client alone.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The AWS Lambda service, mounted beside this one in the test harness: a component type's
+# DATA CONNECTORS are functions that service holds and runs, so the connector-backed data
+# plane is driven end to end against the owner of functions on the same engine. DEV-ONLY;
+# `src/` reaches a function through the SDK client alone.
+service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
+# Writes the .zip deployment package the connector's handler is uploaded in, the way a
+# caller uploads one, and encodes it the way `CreateFunction`'s `ZipFile` carries it.
+zip = { version = "9", default-features = false, features = ["deflate"] }
+base64 = "0.22"
 
 [lints]
 workspace = true

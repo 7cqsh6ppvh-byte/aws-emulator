@@ -171,6 +171,31 @@ pub fn component_not_found_message(
     )
 }
 
+/// The message for selected properties the component the request addressed does
+/// not have.
+///
+/// Built from the request: the fixed text, the component the request named — by
+/// its `componentName`, or by the `componentPath` a composite component was
+/// addressed by — and EVERY selected property that component does not define, so
+/// one refusal states the whole of what has to change rather than the first
+/// offender alone. The names are stated in the order the selection is held in,
+/// which this service holds sorted and de-duplicated, so the same selection
+/// always reads the same way.
+///
+/// A property name is bounded as widely as the member the reason travels on, and
+/// a selection carries up to ten of them, so the message is brought within that
+/// bound HERE ([`clamped_message`]) rather than at each reader of it — the same
+/// way [`component_not_found_message`] is.
+pub fn properties_not_in_component_message(component: &str, property_names: &[String]) -> String {
+    clamped_message(
+        format!(
+            "Following properties not present in component {component}: [{}].",
+            property_names.join(", ")
+        ),
+        ERROR_MESSAGE_MAX_CHARS,
+    )
+}
+
 /// The message for a scene the workspace the request named does not hold.
 /// Built from the request, naming what was looked for and where — the same
 /// construction as [`entity_not_found_message`] one resource across.

@@ -371,11 +371,13 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-/// The refusal message the shared value rule earns for one stored value.
-fn message(property_name: &str, carried: &str, declared: &str) -> String {
+/// The refusal message the shared value rule earns for one stored value: AWS
+/// words it from the DECLARED type's point of view — the value that type
+/// requires is missing — and names the component the property belongs to.
+fn message(component: &str, property_name: &str, declared: &str) -> String {
     format!(
-        "the value written to property {property_name} is a {carried} where that property's \
-         dataType is {declared}"
+        "Missing {declared} data value for {declared} data type property {property_name} in \
+         Component: {component}"
     )
 }
 
@@ -417,14 +419,14 @@ async fn repointing_a_components_type_is_refused_where_a_stored_value_contradict
             )
             .await;
         match case.refusal {
-            Some((property_name, carried, declared)) => {
+            Some((property_name, _carried, declared)) => {
                 assert_eq!(
                     (patched.status, patched.error_type.as_deref()),
                     (400, Some("ValidationException")),
                     "case {:?}: expected the modelled refusal, got {patched:?}",
                     case.what
                 );
-                let expected = message(property_name, carried, declared);
+                let expected = message(COMPONENT, property_name, declared);
                 let reported = patched.member("message").as_str().unwrap_or_default();
                 assert!(
                     reported.contains(expected.as_str()),
@@ -566,7 +568,7 @@ async fn repointing_a_components_type_is_refused_where_a_written_series_value_co
         "expected the modelled refusal for a re-point contradicting a written series value, got \
          {refused:?}"
     );
-    let expected = message(PROPERTY, "STRING", "DOUBLE");
+    let expected = message(COMPONENT, PROPERTY, "DOUBLE");
     let reported = refused.member("message").as_str().unwrap_or_default();
     assert!(
         reported.contains(expected.as_str()),

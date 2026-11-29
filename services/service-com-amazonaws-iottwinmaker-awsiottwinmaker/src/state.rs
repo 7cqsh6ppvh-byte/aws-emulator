@@ -68,6 +68,9 @@ use std::time::{Duration, SystemTime};
 mod identity;
 /// The opaque pagination tokens this service's listings mint and read.
 mod page_tokens;
+/// The DATA CONNECTORS a component type serves an externally stored property's
+/// values through, and the one hop this service makes to one.
+mod data_connector;
 /// The one projection of a stored property every reader of one reports through.
 mod property_projection;
 /// The rules every writer of a requested property definition or property group
@@ -84,6 +87,7 @@ mod sitewise_sync;
 /// Which workspaces a metadata transfer job NAMES, and which jobs still have a
 /// transfer outstanding against one.
 mod transfer_references;
+pub use data_connector::*;
 pub use identity::*;
 pub use metadata_transfer::*;
 pub use page_tokens::*;
@@ -3177,10 +3181,21 @@ pub fn data_value_type(value: &crate::ops::types::DataValue) -> Option<&'static 
 ///
 /// A property's `dataType` is "an object that specifies the data type of a
 /// property", so a value written to the property carries a value of THAT type:
-/// one carrying another type, or no value at all, is refused rather than
-/// stored, which would leave a read reporting a value of a type the definition
-/// does not declare. A definition declaring no `dataType` constrains nothing,
-/// so only the presence of a value is required there.
+/// the `DataValue` member that type's values travel in. A value carrying
+/// another member, or no value at all, carries no value of the declared type, so
+/// it is refused rather than stored — which would leave a read reporting a value
+/// of a type the definition does not declare. The refusal is worded from the
+/// DECLARED type's point of view ([`missing_data_value_message`]), naming the
+/// value the property's type requires and the component the property belongs to,
+/// because that is the one thing a caller has to supply.
+///
+/// A definition declaring no `dataType` constrains the type of nothing, so only
+/// a value carrying no value at all is refused there — and it is refused for
+/// that, there being no declared type to name.
+///
+/// `component` is the component the property belongs to, as the request named
+/// it: a `componentName`, or the `componentPath` a composite component was
+/// addressed by.
 ///
 /// Shared by every writer of a property's value, whichever plane it writes
 /// through: the time-series data plane asks it of each value one entry carries,
@@ -3189,24 +3204,43 @@ pub fn data_value_type(value: &crate::ops::types::DataValue) -> Option<&'static 
 /// definition the property effectively carries first.
 pub fn data_value_type_violation(
     property_name: &str,
+    component: &str,
     definition: Option<&crate::ops::types::PropertyDefinitionRequest>,
     value: &crate::ops::types::DataValue,
 ) -> Option<String> {
     let carried = data_value_type(value);
-    let Some(carried) = carried else {
-        return Some(format!(
-            "the value written to property {property_name} carries no value of any data type"
-        ));
-    };
     let declared = definition
         .and_then(|definition| definition.data_type.as_ref())
-        .map(|data_type| data_type.r#type.as_str())?;
-    (carried != declared).then(|| {
-        format!(
-            "the value written to property {property_name} is a {carried} where that \
-             property's dataType is {declared}"
-        )
-    })
+        .map(|data_type| data_type.r#type.as_str());
+    match (declared, carried) {
+        (Some(declared), carried) if carried != Some(declared) => Some(
+            missing_data_value_message(declared, property_name, component),
+        ),
+        (None, None) => Some(format!(
+            "the value written to property {property_name} carries no value of any data type"
+        )),
+        _ => None,
+    }
+}
+
+/// The message a value that carries no value of the property's declared
+/// `dataType` is refused with.
+///
+/// Built from the request and from the definition the property resolves to: the
+/// fixed text, the `Type` the property is declared as — stated twice, as the
+/// value that is missing and as the type that requires it — the property the
+/// value was written to, and the component that property belongs to. Naming the
+/// component is what tells a caller WHICH of a request's components has to
+/// change, a request being able to write properties of several at once.
+pub fn missing_data_value_message(
+    declared: &str,
+    property_name: &str,
+    component: &str,
+) -> String {
+    format!(
+        "Missing {declared} data value for {declared} data type property {property_name} in \
+         Component: {component}"
+    )
 }
 
 /// Why the `defaultValue` the resolved `definition` declares cannot stand as a

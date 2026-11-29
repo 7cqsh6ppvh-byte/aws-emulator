@@ -1047,3 +1047,109 @@ async fn a_filter_compares_long_values_exactly() {
         "exact LONG: expected the row to carry the value filtered for, got {read:?}"
     );
 }
+
+/// One row of the undefined-selection table: the component the read addresses,
+/// the properties it selects, and the names the refusal must list.
+struct UnknownSelection {
+    case: &'static str,
+    /// The members that address the component, merged into the request.
+    address: Value,
+    selected: Vec<&'static str>,
+    /// The component the refusal names, as the request named it.
+    component: &'static str,
+    /// The selected properties the component does not have, as the refusal
+    /// lists them.
+    absent: Vec<&'static str>,
+}
+
+/// RULE: selecting a property the addressed component does not have is refused
+/// 400 `ValidationException` naming the COMPONENT the request addressed and
+/// EVERY selected property that component does not define, rather than reported
+/// with an empty value.
+///
+/// The rows differ along what the rule generalises over: how many of the
+/// selected properties are absent (one, two, one beside a property the component
+/// does have, the same name twice), and HOW the request addressed the component
+/// (by `componentName`, and by the `componentPath` of a composite component).
+#[tokio::test]
+async fn selecting_a_property_the_component_does_not_have_names_them_all() {
+    let emulator = Emulator::new();
+    seed(&emulator).await;
+
+    let rows: Vec<UnknownSelection> = vec![
+        UnknownSelection {
+            case: "one property the component does not define",
+            address: json!({"entityId": "unit-1", "componentName": "Spec"}),
+            selected: vec!["Humidity"],
+            component: "Spec",
+            absent: vec!["Humidity"],
+        },
+        UnknownSelection {
+            case: "two of them, listed in the order the selection is held in",
+            address: json!({"entityId": "unit-1", "componentName": "Spec"}),
+            selected: vec!["Pressure", "Humidity"],
+            component: "Spec",
+            absent: vec!["Humidity", "Pressure"],
+        },
+        UnknownSelection {
+            case: "one absent property beside one the component does have",
+            address: json!({"entityId": "unit-1", "componentName": "Spec"}),
+            selected: vec!["Tag", "Humidity"],
+            component: "Spec",
+            absent: vec!["Humidity"],
+        },
+        UnknownSelection {
+            case: "the same absent property named twice",
+            address: json!({"entityId": "unit-1", "componentName": "Spec"}),
+            selected: vec!["Humidity", "Humidity"],
+            component: "Spec",
+            absent: vec!["Humidity"],
+        },
+        UnknownSelection {
+            case: "a composite component addressed by its componentPath",
+            address: json!({"entityId": "unit-4", "componentPath": "Spec/inner"}),
+            selected: vec!["Humidity"],
+            component: "Spec/inner",
+            absent: vec!["Humidity"],
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let mut body = row.address.clone();
+        body["selectedProperties"] = json!(row.selected);
+        let refused = emulator.get_property_value(WORKSPACE, body).await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case:?}: expected the modelled refusal, got {refused:?}"
+        );
+        let expected = format!(
+            "Following properties not present in component {}: [{}].",
+            row.component,
+            row.absent.join(", ")
+        );
+        assert_eq!(
+            refused.member("message").as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the refusal to read {expected:?}, got {refused:?}"
+        );
+    }
+
+    // The other side of the rule: a selection the component does have is
+    // served, so the refusal is about the names and not about selecting at all.
+    let served = emulator
+        .get_property_value(
+            WORKSPACE,
+            json!({
+                "entityId": "unit-1",
+                "componentName": "Spec",
+                "selectedProperties": ["Tag", "Threshold"],
+            }),
+        )
+        .await;
+    assert_eq!(
+        served.status, 200,
+        "a selection the component has: expected 200, got {served:?}"
+    );
+}

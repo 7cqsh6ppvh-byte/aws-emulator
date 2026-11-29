@@ -382,6 +382,7 @@ fn write_entity(
             .or_else(|| {
                 workspace.component_property_violation(
                     Some(component_type_id),
+                    component_name,
                     &member,
                     component
                         .properties

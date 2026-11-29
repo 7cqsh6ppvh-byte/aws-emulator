@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetPropertyValueHistory
-//! Reads the HISTORY of a time series property out of stored state: the values
+//! Reads the HISTORY of a time series property: the values
 //! `BatchPutPropertyValues` wrote into the series of each selected property,
 //! those of them the request's window and `propertyFilters` select, in the time
 //! direction `orderByTime` asks for. Nothing here writes: a read of a history
 //! leaves every later caller the same answer.
+//!
+//! A property whose definition says its values are stored EXTERNALLY has no
+//! series here, so its history is the one the component type's `dataReader`
+//! connector serves: that Lambda is invoked with the scope of the read, the
+//! selection, the window, the order, the filters, the page size and its own
+//! continuation ([`crate::state::invoke_data_connector`]), and the values it
+//! answers with are what the page reports — under a `nextToken` of THIS
+//! service's minting over the connector's continuation, never the connector's
+//! own token. A connector that could not be invoked, failed, or did not answer
+//! in time is the modelled `ConnectorFailureException` /
+//! `ConnectorTimeoutException` (HTTP 424) the operation declares for exactly
+//! that, rather than an empty history. A read selecting both kinds of property
+//! reports the connector's series first and this service's own after them.
 //!
 //! A request addresses either ONE component — `entityId` with `componentName`,
 //! or `componentPath` for a composite component — or, for a cross-entity query,
@@ -234,7 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and OWNED, so the resampling, ordering and paging below touch nothing
         // another request is writing. The read is bounded by
         // [`MAX_COMPONENTS_IN_SCOPE`] and [`MAX_VALUES_READ`].
-        let (mut series, page_size, descending, interpolation) = {
+        let (mut series, page_size, descending, interpolation, reader, window) = {
             let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
                 GetPropertyValueHistoryErrorModeled::InternalServerException(
                     InternalServerException {
@@ -278,11 +291,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let window = Window::of(&input)?;
             let interpolation = Interpolation::of(&input, &window)?;
 
+            // Which of the selected properties this service HOLDS the history
+            // of, and which of them a data connector serves: a property stored
+            // externally has no series here, so the store is read for the rest
+            // and the connector is asked for those.
+            let reader = reader_connector(workspace, &components, &input, &selected);
+            let held: Vec<String> = match &reader {
+                None => selected,
+                Some(reader) => selected
+                    .into_iter()
+                    .filter(|property_name| !reader.selected.contains(property_name))
+                    .collect(),
+            };
+
             (
-                read_series(&components, &selected, &filters, &window)?,
+                read_series(&components, &held, &filters, &window)?,
                 page_size,
                 descending,
                 interpolation,
+                reader,
+                window,
             )
         };
 
@@ -348,7 +376,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        page(series, page_size, &region, &input)
+        match reader {
+            // Nothing of this read is served from outside, so the whole of it
+            // is this service's own sequence.
+            None => page(series, page_size, &region, &input),
+            // The connector OWNS the series it serves, so its answer is what
+            // the page reports and the walk goes through it first.
+            Some(reader) => {
+                connector_page(ctx, &reader, series, page_size, &region, &input, &window).await
+            }
+        }
     }
 }
 
@@ -1019,6 +1056,466 @@ fn selects(filters: &[ValueFilter], property_name: &str, value: &DataValue) -> b
         })
 }
 
+/// The data connector that serves the externally stored properties of this
+/// read, or `None` for a read every selected property of which this service
+/// holds the history of itself.
+///
+/// A property's values are the connector's exactly when its definition says
+/// they are stored OUTSIDE this service
+/// ([`crate::state::property_is_stored_externally`]) and the component type
+/// declares a Lambda reader for them. WHICH reader is the one the scope of the
+/// read asks for: a read addressed at one entity's component is served by the
+/// entity-scoped reader, a cross-entity read by the component-type-scoped one,
+/// and either falls back to the plain `dataReader`
+/// ([`crate::state::ENTITY_READER_FUNCTIONS`],
+/// [`crate::state::COMPONENT_TYPE_READER_FUNCTIONS`]).
+///
+/// The connector is resolved through the component type the read addressed —
+/// the one `componentTypeId` names for a cross-entity read, else the type the
+/// addressed component instantiates — because that is the type whose
+/// `functions` declare it.
+fn reader_connector(
+    workspace: &crate::state::Workspace,
+    components: &[Scoped<'_>],
+    input: &GetPropertyValueHistoryInput,
+    selected: &[String],
+) -> Option<Reader> {
+    let mut definitions: ::std::collections::BTreeMap<
+        String,
+        crate::ops::types::PropertyDefinitionRequest,
+    > = ::std::collections::BTreeMap::new();
+    for property_name in selected {
+        let Some(definition) = definition_in_scope(workspace, components, input, property_name)
+        else {
+            continue;
+        };
+        if crate::state::property_is_stored_externally(&definition) {
+            definitions.insert(property_name.clone(), definition);
+        }
+    }
+    if definitions.is_empty() {
+        return None;
+    }
+
+    let cross_entity = input.component_type_id.is_some();
+    let component_type_id = match input.component_type_id.as_deref() {
+        Some(component_type_id) => Some(component_type_id),
+        None => components.first().and_then(|component| component.component_type_id),
+    };
+    let candidates = match cross_entity {
+        true => crate::state::COMPONENT_TYPE_READER_FUNCTIONS,
+        false => crate::state::ENTITY_READER_FUNCTIONS,
+    };
+    let (function_name, lambda_arn) =
+        crate::state::data_connector_lambda(workspace, component_type_id, candidates)?;
+    // The component the invocation is about, as the connector is told it and as
+    // a series it answers without one is filled in from. A cross-entity read
+    // names no component: the connector reports which instance each series came
+    // from.
+    let addressed = components.first().filter(|_| !cross_entity);
+    Some(Reader {
+        function_name,
+        lambda_arn,
+        selected: definitions.keys().cloned().collect(),
+        definitions,
+        component_type_id: component_type_id.map(str::to_string).filter(|_| cross_entity),
+        entity_id: addressed.map(|component| component.entity_id.to_string()),
+        component_name: addressed.map(|component| component.component_name.to_string()),
+        component_path: addressed.and_then(|component| component.component_path.map(str::to_string)),
+    })
+}
+
+/// The data connector a read delegates its externally stored properties to:
+/// which function to invoke, the properties it serves, and the scope the
+/// invocation is about.
+struct Reader {
+    /// The `functions` key the connector was declared under, which is what a
+    /// log line and a refusal name it by.
+    function_name: &'static str,
+    lambda_arn: String,
+    /// The selected properties the connector serves, sorted — the order the
+    /// selection is held in everywhere else in this operation.
+    selected: Vec<String>,
+    /// Their definitions, which the connector is handed beside the request.
+    definitions:
+        ::std::collections::BTreeMap<String, crate::ops::types::PropertyDefinitionRequest>,
+    component_type_id: Option<String>,
+    entity_id: Option<String>,
+    component_name: Option<String>,
+    component_path: Option<String>,
+}
+
+impl Reader {
+    /// The reference a series the connector answered is filled in from where it
+    /// names no component of its own: the component the invocation addressed.
+    fn address(&self) -> EntityPropertyReference {
+        EntityPropertyReference {
+            component_name: self.component_name.clone(),
+            component_path: self.component_path.clone(),
+            external_id_property: None,
+            entity_id: self.entity_id.clone(),
+            property_name: String::new(),
+        }
+    }
+}
+
+/// The event the reader connector is invoked with: the scope of the read, the
+/// properties it serves with their definitions, the window, the time direction,
+/// the page size and the connector's own continuation.
+///
+/// Everything the request asked for that decides which points there are travels
+/// to the connector — the window in both the ISO 8601 members and the epoch
+/// seconds the deprecated ones carry, the `propertyFilters`, the `orderByTime`
+/// and the `interpolation` — because the connector owns the series: it is what
+/// decides which of its points the answer holds and in what order, and this
+/// service relays that answer rather than re-deciding it.
+fn reader_payload(
+    reader: &Reader,
+    input: &GetPropertyValueHistoryInput,
+    window: &Window,
+    page_size: usize,
+    next_token: Option<&str>,
+) -> ::serde_json::Value {
+    let mut payload = ::serde_json::Map::new();
+    payload.insert(
+        "workspaceId".to_string(),
+        ::serde_json::Value::from(input.workspace_id.as_str()),
+    );
+    for (member, value) in [
+        ("entityId", &reader.entity_id),
+        ("componentName", &reader.component_name),
+        ("componentPath", &reader.component_path),
+        ("componentTypeId", &reader.component_type_id),
+    ] {
+        if let Some(value) = value {
+            payload.insert(member.to_string(), ::serde_json::Value::from(value.as_str()));
+        }
+    }
+    payload.insert(
+        "selectedProperties".to_string(),
+        ::serde_json::json!(reader.selected),
+    );
+    payload.insert(
+        "properties".to_string(),
+        crate::state::connector_properties_json(&reader.definitions),
+    );
+    // The window as the connector interface carries it: the ISO 8601 instant
+    // the request named, else the rendering of the bound it named in the
+    // deprecated member, beside that same bound in epoch seconds.
+    for (iso_member, epoch_member, text, at) in [
+        ("startTime", "startDateTime", input.start_time.as_deref(), window.start),
+        ("endTime", "endDateTime", input.end_time.as_deref(), window.end),
+    ] {
+        let Some(at) = at else {
+            continue;
+        };
+        let rendered = text
+            .map(str::to_string)
+            .or_else(|| crate::state::time_of_instant(at));
+        if let Some(rendered) = rendered {
+            payload.insert(iso_member.to_string(), ::serde_json::Value::from(rendered));
+        }
+        payload.insert(
+            epoch_member.to_string(),
+            ::serde_json::Value::from(at.div_euclid(crate::state::NANOS_PER_SECOND) as i64),
+        );
+    }
+    payload.insert(
+        "maxResults".to_string(),
+        ::serde_json::Value::from(page_size),
+    );
+    payload.insert(
+        "orderByTime".to_string(),
+        ::serde_json::Value::from(input.order_by_time.as_deref().unwrap_or(ORDER_ASCENDING)),
+    );
+    if let Some(next_token) = next_token {
+        payload.insert(
+            "nextToken".to_string(),
+            ::serde_json::Value::from(next_token),
+        );
+    }
+    if let Some(filters) = input.property_filters.as_deref() {
+        payload.insert(
+            "propertyFilters".to_string(),
+            crate::state::property_filters_json(filters),
+        );
+    }
+    if let Some(interpolation) = input.interpolation.as_ref() {
+        payload.insert(
+            "interpolation".to_string(),
+            ::serde_json::json!({
+                "interpolationType": interpolation.interpolation_type,
+                "intervalInSeconds": interpolation.interval_in_seconds,
+            }),
+        );
+    }
+    ::serde_json::Value::Object(payload)
+}
+
+/// Where a page of a connector-served read resumes.
+///
+/// A connector-served read walks the connector's own sequence first and this
+/// service's series after it, so a resume point names which of the two it is in:
+/// the connector's continuation (with how many of the values IT answered have
+/// already been served, since a connector may answer more than one page's
+/// worth), or the ordinal in this service's own series that the store-backed
+/// read resumes at.
+#[derive(Debug)]
+enum Resume {
+    Connector {
+        /// The connector's OWN token, as it handed it over — `None` for the
+        /// first page, which asks it for the start of the series.
+        token: Option<String>,
+        /// How many values of the page that token asks for have already been
+        /// reported.
+        skip: usize,
+    },
+    Local {
+        ordinal: usize,
+    },
+}
+
+/// The answer to a read whose externally stored properties a connector serves:
+/// the connector's own series first, this service's own after them.
+///
+/// The connector is asked for ONE page at a time — the page size the request
+/// asked for, with the connector's own continuation — and what it answers is
+/// relayed: the values it reported, in the order it reported them, under the
+/// reference it named them with. The token handed back is this service's own
+/// ([`encode_connector_token`]), minted OVER the connector's continuation, so a
+/// caller never sees the connector's raw token and a token this query did not
+/// issue is refused rather than passed through.
+///
+/// A connector that could not be invoked, failed, or did not answer within the
+/// deadline is the modelled 424 the operation declares for exactly that: the
+/// read is not answered with an empty history, which would report an external
+/// store as holding nothing when nothing asked it.
+async fn connector_page(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    reader: &Reader,
+    local: Vec<Series>,
+    page_size: usize,
+    region: &str,
+    input: &GetPropertyValueHistoryInput,
+    window: &Window,
+) -> Result<GetPropertyValueHistoryOutput, GetPropertyValueHistoryError> {
+    let local_total: usize = local.iter().map(|one| one.values.len()).sum();
+    let resume = match input.next_token.as_deref() {
+        None | Some("") => Resume::Connector {
+            token: None,
+            skip: 0,
+        },
+        Some(token) => decode_connector_token(input, region, token)
+            .or_else(|| {
+                decode_token(input, region, token)
+                    .filter(|ordinal| {
+                        crate::state::ordinal_resumes_a_selected_row(*ordinal, local_total)
+                    })
+                    .map(|ordinal| Resume::Local { ordinal })
+            })
+            .ok_or_else(|| invalid(crate::state::pagination_token_invalid_message(token)))?,
+    };
+
+    let mut property_values: Vec<PropertyValueHistory> = Vec::new();
+    let mut taken = 0usize;
+    let mut next: Option<Resume> = None;
+    // Where the local half of the walk resumes, once the connector's half is
+    // done with: the ordinal a resumed local page carries, or the start of it
+    // for a page that has just exhausted the connector.
+    let mut local_from: Option<usize> = None;
+
+    match &resume {
+        Resume::Local { ordinal } => local_from = Some(*ordinal),
+        Resume::Connector { token, skip } => {
+            let payload = reader_payload(reader, input, window, page_size, token.as_deref());
+            let answered = crate::state::invoke_data_connector(
+                ctx,
+                reader.function_name,
+                &reader.lambda_arn,
+                &payload,
+            )
+            .await
+            .map_err(|failure| connector_refusal(reader, failure))?;
+            let answer =
+                crate::state::reader_answer(&answered, &reader.address(), &reader.selected);
+            let total: usize = answer.series.iter().map(|one| one.values.len()).sum();
+            let mut skipped = 0usize;
+            for one in answer.series {
+                if taken >= page_size {
+                    break;
+                }
+                let remaining = skip.saturating_sub(skipped);
+                skipped = skipped.saturating_add(one.values.len().min(remaining));
+                let page: Vec<PropertyValue> = one
+                    .values
+                    .into_iter()
+                    .skip(remaining)
+                    .take(page_size.saturating_sub(taken))
+                    .collect();
+                if page.is_empty() {
+                    continue;
+                }
+                taken = taken.saturating_add(page.len());
+                property_values.push(PropertyValueHistory {
+                    entity_property_reference: one.reference,
+                    values: Some(page),
+                });
+            }
+            let served = skip.saturating_add(taken);
+            next = if served < total {
+                // The connector answered more than this page carries, so the
+                // next page resumes inside the page IT answered.
+                Some(Resume::Connector {
+                    token: token.clone(),
+                    skip: served,
+                })
+            } else if let Some(token) = answer.next_token {
+                Some(Resume::Connector {
+                    token: Some(token),
+                    skip: 0,
+                })
+            } else {
+                // The connector is done; the rest of the walk is this service's
+                // own series.
+                local_from = Some(0);
+                None
+            };
+        }
+    }
+
+    if let Some(ordinal) = local_from {
+        let mut skipped = 0usize;
+        let mut taken_locally = 0usize;
+        for one in local {
+            if taken >= page_size {
+                break;
+            }
+            let Series { reference, values } = one;
+            let remaining = ordinal.saturating_sub(skipped);
+            skipped = skipped.saturating_add(values.len().min(remaining));
+            let page: Vec<PropertyValue> = values
+                .into_iter()
+                .skip(remaining)
+                .take(page_size.saturating_sub(taken))
+                .map(|sample| PropertyValue {
+                    timestamp: None,
+                    value: sample.value,
+                    time: Some(sample.time),
+                })
+                .collect();
+            if page.is_empty() {
+                continue;
+            }
+            taken = taken.saturating_add(page.len());
+            taken_locally = taken_locally.saturating_add(page.len());
+            property_values.push(PropertyValueHistory {
+                entity_property_reference: reference,
+                values: Some(page),
+            });
+        }
+        let served = ordinal.saturating_add(taken_locally);
+        next = (served < local_total).then_some(Resume::Local { ordinal: served });
+    }
+
+    let next_token = match next {
+        None => None,
+        Some(Resume::Connector { token, skip }) => {
+            Some(encode_connector_token(input, region, token.as_deref(), skip))
+        }
+        Some(Resume::Local { ordinal }) => Some(encode_token(input, region, ordinal)),
+    };
+    Ok(GetPropertyValueHistoryOutput {
+        property_values,
+        next_token,
+    })
+}
+
+/// The refusal a data connector that served no answer earns: the modelled 424
+/// for a connector that TIMED OUT, else the modelled 424 for one that FAILED —
+/// the two refusals the operation declares because the read goes through a
+/// connector at all.
+fn connector_refusal(
+    reader: &Reader,
+    failure: crate::state::ConnectorFailure,
+) -> GetPropertyValueHistoryError {
+    ::tracing::warn!(
+        operation = "GetPropertyValueHistory",
+        connector = %reader.lambda_arn,
+        function = reader.function_name,
+        reason = %failure.reason,
+        "the data connector served no history"
+    );
+    let message = Some(crate::state::clamped_message(
+        failure.reason,
+        crate::state::ERROR_MESSAGE_MAX_CHARS,
+    ));
+    match failure.timed_out {
+        true => GetPropertyValueHistoryErrorModeled::ConnectorTimeoutException(
+            ConnectorTimeoutException { message },
+        ),
+        false => GetPropertyValueHistoryErrorModeled::ConnectorFailureException(
+            ConnectorFailureException { message },
+        ),
+    }
+    .into()
+}
+
+/// The envelope the `nextToken` of a page that resumes inside a CONNECTOR's own
+/// walk carries — the sibling of [`HISTORY_TOKEN_PREFIX`], distinct from it
+/// because the two carry different resume keys: an ordinal in this service's own
+/// sequence, and the connector's continuation with the offset into the page it
+/// answers.
+const HISTORY_CONNECTOR_TOKEN_PREFIX: &str = "iottwinmaker:property-history-connector:1:";
+
+/// The opaque `nextToken` for a page that resumes at `skip` values into what the
+/// connector's own `token` answers.
+///
+/// The connector's token is CARRIED, never handed over: it is rendered inside
+/// this service's own token, bound to the same scope every page of this query is
+/// ([`token_scope`]), so a caller is handed one opaque value of this service's
+/// minting whatever the connector's own continuation looks like.
+fn encode_connector_token(
+    input: &GetPropertyValueHistoryInput,
+    region: &str,
+    token: Option<&str>,
+    skip: usize,
+) -> String {
+    crate::state::encode_page_token(
+        HISTORY_CONNECTOR_TOKEN_PREFIX,
+        region,
+        &[&input.workspace_id, &token_scope(input)],
+        &::serde_json::json!([token, skip]).to_string(),
+    )
+}
+
+/// Where inside a connector's walk a `nextToken` [`encode_connector_token`]
+/// minted resumes, or `None` when the token is not one this query minted in this
+/// Region.
+fn decode_connector_token(
+    input: &GetPropertyValueHistoryInput,
+    region: &str,
+    token: &str,
+) -> Option<Resume> {
+    let key = crate::state::decode_page_token(
+        HISTORY_CONNECTOR_TOKEN_PREFIX,
+        region,
+        &[&input.workspace_id, &token_scope(input)],
+        token,
+    )?;
+    let carried: ::serde_json::Value = ::serde_json::from_str(&key).ok()?;
+    let carried = carried.as_array()?;
+    let connector = match carried.first()? {
+        ::serde_json::Value::Null => None,
+        ::serde_json::Value::String(token) => Some(token.clone()),
+        _ => return None,
+    };
+    let skip = usize::try_from(carried.get(1)?.as_u64()?).ok()?;
+    Some(Resume::Connector {
+        token: connector,
+        skip,
+    })
+}
+
 /// The answer: a page of the values, grouped into the series they belong to.
 ///
 /// `maxResults` is "the maximum number of results to return at one time" and a
@@ -1042,7 +1539,7 @@ fn page(
         None | Some("") => 0,
         Some(token) => decode_token(input, region, token)
             .filter(|resume_at| crate::state::ordinal_resumes_a_selected_row(*resume_at, total))
-            .ok_or_else(|| invalid(crate::state::invalid_next_token_message()))?,
+            .ok_or_else(|| invalid(crate::state::pagination_token_invalid_message(token)))?,
     };
 
     let mut skipped = 0usize;

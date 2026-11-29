@@ -74,12 +74,14 @@ const READING: &str = "Reading";
 /// The instant every write below carries.
 const T0: &str = "2026-04-01T00:00:00Z";
 
-/// The reason `BatchPutPropertyValues` words for a value of another data type
-/// than the property's, written out here rather than read from the service.
+/// The reason `BatchPutPropertyValues` words for a value that carries no value
+/// of the property's declared data type, written out here rather than read from
+/// the service: AWS words it from the DECLARED type's point of view and names
+/// the component the property belongs to.
 fn wrong_data_type(property_name: &str) -> String {
     format!(
-        "the value written to property {property_name} is a STRING where that property's \
-         dataType is DOUBLE"
+        "Missing DOUBLE data value for DOUBLE data type property {property_name} in Component: \
+         {COMPONENT}"
     )
 }
 

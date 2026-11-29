@@ -171,6 +171,97 @@ impl Emulator {
         xml[opened..opened + closed].to_string()
     }
 
+    /// One emulator carrying BOTH this service and AWS Lambda over the SAME
+    /// engine — exactly as the assembled router mounts them.
+    ///
+    /// A component type's DATA CONNECTORS are Lambda functions, and the data
+    /// plane serves an externally stored property by invoking one, so a suite
+    /// about what a connector decides needs the owner of functions mounted
+    /// beside this service: the verdict and the series a case asserts on are
+    /// then a function's own, run by that service. Every other suite uses
+    /// [`Emulator::new`], which mounts this service alone and leaves no function
+    /// to invoke.
+    pub(crate) fn with_lambda() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(
+            service_com_amazonaws_iottwinmaker_awsiottwinmaker::EmulatedService::new(engine.clone()),
+        );
+        router.register_service(
+            service_com_amazonaws_lambda_awsgirapiservice::EmulatedService::new(engine.clone()),
+        );
+        Self { router, engine }
+    }
+
+    /// Create the AWS Lambda function `name` whose Python handler is `source`,
+    /// bring the activation the clock owes it forward, and answer the ARN Lambda
+    /// minted for it.
+    ///
+    /// Driven over Lambda's own wire through the same router, so the function a
+    /// connector names is one a real `CreateFunction` wrote and one that service
+    /// really runs. Only meaningful on an emulator built by
+    /// [`Emulator::with_lambda`].
+    pub(crate) async fn create_lambda_function(&self, name: &str, source: &str) -> String {
+        let package = zip_package(source);
+        let host = format!("lambda.{REGION}.amazonaws.com");
+        let body = json!({
+            "FunctionName": name,
+            "Role": format!("arn:aws:iam::{ACCOUNT}:role/service-role/lambda-exec"),
+            "Runtime": LAMBDA_RUNTIME,
+            "Handler": LAMBDA_HANDLER,
+            "Code": {
+                "ZipFile": base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &package,
+                ),
+            },
+        });
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!("https://{host}/2015-03-31/functions"))
+            .header("host", &host)
+            .header("content-type", "application/json")
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{REGION}/lambda/\
+                     aws4_request, SignedHeaders=host, Signature=0"
+                ),
+            )
+            .body(bytes::Bytes::from(
+                serde_json::to_vec(&body).expect("serialize CreateFunction"),
+            ))
+            .expect("build the request");
+        let created = self.dispatch(request).await;
+        assert_eq!(
+            created.status, 201,
+            "CreateFunction {name:?}: expected 201, got {created:?}"
+        );
+        let arn = created
+            .member("FunctionArn")
+            .as_str()
+            .unwrap_or_else(|| panic!("CreateFunction {name:?} answered no FunctionArn: {created:?}"))
+            .to_string();
+        // The function's activation is owed by the CLOCK, so it is brought
+        // forward rather than slept out: an invocation needs an active
+        // function.
+        {
+            let state = self
+                .engine
+                .state::<service_com_amazonaws_lambda_awsgirapiservice::state::ComAmazonawsLambdaAwsgirapiserviceState>();
+            let mut store = state.lock();
+            let past = SystemTime::now() - Duration::from_secs(1);
+            for function in store.functions.values_mut() {
+                function.active_due = past;
+                if function.last_update_due.is_some() {
+                    function.last_update_due = Some(past);
+                }
+            }
+        }
+        arn
+    }
+
     /// This service's store in the shared engine — the very store the mounted
     /// handlers read and write, reached the way a handler reaches it.
     pub(crate) fn state(
@@ -963,6 +1054,44 @@ pub(crate) fn data_writer_functions() -> Value {
             },
         },
     })
+}
+
+/// The managed runtime the connector handlers below are created with, and the
+/// handler every deployment package exposes.
+const LAMBDA_RUNTIME: &str = "python3.12";
+/// See [`LAMBDA_RUNTIME`].
+const LAMBDA_HANDLER: &str = "lambda_function.lambda_handler";
+
+/// A .zip deployment package holding `source` as the handler's module, written
+/// in memory the way a caller uploads one.
+fn zip_package(source: &str) -> Vec<u8> {
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut buffer);
+        let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
+        writer
+            .start_file("lambda_function.py", options)
+            .expect("the entry starts");
+        std::io::Write::write_all(&mut writer, source.as_bytes()).expect("the entry's bytes");
+        writer.finish().expect("a finished archive");
+    }
+    buffer.into_inner()
+}
+
+/// The `functions` map a component type declares the data connectors
+/// `function_names` in, each implemented by the Lambda function `lambda_arn`.
+///
+/// The names are the service's own catalogue of data-connector function names,
+/// so a suite names a connector the way the service resolves one.
+pub(crate) fn connector_functions(function_names: &[&str], lambda_arn: &str) -> Value {
+    let mut functions = serde_json::Map::new();
+    for function_name in function_names {
+        functions.insert(
+            (*function_name).to_string(),
+            json!({"implementedBy": {"lambda": {"arn": lambda_arn}}}),
+        );
+    }
+    Value::Object(functions)
 }
 
 pub(crate) fn entity_arn(workspace_id: &str, entity_id: &str) -> String {

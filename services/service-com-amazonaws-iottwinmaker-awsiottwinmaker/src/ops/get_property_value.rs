@@ -20,7 +20,10 @@
 //! workspace, entity, component type or property group is a
 //! `ResourceNotFoundException`; a component an EXISTING entity does not have, a
 //! selected property that is none of the
-//! addressed component's, a selection outside a named `propertyGroupName`, a
+//! addressed component's — refused naming that component and every selected
+//! property it does not have
+//! ([`crate::state::properties_not_in_component_message`]) — a selection outside
+//! a named `propertyGroupName`, a
 //! request that addresses nothing and a filter this service does not recognise
 //! are `ValidationException`s. Either answer is PAGED: `maxResults` caps it and
 //! `nextToken` resumes it.
@@ -560,9 +563,12 @@ fn resolve_query<'a>(
 /// in scope carries it or a declaration reaches it — the component's own, one it
 /// inherits, or one the named component type's own chain makes. A name that is
 /// none of them addresses no property at all, and is refused rather than
-/// reported with an empty value. Where the request also names a
-/// `propertyGroupName`, the selection has to lie inside that group, which is
-/// what naming a group asks for.
+/// reported with an empty value — naming the COMPONENT the request addressed and
+/// EVERY selected property that component does not have
+/// ([`crate::state::properties_not_in_component_message`]), so one refusal
+/// states the whole of what has to change rather than the first offender alone.
+/// Where the request also names a `propertyGroupName`, the selection has to lie
+/// inside that group, which is what naming a group asks for.
 ///
 /// Sorted and de-duplicated because the selection is what the answer is keyed
 /// and paged by: one entry per property, in a stable order, so a `nextToken`
@@ -579,19 +585,32 @@ fn selected_properties(
     let mut selected = input.selected_properties.clone();
     selected.sort();
     selected.dedup();
+    // Every selected property the scope does not have, in the order the
+    // selection is held in: the refusal below states all of them.
+    let absent: Vec<String> = selected
+        .iter()
+        .filter(|property_name| !addresses_property(workspace, query, property_name))
+        .cloned()
+        .collect();
+    if !absent.is_empty() {
+        return Err(invalid(match query.component_type_id() {
+            Some(component_type_id) => format!(
+                "selectedProperties {} is not a property of componentType {component_type_id}",
+                absent.join(" ")
+            ),
+            // The component the request named it by: its name, or the path a
+            // composite component was addressed by.
+            None => crate::state::properties_not_in_component_message(
+                input
+                    .component_name
+                    .as_deref()
+                    .or(input.component_path.as_deref())
+                    .unwrap_or_default(),
+                &absent,
+            ),
+        }));
+    }
     for property_name in &selected {
-        if !addresses_property(workspace, query, property_name) {
-            return Err(invalid(match query.component_type_id() {
-                Some(component_type_id) => format!(
-                    "selectedProperties {property_name} is not a property of componentType \
-                     {component_type_id}"
-                ),
-                None => format!(
-                    "selectedProperties {property_name} is not a property of the component this \
-                     request addresses"
-                ),
-            }));
-        }
         if let Some(group_name) = input.property_group_name.as_deref() {
             if !group
                 .as_ref()

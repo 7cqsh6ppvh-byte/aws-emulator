@@ -299,6 +299,26 @@ fn data_value_scope(value: &crate::ops::types::DataValue, depth: usize) -> ::ser
     Json::Object(members)
 }
 
+/// The message a `nextToken` the query did not issue is refused with, naming the
+/// token the request carried.
+///
+/// The data-plane property-value history read is served by walking a sequence
+/// this query itself produced — of its own values, or of the ones a data
+/// connector serves — so a token it did not issue positions nothing, and the
+/// refusal names the value that could not be resumed: the fixed text, then the
+/// `nextToken` the request carried. The identifier is as wide as 17880
+/// characters while the member the refusal travels on admits 2048, so the caller
+/// brings the sentence within that bound ([`clamped_message`]) the way every
+/// other refusal of this service that names what the request named does.
+///
+/// A LISTING of this service refuses a token it did not mint with the fixed
+/// sentence that names none ([`invalid_next_token_message`]): the two are
+/// different refusals of two different operations, and each is worded the way
+/// the operation it belongs to words it.
+pub fn pagination_token_invalid_message(next_token: &str) -> String {
+    format!("Pagination token provided is invalid: {next_token}")
+}
+
 /// The message for a `nextToken` [`decode_page_token`] does not recognise: the
 /// ONE refusal every paginated operation of this service reports for a token it
 /// did not mint, so the same failure reads the same way whichever page was

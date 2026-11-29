@@ -73,15 +73,20 @@ fn value_of(data_type: &str) -> Value {
     }
 }
 
-/// The message the refusal of a value whose type is not the property's carries.
-fn mistyped_message(property_name: &str, carried: &str, declared: &str) -> String {
+/// The message the refusal of a value that carries no value of the property's
+/// declared data type carries: AWS words this class of refusal from the DECLARED
+/// type's point of view — the value the property's type requires is MISSING —
+/// and names the component the property belongs to.
+fn mistyped_message(component: &str, property_name: &str, declared: &str) -> String {
     format!(
-        "the value written to property {property_name} is a {carried} where that property's \
-         dataType is {declared}"
+        "Missing {declared} data value for {declared} data type property {property_name} in \
+         Component: {component}"
     )
 }
 
-/// The message the refusal of a `value` member carrying no typed value carries.
+/// The message the refusal of a `value` member carrying no typed value carries
+/// where NOTHING declares a `dataType` for the property, so there is no declared
+/// type for the refusal to name.
 fn untyped_message(property_name: &str) -> String {
     format!("the value written to property {property_name} carries no value of any data type")
 }
@@ -217,7 +222,7 @@ async fn a_property_value_must_carry_the_data_type_the_property_declares() {
             assert_refused(
                 &case,
                 &refused,
-                &mistyped_message(CATALOG_PROPERTY, carried, declared),
+                &mistyped_message("Spec", CATALOG_PROPERTY, declared),
             );
             let read = emulator.get_entity(WORKSPACE, &entity_id).await;
             assert_eq!(
@@ -266,7 +271,7 @@ async fn a_value_is_judged_against_the_declaration_that_reaches_the_property() {
                     "value": {"stringValue": "hot"},
                 }},
             }}}),
-            Expect::Refused(mistyped_message("Reading", "STRING", "DOUBLE")),
+            Expect::Refused(mistyped_message("Spec", "Reading", "DOUBLE")),
         ),
         (
             // Nothing is declared by the request: the component type's own
@@ -276,7 +281,7 @@ async fn a_value_is_judged_against_the_declaration_that_reaches_the_property() {
                 "componentTypeId": SENSOR_TYPE,
                 "properties": {"Temperature": {"value": {"stringValue": "hot"}}},
             }}}),
-            Expect::Refused(mistyped_message("Temperature", "STRING", "DOUBLE")),
+            Expect::Refused(mistyped_message("Sensor", "Temperature", "DOUBLE")),
         ),
         (
             // One link further out: the declaration comes from the type the
@@ -286,7 +291,7 @@ async fn a_value_is_judged_against_the_declaration_that_reaches_the_property() {
                 "componentTypeId": SENSOR_TYPE,
                 "properties": {"Serial": {"value": {"longValue": 7}}},
             }}}),
-            Expect::Refused(mistyped_message("Serial", "LONG", "STRING")),
+            Expect::Refused(mistyped_message("Sensor", "Serial", "STRING")),
         ),
         (
             // A declaration that REFINES an inherited one carries no `dataType`
@@ -299,7 +304,7 @@ async fn a_value_is_judged_against_the_declaration_that_reaches_the_property() {
                     "value": {"stringValue": "hot"},
                 }},
             }}}),
-            Expect::Refused(mistyped_message("Temperature", "STRING", "DOUBLE")),
+            Expect::Refused(mistyped_message("Sensor", "Temperature", "DOUBLE")),
         ),
         (
             // The NEAREST declaration decides: one carrying its own `dataType`
@@ -327,7 +332,7 @@ async fn a_value_is_judged_against_the_declaration_that_reaches_the_property() {
                     "properties": {"Pressure": {"value": {"stringValue": "high"}}},
                 }},
             }),
-            Expect::Refused(mistyped_message("Pressure", "STRING", "DOUBLE")),
+            Expect::Refused(mistyped_message("Sensor/inner", "Pressure", "DOUBLE")),
         ),
         (
             // The acceptance half of the composite case.
@@ -356,7 +361,8 @@ async fn a_value_is_judged_against_the_declaration_that_reaches_the_property() {
         ),
         (
             // A `value` member carrying no typed value at all is nothing to
-            // store, whatever the property declares.
+            // store: the property declares a `dataType`, so the refusal names
+            // the value that type requires.
             "valueCarriesNoTypedValue",
             json!({"components": {"Spec": {
                 "componentTypeId": PLAIN_TYPE,
@@ -365,7 +371,18 @@ async fn a_value_is_judged_against_the_declaration_that_reaches_the_property() {
                     "value": {},
                 }},
             }}}),
-            Expect::Refused(untyped_message("Reading")),
+            Expect::Refused(mistyped_message("Spec", "Reading", "DOUBLE")),
+        ),
+        (
+            // The same with NOTHING declaring the property's type: there is no
+            // declared type to name, so the refusal is the one for a value
+            // carrying no value at all.
+            "untypedPropertyValueCarriesNoTypedValue",
+            json!({"components": {"Spec": {
+                "componentTypeId": PLAIN_TYPE,
+                "properties": {"Freeform": {"value": {}}},
+            }}}),
+            Expect::Refused(untyped_message("Freeform")),
         ),
         (
             // The acceptance half of the inherited case: the value of the
@@ -488,7 +505,7 @@ async fn an_entity_patch_holds_a_written_value_to_the_same_rule() {
                 "definition": {"dataType": {"type": "DOUBLE"}},
                 "value": {"stringValue": "hot"},
             }}}}}),
-            Err(mistyped_message("Reading", "STRING", "DOUBLE")),
+            Err(mistyped_message("Sensor", "Reading", "DOUBLE")),
         ),
         (
             // No declaration in the patch: the STORED one still decides.
@@ -496,7 +513,7 @@ async fn an_entity_patch_holds_a_written_value_to_the_same_rule() {
             json!({"componentUpdates": {"Sensor": {"propertyUpdates": {"Reading": {
                 "value": {"stringValue": "hot"},
             }}}}}),
-            Err(mistyped_message("Reading", "STRING", "INTEGER")),
+            Err(mistyped_message("Sensor", "Reading", "INTEGER")),
         ),
         (
             // A declaration the patch carries REPLACES the stored one, so the
@@ -519,7 +536,7 @@ async fn an_entity_patch_holds_a_written_value_to_the_same_rule() {
             json!({"componentUpdates": {"Sensor": {"propertyUpdates": {"Serial": {
                 "value": {"longValue": 7},
             }}}}}),
-            Err(mistyped_message("Serial", "LONG", "STRING")),
+            Err(mistyped_message("Sensor", "Serial", "STRING")),
         ),
         (
             // A property the patch CREATES is judged against what it inherits.
@@ -528,7 +545,7 @@ async fn an_entity_patch_holds_a_written_value_to_the_same_rule() {
                 "updateType": "CREATE",
                 "value": {"booleanValue": true},
             }}}}}),
-            Err(mistyped_message("Temperature", "BOOLEAN", "DOUBLE")),
+            Err(mistyped_message("Sensor", "Temperature", "DOUBLE")),
         ),
         (
             // The same rule through a composite component's own patch.
@@ -536,15 +553,16 @@ async fn an_entity_patch_holds_a_written_value_to_the_same_rule() {
             json!({"compositeComponentUpdates": {"Sensor/inner": {
                 "propertyUpdates": {"Pressure": {"value": {"stringValue": "high"}}},
             }}}),
-            Err(mistyped_message("Pressure", "STRING", "DOUBLE")),
+            Err(mistyped_message("Sensor/inner", "Pressure", "DOUBLE")),
         ),
         (
-            // A `value` carrying no typed value at all is refused here too.
+            // A `value` carrying no typed value at all is refused here too,
+            // against the type the property is declared as.
             "patchValueCarriesNoTypedValue",
             json!({"componentUpdates": {"Sensor": {"propertyUpdates": {"Reading": {
                 "value": {},
             }}}}}),
-            Err(untyped_message("Reading")),
+            Err(mistyped_message("Sensor", "Reading", "INTEGER")),
         ),
         (
             // The acceptance half: a value of the inherited type is stored.

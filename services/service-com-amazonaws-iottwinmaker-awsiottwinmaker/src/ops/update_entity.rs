@@ -552,6 +552,7 @@ fn apply_component_update(
     apply_property_updates(
         workspace,
         Some(component_type_id.as_str()),
+        component_name,
         &mut component.properties,
         &member,
         update.property_updates,
@@ -606,6 +607,7 @@ fn apply_component_update(
         // value against a `dataType` it contradicts.
         if let Some(violation) = workspace.component_property_values_violation(
             Some(component_type_id.as_str()),
+            component_name,
             &component.properties,
         ) {
             return Err(validation(violation));
@@ -730,6 +732,7 @@ fn apply_composite_component_update(
     apply_property_updates(
         workspace,
         Some(component_type_id.as_str()),
+        component_path,
         &mut composite.properties,
         &member,
         update.property_updates,
@@ -754,10 +757,12 @@ fn apply_composite_component_update(
 /// `component_type_id` is the component type the holder instantiates, which is
 /// what a definition carrying no `dataType` of its own inherits one from, and
 /// what a value written to a property the entity declares nothing about is
-/// judged against.
+/// judged against; `component` is the holder itself as the request named it,
+/// which is what the refusal of a mistyped value names it by.
 fn apply_property_updates(
     workspace: &crate::state::Workspace,
     component_type_id: Option<&str>,
+    component: &str,
     properties: &mut ::std::collections::BTreeMap<String, crate::state::PropertyRecord>,
     member_path: &str,
     updates: Option<::std::collections::HashMap<String, PropertyRequest>>,
@@ -845,6 +850,7 @@ fn apply_property_updates(
                     });
                     if let Some(violation) = workspace.component_property_value_violation(
                         component_type_id,
+                        component,
                         &property_name,
                         declared,
                         value,

@@ -228,7 +228,9 @@ fn shaping_members() -> Vec<ShapingMembers> {
         ShapingMembers {
             case: "unmintedNextToken",
             members: json!({"nextToken": UNMINTED_TOKEN}),
-            named: &["nextToken"],
+            // The refusal of a pagination token this read did not issue names
+            // the token rather than the member, so that is the text it carries.
+            named: &["Pagination token provided is invalid"],
         },
         ShapingMembers {
             case: "everyUnservableMemberAtOnce",
@@ -238,7 +240,12 @@ fn shaping_members() -> Vec<ShapingMembers> {
                 "interpolation": {"interpolationType": "LINEAR"},
                 "nextToken": UNMINTED_TOKEN,
             }),
-            named: &["maxResults", "startTime", "interpolation", "nextToken"],
+            named: &[
+                "maxResults",
+                "startTime",
+                "interpolation",
+                "Pagination token provided is invalid",
+            ],
         },
     ]
 }

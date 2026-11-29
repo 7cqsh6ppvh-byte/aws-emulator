@@ -61,9 +61,9 @@ const TIMES: [&str; ROWS] = [
     "2026-05-01T00:03:00Z",
 ];
 
-/// The ONE sentence every paginated operation of this service reports for a
-/// token it did not mint. Written out here rather than read from the crate, so
-/// this asserts the wording instead of restating the implementation.
+/// The ONE sentence every paginated LISTING of this service reports for a token
+/// it did not mint. Written out here rather than read from the crate, so this
+/// asserts the wording instead of restating the implementation.
 const REFUSAL: &str = "nextToken is not a token this listing minted";
 
 /// One operation of this service whose pages resume at a row's POSITION.
@@ -87,6 +87,16 @@ impl Ordinal {
             Self::Query => "ExecuteQuery",
             Self::Tabular => "GetPropertyValue (tabular rows)",
             Self::History => "GetPropertyValueHistory",
+        }
+    }
+
+    /// What this operation reports for a `nextToken` it did not issue: the
+    /// data-plane history read words AWS's own refusal, which names the token
+    /// it was given, and the other two the fixed sentence that names none.
+    fn refusal(self, token: &str) -> String {
+        match self {
+            Self::History => format!("Pagination token provided is invalid: {token}"),
+            Self::Query | Self::Tabular => REFUSAL.to_string(),
         }
     }
 
@@ -333,10 +343,10 @@ async fn sequence_and_minted_token(
 }
 
 /// RULE: a position no page of this sequence was minted at is refused with a 400
-/// `ValidationException` reporting the one refusal this service answers for a
-/// token it did not mint, and no row at all — whichever ordinal-resuming
-/// operation is asked, and whether the position is spelled a way the service
-/// never writes or points outside the row set.
+/// `ValidationException` reporting the refusal the operation that was asked
+/// answers for a token it did not mint, and no row at all — whichever
+/// ordinal-resuming operation is asked, and whether the position is spelled a way
+/// the service never writes or points outside the row set.
 #[tokio::test]
 async fn an_ordinal_token_carrying_a_position_nothing_minted_is_refused() {
     for ordinal in Ordinal::ALL {
@@ -360,9 +370,10 @@ async fn an_ordinal_token_carrying_a_position_nothing_minted_is_refused() {
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
+            let expected = ordinal.refusal(&forged);
             assert_eq!(
-                reported, REFUSAL,
-                "case {case:?} (position {position:?}): expected the message {REFUSAL:?}, got \
+                reported, expected,
+                "case {case:?} (position {position:?}): expected the message {expected:?}, got \
                  {reported:?}"
             );
             assert!(

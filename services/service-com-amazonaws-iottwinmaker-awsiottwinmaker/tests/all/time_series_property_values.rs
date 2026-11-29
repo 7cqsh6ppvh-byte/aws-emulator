@@ -26,7 +26,7 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{data_writer_functions, Emulator};
+use crate::harness::{connector_functions, data_writer_functions, Emulator};
 
 /// The workspace every case below reads and writes.
 const WORKSPACE: &str = "timeseries";
@@ -1170,5 +1170,728 @@ async fn a_write_to_an_unheld_workspace_is_refused_whole() {
         written.error_type.as_deref(),
         Some("ResourceNotFoundException"),
         "a write to an unheld workspace: expected ResourceNotFoundException, got {written:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The DATA CONNECTORS: an externally stored property's values are the
+// connector's, not this service's.
+// ---------------------------------------------------------------------------
+
+/// The workspace the connector-backed cases below read and write. A second
+/// workspace, so the suite's own fixtures cannot be confused with these.
+const CONNECTED: &str = "connected";
+/// The entity the connector-backed component sits on, and the component itself.
+const CONNECTED_ENTITY: &str = "unit-c";
+const CONNECTED_COMPONENT: &str = "Climate";
+
+/// The names the service resolves a component type's data connectors under,
+/// read off the service's own catalogue rather than spelled here.
+fn writer_name() -> &'static str {
+    service_com_amazonaws_iottwinmaker_awsiottwinmaker::state::DATA_WRITER_FUNCTION
+}
+/// See [`writer_name`].
+fn reader_name() -> &'static str {
+    service_com_amazonaws_iottwinmaker_awsiottwinmaker::state::DATA_READER_FUNCTION
+}
+
+/// A connector handler that REFUSES any value below zero and accepts the rest —
+/// a domain rule only the external store knows — answering the `errorEntries`
+/// the data-connector interface defines, each error carrying the entry it
+/// refused.
+const REFUSING_WRITER: &str = r#"
+def lambda_handler(event, context):
+    refusals = []
+    for entry in event["entries"]:
+        name = entry["entityPropertyReference"]["propertyName"]
+        for value in entry.get("propertyValues", []):
+            number = value.get("value", {}).get("doubleValue")
+            if number is not None and number < 0:
+                refusals.append({"errors": [{
+                    "errorCode": "NegativeReading",
+                    "errorMessage": "%s reading %s is below zero" % (name, number),
+                    "entry": entry,
+                }]})
+                break
+    return {"errorEntries": refusals}
+"#;
+
+/// A connector handler that raises, which is a connector that FAILED.
+const FAILING_CONNECTOR: &str = r#"
+def lambda_handler(event, context):
+    raise RuntimeError("the external store is unreachable")
+"#;
+
+/// A reader connector handler serving `points` values spaced `step` seconds
+/// apart from the window's start, paged by a continuation of its OWN making (a
+/// plain decimal offset) — the shape the data-connector interface defines, with
+/// the instant on the epoch-second member it admits.
+fn serving_reader(points: usize, step: i64) -> String {
+    format!(
+        r#"
+POINTS = {points}
+STEP = {step}
+
+
+def lambda_handler(event, context):
+    start = int(event["startDateTime"])
+    offset = 0
+    token = event.get("nextToken")
+    if token:
+        offset = int(token.split("-")[1])
+    limit = int(event.get("maxResults", 100))
+    end = min(offset + limit, POINTS)
+    values = []
+    for index in range(offset, end):
+        values.append({{
+            "timestamp": start + (index + 1) * STEP,
+            "value": {{"doubleValue": float(index)}},
+        }})
+    answer = {{"propertyValues": [{{
+        "entityPropertyReference": {{
+            "entityId": event.get("entityId"),
+            "componentName": event.get("componentName"),
+            "propertyName": event["selectedProperties"][0],
+        }},
+        "values": values,
+    }}]}}
+    if end < POINTS:
+        answer["nextToken"] = "offset-%d" % end
+    return answer
+"#
+    )
+}
+
+/// A workspace holding one component type whose two DOUBLE properties are
+/// `isStoredExternally` time series properties, with the connectors
+/// `function_names` all implemented by the Lambda function whose handler is
+/// `source`, and one entity carrying a component of it.
+///
+/// The function is created through AWS Lambda's own wire, so the connector a
+/// case asserts about is a function that service holds and runs.
+async fn connected(function_names: &[&str], source: &str) -> Emulator {
+    let emulator = Emulator::with_lambda();
+    let arn = emulator
+        .create_lambda_function("twinmaker-connector", source)
+        .await;
+    let created = emulator.create_workspace(CONNECTED).await;
+    assert_eq!(
+        created.status, 200,
+        "CreateWorkspace {CONNECTED:?}: expected 200, got {created:?}"
+    );
+    let external = json!({
+        "dataType": {"type": "DOUBLE"},
+        "isTimeSeries": true,
+        "isStoredExternally": true,
+    });
+    let created = emulator
+        .create_component_type(
+            CONNECTED,
+            "com.example.connected",
+            json!({
+                "propertyDefinitions": {
+                    "Temperature": external,
+                    "Humidity": external,
+                    // One property this service stores itself, so a case can
+                    // tell the two halves of a read apart.
+                    "Local": {"dataType": {"type": "DOUBLE"}, "isTimeSeries": true},
+                },
+                "functions": connector_functions(function_names, &arn),
+            }),
+        )
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "CreateComponentType: expected 200, got {created:?}"
+    );
+    let created = emulator
+        .create_entity(
+            CONNECTED,
+            json!({
+                "entityId": CONNECTED_ENTITY,
+                "entityName": CONNECTED_ENTITY,
+                "components": {CONNECTED_COMPONENT: {"componentTypeId": "com.example.connected"}},
+            }),
+        )
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "CreateEntity: expected 200, got {created:?}"
+    );
+    emulator
+}
+
+/// One entry writing one DOUBLE value to `property` of the connector-backed
+/// component.
+fn connected_entry(property: &str, number: f64) -> Value {
+    json!({
+        "entityPropertyReference": {
+            "entityId": CONNECTED_ENTITY,
+            "componentName": CONNECTED_COMPONENT,
+            "propertyName": property,
+        },
+        "propertyValues": [{"time": T0, "value": {"doubleValue": number}}],
+    })
+}
+
+/// Every reported error of a batch write as `(propertyName, the doubleValues the
+/// refused entry carried, errorCode, errorMessage)`, in the order it reported
+/// them — the whole of what a client matching a refusal to what it sent reads.
+fn refusals(response: &crate::harness::Resp) -> Vec<(String, Vec<f64>, String, String)> {
+    response
+        .member("errorEntries")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|entry| entry["errors"].as_array().cloned().unwrap_or_default())
+        .map(|error| {
+            let entry = &error["entry"];
+            (
+                entry["entityPropertyReference"]["propertyName"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                entry["propertyValues"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|value| value["value"]["doubleValue"].as_f64())
+                    .collect(),
+                error["errorCode"].as_str().unwrap_or_default().to_string(),
+                error["errorMessage"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// One row of the write table: the entries the batch carries, and the values the
+/// connector refuses out of them.
+struct WriteCase {
+    case: &'static str,
+    /// The `(propertyName, value)` pairs the batch writes, in request order.
+    entries: Vec<(&'static str, f64)>,
+    /// The positions in that batch the connector refuses.
+    refused: Vec<usize>,
+}
+
+/// RULE: a property whose definition says its values are stored EXTERNALLY is
+/// written through the component type's `dataWriter` connector, so that Lambda's
+/// verdict is what the entry comes to — every entry it refuses comes back as one
+/// `ErrorEntry` carrying its own `errorCode`, its own `errorMessage` and the
+/// REQUEST entry it refused, the call still answers HTTP 200, and only what the
+/// connector accepted is readable afterwards.
+///
+/// The rows differ along what the rule generalises over: how many of the batch's
+/// entries the connector refuses (all of them, one of two, none at all, one
+/// inside a longer batch), WHICH property each entry writes, and WHERE the
+/// refused entry sits in the request.
+#[tokio::test]
+async fn an_externally_stored_write_comes_to_what_its_connector_decides() {
+    let rows: Vec<WriteCase> = vec![
+        WriteCase {
+            case: "every entry refused",
+            entries: vec![("Temperature", -1.25), ("Humidity", -7.5)],
+            refused: vec![0, 1],
+        },
+        WriteCase {
+            case: "one refused entry beside an accepted one",
+            entries: vec![("Temperature", -3.5), ("Humidity", 41.0)],
+            refused: vec![0],
+        },
+        WriteCase {
+            case: "nothing refused",
+            entries: vec![("Temperature", 21.5), ("Humidity", 40.0)],
+            refused: vec![],
+        },
+        WriteCase {
+            case: "a refusal in the middle of a longer batch",
+            entries: vec![
+                ("Temperature", 1.0),
+                ("Humidity", -6.75),
+                ("Temperature", 2.0),
+            ],
+            refused: vec![1],
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        // Only the WRITE connector is declared, so what the service holds
+        // afterwards is what the read reports.
+        let emulator = connected(&[writer_name()], REFUSING_WRITER).await;
+        let written = emulator
+            .batch_put_property_values(
+                CONNECTED,
+                Value::Array(
+                    row.entries
+                        .iter()
+                        .map(|(property, number)| connected_entry(property, *number))
+                        .collect(),
+                ),
+            )
+            .await;
+        assert_eq!(
+            written.status, 200,
+            "case {case:?}: a connector's verdict is reported in errorEntries, not by status, \
+             got {written:?}"
+        );
+        let expected: Vec<(String, Vec<f64>, String, String)> = row
+            .refused
+            .iter()
+            .map(|position| {
+                let (property, number) = row.entries[*position];
+                (
+                    property.to_string(),
+                    vec![number],
+                    "NegativeReading".to_string(),
+                    format!("{property} reading {number} is below zero"),
+                )
+            })
+            .collect();
+        let reported = refusals(&written);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the connector's refusals against the entries it refused, \
+             got {reported:?}"
+        );
+
+        // Only the accepted entries are readable: the connector refused the
+        // rest, so this service holds no value for them.
+        for property in ["Temperature", "Humidity"] {
+            let accepted: Vec<f64> = row
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(position, (name, _))| {
+                    *name == property && !row.refused.contains(position)
+                })
+                .map(|(_, (_, number))| *number)
+                .collect();
+            let read = emulator
+                .get_property_value_history(
+                    CONNECTED,
+                    json!({
+                        "entityId": CONNECTED_ENTITY,
+                        "componentName": CONNECTED_COMPONENT,
+                        "selectedProperties": [property],
+                    }),
+                )
+                .await;
+            assert_eq!(
+                read.status, 200,
+                "case {case:?}/{property}: expected 200 from the read back, got {read:?}"
+            );
+            let held: Vec<f64> = reported_values(&read);
+            // One instant per entry, so a property written twice reads back as
+            // the LAST value accepted for it.
+            let expected: Vec<f64> = accepted.into_iter().next_back().into_iter().collect();
+            assert_eq!(
+                held, expected,
+                "case {case:?}/{property}: expected only what the connector accepted to be \
+                 readable, got {read:?}"
+            );
+        }
+    }
+}
+
+/// Every `doubleValue` a history answer reports, in the order it reports them.
+fn reported_values(response: &crate::harness::Resp) -> Vec<f64> {
+    reported(response)
+        .into_iter()
+        .filter_map(|(_, value)| value["doubleValue"].as_f64())
+        .collect()
+}
+
+/// RULE: a `dataWriter` connector that served no verdict wrote nothing, so every
+/// entry it was to write comes back as that failure and none of the values is
+/// readable afterwards.
+#[tokio::test]
+async fn a_write_through_a_connector_that_failed_reports_every_entry() {
+    let emulator = connected(&[writer_name()], FAILING_CONNECTOR).await;
+    let written = emulator
+        .batch_put_property_values(
+            CONNECTED,
+            json!([
+                connected_entry("Temperature", 21.5),
+                connected_entry("Humidity", 40.0),
+            ]),
+        )
+        .await;
+    assert_eq!(
+        written.status, 200,
+        "a connector that failed is reported per entry, not by status, got {written:?}"
+    );
+    let reported = refusals(&written);
+    let codes: Vec<&str> = reported
+        .iter()
+        .map(|(_, _, code, _)| code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        vec!["ConnectorFailureException", "ConnectorFailureException"],
+        "expected every entry the connector was to write to be reported, got {reported:?}"
+    );
+    let properties: Vec<&str> = reported
+        .iter()
+        .map(|(property, _, _, _)| property.as_str())
+        .collect();
+    assert_eq!(
+        properties,
+        vec!["Temperature", "Humidity"],
+        "expected each report to carry the entry it is about, got {reported:?}"
+    );
+
+    for property in ["Temperature", "Humidity"] {
+        let read = emulator
+            .get_property_value_history(
+                CONNECTED,
+                json!({
+                    "entityId": CONNECTED_ENTITY,
+                    "componentName": CONNECTED_COMPONENT,
+                    "selectedProperties": [property],
+                }),
+            )
+            .await;
+        assert_eq!(
+            read.status, 200,
+            "{property}: expected 200 from the read back, got {read:?}"
+        );
+        assert!(
+            reported_values(&read).is_empty(),
+            "{property}: a write nothing performed leaves nothing readable, got {read:?}"
+        );
+    }
+}
+
+/// One row of the paging table: how many points the connector serves and the
+/// page size the read asks for.
+struct PageCase {
+    case: &'static str,
+    points: usize,
+    max_results: usize,
+    /// The sizes of the pages the walk reports, in order.
+    sizes: Vec<usize>,
+}
+
+/// The instants a reader connector serving `points` values spaced
+/// [`CONNECTOR_STEP_SECONDS`] apart from [`T0`] reports them at, as the `time` a
+/// read renders.
+///
+/// Built from the service's own rendering of an instant rather than written out,
+/// so the row states where the points are and not how a timestamp is spelled.
+fn connector_times(points: usize) -> Vec<String> {
+    let start = service_com_amazonaws_iottwinmaker_awsiottwinmaker::state::instant_of_time(T0)
+        .expect("the window start is an instant");
+    (0..points)
+        .map(|index| {
+            let at = start
+                + i128::from(CONNECTOR_STEP_SECONDS)
+                    * (index as i128 + 1)
+                    * service_com_amazonaws_iottwinmaker_awsiottwinmaker::state::NANOS_PER_SECOND;
+            service_com_amazonaws_iottwinmaker_awsiottwinmaker::state::time_of_instant(at)
+                .expect("the point is an instant")
+        })
+        .collect()
+}
+
+/// How far apart the reader connector below spaces the points it serves.
+const CONNECTOR_STEP_SECONDS: i64 = 60;
+
+/// RULE: a property whose values are stored EXTERNALLY is read through the
+/// component type's `dataReader` connector, so the series the answer reports is
+/// the connector's own — paged by `maxResults`, with a `nextToken` of the
+/// SERVICE's minting over the connector's continuation (never the connector's
+/// raw token), and a walk that ends with no token and with every point reported
+/// exactly once.
+///
+/// The rows differ along what the rule generalises over: how many points the
+/// connector serves and the page size the read asks for — a walk of several
+/// pages with a short last one, one of exactly full pages, one page that holds
+/// the whole series, and a series with no points at all.
+#[tokio::test]
+async fn an_externally_stored_history_is_the_series_its_connector_serves() {
+    let rows: Vec<PageCase> = vec![
+        PageCase {
+            case: "seven points at a page size of three",
+            points: 7,
+            max_results: 3,
+            sizes: vec![3, 3, 1],
+        },
+        PageCase {
+            case: "four points at a page size of two",
+            points: 4,
+            max_results: 2,
+            sizes: vec![2, 2],
+        },
+        PageCase {
+            case: "one page holding the whole series",
+            points: 5,
+            max_results: 5,
+            sizes: vec![5],
+        },
+        PageCase {
+            case: "a page size larger than the series",
+            points: 2,
+            max_results: 10,
+            sizes: vec![2],
+        },
+        PageCase {
+            case: "a connector serving no points at all",
+            points: 0,
+            max_results: 3,
+            sizes: vec![],
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let emulator = connected(
+            &[reader_name()],
+            &serving_reader(row.points, CONNECTOR_STEP_SECONDS),
+        )
+        .await;
+
+        let mut sizes: Vec<usize> = Vec::new();
+        let mut walked: Vec<String> = Vec::new();
+        let mut values: Vec<f64> = Vec::new();
+        let mut next_token: Option<String> = None;
+        loop {
+            let mut body = json!({
+                "entityId": CONNECTED_ENTITY,
+                "componentName": CONNECTED_COMPONENT,
+                "selectedProperties": ["Temperature"],
+                "startTime": T0,
+                "orderByTime": "ASCENDING",
+                "maxResults": row.max_results,
+            });
+            if let Some(token) = &next_token {
+                body["nextToken"] = json!(token);
+            }
+            let page = emulator.get_property_value_history(CONNECTED, body).await;
+            assert_eq!(
+                page.status, 200,
+                "case {case:?}: expected 200 from a page of the walk, got {page:?}"
+            );
+            let reported = reported(&page);
+            if !reported.is_empty() {
+                sizes.push(reported.len());
+            }
+            walked.extend(reported.iter().map(|(time, _)| time.clone()));
+            values.extend(
+                reported
+                    .iter()
+                    .filter_map(|(_, value)| value["doubleValue"].as_f64()),
+            );
+
+            next_token = page.member("nextToken").as_str().map(str::to_string);
+            let Some(token) = next_token.clone() else {
+                break;
+            };
+            // The token is the SERVICE's own, not the connector's offset.
+            assert!(
+                !token.starts_with("offset-"),
+                "case {case:?}: the page token must be the service's own, got {token:?}"
+            );
+            assert!(
+                sizes.len() < row.sizes.len() + 2,
+                "case {case:?}: the walk must end, got pages {sizes:?}"
+            );
+        }
+
+        assert_eq!(
+            sizes, row.sizes,
+            "case {case:?}: expected the pages {:?}, got {sizes:?}",
+            row.sizes
+        );
+        assert_eq!(
+            walked,
+            connector_times(row.points),
+            "case {case:?}: expected every point of the connector's series exactly once, got \
+             {walked:?}"
+        );
+        let expected: Vec<f64> = (0..row.points).map(|index| index as f64).collect();
+        assert_eq!(
+            values, expected,
+            "case {case:?}: expected the values the connector served, got {values:?}"
+        );
+    }
+}
+
+/// RULE: a `nextToken` the history read did not issue is refused 400
+/// `ValidationException` naming the token — including the connector's OWN
+/// continuation, which is the service's to carry and never a caller's to
+/// present.
+#[tokio::test]
+async fn a_history_read_refuses_a_token_it_did_not_issue() {
+    let emulator = connected(&[reader_name()], &serving_reader(7, CONNECTOR_STEP_SECONDS)).await;
+    let first = emulator
+        .get_property_value_history(
+            CONNECTED,
+            json!({
+                "entityId": CONNECTED_ENTITY,
+                "componentName": CONNECTED_COMPONENT,
+                "selectedProperties": ["Temperature"],
+                "startTime": T0,
+                "maxResults": 3,
+            }),
+        )
+        .await;
+    assert_eq!(first.status, 200, "the first page: got {first:?}");
+    let issued = first
+        .member("nextToken")
+        .as_str()
+        .unwrap_or_else(|| panic!("the first page left points over, so it mints a token: {first:?}"))
+        .to_string();
+
+    // The rows differ along what the forged token IS: the connector's own
+    // continuation, a position inside it, text of no envelope at all, and the
+    // token this read DID issue with one digit re-rendered.
+    let forged: Vec<(&str, String)> = vec![
+        ("the connector's own continuation", "offset-3".to_string()),
+        ("a plain decimal", "3".to_string()),
+        ("text of no envelope", "not-a-token".to_string()),
+        ("the issued token, re-rendered", issued.to_uppercase()),
+    ];
+    for (what, token) in forged {
+        assert_ne!(
+            token, issued,
+            "case {what:?}: a row must differ from the token that was issued"
+        );
+        let refused = emulator
+            .get_property_value_history(
+                CONNECTED,
+                json!({
+                    "entityId": CONNECTED_ENTITY,
+                    "componentName": CONNECTED_COMPONENT,
+                    "selectedProperties": ["Temperature"],
+                    "startTime": T0,
+                    "maxResults": 3,
+                    "nextToken": token,
+                }),
+            )
+            .await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_deref()),
+            (400, Some("ValidationException")),
+            "case {what:?}: expected the modelled refusal, got {refused:?}"
+        );
+        let expected = format!("Pagination token provided is invalid: {token}");
+        assert_eq!(
+            refused.member("message").as_str(),
+            Some(expected.as_str()),
+            "case {what:?}: expected the refusal to read {expected:?}, got {refused:?}"
+        );
+    }
+
+    // The other side of the rule: the token the read DID issue resumes, and the
+    // page it serves is the one the first page left over.
+    let resumed = emulator
+        .get_property_value_history(
+            CONNECTED,
+            json!({
+                "entityId": CONNECTED_ENTITY,
+                "componentName": CONNECTED_COMPONENT,
+                "selectedProperties": ["Temperature"],
+                "startTime": T0,
+                "maxResults": 3,
+                "nextToken": issued,
+            }),
+        )
+        .await;
+    assert_eq!(resumed.status, 200, "the resumed page: got {resumed:?}");
+    assert_eq!(
+        reported_values(&resumed),
+        vec![3.0, 4.0, 5.0],
+        "expected the resumed page to report what the first left over, got {resumed:?}"
+    );
+}
+
+/// RULE: a `dataReader` connector that served no answer is the modelled 424
+/// `ConnectorFailureException` the operation declares for exactly that — not an
+/// empty history, which would report the external store as holding nothing.
+#[tokio::test]
+async fn a_history_read_through_a_connector_that_failed_is_the_modelled_424() {
+    let emulator = connected(&[reader_name()], FAILING_CONNECTOR).await;
+    let read = emulator
+        .get_property_value_history(
+            CONNECTED,
+            json!({
+                "entityId": CONNECTED_ENTITY,
+                "componentName": CONNECTED_COMPONENT,
+                "selectedProperties": ["Temperature"],
+                "startTime": T0,
+            }),
+        )
+        .await;
+    assert_eq!(
+        (read.status, read.error_type.as_deref()),
+        (424, Some("ConnectorFailureException")),
+        "a reader connector that failed: expected the modelled 424, got {read:?}"
+    );
+}
+
+/// RULE: the connector serves the properties stored EXTERNALLY and this service
+/// the rest, so a read selecting both reports the connector's series and the
+/// stored one — and a property this service stores is read out of the store even
+/// where the component type declares a reader.
+#[tokio::test]
+async fn a_read_mixing_an_external_and_a_stored_property_reports_both() {
+    let emulator = connected(
+        &[reader_name(), writer_name()],
+        &serving_reader(2, CONNECTOR_STEP_SECONDS),
+    )
+    .await;
+    // The stored property is written through the data plane as any other is:
+    // its definition says nothing about an external store, so the connector is
+    // not asked to write it.
+    let written = emulator
+        .batch_put_property_values(
+            CONNECTED,
+            json!([{
+                "entityPropertyReference": {
+                    "entityId": CONNECTED_ENTITY,
+                    "componentName": CONNECTED_COMPONENT,
+                    "propertyName": "Local",
+                },
+                "propertyValues": [{"time": T1, "value": {"doubleValue": 99.0}}],
+            }]),
+        )
+        .await;
+    assert_eq!(
+        written.status, 200,
+        "the stored property's write: got {written:?}"
+    );
+    assert_eq!(
+        refusals(&written),
+        Vec::new(),
+        "a property this service stores is not the connector's to refuse, got {written:?}"
+    );
+
+    let read = emulator
+        .get_property_value_history(
+            CONNECTED,
+            json!({
+                "entityId": CONNECTED_ENTITY,
+                "componentName": CONNECTED_COMPONENT,
+                "selectedProperties": ["Temperature", "Local"],
+                "startTime": T0,
+            }),
+        )
+        .await;
+    assert_eq!(read.status, 200, "the mixed read: got {read:?}");
+    assert_eq!(
+        reported_values(&read),
+        vec![0.0, 1.0, 99.0],
+        "expected the connector's series and the stored value, got {read:?}"
+    );
+    assert_eq!(
+        read.member("nextToken"),
+        &Value::Null,
+        "the whole of both halves fits one page, so the walk is over, got {read:?}"
     );
 }
