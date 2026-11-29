@@ -92,11 +92,15 @@ const DELETE_COMPLETE: &str = "DELETE_COMPLETE";
 /// The reads on the deploy path, every one of which has to answer while a stack operation is
 /// open: `DescribeStacks` is the one being polled, and these are the two a client reads beside it
 /// to find out WHERE a deployment is.
-const DEPLOY_READS: [&str; 2] = ["DescribeStackEvents", "DescribeStackResources"];
+///
+/// `pub(crate)` for the reason [`settled_status`] is: the sibling suite
+/// [`crate::cfn_deploy_path_answers_every_stack_level_call`] polls the same path with the same
+/// helper, so one list serves both and neither can drift.
+pub(crate) const DEPLOY_READS: [&str; 2] = ["DescribeStackEvents", "DescribeStackResources"];
 
 /// The same, for a stack that has been DELETED: its events stay addressable by the stack id,
 /// while its resources no longer are.
-const TEARDOWN_READS: [&str; 1] = ["DescribeStackEvents"];
+pub(crate) const TEARDOWN_READS: [&str; 1] = ["DescribeStackEvents"];
 
 /// How often a stack is asked whether it has settled, and how long it goes on being asked.
 ///
