@@ -28,7 +28,13 @@
 //! (the publication rule over a table of destinations and recipient reactions) and
 //! `.../event_bridge_rule_invokes_a_lambda_target.rs` (the same pipeline over the six crates
 //! alone) pin the rule itself; `crate::ses_send_events_reach_a_subscribed_queue` pins the same
-//! publication to an SNS event destination.
+//! publication to an SNS event destination, and
+//! `crate::ses_event_destination_fans_out_to_every_admitted_target` reads the FAN-OUT half of
+//! this pipeline — several rules and targets over one event, and the deliveries a target's own
+//! policy or a rule's pattern withholds. That sibling drives the helpers THIS module exports
+//! (`router`, `given_verified_sender`, `given_event_destination`, `send`, `execution_role`,
+//! `wait_until_active` and the identities beside them) rather than a second copy of them, so the
+//! two suites cannot drift on what they set up.
 //!
 //! The rows differ along what the rule generalises over: what the send's recipient does with
 //! the message — a failure and a delivery — and so which email events the bus carries.
@@ -50,12 +56,16 @@ use crate::sns_lambda_subscription_permission_boundary::{
 const REGION: &str = "us-east-1";
 
 /// The domain identity that authorises the sends, and the sender it covers.
+///
+/// `pub(crate)` with the helpers below: a sibling suite that reads another half of this same
+/// pipeline drives THIS harness rather than a second copy of it, so the two cannot drift on what
+/// they set up.
 const SENDER_DOMAIN: &str = "senders.example.com";
-const SENDER: &str = "sender@senders.example.com";
+pub(crate) const SENDER: &str = "sender@senders.example.com";
 
 /// The `source` Amazon SES publishes a configuration set's email events under, which is what
 /// the deployed rule matches on.
-const SES_EVENT_SOURCE: &str = "aws.ses";
+pub(crate) const SES_EVENT_SOURCE: &str = "aws.ses";
 
 /// The message tag SES applies to every send made through a configuration set, which the
 /// published document reports under `mail.tags`.
@@ -63,18 +73,18 @@ const CONFIGURATION_SET_TAG: &str = "ses:configuration-set";
 
 /// The service principal EventBridge hands a resource-policy-governed target over as, and the
 /// action such a handover performs.
-const EVENTS_PRINCIPAL: &str = "events.amazonaws.com";
-const INVOKE_ACTION: &str = "lambda:InvokeFunction";
+pub(crate) const EVENTS_PRINCIPAL: &str = "events.amazonaws.com";
+pub(crate) const INVOKE_ACTION: &str = "lambda:InvokeFunction";
 
 /// The execution role the declared function is created with, provisioned in IAM before the
 /// stack so the template names a role that service really holds.
-const ROLE_NAME: &str = "ses-event-relay-exec";
+pub(crate) const ROLE_NAME: &str = "ses-event-relay-exec";
 
 /// How long each observation of work the clock owes — the identity verifying, the function
 /// becoming `Active`, the publication and the handover — waits before giving up. Generous on
 /// purpose: what is under test is that the work happens at all, never how fast this host gets
 /// to it.
-const BUDGET: Duration = Duration::from_secs(120);
+pub(crate) const BUDGET: Duration = Duration::from_secs(120);
 
 /// The handler the stack declares inline: it writes the whole envelope EventBridge handed it
 /// to the relay queue the same stack declares, which is where the invocation is observed. The
@@ -148,7 +158,8 @@ const ROWS: &[Row] = &[
 /// The whole emulator over one engine, exactly as the binary assembles it — the engine comes
 /// back beside the router, because the DNS publication a sending domain's verification waits
 /// on is stood in for through it ([`given_verified_sender`]).
-fn router() -> (MultiServiceRouter, std::sync::Arc<aws_emulator_router::InMemoryEngine>) {
+pub(crate) fn router() -> (MultiServiceRouter, std::sync::Arc<aws_emulator_router::InMemoryEngine>)
+{
     let engine = aws_emulator_router::new_engine();
     let mut router = aws_emulator_router::build_router(std::sync::Arc::clone(&engine));
     // Signature verification is the front door's concern, not this suite's.
@@ -214,7 +225,7 @@ async fn sesv2_ok(
 /// publishes none of, so it stands in for that publication
 /// ([`given_dkim_publication_stood_in_for`]) and then polls the identity's own read for the
 /// CONDITION rather than waiting out a span.
-async fn given_verified_sender(
+pub(crate) async fn given_verified_sender(
     router: &MultiServiceRouter,
     engine: &aws_emulator_router::InMemoryEngine,
     case: &str,
@@ -252,7 +263,7 @@ async fn given_verified_sender(
 
 /// The configuration set `set` with one EventBridge event destination, publishing the send,
 /// delivery and bounce events of its sends onto the account's default bus.
-async fn given_event_destination(router: &MultiServiceRouter, case: &str, set: &str) {
+pub(crate) async fn given_event_destination(router: &MultiServiceRouter, case: &str, set: &str) {
     sesv2_ok(
         router,
         case,
@@ -283,7 +294,12 @@ async fn given_event_destination(router: &MultiServiceRouter, case: &str, set: &
 }
 
 /// `SendEmail` through `set` to `recipient`, answering the `MessageId` it minted.
-async fn send(router: &MultiServiceRouter, case: &str, set: &str, recipient: &str) -> String {
+pub(crate) async fn send(
+    router: &MultiServiceRouter,
+    case: &str,
+    set: &str,
+    recipient: &str,
+) -> String {
     let answered = sesv2_ok(
         router,
         case,
@@ -315,7 +331,7 @@ async fn send(router: &MultiServiceRouter, case: &str, set: &str, recipient: &st
 /// handler calls another service with temporary credentials for its execution role, so
 /// resolving the relay queue's URL by name and the write itself are both judged against the
 /// policies in force on that role.
-async fn execution_role(router: &MultiServiceRouter) {
+pub(crate) async fn execution_role(router: &MultiServiceRouter) {
     iam(
         router,
         "CreateRole",
@@ -399,7 +415,7 @@ fn template(stack: &str) -> String {
 
 /// Poll `GetFunctionConfiguration` until Lambda first reports `name` `Active` — "during this
 /// time, you can't invoke or modify the function" (`CreateFunction`).
-async fn wait_until_active(router: &MultiServiceRouter, case: &str, name: &str) {
+pub(crate) async fn wait_until_active(router: &MultiServiceRouter, case: &str, name: &str) {
     let deadline = Instant::now() + BUDGET;
     loop {
         let (_, reported) = lambda(

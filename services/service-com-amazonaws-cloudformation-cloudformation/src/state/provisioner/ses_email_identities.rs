@@ -20,8 +20,10 @@
 //! FROM domain are the three `PutEmailIdentity*Attributes` calls made on the identity the
 //! create answered.
 //!
-//! The type publishes no `Tags` property, so CloudFormation propagates no tags to an
-//! identity.
+//! The identity's TAGS travel on the create as well: `CreateEmailIdentity` takes a `TagList` of
+//! its own, so an identity a stack creates carries the tags its declaration asks for beside the
+//! ones CloudFormation propagates to every resource it creates, which that service's own
+//! `ListTagsForResource` then reports.
 
 use super::*;
 
@@ -59,6 +61,10 @@ const CONFIGURATION_SET_NAME_MEMBER: &str = "ConfigurationSetName";
 /// (`DomainSigningSelector`, `DomainSigningPrivateKey`, `NextSigningKeyLength`).
 const DKIM_SIGNING_ATTRIBUTES: &str = "DkimSigningAttributes";
 
+/// The property stating the identity's tags, which `CreateEmailIdentity` takes under the same
+/// name as the `[{Key, Value}]` list its own `TagList` is ([`UPPER_CASED_TAG`]).
+const TAGS_MEMBER: &str = "Tags";
+
 /// The three properties that are a `PutEmailIdentity*Attributes` call of their own, as
 /// `(the property, the path under the identity the call is bound to)`: the write is the
 /// declared structure itself, because each of those operations takes exactly the members
@@ -73,10 +79,11 @@ const ATTRIBUTE_WRITES: [(&str, &str); 3] = [
 /// The properties of the type this arm sends on the CREATE, beside the three writes above,
 /// so one it sends nowhere is refused rather than dropped (see [`super`]'s header): a stack
 /// never reports an identity configured differently from its declaration.
-const CREATE_PROPERTIES: [&str; 3] = [
+const CREATE_PROPERTIES: [&str; 4] = [
     EMAIL_IDENTITY_MEMBER,
     CONFIGURATION_SET_ATTRIBUTES,
     DKIM_SIGNING_ATTRIBUTES,
+    TAGS_MEMBER,
 ];
 
 /// Create the email identity an `AWS::SES::EmailIdentity` declares, under the text the
@@ -91,6 +98,7 @@ pub(super) async fn create_ses_email_identity(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
+    propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
     refuse_unsent_properties(resource)?;
     let identity = resource.physical_resource_id.clone();
@@ -108,6 +116,16 @@ pub(super) async fn create_ses_email_identity(
     }
     if let Some(signing) = resource.properties.get(DKIM_SIGNING_ATTRIBUTES) {
         request.insert(DKIM_SIGNING_ATTRIBUTES.to_string(), signing.clone());
+    }
+    // The create takes a `TagList` of its own, so the identity carries the tags its declaration
+    // asks for beside the ones CloudFormation gives every resource it creates — the set a client
+    // then reads back with that service's `ListTagsForResource`.
+    let tags = tags_of(&resource.properties, propagated);
+    if !tags.is_empty() {
+        request.insert(
+            TAGS_MEMBER.to_string(),
+            tags_as_list(&tags, UPPER_CASED_TAG),
+        );
     }
     call_rest_json(
         ctx,

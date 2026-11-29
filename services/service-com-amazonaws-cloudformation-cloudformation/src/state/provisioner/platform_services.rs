@@ -349,10 +349,10 @@ pub(super) const CONFIGURATION_SET_DOES_NOT_EXIST: &str = "ConfigurationSetDoesN
 /// Source: that type's CloudFormation resource reference against
 /// `smithy_query(operation="CreateConfigurationSet,CreateConfigurationSetTrackingOptions")`.
 /// `TrackingOptions` is the only one, because `CreateConfigurationSet` takes nothing but the
-/// set's `Name` — which CloudFormation decides, and which
-/// [`CONFIGURATION_SET_PROPERTIES_NOT_SENT`] therefore lifts out — and the custom
-/// open-and-click domain declared beside it is a second call on the set. Every other
-/// published property of the type (`DeliveryOptions`, `ReputationOptions`, `SendingOptions`,
+/// set's `Name` — which CloudFormation decides — and the custom open-and-click domain declared
+/// beside it is a second call on the set; the declared `Tags` are a call of their own as well,
+/// so both are lifted out by [`CONFIGURATION_SET_PROPERTIES_NOT_SENT`]. Every other published
+/// property of the type (`DeliveryOptions`, `ReputationOptions`, `SendingOptions`,
 /// `SuppressionOptions`, `VdmOptions`) reaches no operation this emulator implements YET —
 /// the first three are modelled operations that are still scaffolds, and the last two belong
 /// to the v2 API — so [`query_members`] REFUSES a declaration carrying one rather than
@@ -360,9 +360,24 @@ pub(super) const CONFIGURATION_SET_DOES_NOT_EXIST: &str = "ConfigurationSetDoesN
 pub(super) const CONFIGURATION_SET_PROPERTIES: &[(&str, QueryMember)] =
     &[("TrackingOptions", QueryMember::Structure)];
 
-/// The `AWS::SES::ConfigurationSet` property the arm pushes itself: the set's name, which is
-/// this resource's physical id ("Ref returns the configuration set name").
-pub(super) const CONFIGURATION_SET_PROPERTIES_NOT_SENT: &[&str] = &["Name"];
+/// The `AWS::SES::ConfigurationSet` properties the arm handles ITSELF rather than through the
+/// create's member catalogue: the set's name, which is this resource's physical id ("Ref
+/// returns the configuration set name"), and its tags, which the classic create takes no
+/// member for at all — a set's tags are written by the v2 API's own `TagResource`
+/// ([`tag_ses_configuration_set`]), the one tagging surface the SES family has.
+pub(super) const CONFIGURATION_SET_PROPERTIES_NOT_SENT: &[&str] = &["Name", TAGS_MEMBER];
+
+/// The property stating a resource's tags, which is also the member `TagResource` takes them
+/// in.
+const TAGS_MEMBER: &str = "Tags";
+
+/// The v2 API's tagging collection, which `TagResource` is bound to (`POST /v2/email/tags`,
+/// input `{ResourceArn, Tags}`). The classic `2010-12-01` surface has no tagging operation at
+/// all, so this is where a set created through it is tagged — the same call a client makes.
+const SESV2_TAGS_URI: &str = "/v2/email/tags";
+
+/// The members `TagResource` takes.
+const RESOURCE_ARN_MEMBER: &str = "ResourceArn";
 
 /// The one member of a declared `TrackingOptions` that is a member of this service's own
 /// `TrackingOptions` shape (`smithy_query(query="shape", shape="TrackingOptions")`), as the
@@ -382,14 +397,15 @@ pub(super) const CONFIGURATION_SET_TRACKING_ATTRIBUTE: &str = "trackingOptions";
 ///
 /// The declared `TrackingOptions` is no member of that create at all: a set's custom
 /// open-and-click domain is written by the `CreateConfigurationSetTrackingOptions` a client
-/// makes next, so the arm makes that second call on the set it just created. A domain the
-/// owning service refuses fails the resource with the set removed again, so the failed
-/// resource leaves no configuration set behind that carries none of the tracking options its
-/// declaration asked for.
+/// makes next, so the arm makes that second call on the set it just created, and the declared
+/// tags are a `TagResource` of their own in the same way. A domain or a tag the owning service
+/// refuses fails the resource with the set removed again, so the failed resource leaves no
+/// configuration set behind that carries none of what its declaration asked for.
 pub(super) async fn create_ses_configuration_set(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
+    propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
     let tracking = query_members(
         &resource.properties,
@@ -418,6 +434,21 @@ pub(super) async fn create_ses_configuration_set(
         &[("ConfigurationSet.Name".to_string(), name.clone())],
     )
     .await?;
+    // The set carries the tags its declaration asks for beside the ones CloudFormation gives
+    // every resource it creates, written through the one tagging surface the SES family has —
+    // the set a client then reads back with `ListTagsForResource`. A tag write the owning
+    // service refuses fails the resource with the set removed again, exactly as a refused
+    // tracking domain does: a failed resource leaves no configuration set behind that carries
+    // none of what its declaration asked for. The tag write comes BEFORE the tracking call for
+    // that symmetry: a refused tracking domain then removes the set with the tags on it, so
+    // neither write outlives the resource that failed.
+    let tags = tags_of(&resource.properties, propagated);
+    if !tags.is_empty() {
+        if let Err(refusal) = tag_ses_configuration_set(ctx, region, name, &tags).await {
+            let _ = delete_ses_configuration_set(ctx, region, name).await;
+            return Err(refusal);
+        }
+    }
     if !tracking.is_empty() {
         let mut parameters = vec![("ConfigurationSetName".to_string(), name.clone())];
         parameters.extend(tracking);
@@ -434,6 +465,36 @@ pub(super) async fn create_ses_configuration_set(
     // "Ref returns the configuration set name", which is the physical id the set was created
     // under, and the type publishes no `Fn::GetAtt` attribute.
     Ok(Created::default())
+}
+
+/// Apply `tags` to the configuration set `name`, through the v2 API's `TagResource` on the
+/// ARN that service addresses a set by (`configuration-set/<name>`), whose namespace is the
+/// one Amazon SES signs with ([`SES_SIGNING_NAME`]: the family's `arnNamespace` and its
+/// `sigv4Name` are the same text).
+async fn tag_ses_configuration_set(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    name: &str,
+    tags: &[(String, String)],
+) -> Result<(), Refusal> {
+    let request = ::serde_json::json!({
+        RESOURCE_ARN_MEMBER: ::emulator_server::emulator_arn(
+            SES_SIGNING_NAME,
+            region,
+            &format!("configuration-set/{name}"),
+        ),
+        TAGS_MEMBER: tags_as_list(tags, UPPER_CASED_TAG),
+    });
+    call_rest_json(
+        ctx,
+        SES_SIGNING_NAME,
+        region,
+        "POST",
+        SESV2_TAGS_URI,
+        Some(&request),
+    )
+    .await?;
+    Ok(())
 }
 
 /// Delete the configuration set a stack created, addressed by its NAME — this resource's

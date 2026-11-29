@@ -991,17 +991,23 @@ impl Provisioner {
                 create_codebuild_fleet(ctx, region, resource, propagated).await
             }
             // `AWS::SES::ConfigurationSet` publishes `Name`, `DeliveryOptions`,
-            // `ReputationOptions`, `SendingOptions`, `SuppressionOptions`,
-            // `TrackingOptions` and `VdmOptions` and no `Tags`: the type is not taggable,
-            // so no tags are propagated to a configuration set.
+            // `ReputationOptions`, `SendingOptions`, `SuppressionOptions`, `TrackingOptions`,
+            // `VdmOptions` and `Tags`. The classic create takes no tag member at all, so the
+            // tags CloudFormation gives the set travel on the v2 API's own `TagResource` — the
+            // one tagging surface the SES family has — beside the ones its declaration asks
+            // for.
             Self::SesConfigurationSet => {
-                create_ses_configuration_set(ctx, region, resource).await
+                create_ses_configuration_set(ctx, region, resource, propagated).await
             }
             // `AWS::SES::EmailIdentity` publishes `EmailIdentity`,
             // `ConfigurationSetAttributes`, `DkimAttributes`, `DkimSigningAttributes`,
-            // `FeedbackAttributes` and `MailFromAttributes` and no `Tags`: the type is not
-            // taggable, so no tags are propagated to an email identity.
-            Self::SesEmailIdentity => create_ses_email_identity(ctx, region, resource).await,
+            // `FeedbackAttributes`, `MailFromAttributes` and `Tags`, the `[{Key, Value}]` list
+            // its `CreateEmailIdentity` takes a `TagList` in, so an identity a stack creates
+            // carries the tags CloudFormation gives it beside the ones its declaration asks
+            // for.
+            Self::SesEmailIdentity => {
+                create_ses_email_identity(ctx, region, resource, propagated).await
+            }
             // `AWS::SES::ReceiptRuleSet` publishes `RuleSetName` alone and
             // `AWS::SES::ReceiptRule` publishes `After`, `Rule` and `RuleSetName`: neither
             // type publishes a `Tags` property — Amazon SES holds no tags on either — so no
@@ -1573,6 +1579,12 @@ impl Provisioner {
                 // alike, in the one check its own crate's tag merge makes — so a bus carries
                 // the stack's own tags without the three.
                 | Self::EventsEventBus
+                // Amazon SES refuses a tag key in the reserved namespace on `TagResource`,
+                // which is how a configuration set's tags are written (its classic create
+                // takes none), in the one check its own crate's tag restrictions make ("The
+                // `aws:` prefix is reserved for use by Amazon Web Services") — so a set
+                // carries the stack's own tags without the three.
+                | Self::SesConfigurationSet
                 // Amazon Redshift refuses a tag key in the reserved namespace on
                 // `CreateSnapshotCopyGrant`'s own `Tags` member and on `CreateTags` alike, in
                 // the one check its own crate's tag validation makes — so a grant carries the
