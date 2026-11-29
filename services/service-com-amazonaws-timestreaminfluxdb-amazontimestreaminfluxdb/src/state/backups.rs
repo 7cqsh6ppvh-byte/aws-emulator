@@ -20,7 +20,7 @@ use crate::ops::types::{
 
 use super::influx_data_plane::TimeSeriesSnapshot;
 use super::{
-    engine_type, family_arn, service_managed_db_parameter_group,
+    engine_type, family_arn,
     ComAmazonawsTimestreaminfluxdbAmazontimestreaminfluxdbState, DbCluster, DbInstance,
     NamedResource, ARN_SEGMENT_DB_BACKUP, RESOURCE_TYPE_DB_BACKUP, RESOURCE_TYPE_DB_CLUSTER,
     RESOURCE_TYPE_DB_INSTANCE, TRANSITION_SPAN,
@@ -403,16 +403,11 @@ impl ComAmazonawsTimestreaminfluxdbAmazontimestreaminfluxdbState {
     /// An instance created without a group runs the default engine, exactly as
     /// [`super::engine_type`] reports for a cluster whose create named none.
     pub fn db_instance_engine_type(&self, instance: &DbInstance) -> &'static str {
-        let parameters = match instance.db_parameter_group_identifier.as_deref() {
-            None => None,
-            Some(identifier) => match service_managed_db_parameter_group(identifier) {
-                Some(group) => Some(&group.parameters),
-                None => self
-                    .db_parameter_groups
-                    .get(identifier)
-                    .map(|group| &group.parameters),
-            },
-        };
+        let parameters = instance
+            .db_parameter_group_identifier
+            .as_deref()
+            .and_then(|identifier| self.resolve_db_parameter_group(identifier))
+            .map(|group| &group.parameters);
         engine_type(parameters)
     }
 

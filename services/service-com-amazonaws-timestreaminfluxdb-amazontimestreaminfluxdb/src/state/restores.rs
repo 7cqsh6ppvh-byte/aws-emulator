@@ -39,7 +39,7 @@ use super::{
     availability_zones, cluster_nodes, configuration_node_groups, db_cluster_arn,
     db_cluster_endpoints, db_instance_arn, db_instance_endpoint, deployment_node_groups,
     influx_auth_parameters_secret_arn, marketplace_offering_for_deployment_type,
-    name_already_exists, parameter_cluster_configuration, service_managed_db_parameter_group,
+    name_already_exists, parameter_cluster_configuration,
     ComAmazonawsTimestreaminfluxdbAmazontimestreaminfluxdbState, DbBackup, DbCluster, DbInstance,
     NamedResource, ARN_SEGMENT_DB_CLUSTER, ARN_SEGMENT_DB_INSTANCE,
     CLUSTER_DEPLOYMENT_TYPE_READ_REPLICAS, CLUSTER_STATUS_RESTORING, CLUSTER_TRANSITION_SPAN,
@@ -476,11 +476,7 @@ impl ComAmazonawsTimestreaminfluxdbAmazontimestreaminfluxdbState {
     /// captured is no longer there to read.
     fn captured_parameters(&self, backup: &DbBackup) -> Option<crate::ops::types::Parameters> {
         let identifier = backup.snapshot.db_parameter_group_id.as_deref()?;
-        if let Some(group) = service_managed_db_parameter_group(identifier) {
-            return Some(group.parameters.clone());
-        }
-        self.db_parameter_groups
-            .get(identifier)
+        self.resolve_db_parameter_group(identifier)
             .map(|group| group.parameters.clone())
     }
 }

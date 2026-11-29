@@ -258,12 +258,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and no non-`Send` guard is held across the socket bind that may follow.
         let moves_the_port = {
             let mut state = handle.lock();
+            // `dbParameterGroupIdentifier` is the id of the group to assign to the
+            // instance, and this input REFERENCES the DB parameter group resource
+            // (`smithy_query(query="operation", operation="UpdateDbInstance")` —
+            // `input_traits.references`), so an update naming a group nothing resolves is
+            // refused rather than attaching nothing. Resolved before the record is
+            // reached, and the refusal is answered after the instance the request names
+            // has itself resolved, so the target resource is reported missing first.
+            let unknown_group = input
+                .db_parameter_group_identifier
+                .as_deref()
+                .filter(|identifier| state.resolve_db_parameter_group(identifier).is_none())
+                .map(str::to_string);
             let Some(record) = state.db_instances.get_mut(&input.identifier) else {
                 return Err(UpdateDbInstanceErrorModeled::ResourceNotFoundException(
                     st::db_instance_not_found(&input.identifier),
                 )
                 .into());
             };
+            if let Some(identifier) = unknown_group {
+                return Err(UpdateDbInstanceErrorModeled::ResourceNotFoundException(
+                    st::db_parameter_group_not_found(&identifier),
+                )
+                .into());
+            }
             // The settle the clock owes this record is NOT materialised here: this call is
             // a change of its own, and the transient status it announces below supersedes
             // the one it found (see [`crate::state::TRANSITION_SPAN`]).

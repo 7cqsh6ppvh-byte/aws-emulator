@@ -167,18 +167,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `DbParameterGroupId` pattern `^[a-zA-Z0-9]+$`, so the lookup is by id; a name
         // is not an identifier for this operation.
         //
-        // A service-managed group is one this account and Region has without anyone
-        // creating it, so this reader resolves it too; a catalog entry's `id` is its name.
-        if let Some(group) = st::service_managed_db_parameter_group(&input.identifier) {
-            return Ok(group.to_get_output());
-        }
-        let Some(record) = state.db_parameter_groups.get(&input.identifier) else {
+        // Resolved through the one lookup every operation that takes a parameter-group
+        // identifier shares, so a service-managed group — one this account and Region has
+        // without anyone creating it — resolves here too, and an identifier nothing
+        // resolves is refused with the same sentence everywhere.
+        let Some(record) = state.resolve_db_parameter_group(&input.identifier) else {
             return Err(GetDbParameterGroupErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: format!("DB parameter group {} not found", input.identifier),
-                    resource_id: input.identifier.clone(),
-                    resource_type: st::RESOURCE_TYPE_DB_PARAMETER_GROUP.to_string(),
-                },
+                st::db_parameter_group_not_found(&input.identifier),
             )
             .into());
         };

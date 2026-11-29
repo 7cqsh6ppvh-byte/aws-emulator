@@ -334,6 +334,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
+            // `dbParameterGroupIdentifier` is the id of the group to assign to the
+            // instance, and this input REFERENCES the DB parameter group resource
+            // (`smithy_query(query="operation", operation="CreateDbInstance")` —
+            // `input_traits.references`), so a create naming a group nothing resolves is
+            // refused rather than configured by nothing. Checked before the id is minted
+            // and before any record is written, so the refused create persists no
+            // instance and lists none.
+            if let Some(identifier) = input
+                .db_parameter_group_identifier
+                .as_deref()
+                .filter(|identifier| state.resolve_db_parameter_group(identifier).is_none())
+            {
+                return Err(CreateDbInstanceErrorModeled::ResourceNotFoundException(
+                    st::db_parameter_group_not_found(identifier),
+                )
+                .into());
+            }
+
             let id = state.mint_db_instance_id(&input.name, &region);
             let (availability_zone, secondary_availability_zone) =
                 st::availability_zones(&region, input.deployment_type.as_deref());

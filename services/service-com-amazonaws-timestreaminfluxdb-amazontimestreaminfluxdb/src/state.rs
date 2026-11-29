@@ -165,6 +165,24 @@ pub fn db_instance_not_found(identifier: &str) -> ResourceNotFoundException {
     }
 }
 
+/// The refusal every call that resolves a DB parameter group gets when the identifier it
+/// names resolves to no group this account and Region has — neither one of the
+/// service-managed catalog entries nor a customer-created record.
+///
+/// The sentence is the whole fixed text this service answers a parameter-group lookup miss
+/// with: like the DB-instance one above it names no id, no name and no time, so nothing in
+/// it is interpolated from the request or from state. The identifier the request asked for
+/// is reported in the `resourceId` member the model marks required on
+/// `ResourceNotFoundException`, beside the parameter-group resource type.
+#[must_use]
+pub fn db_parameter_group_not_found(identifier: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: "The parameter group with id does not exist".to_string(),
+        resource_id: identifier.to_string(),
+        resource_type: RESOURCE_TYPE_DB_PARAMETER_GROUP.to_string(),
+    }
+}
+
 /// The refusal a restart gets while the resource it names is busy with a change of its
 /// own: the request is well formed and the resource exists, but a resource that is not
 /// running cannot be restarted, so the state conflict surfaces as request validation
@@ -894,6 +912,20 @@ impl ComAmazonawsTimestreaminfluxdbAmazontimestreaminfluxdbState {
         }
         self.db_parameter_group_names
             .get(&(region.to_string(), name.to_string()))
+    }
+
+    /// The DB parameter group `identifier` resolves to in this account and Region, if any:
+    /// a service-managed catalog entry (one the account has without anyone creating it)
+    /// first, else a customer-created record by its minted id.
+    ///
+    /// The ONE place a `dbParameterGroupIdentifier` is resolved, so every operation that
+    /// takes a reference to the DB parameter group resource — the creates and the updates
+    /// that attach one, and the reader of one — agrees on which identifiers exist.
+    pub fn resolve_db_parameter_group(&self, identifier: &str) -> Option<&DbParameterGroup> {
+        match service_managed_db_parameter_group(identifier) {
+            Some(group) => Some(group),
+            None => self.db_parameter_groups.get(identifier),
+        }
     }
 
     /// Every DB parameter group this account and Region has, each paired with its list

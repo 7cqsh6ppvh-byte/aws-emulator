@@ -308,22 +308,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // creating it, so it resolves too.
         let parameters = match input.db_parameter_group_identifier.as_deref() {
             None => None,
-            Some(identifier) => Some(match st::service_managed_db_parameter_group(identifier) {
-                Some(group) => group.parameters.clone(),
-                None => match state.db_parameter_groups.get(identifier) {
-                    Some(group) => group.parameters.clone(),
-                    None => {
-                        return Err(CreateDbClusterErrorModeled::ResourceNotFoundException(
-                            ResourceNotFoundException {
-                                message: format!("DB parameter group {identifier} not found"),
-                                resource_id: identifier.to_string(),
-                                resource_type: st::RESOURCE_TYPE_DB_PARAMETER_GROUP.to_string(),
-                            },
-                        )
-                        .into())
-                    }
-                },
-            }),
+            Some(identifier) => match state.resolve_db_parameter_group(identifier) {
+                Some(group) => Some(group.parameters.clone()),
+                None => {
+                    return Err(CreateDbClusterErrorModeled::ResourceNotFoundException(
+                        st::db_parameter_group_not_found(identifier),
+                    )
+                    .into())
+                }
+            },
         };
 
         // The engine and the default port follow from the parameters of the group applied

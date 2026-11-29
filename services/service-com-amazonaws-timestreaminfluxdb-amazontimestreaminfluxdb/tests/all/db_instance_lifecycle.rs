@@ -218,7 +218,10 @@ fn create_cases() -> Vec<CreateCase> {
                 "vpcSecurityGroupIds": ["sg-aaa", "sg-bbb"],
                 "publiclyAccessible": true,
                 "dbStorageType": "InfluxIOIncludedT3",
-                "dbParameterGroupIdentifier": "pg1",
+                // A group identifier has to RESOLVE to a group this account and Region
+                // has: the service-managed catalog's entries are the ones that exist
+                // without anyone creating them (`crate::db_parameter_group_catalog`).
+                "dbParameterGroupIdentifier": "InfluxDBV3Core",
                 "deploymentType": "SINGLE_AZ",
                 "networkType": "DUAL",
                 "port": 9999,
@@ -811,7 +814,8 @@ async fn update_mutates_the_stored_record_and_reports_the_matching_transient_sta
             label: "storage type and parameter group",
             patch: json!({
                 "dbStorageType": "InfluxIOIncludedT2",
-                "dbParameterGroupIdentifier": "pg2",
+                // A service-managed group: one every account and Region resolves.
+                "dbParameterGroupIdentifier": "InfluxDBV3Enterprise",
             }),
             expected_status: "UPDATING",
         },
@@ -835,7 +839,8 @@ async fn update_mutates_the_stored_record_and_reports_the_matching_transient_sta
                 "allocatedStorage": 15360,
                 "dbInstanceType": "db.influx.16xlarge",
                 "dbStorageType": "InfluxIOIncludedT3",
-                "dbParameterGroupIdentifier": "pg3",
+                // A service-managed group: one every account and Region resolves.
+                "dbParameterGroupIdentifier": "InfluxDBV3Enterprise1Node",
             }),
             expected_status: "UPDATING_INSTANCE_TYPE",
         },
