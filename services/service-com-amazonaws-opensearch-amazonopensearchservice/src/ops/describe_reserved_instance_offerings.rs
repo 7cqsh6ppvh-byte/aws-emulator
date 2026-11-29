@@ -12,11 +12,13 @@
 //! An offering is published BY the service, never created by a caller, so this is a
 //! pure read: it writes nothing, and the catalog, the ids in it and the prices on it
 //! are the same for every caller and on every call. `MaxResults` is the bound the
-//! REQUEST names: a request that names one is answered with that page and the token to
-//! resume from, and a request that names none (the member is `@default(0)`) has named no
-//! bound at all, so the whole published catalog is reported in one answer with no token —
-//! the way the recorded answer of an unfiltered call reports every offering the Region
-//! publishes, and the way this service's other published catalogs answer.
+//! REQUEST names, and the operation is `@paginated` on it: a request that names one is
+//! answered with that page, and a request that names none (the member is `@default(0)`)
+//! is answered in the largest page the member admits (`@range(max: 100)`). Either way
+//! the answer carries `NextToken` exactly when the page it reported leaves an offering of
+//! the selected listing unreported, and omits it only on the page that exhausts the
+//! listing — the way the recorded answer of an unfiltered call carries a page of the
+//! catalog plus the token to resume from.
 //!
 //! ## Shape of an operation
 //!
