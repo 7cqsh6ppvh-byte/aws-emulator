@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mwaa-amazonmwaa.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mwaa#CreateWebLoginTokenRequest")]
+// `skip_validation = ["Name"]`: the same member, the same endpoint and the same reason as
+// on `CreateCliTokenInput` — the per-environment front door resolves the name before
+// anything judges it, so a name no environment carries reaches the lookup and is answered
+// `ResourceNotFoundException` whatever its length or syntax.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mwaa#CreateWebLoginTokenRequest",
+    skip_validation = ["Name"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateWebLoginTokenInput {
     pub name: String,

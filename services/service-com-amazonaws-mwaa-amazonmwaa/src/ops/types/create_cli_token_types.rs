@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mwaa-amazonmwaa.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mwaa#CreateCliTokenRequest")]
+// `skip_validation = ["Name"]`: this operation is hosted on the per-environment data
+// endpoint, whose front door RESOLVES the name to one environment's Apache Airflow web
+// server before this service's own code runs — so the `EnvironmentName` bounds on that URI
+// label are not applied as a request-rejecting pre-check here, and the lookup is what
+// answers a name no environment carries (see `crate::service::env_endpoint`). The member
+// stays `@required` and `@httpLabel`; only its constraint traits come off the generated
+// schema, so the handler's `ResourceNotFoundException` is reached for every name.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mwaa#CreateCliTokenRequest",
+    skip_validation = ["Name"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateCliTokenInput {
     pub name: String,

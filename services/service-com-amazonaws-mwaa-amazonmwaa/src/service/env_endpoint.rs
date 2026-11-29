@@ -52,6 +52,20 @@
 //! cannot parse as a document as the message either way, so nothing a caller reads depends
 //! on re-announcing it.
 //!
+//! # The name is RESOLVED before it is judged
+//!
+//! Because that front door resolves the request to one environment before any of this
+//! service's own code runs, the `EnvironmentName` bounds on the `Name` URI label are not a
+//! request-rejecting pre-check on the operations hosted here: a name that matches no stored
+//! environment is answered by the LOOKUP — 404 with the sentence above — whatever its length
+//! or syntax, and never as a constraint violation. (The operation that mints a CLI token
+//! does not even model a constraint refusal: its only modelled error is the 404.) So the
+//! three inputs hand that one member over to their handlers
+//! (`skip_validation = ["Name"]` in `src/ops/types/`), and every other member keeps the
+//! boundary check the model asks for. A control-plane operation keeps the pre-check on its
+//! own `Name` label: nothing resolves a name ahead of it, and it words the condition from
+//! the name the request asked for (see [`super::endpoints`]).
+//!
 //! # Where it is applied
 //!
 //! [`AirflowProxy`] is the wrapper the service hands back from its `override_operation`

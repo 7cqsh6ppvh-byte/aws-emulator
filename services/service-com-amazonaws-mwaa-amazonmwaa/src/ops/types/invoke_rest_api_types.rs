@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mwaa-amazonmwaa.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mwaa#InvokeRestApiRequest")]
+// `skip_validation = ["Name"]`: the same member, the same endpoint and the same reason as
+// on `CreateCliTokenInput` — this operation is hosted on the per-environment data endpoint,
+// whose front door resolves the name first, so the `EnvironmentName` bounds on that URI
+// label are not a pre-check and an unresolvable name is answered by the lookup. ONLY that
+// label is handed over: `Path` keeps its modelled `@length`, so a malformed call against a
+// name the front door could resolve is still refused at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mwaa#InvokeRestApiRequest",
+    skip_validation = ["Name"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct InvokeRestApiInput {
     pub name: String,
