@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteWebFunctionEndpoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteWebFunctionEndpoint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteWebFunctionEndpoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes one endpoint of a web function from the endpoint slice of this service's
+//! state ([`crate::state::endpoints`]) — the same record the two create paths write
+//! and `GetWebFunctionEndpoint` reads, so an endpoint this delete removed is gone for
+//! every reader of this service, and the listener its published `domainName` answered
+//! on is released with it, exactly as a function's own delete releases the addresses
+//! of all of its endpoints.
+//!
+//! The operation is `@idempotent` and states an END STATE — the named endpoint is not
+//! to exist — so an endpoint the function does not carry already satisfies it and the
+//! call settles as the modelled success (HTTP 204, empty body), while a request
+//! addressed at a FUNCTION this store does not hold reports that function absent, the
+//! way every operation on a function's sub-resources does.
 //!
 //! ## Shape of an operation
 //!
@@ -146,6 +150,33 @@ impl From<DeleteWebFunctionEndpointErrorModeled> for DeleteWebFunctionEndpointEr
     }
 }
 
+/// One refusal of a request this operation models no other error for: a 400
+/// `ValidationException` carrying `message`.
+fn validation(message: String) -> DeleteWebFunctionEndpointError {
+    DeleteWebFunctionEndpointErrorModeled::ValidationException(ValidationException { message })
+        .into()
+}
+
+/// The modelled 404 for a resource this store does not hold, carrying `message`.
+fn not_found(message: String) -> DeleteWebFunctionEndpointError {
+    DeleteWebFunctionEndpointErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message,
+        resource_id: None,
+        resource_type: None,
+    })
+    .into()
+}
+
+/// The modelled 500 for a store this handler cannot reach, or whose record moved out from
+/// under the guard that found it — never a success reported for a delete nothing was
+/// written for.
+fn unavailable() -> DeleteWebFunctionEndpointError {
+    DeleteWebFunctionEndpointErrorModeled::InternalServerException(InternalServerException {
+        message: Some("the web function store is unavailable".to_string()),
+    })
+    .into()
+}
+
 /// The `DeleteWebFunctionEndpoint` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -182,18 +213,83 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteWebFunctionEndpoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteWebFunctionEndpointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteWebFunctionEndpoint"))
+        let akid = ::engine::extract_akid(&ctx.parts().headers);
+        // The documented rule for the name form of each addressing member (see
+        // `crate::state::addressed_function_name_violation`), taken before the store is
+        // consulted: a value past it is a malformed parameter rather than a resource
+        // that is already absent, so this delete is refused rather than settling as its
+        // idempotent success.
+        if let Some(message) = crate::state::addressed_function_name_violation(&input.function_name)
+        {
+            return Err(validation(message));
+        }
+        if let Some(message) = crate::state::addressed_endpoint_name_violation(&input.endpoint_name)
+        {
+            return Err(validation(message));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        // ONE guard decides and writes, so nothing can reach the endpoint between the
+        // lookup below and the removal that releases its address.
+        let mut state = state.lock();
+        let now = ::std::time::SystemTime::now();
+        state.materialise_due_transitions(now);
+
+        // Either resource may be named by name or by ARN; both resolve to the one stored
+        // record.
+        let function_name = crate::state::resolve_function_name(&input.function_name).to_string();
+        let endpoint_name = crate::state::resolve_endpoint_name(&input.endpoint_name).to_string();
+
+        {
+            // A sub-resource call addressed THROUGH a function this store does not hold
+            // reports the function: it cannot reach what it was asked to act on.
+            let function = state.functions.get(&function_name).ok_or_else(|| {
+                not_found(crate::state::function_not_found_message(
+                    &input.function_name,
+                ))
+            })?;
+
+            if !function.endpoints.contains_key(&endpoint_name) {
+                // The end state this call asks for already holds, so it settles as the
+                // modelled success: no record is touched, and no error shape is reported
+                // for work there was none of — which is what makes the modelled
+                // `@idempotent` trait safe to retry on.
+                //
+                // The audit record for a destructive call that removed nothing: who,
+                // what, outcome. No secret and no credential material — the access key
+                // id identifies the caller the way the real service's trail does. The
+                // endpoint is quoted and escaped, not interpolated raw: the value came
+                // straight from the request's URI label.
+                ::tracing::info!(
+                    operation = "DeleteWebFunctionEndpoint",
+                    akid = %akid,
+                    function_name = %function.function_name,
+                    endpoint_name = ?input.endpoint_name,
+                    outcome = "already_absent",
+                    "a web function endpoint delete named no stored endpoint"
+                );
+                return Ok(DeleteWebFunctionEndpointOutput);
+            }
+        }
+
+        // Removing the record also releases the listener its published address answered
+        // on, so a deleted endpoint stops answering there.
+        let removed = state
+            .remove_endpoint(&function_name, &endpoint_name, now)
+            .ok_or_else(unavailable)?;
+
+        // The audit record for the state change.
+        ::tracing::info!(
+            operation = "DeleteWebFunctionEndpoint",
+            akid = %akid,
+            function_name = %function_name,
+            endpoint_arn = %removed.endpoint_arn,
+            outcome = "deleted",
+            "web function endpoint deleted"
+        );
+
+        Ok(DeleteWebFunctionEndpointOutput)
     }
 }
+

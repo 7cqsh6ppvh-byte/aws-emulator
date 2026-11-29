@@ -142,6 +142,16 @@ fn calls_for(identifier: &str) -> Vec<Call> {
             body: None,
         },
         Call {
+            // The endpoint's own delete asks for an END STATE too, but only for the
+            // ENDPOINT: addressed through a function that is not stored it cannot reach
+            // what it was asked to act on, so it reports the function.
+            operation: "DeleteWebFunctionEndpoint",
+            address: Address::NameOrArn,
+            method: "DELETE",
+            path: format!("/web-functions/{label}/endpoints/{SOME_ENDPOINT_NAME}"),
+            body: None,
+        },
+        Call {
             operation: "ListWebFunctionEndpoints",
             address: Address::NameOrArn,
             method: "POST",

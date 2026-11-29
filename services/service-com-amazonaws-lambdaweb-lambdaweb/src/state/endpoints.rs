@@ -842,6 +842,27 @@ impl ComAmazonawsLambdawebLambdawebState {
         function.deploy_latest_revision();
         true
     }
+
+    /// Remove the endpoint `endpoint_name` of `function_name`, returning the record that
+    /// was removed, or `None` when the function or the endpoint is not stored.
+    ///
+    /// Removing an endpoint mutates the function, so its `updated_at` moves to `now`, and
+    /// the listener the removed endpoint's published address answered on is released with
+    /// it ([`ComAmazonawsLambdawebLambdawebState::prune_endpoint_planes`]) — so the
+    /// address a deleted endpoint announced stops answering, exactly as a function's own
+    /// delete releases the addresses of every endpoint it took with it.
+    pub fn remove_endpoint(
+        &mut self,
+        function_name: &str,
+        endpoint_name: &str,
+        now: SystemTime,
+    ) -> Option<Endpoint> {
+        let function = self.functions.get_mut(function_name)?;
+        let removed = function.endpoints.remove(endpoint_name)?;
+        function.updated_at = now;
+        self.prune_endpoint_planes();
+        Some(removed)
+    }
 }
 
 #[cfg(test)]

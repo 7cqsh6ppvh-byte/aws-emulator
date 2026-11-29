@@ -36,6 +36,14 @@ use super::web_function_lifecycle::{
     build_config, expected_arn, percent_encoded, role_arn, Emulator, Reply,
 };
 
+/// `DeleteWebFunctionEndpoint`: the delete of one endpoint of a web function, which
+/// acts on the same stored records the creates and the read above do, and reuses this
+/// module's own harness for them. Its own file under `web_function_endpoint/`, because
+/// it is a concern of its own; the `#[path]` is what points this declaration there,
+/// since this module is itself loaded by one.
+#[path = "web_function_endpoint/delete_endpoint.rs"]
+mod delete_endpoint;
+
 /// The region every test signs with: the endpoint's HOME Region, "the Region where
 /// you created the web function".
 const REGION: &str = "us-east-1";
