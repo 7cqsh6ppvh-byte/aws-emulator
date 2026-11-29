@@ -298,10 +298,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The canned ACL this create names has to be one the `ACL` member publishes. The
-        // value is judged HERE rather than at the boundary because the refusal carries
-        // members of its own — see [`crate::service::wire::rejected_canned_acl`], which is
-        // where the request's own header is read, and
+        // The canned ACL this create names has to be one a BUCKET accepts. The value is
+        // judged HERE rather than at the boundary because the refusal carries members of its
+        // own — see [`crate::service::wire::rejected_canned_acl`], which is where the
+        // request's own header is read, and
         // `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is the envelope S3
         // answers it with.
         if let Some(value) = crate::service::wire::rejected_canned_acl(
@@ -310,6 +310,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
         }
+
+        // An ACCEPTED value the member's own enum does not publish — the bucket row of the
+        // published canned ACL table the enum omits — is withheld from the codec with every
+        // other unpublished one, so it is put back on the member it travels in and read from
+        // there like any other canned ACL.
+        let mut input = input;
+        if let Some(canned) = crate::service::wire::withheld_canned_acl(
+            ctx.parts(),
+            super::types::CREATE_BUCKET_INPUT_SCHEMA,
+        ) {
+            input.acl = Some(canned.to_string());
+        }
+        let input = input;
 
         // The LOCATION this create asks for has to be one S3 can create a bucket in. The
         // value is judged HERE, from the document the request carried, for the same reason
@@ -1118,9 +1131,9 @@ fn requested_grants(
 
     let mut grants: Vec<crate::state::AclGrant> = Vec::new();
     if let Some(canned) = input.acl.as_deref() {
-        // `ACL` targets the `BucketCannedACL` enum, so a value outside it is refused at
-        // the boundary before this handler runs; the refusal below is what keeps that true
-        // if the expansion table and the enum ever part.
+        // A value outside the set a BUCKET accepts ([`crate::state::is_bucket_canned_acl`])
+        // is withheld at the boundary before this handler runs; the refusal below is what
+        // keeps that true if the expansion table and that set ever part.
         let Some(expanded) = crate::state::canned_acl_grants(canned) else {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_ARGUMENT_CODE,

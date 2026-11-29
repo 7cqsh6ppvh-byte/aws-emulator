@@ -1902,14 +1902,14 @@ const HEADERS_JUDGED_BY_THE_HANDLER: [&str; 3] = [
     crate::service::object_write::STORAGE_CLASS_HEADER,
 ];
 
-/// The `x-amz-acl` value `parts` carried that is outside the set `input_schema`'s own `ACL`
-/// member publishes, or `None` for a request carrying a published value or no such header at
-/// all.
+/// The `x-amz-acl` value `parts` carried that is outside the set this operation accepts, or
+/// `None` for a request carrying an accepted value or no such header at all.
 ///
 /// The judgement the boundary would have made, made where the refusal can carry S3's own
 /// envelope — see [`HEADERS_JUDGED_BY_THE_HANDLER`], which is what withholds the value from
-/// the codec, and note that the set comes from the operation's OWN member, so a bucket's
-/// canned ACLs and an object's are each judged against their own published values.
+/// the codec, and note that the set comes from the operation's OWN member
+/// ([`accepted_header_value`]), so a bucket's canned ACLs and an object's are each judged
+/// against their own values.
 pub(crate) fn rejected_canned_acl<'p>(
     parts: &'p ::http::request::Parts,
     input_schema: &Schema,
@@ -1918,11 +1918,68 @@ pub(crate) fn rejected_canned_acl<'p>(
         .headers
         .get(crate::state::CANNED_ACL_ARGUMENT)
         .and_then(|value| value.to_str().ok())?;
-    let permitted = permitted_values(header_member(
-        input_schema,
+    let member = header_member(input_schema, crate::state::CANNED_ACL_ARGUMENT)?;
+    (!accepted_header_value(
         crate::state::CANNED_ACL_ARGUMENT,
-    )?)?;
-    (!permitted.contains(&value)).then_some(value)
+        member,
+        value,
+    ))
+    .then_some(value)
+}
+
+/// Whether `value` is one the header `name` of this operation accepts: a value the
+/// member's own enum publishes, plus — for a BUCKET's `x-amz-acl` — the canned ACL the
+/// published *Canned ACL* table lists for a bucket and the enum omits
+/// ([`crate::state::is_bucket_canned_acl`]).
+///
+/// The ONE reading of an accepted value for the headers the OPERATION judges, so the
+/// refusal of an unaccepted value ([`rejected_canned_acl`]) and the handing of an accepted
+/// one the codec did not bind ([`withheld_canned_acl`]) never disagree about which values a
+/// request may carry. A member whose target publishes no value set bounds nothing here, so
+/// every value of it is accepted.
+fn accepted_header_value(name: &str, member: &Schema, value: &str) -> bool {
+    let Some(permitted) = permitted_values(member) else {
+        return true;
+    };
+    if permitted.contains(&value) {
+        return true;
+    }
+    // The bucket canned ACLs are the set `BucketCannedACL` publishes and the table's own
+    // bucket row the enum leaves out; an OBJECT's `x-amz-acl`, whose member publishes the
+    // object rows, accepts only what that member publishes. WHICH of the two sets the member
+    // publishes is read as a set, because the order a schema lists its values in is the
+    // model's, not this module's.
+    name.eq_ignore_ascii_case(crate::state::CANNED_ACL_ARGUMENT)
+        && permitted.len() == crate::state::BUCKET_CANNED_A_C_L_VALUES.len()
+        && crate::state::BUCKET_CANNED_A_C_L_VALUES
+            .iter()
+            .all(|published| permitted.contains(published))
+        && crate::state::is_bucket_canned_acl(value)
+}
+
+/// The `x-amz-acl` value this request carries that the CODEC did not bind, and the operation
+/// accepts: the canned ACL the published table lists for a BUCKET that `BucketCannedACL`
+/// omits ([`crate::state::LOG_DELIVERY_WRITE_ACL`]).
+///
+/// A value outside the member's own enum is withheld from the codec
+/// ([`HEADERS_JUDGED_BY_THE_HANDLER`]) and the validating walk never sees it, which is what
+/// lets the operation answer for it — so an operation that accepts a value the enum does not
+/// publish puts it back on the member it belongs to and goes on reading its input as the
+/// framework filled it. `None` for a request whose header the codec DID bind, for one
+/// carrying no such header, and for an operation that accepts only what its member publishes.
+pub(crate) fn withheld_canned_acl<'p>(
+    parts: &'p ::http::request::Parts,
+    input_schema: &Schema,
+) -> Option<&'p str> {
+    let value = parts
+        .headers
+        .get(crate::state::CANNED_ACL_ARGUMENT)
+        .and_then(|value| value.to_str().ok())?;
+    let member = header_member(input_schema, crate::state::CANNED_ACL_ARGUMENT)?;
+    let withheld = permitted_values(member).is_some_and(|permitted| !permitted.contains(&value));
+    (withheld
+        && accepted_header_value(crate::state::CANNED_ACL_ARGUMENT, member, value))
+    .then_some(value)
 }
 
 /// The `x-amz-object-ownership` value `parts` carried that is outside the set

@@ -226,19 +226,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The canned ACL this write names has to be one the `ACL` member publishes. The
-        // value is judged HERE rather than at the boundary because the refusal carries
-        // members of its own — see [`crate::service::wire::rejected_canned_acl`], which is
-        // where the request's own header is read, and
-        // `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is the envelope S3
-        // answers it with. The set is the BUCKET canned ACLs, read off this operation's own
-        // member.
+        // The canned ACL this write names has to be one a BUCKET accepts. The value is judged
+        // HERE rather than at the boundary because the refusal carries members of its own —
+        // see [`crate::service::wire::rejected_canned_acl`], which is where the request's own
+        // header is read, and `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is
+        // the envelope S3 answers it with. The set is the BUCKET canned ACLs
+        // ([`crate::state::is_bucket_canned_acl`]), read off this operation's own member.
         if let Some(value) = crate::service::wire::rejected_canned_acl(
             ctx.parts(),
             super::types::PUT_BUCKET_ACL_INPUT_SCHEMA,
         ) {
             return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
         }
+
+        // An ACCEPTED value the member's own enum does not publish — the bucket row of the
+        // published table the enum omits — is withheld from the codec with every other
+        // unpublished one, so it is put back on the member it travels in and read from there
+        // like any other canned ACL.
+        let mut input = input;
+        if let Some(canned) = crate::service::wire::withheld_canned_acl(
+            ctx.parts(),
+            super::types::PUT_BUCKET_ACL_INPUT_SCHEMA,
+        ) {
+            input.acl = Some(canned.to_string());
+        }
+        let input = input;
 
         // Everything else this write needs is in its deserialized input: the canned ACL, the
         // five grant headers and the expected owner all travel as members. `ContentMD5`
@@ -497,15 +509,17 @@ fn requested_grants(
     }
 
     if let Some(canned) = input.acl.as_deref() {
-        // `ACL` targets the `BucketCannedACL` enum, so the boundary has already refused a
-        // value outside `BUCKET_CANNED_A_C_L_VALUES` before this handler ran; the refusal
-        // below is what keeps that true if the expansion table and the enum ever part.
+        // The boundary has already withheld an `x-amz-acl` outside the set a BUCKET accepts
+        // ([`crate::state::is_bucket_canned_acl`]) before this handler ran; the refusal
+        // below is what keeps that true if the expansion table and that set ever part.
         return crate::state::canned_acl_grants(canned).ok_or_else(|| {
             crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_ARGUMENT_CODE,
                 crate::state::INVALID_ARGUMENT_STATUS,
                 format!(
-                    "x-amz-acl must name one of {BUCKET_CANNED_A_C_L_VALUES:?}, got {canned:?}"
+                    "x-amz-acl must name one of {BUCKET_CANNED_A_C_L_VALUES:?} or {:?}, got \
+                     {canned:?}",
+                    crate::state::LOG_DELIVERY_WRITE_ACL
                 ),
             )
         });

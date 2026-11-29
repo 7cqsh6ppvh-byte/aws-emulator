@@ -62,16 +62,17 @@ const XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 /// Every canned ACL a bucket may be given, in the model's own order
-/// (`smithy_query(query="shape",shape="BucketCannedACL")`).
-///
-/// `log-delivery-write` is NOT one of them: the Amazon S3 User Guide's canned ACL table
-/// documents it for buckets, but `BucketCannedACL` does not publish it, so a request naming
-/// it is outside the set this header is judged against (it is a refusal row below).
-const BUCKET_CANNED_ACL_VALUES: [&str; 4] = [
+/// (`smithy_query(query="shape",shape="BucketCannedACL")`), plus the one row the Amazon S3
+/// User Guide's canned ACL table documents for a BUCKET that the enum does not publish —
+/// `log-delivery-write`, which Amazon S3 accepts on `x-amz-acl` for a bucket and whose
+/// expansion the table states (`super::bucket_canned_acl_set` is the suite about that set and
+/// what each of its values stands for).
+const BUCKET_CANNED_ACL_VALUES: [&str; 5] = [
     "private",
     "public-read",
     "public-read-write",
     "authenticated-read",
+    "log-delivery-write",
 ];
 
 /// One grant as `GetBucketAcl` reports it: who, named how, and what they may do.
@@ -763,17 +764,16 @@ async fn a_refused_acl_changes_nothing() {
         );
     }
 
-    // A canned ACL outside the published value set is refused by the BOUNDARY — `ACL`
-    // targets the `BucketCannedACL` enum, so a value outside it never reaches the handler
-    // — with the code S3 answers a bad header value, `InvalidArgument`.
+    // A canned ACL outside the set a BUCKET accepts is refused by the BOUNDARY — the value
+    // is withheld from the codec, so it never reaches the handler — with the code S3 answers
+    // a bad header value, `InvalidArgument`.
     //
     // The rows differ along HOW a value misses the set: an OBJECT canned ACL (published
-    // for objects, not for buckets), a canned ACL the User Guide's table documents for
-    // buckets that the enum does not publish, a published value differing only in case, and
-    // a prefix of a published one.
+    // for objects, not for buckets), a value the table documents for neither, an accepted
+    // value differing only in case, and a prefix of an accepted one.
     for canned in [
         "bucket-owner-full-control",
-        "log-delivery-write",
+        "log-delivery-read",
         "PRIVATE",
         "public",
     ] {
@@ -792,13 +792,14 @@ async fn a_refused_acl_changes_nothing() {
         );
     }
 
-    // And every published canned value IS accepted, so the rows above were refused for
-    // being outside the set rather than for the header being unreadable.
+    // And every canned value a bucket accepts IS accepted, so the rows above were refused
+    // for being outside the set rather than for the header being unreadable.
     for canned in BUCKET_CANNED_ACL_VALUES {
         let put = put_acl(&router, bucket, &[("x-amz-acl", canned)], "").await;
         assert_eq!(
             put.status, 200,
-            "case {canned:?}: a published canned ACL must be accepted, got {} with body {:?}",
+            "case {canned:?}: a canned ACL a bucket accepts must be accepted, got {} with \
+             body {:?}",
             put.status,
             String::from_utf8_lossy(&put.body)
         );

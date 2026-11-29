@@ -10,10 +10,9 @@
 //! a real key" (`ListObjectsV2Output$NextContinuationToken`) — written in the alphabet AWS
 //! writes THAT listing's own tokens in: the account's bucket listing and the listings of a
 //! bucket's id-addressed configurations hand back a lowercase-hex value, the listings of what
-//! a bucket holds hand back a value in base64's URL AND FILENAME SAFE alphabet (RFC 4648 §5),
-//! unpadded — the base64 those listings' recorded tokens are written in, drawn from the
-//! characters a query component carries unchanged, because a caller hands the value back on one
-//! ([`super::continuation_token_query_safety`]). Whichever
+//! a bucket holds hand back a value in base64's STANDARD alphabet (RFC 4648 §4), padded — the
+//! base64 those listings' recorded tokens are written in, and the workspace's one rendering
+//! of an authenticated cursor. Whichever
 //! alphabet it is, the value is a cursor the service reads back and no caller can mint: the
 //! page it names is served, a value one character away from it is refused, and a token one
 //! listing issued names no page of another's.
@@ -31,7 +30,7 @@ use super::bucket_lifecycle::{create_bucket, router, Answer};
 use super::bucket_metrics_configuration_listing::{
     list_metrics, listed_ids, stand_up, CONFIGURATIONS_PER_PAGE,
 };
-use super::continuation_token_alphabet::handed_back_in_query;
+use super::continuation_token_alphabet::{handed_back_in_query, is_standard_base64};
 use super::list_buckets::list_buckets;
 use super::object_and_tagging_roundtrip::text;
 use super::object_storage::{list_objects_v2, listing_of, store_keys};
@@ -41,22 +40,22 @@ use super::object_storage::{list_objects_v2, listing_of, store_keys};
 enum Alphabet {
     /// Lowercase hexadecimal.
     Hex,
-    /// Base64 in the URL and filename safe alphabet, unpadded (RFC 4648 §5), `A-Za-z0-9-_`.
+    /// Base64 in the standard alphabet, padded (RFC 4648 §4), `A-Za-z0-9+/` with `=`.
     Base64,
 }
 
 impl Alphabet {
     /// Whether `token` is written in this alphabet.
     fn holds(self, token: &str) -> bool {
-        !token.is_empty()
-            && match self {
-                Self::Hex => token
-                    .chars()
-                    .all(|character| matches!(character, '0'..='9' | 'a'..='f')),
-                Self::Base64 => token.chars().all(|character| {
-                    character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
-                }),
+        match self {
+            Self::Hex => {
+                !token.is_empty()
+                    && token
+                        .chars()
+                        .all(|character| matches!(character, '0'..='9' | 'a'..='f'))
             }
+            Self::Base64 => is_standard_base64(token),
+        }
     }
 }
 
@@ -86,8 +85,8 @@ fn assert_written_in(case: &str, token: &str, alphabet: Alphabet, position: &str
 /// character away from the one a listing issued, which only the authenticator inside it can
 /// refuse.
 ///
-/// Never a padding character: neither alphabet this service writes a token in carries any, so
-/// the change always lands on a character the value is free in.
+/// Never a padding character: the change lands on the last character the value is free in, so
+/// the forged value keeps the width and the padding a minted token has.
 fn one_character_away(token: &str, alphabet: Alphabet) -> String {
     let mut characters: Vec<char> = token.chars().collect();
     let at = characters
@@ -236,10 +235,10 @@ async fn a_configuration_listing_writes_its_cursor_in_lowercase_hex() {
     );
 }
 
-/// RULE, on the other alphabet: a bucket's object listing writes its cursor in URL-safe
+/// RULE, on the other alphabet: a bucket's object listing writes its cursor in standard
 /// base64, and that value resumes the listing where the page stopped.
 #[tokio::test]
-async fn an_object_listing_writes_its_cursor_in_url_safe_base64() {
+async fn an_object_listing_writes_its_cursor_in_standard_base64() {
     let router = router();
     let case = "one bucket's objects, one per page";
     let name = "spelling-objects";

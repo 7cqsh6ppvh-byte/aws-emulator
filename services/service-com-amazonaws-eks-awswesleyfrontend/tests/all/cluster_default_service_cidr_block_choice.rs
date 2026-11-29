@@ -6,11 +6,11 @@
 //! RULE under test: "If you don't specify a block, Kubernetes assigns addresses from
 //! either the `10.100.0.0/16` or `172.20.0.0/16` CIDR blocks"
 //! (`smithy_query(query="shape", shape="KubernetesNetworkConfigRequest")`, member
-//! `serviceIpv4Cidr`) — the member names those two blocks in that order, and the
-//! constraint it states for a block a CALLER names, "Doesn't overlap with any CIDR
-//! block assigned to the VPC that you selected", is what decides between them: the
-//! cluster is assigned the FIRST of the two that overlaps none of its VPC's ranges,
-//! so the second is reached only when the first would collide with that VPC.
+//! `serviceIpv4Cidr`) — the member names those two blocks, and the constraint it states
+//! for a block a CALLER names, "Doesn't overlap with any CIDR block assigned to the VPC
+//! that you selected", is what decides between them: the cluster is assigned
+//! `172.20.0.0/16`, the block Amazon EKS hands a cluster whose VPC leaves it free, and
+//! `10.100.0.0/16` is reached only when the first would collide with that VPC.
 //!
 //! `cluster_plane_reported_members.rs` asserts the same choice through the service's
 //! own ordering constant, which holds whichever way that constant is written; this
@@ -37,13 +37,12 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use crate::cluster_lifecycle::{create, delete, describe, minimal_request};
 use crate::wire::emulator;
 
-/// The block the member documents first, and the one a cluster whose VPC leaves it
-/// free is assigned.
-const PREFERRED_BLOCK: &str = "10.100.0.0/16";
+/// The block a cluster whose VPC leaves it free is assigned.
+const PREFERRED_BLOCK: &str = "172.20.0.0/16";
 
 /// The other block the member documents: what a cluster gets when
 /// [`PREFERRED_BLOCK`] overlaps a range of the VPC it is created in.
-const FALLBACK_BLOCK: &str = "172.20.0.0/16";
+const FALLBACK_BLOCK: &str = "10.100.0.0/16";
 
 // ---------------------------------------------------------------------------
 // RULE: the service offers exactly the two blocks the member documents, in the
@@ -85,12 +84,12 @@ fn the_fallback_block_is_assigned_only_when_the_preferred_one_overlaps_the_vpc()
         ),
         (
             "a VPC that collides with the fallback block only",
-            vec!["172.20.0.0/16".to_string()],
+            vec!["10.100.0.0/16".to_string()],
             PREFERRED_BLOCK,
         ),
         (
             "a VPC that collides with the preferred block only",
-            vec!["10.100.0.0/16".to_string()],
+            vec!["172.20.0.0/16".to_string()],
             FALLBACK_BLOCK,
         ),
         (

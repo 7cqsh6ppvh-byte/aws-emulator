@@ -13,18 +13,19 @@
 //! the value's FORM sees.
 //!
 //! What the two alphabets are is not free: each is the one AWS writes that listing's own
-//! tokens in — the base64 one is base64's URL AND FILENAME SAFE alphabet, unpadded (RFC 4648
-//! §5, `A-Za-z0-9-_`), the hex one is `0-9a-f`. The value travels BACK on the
-//! `continuation-token` query parameter, and every character of either alphabet is one a query
-//! component carries unchanged, so the value a client hands back is the value it was given
-//! whether it percent-encodes it or not ([`handed_back_in_query`]) — which is what a signed
-//! request needs: a character with two spellings on the wire has only one of them inside the
-//! signature.
+//! tokens in — the base64 one is base64's STANDARD alphabet with its padding (RFC 4648 §4,
+//! `A-Za-z0-9+/` and `=`), the hex one is `0-9a-f`. The value travels BACK on the
+//! `continuation-token` query parameter, which a client puts a value on in one of two
+//! spellings — percent-encoded, as an SDK writes a query value ([`handed_back_in_query`]), or
+//! verbatim — and BOTH of them resume the page: every character of the hex alphabet is one a
+//! query component carries as itself, and the one base64 character whose verbatim spelling a
+//! query decoding does not preserve, `+`, arrives as a space, which is no base64 character and
+//! so names the same cursor.
 //!
 //! The rows span what the rule generalises over: the LISTING that minted the token (the
 //! objects a bucket holds and the buckets an account holds), the shape of the position it
 //! resumes at (a one-character name, a flat name, a nested path), and — through those lengths
-//! — each of the three alignment classes base64 has, so a token is never read back only at one
+//! — each of the three padding classes base64 has, so a token is never read back only at one
 //! alignment.
 //!
 //! Every call goes over the wire through the harness the other bucket suites own, so what is
@@ -39,9 +40,8 @@ use super::object_storage::{list_objects_v2, listing_of, store_keys};
 
 /// The characters a QUERY COMPONENT reads otherwise, which a client percent-encodes: `+` is
 /// the form-encoded space, `/` is a path separator and `=` separates a parameter from its
-/// value. No token this service mints carries one — both published alphabets stay inside RFC
-/// 3986's unreserved set — so this encoder is what shows a client's encoded hand-back and its
-/// verbatim one are the same bytes.
+/// value. A hex token carries none of them, and a base64 one carries whichever its bytes drew
+/// — so this encoder is what a client's ENCODED hand-back of either looks like.
 const QUERY_VALUE: &AsciiSet = &CONTROLS.add(b'+').add(b'/').add(b'=');
 
 /// `token` as a client puts it on the `continuation-token` query parameter: percent-encoded,
@@ -63,21 +63,25 @@ pub(crate) fn is_lowercase_hex(token: &str) -> bool {
     !token.is_empty() && token.chars().all(|character| matches!(character, '0'..='9' | 'a'..='f'))
 }
 
-/// Whether `token` is written in base64's URL AND FILENAME SAFE alphabet, unpadded (RFC 4648
-/// §5) — a width no unpadded base64 value has is one no encoder writes, so the length classes
-/// are read too.
-fn is_url_safe_base64(token: &str) -> bool {
+/// Whether `token` is written in base64's STANDARD alphabet with its padding (RFC 4648 §4) —
+/// a width no padded base64 value has is one no encoder writes, so the width is read too.
+///
+/// `pub(crate)`: the suites that hold a base64-spelled listing's token to that alphabet read
+/// it here rather than keeping a second copy of the rule.
+pub(crate) fn is_standard_base64(token: &str) -> bool {
     !token.is_empty()
-        && token.len() % 4 != 1
+        && token.len().is_multiple_of(4)
         && token
+            .trim_end_matches('=')
             .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '/'))
+        && token.len() - token.trim_end_matches('=').len() <= 2
 }
 
-/// Which of base64's three alignment classes `token` is of: with no padding, the width the
-/// encoded value comes out at, which is `0`, `2` or `3` characters past a multiple of four.
-fn alignment(token: &str) -> usize {
-    token.len() % 4
+/// How many padding characters `token` carries: which of base64's three classes the encoded
+/// value came out at, `0`, `1` or `2`.
+fn padding(token: &str) -> usize {
+    token.len() - token.trim_end_matches('=').len()
 }
 
 /// The `NextContinuationToken` of a `ListObjectsV2` answer, which a truncated page carries.
@@ -121,29 +125,18 @@ fn assert_carries_no_position(case: &str, token: &str, position: &str) {
     }
 }
 
-/// Assert an object listing's token SPELLING: base64's URL-safe alphabet, decodable as
-/// unpadded URL-safe base64, and no rendering of the position it resumes at.
+/// Assert an object listing's token SPELLING: base64's standard alphabet, decodable as padded
+/// standard base64, and no rendering of the position it resumes at.
 fn assert_spelled_in_base64(case: &str, token: &str, position: &str) {
-    use ::base64::Engine as _;
     assert!(
-        is_url_safe_base64(token),
-        "case {case:?}: a continuation token of an object listing is URL-safe base64, got \
+        is_standard_base64(token),
+        "case {case:?}: a continuation token of an object listing is standard base64, got \
          {token:?}"
     );
     assert!(
-        ::base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(token)
-            .is_ok(),
-        "case {case:?}: a continuation token of an object listing decodes as unpadded \
-         URL-safe base64, got {token:?}"
-    );
-    // Every character of it is one a query component carries unchanged, so the encoded
-    // hand-back and the verbatim one are the same bytes.
-    assert_eq!(
-        handed_back_in_query(token),
-        token,
-        "case {case:?}: a token percent-encodes to itself, so the two hand-backs are the same \
-         bytes, got {token:?}"
+        aws_smithy_types::base64::decode(token).is_ok(),
+        "case {case:?}: a continuation token of an object listing decodes as padded standard \
+         base64, got {token:?}"
     );
     assert_carries_no_position(case, token, position);
 }
@@ -151,8 +144,8 @@ fn assert_spelled_in_base64(case: &str, token: &str, position: &str) {
 /// (case, the keys one bucket holds — the listing walks them in this order.)
 ///
 /// A token names the first key the page did NOT return, so the SECOND key's length is what
-/// decides the token's base64 alignment: the rows carry one key of each length class modulo
-/// three — `9`, `1` and `8` characters — so every alignment class is read back.
+/// decides the token's base64 padding: the rows carry one key of each length class modulo
+/// three — `9`, `1` and `8` characters — so every padding class is read back.
 fn object_rows() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         ("a one-character name", vec!["a", "b"]),
@@ -164,13 +157,13 @@ fn object_rows() -> Vec<(&'static str, Vec<&'static str>)> {
     ]
 }
 
-/// RULE: every token the object listing mints is spelled in base64's URL-safe alphabet and
+/// RULE: every token the object listing mints is spelled in base64's standard alphabet and
 /// resumes the listing exactly where the page stopped when it is handed back on the query
-/// parameter the way a client hands a query value back.
+/// parameter — percent-encoded as a client encodes a query value, and verbatim.
 #[tokio::test]
-async fn an_object_listing_token_is_url_safe_base64_and_resumes_the_page() {
+async fn an_object_listing_token_is_standard_base64_and_resumes_the_page() {
     let router = router();
-    let mut seen_alignment: Vec<usize> = Vec::new();
+    let mut seen_padding: Vec<usize> = Vec::new();
 
     for (index, (case, keys)) in object_rows().into_iter().enumerate() {
         let bucket_name = format!("token-alphabet-objects-{index}");
@@ -195,9 +188,52 @@ async fn an_object_listing_token_is_url_safe_base64_and_resumes_the_page() {
         let token = object_token(case, &first);
         assert_spelled_in_base64(case, &token, keys[1]);
         assert_spelled_in_base64(case, &token, keys[0]);
-        seen_alignment.push(alignment(&token));
+        seen_padding.push(padding(&token));
 
-        // The token a client hands back, percent-encoded as a query value is.
+        // The token a client hands back, in each of the two spellings one value has on a
+        // query parameter: percent-encoded as an SDK writes it, and verbatim, whose `+`
+        // arrives as the space a query decoding reads it as.
+        for (hand_back, resumed) in [
+            (
+                "percent-encoded",
+                list_objects_v2(
+                    &router,
+                    &bucket_name,
+                    &format!("&continuation-token={}", handed_back_in_query(&token)),
+                )
+                .await,
+            ),
+            (
+                "verbatim",
+                list_objects_v2(
+                    &router,
+                    &bucket_name,
+                    &format!("&continuation-token={token}"),
+                )
+                .await,
+            ),
+        ] {
+            assert_eq!(
+                resumed.status,
+                200,
+                "case {case:?}/{hand_back}: the token this listing issued resumes it, got {} \
+                 with body {:?}",
+                resumed.status,
+                text(&resumed)
+            );
+            assert_eq!(
+                listing_of(&resumed).keys(),
+                keys[1..]
+                    .iter()
+                    .map(|key| (*key).to_string())
+                    .collect::<Vec<_>>(),
+                "case {case:?}/{hand_back}: the resumed page reports the keys the first page \
+                 left, got {:?}",
+                listing_of(&resumed).keys()
+            );
+        }
+
+        // The same token, echoed back as the request carried it.
         let resumed = list_objects_v2(
             &router,
             &bucket_name,
@@ -205,37 +241,19 @@ async fn an_object_listing_token_is_url_safe_base64_and_resumes_the_page() {
         )
         .await;
         assert_eq!(
-            resumed.status,
-            200,
-            "case {case:?}: the token this listing issued resumes it, got {} with body {:?}",
-            resumed.status,
-            text(&resumed)
-        );
-        assert_eq!(
-            listing_of(&resumed).keys(),
-            keys[1..]
-                .iter()
-                .map(|key| (*key).to_string())
-                .collect::<Vec<_>>(),
-            "case {case:?}: the resumed page reports the keys the first page left, got {:?}",
-            listing_of(&resumed).keys()
-        );
-
-        // The same token, echoed back as the request carried it.
-        assert_eq!(
             listing_of(&resumed).field("ContinuationToken"),
             token,
             "case {case:?}: the page echoes the token it was given"
         );
     }
 
-    // The rows covered every base64 alignment, so the rule was read back at each of them. An
-    // unpadded value carries its alignment in its width, so the classes are 0, 2 and 3
-    // characters past a multiple of four.
-    for class in [0_usize, 2, 3] {
+    // The rows covered every base64 padding class, so the rule was read back at each of
+    // them: a padded value carries its alignment in the number of `=` characters it ends
+    // with, which is 0, 1 or 2.
+    for class in [0_usize, 1, 2] {
         assert!(
-            seen_alignment.contains(&class),
-            "the rows must cover every base64 alignment class, got {seen_alignment:?} with \
+            seen_padding.contains(&class),
+            "the rows must cover every base64 padding class, got {seen_padding:?} with \
              {class} missing"
         );
     }

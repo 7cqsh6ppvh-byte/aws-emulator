@@ -50,11 +50,15 @@ const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
 /// The WHOLE message a refusal that resolved nothing for `member` carries: the service's one
-/// fixed sentence, whatever family the reference named — the member at fault is reported in
-/// `invalidParameter`, which is the member the model declares for naming it, so none of the
-/// attribution lives in the text. Stated here rather than read from the code under test.
-fn not_found_message(_member: &str) -> String {
-    RESOURCE_NOT_FOUND.to_string()
+/// fixed sentence, stated alone by the cluster and configuration surfaces and behind the
+/// `Invalid parameter <member>: ` framing the REPLICATOR surface names a parameter at fault
+/// with — the member at fault is reported in `invalidParameter` either way. Stated here rather
+/// than read from the code under test.
+fn not_found_message(member: &str) -> String {
+    match member {
+        REPLICATOR_ARN_MEMBER => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
+        _ => RESOURCE_NOT_FOUND.to_string(),
+    }
 }
 
 /// The whole message the tagging operations answer a well-formed `ResourceArn` they cannot

@@ -6,20 +6,20 @@
 //! service mints for the caller to hand back on the `continuation-token` query parameter —
 //! "you can use this ContinuationToken for the pagination of the list results"
 //! (`ListDirectoryBucketsRequest$ContinuationToken`), "an opaque value that Amazon S3
-//! understands" (`ListBucketMetricsConfigurationsOutput$NextContinuationToken`) — so every
-//! character of one is a character a URI query component carries unchanged (RFC 3986's
-//! unreserved set): the value a client hands back is then the value it was given whether the
-//! client percent-encodes it ([`handed_back_in_query`]) or returns it verbatim, and the one
-//! spelling of it that reaches the wire is the one inside the signature the client signed the
-//! hand-back with. Both alphabets this service writes a token in stay inside that set —
-//! lowercase hex, and base64's URL and filename safe alphabet without padding — so the encoded
-//! hand-back and the verbatim one are the SAME bytes for either.
+//! understands" (`ListBucketMetricsConfigurationsOutput$NextContinuationToken`) — so a client
+//! that returns the value it was given resumes the SAME page in either of the two spellings a
+//! query value has on the wire: percent-encoded, as an SDK writes one
+//! ([`handed_back_in_query`]), or verbatim. The hex alphabet one of this service's listings
+//! writes is inside RFC 3986's unreserved set end to end, so its two hand-backs are the same
+//! bytes; the standard base64 the object listings write carries characters a query component
+//! reads otherwise, and the service reads the verbatim spelling of those back as the value it
+//! handed out (`super::continuation_token_alphabet` states which listing writes which).
 //!
 //! The rows span what the rule generalises over: WHICH paged listing minted the token, which
-//! covers both alphabets this service writes a token in (`super::continuation_token_alphabet`
-//! states which listing writes which) — the OBJECT listing, whose token is base64, and the
-//! account's own bucket listing and its directory-bucket listing, whose tokens are lowercase
-//! hex — and, per listing, the position the token resumes at.
+//! covers both alphabets this service writes a token in — the OBJECT listing, whose token is
+//! base64, and the account's own bucket listing and its directory-bucket listing, whose tokens
+//! are lowercase hex — and, per listing, the position the token resumes at and the SPELLING
+//! the client hands it back in.
 //!
 //! Each call goes over the wire through the harness the bucket and object suites own, so what
 //! is pinned is the wire document.
@@ -27,7 +27,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{create_bucket, router, send_bytes_signed, Answer};
-use super::continuation_token_alphabet::handed_back_in_query;
+use super::continuation_token_alphabet::{handed_back_in_query, is_standard_base64};
 use super::list_buckets::list_buckets;
 use super::object_and_tagging_roundtrip::text;
 use super::object_storage::{list_objects_v2, listing_of, store_keys};
@@ -74,18 +74,18 @@ pub(crate) fn is_unreserved(token: &str) -> bool {
 }
 
 /// Whether `token` is written in one of the two alphabets this service writes a token in:
-/// lowercase hex, or base64's URL and filename safe alphabet without padding.
+/// lowercase hex, or base64's standard alphabet with its padding.
 fn is_a_published_alphabet(token: &str) -> bool {
-    !token.is_empty()
-        && token
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+    is_standard_base64(token)
+        || (!token.is_empty()
+            && token
+                .chars()
+                .all(|character| matches!(character, '0'..='9' | 'a'..='f')))
 }
 
 /// Assert the rule about the token ITSELF: it is written in one of the two alphabets this
-/// service publishes, both of which are inside the characters a query component carries
-/// unchanged — so the value a client hands back is the value it was given, percent-encoded or
-/// verbatim.
+/// service publishes, and a client that percent-encodes it as a query value hands back the
+/// same value — the encoding is reversible, so the service sees the characters it wrote.
 fn assert_a_published_alphabet(case: &str, token: &str) {
     assert!(
         is_a_published_alphabet(token),
@@ -95,20 +95,20 @@ fn assert_a_published_alphabet(case: &str, token: &str) {
     assert_travels_unchanged(case, token);
 }
 
-/// Assert the rule that holds for a token of EITHER alphabet: every character of it is one a
-/// query component carries unchanged, so percent-encoding it as a client encodes a query value
-/// leaves the value it hands back identical to the one it was given.
+/// Assert the rule that holds for a token of EITHER alphabet: percent-encoding it as a client
+/// encodes a query value and decoding that again is the value the listing handed out, so the
+/// hand-back names the cursor the service minted.
 fn assert_travels_unchanged(case: &str, token: &str) {
-    assert!(
-        is_unreserved(token),
-        "case {case:?}: a continuation token is written in the characters a query component \
-         carries unchanged, got {token:?}"
-    );
     let encoded = handed_back_in_query(token);
+    let decoded = percent_encoding::percent_decode_str(&encoded)
+        .decode_utf8()
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: the encoded hand-back must be UTF-8, got {error}")
+        });
     assert_eq!(
-        encoded, token,
-        "case {case:?}: the encoded hand-back and the verbatim hand-back must be the same \
-         bytes, got {encoded:?} for {token:?}"
+        decoded, token,
+        "case {case:?}: the encoded hand-back must decode to the value the listing handed \
+         out, got {encoded:?} for {token:?}"
     );
 }
 
@@ -175,22 +175,32 @@ async fn the_directory_bucket_listing_token_travels_unchanged_and_resumes_the_li
     );
 }
 
-/// RULE on the OBJECT listing, whose token is written in the same alphabet: the value handed
-/// back the way a client puts a query value on the wire resumes the listing.
+/// RULE on the OBJECT listing, whose token is the base64 one: the value handed back resumes
+/// the listing in EITHER spelling a client puts a query value on the wire in — percent-encoded
+/// as an SDK writes it, and verbatim.
 #[tokio::test]
 async fn the_object_listing_token_travels_unchanged_and_resumes_the_listing() {
     let router = router();
     let bucket_name = "token-query-safety-objects";
     create_bucket(&router, bucket_name, None, None).await;
-    // Keys of three lengths, so the token is minted at each of base64's alignment classes and
+    // Keys of three lengths, so the token is minted at each of base64's padding classes and
     // the rule is not read back at one alignment alone.
     let keys = ["a", "beta.txt", "media/2024/april.jpg"];
     store_keys(&router, bucket_name, &keys).await;
 
+    // The two spellings a client hands a query value back in, alternating down the pages so
+    // each of them resumes a page of this listing.
+    type HandBack = (&'static str, fn(&str) -> String);
+    let spellings: [HandBack; 2] = [
+        ("percent-encoded", |token| handed_back_in_query(token)),
+        ("verbatim", |token| token.to_string()),
+    ];
+
     let mut listed: Vec<String> = Vec::new();
     let mut query = "&max-keys=1".to_string();
     for page_number in 1..=keys.len() {
-        let case = format!("page {page_number} of the object listing");
+        let (spelling, hand_back) = spellings[page_number % spellings.len()];
+        let case = format!("page {page_number} of the object listing, handed back {spelling}");
         let page = list_objects_v2(&router, bucket_name, &query).await;
         assert_eq!(
             page.status,
@@ -212,10 +222,7 @@ async fn the_object_listing_token_travels_unchanged_and_resumes_the_listing() {
             continue;
         }
         assert_a_published_alphabet(&case, &token);
-        query = format!(
-            "&max-keys=1&continuation-token={}",
-            handed_back_in_query(&token)
-        );
+        query = format!("&max-keys=1&continuation-token={}", hand_back(&token));
     }
     let mut expected: Vec<String> = keys.iter().map(|key| (*key).to_string()).collect();
     expected.sort();
@@ -255,6 +262,11 @@ async fn the_bucket_listing_token_travels_unchanged_and_resumes_the_account() {
             )
         });
     assert_travels_unchanged(case, &token);
+    assert!(
+        is_unreserved(&token),
+        "case {case:?}: a hex token is written in the characters a query component carries \
+         unchanged, got {token:?}"
+    );
 
     // Handed back VERBATIM: a hex token needs no encoding at all.
     let resumed = list_buckets(&router, &format!("&max-buckets=1&continuation-token={token}")).await;
