@@ -356,7 +356,11 @@ async fn create_failure_reason(router: &MultiServiceRouter, case: &str, stack: &
 ///
 /// Read from the service's own wording rather than spelled again here, and without the
 /// `RequestId` it names, which a client reads off the sentence and no suite can predict.
-fn fixed_text_of_the_answered_failure(message: &str) -> String {
+///
+/// `pub(crate)` because more than one suite of this target reads what a provider's `FAILED`
+/// answer made the stack report (`custom_resource_response_status_legs.rs` asserts it for the
+/// failing leg of a two-leg lifecycle), and there is one reading of that sentence.
+pub(crate) fn fixed_text_of_the_answered_failure(message: &str) -> String {
     let one = custom_resource::answered_failure_reason(message, "one-request");
     let other = custom_resource::answered_failure_reason(message, "another-request");
     one.chars()
