@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateConfigurationBundle
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateConfigurationBundle`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateConfigurationBundle::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! COMMITS a new version of a configuration bundle into [`crate::state`]:
+//! "Updates a configuration bundle by creating a new version with the specified
+//! changes. Each update creates a new version in the version history." Nothing
+//! already committed is rewritten — the bundle gains a version, and the version
+//! the request builds on stays readable exactly as it was.
+//!
+//! The new version carries the content of its PRIMARY parent (the first entry of
+//! `parentVersionIds`, "the primary lineage parent") with the members the request
+//! supplied applied over it, so an update that names only a description leaves
+//! the components it did not mention where the parent had them.
+//!
+//! Only the ids, the ARN and the update instant are reported here — they are the
+//! members `UpdateConfigurationBundleResponse` declares — so what the new version
+//! holds is read back through `GetConfigurationBundle` (the latest version on the
+//! branch it landed on) or `GetConfigurationBundleVersion` (that version by id).
 //!
 //! ## Shape of an operation
 //!
@@ -117,6 +124,13 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// How many parents the widest lineage a commit of this family can claim has:
+/// "Merge commits have two parents: the target branch parent and the source
+/// branch parent"
+/// (`smithy_query(query="doc",shape="UpdateConfigurationBundleRequest",member="parentVersionIds")`),
+/// against the one parent a regular commit names.
+const MERGE_COMMIT_PARENTS: usize = 2;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -190,18 +204,232 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateConfigurationBundle` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateConfigurationBundleErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateConfigurationBundle"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateConfigurationBundleErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the configuration bundle store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // A replayed request carrying the same `clientToken` answers with the
+        // version that token first committed, rather than committing a second
+        // one: "If this token matches a previous request, the service ignores
+        // the request, but doesn't return an error."
+        if let Some((bundle_id, version_id)) = store
+            .replayed_configuration_bundle_version(Self::NAME, input.client_token.as_deref())
+        {
+            // `replayed_configuration_bundle_version` answers only for a version
+            // the store still holds, so neither lookup can miss.
+            if let Some(record) = store.configuration_bundles.get(&bundle_id) {
+                if let Some(committed) = record.version(&version_id) {
+                    return Ok(record.update_output(committed));
+                }
+            }
+        }
+
+        // The store is keyed by the `bundleId` the create minted; an id naming
+        // no stored bundle is the modelled 404 and nothing is committed for it.
+        let record = store
+            .configuration_bundles
+            .get(&input.bundle_id)
+            .ok_or_else(|| {
+                UpdateConfigurationBundleErrorModeled::ResourceNotFoundException(
+                    crate::state::configuration_bundle_not_found(),
+                )
+            })?;
+
+        // The lineage this commit claims: "Regular commits have a single parent.
+        // Merge commits have two parents: the target branch parent and the source
+        // branch parent." An update always builds on history the bundle already
+        // holds, so a commit naming no parent, or more parents than a merge has,
+        // is refused rather than stored as a lineage no read could make sense of.
+        let lineage_refused = || {
+            UpdateConfigurationBundleErrorModeled::ValidationException(
+                crate::state::field_validation_failed(
+                    "parentVersionIds",
+                    &format!(
+                        "must name one parent version for a regular commit or \
+                         {MERGE_COMMIT_PARENTS} for a merge commit, got {}",
+                        input.parent_version_ids.len()
+                    ),
+                ),
+            )
+        };
+        if input.parent_version_ids.len() > MERGE_COMMIT_PARENTS {
+            return Err(lineage_refused().into());
+        }
+        // "The first parent represents the primary" lineage, so it is the version
+        // this commit inherits its content from — and a commit with no parent at
+        // all is the lineage the sentence above refuses.
+        let primary_parent_id = input
+            .parent_version_ids
+            .first()
+            .cloned()
+            .ok_or_else(lineage_refused)?;
+        for parent_version_id in &input.parent_version_ids {
+            if record.version(parent_version_id).is_none() {
+                return Err(UpdateConfigurationBundleErrorModeled::ValidationException(
+                    crate::state::field_validation_failed(
+                        "parentVersionIds",
+                        &format!(
+                            "{parent_version_id} is not a version of configuration bundle {}",
+                            input.bundle_id
+                        ),
+                    ),
+                )
+                .into());
+            }
+        }
+        // Validated just above, so the primary parent is there to inherit from.
+        let primary_parent = record
+            .version(&primary_parent_id)
+            .ok_or_else(|| {
+                UpdateConfigurationBundleErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "the parent configuration bundle version could not be read".to_string(),
+                        ),
+                    },
+                )
+            })?
+            .clone();
+
+        // Where the commit lands: the branch the request named, or — "If not
+        // specified, inherits the parent's branch or defaults to mainline" — the
+        // primary parent's, which every stored version carries.
+        let branch_name = input
+            .branch_name
+            .clone()
+            .unwrap_or_else(|| primary_parent.branch_name.clone());
+
+        // "If the branch already exists, the first parent must be the latest
+        // version on that branch": a commit onto a branch continues that
+        // branch's history rather than forking it silently, so one built on a
+        // version another commit has already superseded is the modelled conflict.
+        // A branch holding no version yet is a branch this commit CREATES, which
+        // the sentence does not constrain.
+        if let Some(latest) = record.latest_on_branch(Some(&branch_name)) {
+            if latest.version_id != primary_parent_id {
+                return Err(UpdateConfigurationBundleErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(format!(
+                            "The first parent version must be the latest version on branch \
+                             '{branch_name}', which is {}",
+                            latest.version_id
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // "The updated name for the configuration bundle." The name is the
+        // bundle's own rather than a version's, and it stays unique within the
+        // account, so a rename onto a name another bundle holds is the same
+        // conflict a create of that name would get. A request restating the name
+        // the bundle already carries renames nothing and conflicts with nothing.
+        let rename = input
+            .bundle_name
+            .clone()
+            .filter(|name| *name != record.bundle_name);
+        let previous_name = record.bundle_name.clone();
+        if let Some(name) = &rename {
+            if store.configuration_bundle_names.contains_key(name) {
+                return Err(UpdateConfigurationBundleErrorModeled::ConflictException(
+                    crate::state::configuration_bundle_name_conflict(name),
+                )
+                .into());
+            }
+        }
+
+        // The version this update commits: "a new version with the specified
+        // changes", which is the primary parent's content with the members the
+        // request supplied applied over it. A member the request leaves out is
+        // not a member set to nothing — the commit keeps what its parent held, so
+        // an update naming only a description does not drop the components.
+        let version_id = store.mint_configuration_bundle_version_id(&previous_name, now);
+        let version = crate::state::ConfigurationBundleVersionRecord {
+            version_id: version_id.clone(),
+            components: input
+                .components
+                .map_or_else(|| primary_parent.components.clone(), |components| {
+                    components.into_iter().collect()
+                }),
+            description: input.description.or_else(|| primary_parent.description.clone()),
+            kms_key_arn: input
+                .kms_key_arn
+                .or_else(|| primary_parent.kms_key_arn.clone()),
+            parent_version_ids: input.parent_version_ids.clone(),
+            branch_name,
+            created_by: input.created_by,
+            commit_message: Some(input.commit_message),
+            created_at: now,
+        };
+
+        // The bundle was found above and nothing since has removed it.
+        let record = store
+            .configuration_bundles
+            .get_mut(&input.bundle_id)
+            .ok_or_else(|| {
+                UpdateConfigurationBundleErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the configuration bundle could not be read".to_string()),
+                    },
+                )
+            })?;
+        // The version history this commit would grow is bounded, so a caller
+        // looping on update meets a refusal instead of this process's memory
+        // limit. This operation models no quota error, so the ceiling is reported
+        // as the conflict it is: the bundle's own state cannot take the commit.
+        if !record.commit(version) {
+            return Err(UpdateConfigurationBundleErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(format!(
+                        "configuration bundle {} already holds the maximum of {} versions",
+                        input.bundle_id,
+                        crate::state::MAX_VERSIONS_PER_CONFIGURATION_BUNDLE
+                    )),
+                },
+            )
+            .into());
+        }
+        if let Some(name) = rename.clone() {
+            record.bundle_name = name;
+        }
+        // The version was just appended, so this lookup cannot miss.
+        let output = record
+            .version(&version_id)
+            .map(|committed| record.update_output(committed))
+            .ok_or_else(|| {
+                UpdateConfigurationBundleErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "the committed configuration bundle version could not be read back"
+                                .to_string(),
+                        ),
+                    },
+                )
+            })?;
+
+        // The name index addresses the bundle by the name it NOW carries, so a
+        // rename frees the old name for this account and reserves the new one.
+        if let Some(name) = rename {
+            store.configuration_bundle_names.remove(&previous_name);
+            store
+                .configuration_bundle_names
+                .insert(name, input.bundle_id.clone());
+        }
+        store.remember_configuration_bundle_version_client_token(
+            Self::NAME,
+            input.client_token,
+            &input.bundle_id,
+            &version_id,
+        );
+
+        Ok(output)
     }
 }

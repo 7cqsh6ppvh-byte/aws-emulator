@@ -993,13 +993,59 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         );
     }
 
+    /// The (bundle, version) a previous request to `operation` carrying this
+    /// `clientToken` committed, if the bundle is still held and the version it
+    /// names is still one of that bundle's.
+    pub fn replayed_configuration_bundle_version(
+        &self,
+        operation: &str,
+        client_token: Option<&str>,
+    ) -> Option<(String, String)> {
+        let (bundle_id, version_id) = self
+            .configuration_bundle_version_idempotency
+            .get(&token_key(operation, client_token?))?;
+        self.configuration_bundles
+            .get(bundle_id)
+            .and_then(|record| record.version(version_id))
+            .map(|_| (bundle_id.clone(), version_id.clone()))
+    }
+
+    /// Record which version of which bundle a `clientToken` committed for
+    /// `operation`, evicting the oldest record once
+    /// [`MAX_REMEMBERED_CLIENT_TOKENS`] are held, on the same rule as every
+    /// other idempotency record of this service.
+    pub fn remember_configuration_bundle_version_client_token(
+        &mut self,
+        operation: &str,
+        client_token: Option<String>,
+        bundle_id: &str,
+        version_id: &str,
+    ) {
+        let Some(token) = client_token else {
+            return;
+        };
+        remember_token(
+            &mut self.configuration_bundle_version_idempotency,
+            &mut self.configuration_bundle_version_idempotency_order,
+            token_key(operation, &token),
+            (bundle_id.to_string(), version_id.to_string()),
+        );
+    }
+
     /// Drop the idempotency records naming a configuration bundle that no longer
-    /// exists, for the same reason [`Self::forget_client_tokens_for`] does.
+    /// exists, for the same reason [`Self::forget_client_tokens_for`] does. A
+    /// bundle's deletion takes "all of its versions" with it, so the records
+    /// naming one of those versions go the same way.
     pub(super) fn forget_configuration_bundle_client_tokens_for(&mut self, bundle_id: &str) {
         self.configuration_bundle_idempotency
             .retain(|_, id| id != bundle_id);
         let live = &self.configuration_bundle_idempotency;
         self.configuration_bundle_idempotency_order
+            .retain(|token| live.contains_key(token));
+        self.configuration_bundle_version_idempotency
+            .retain(|_, (id, _)| id != bundle_id);
+        let live = &self.configuration_bundle_version_idempotency;
+        self.configuration_bundle_version_idempotency_order
             .retain(|token| live.contains_key(token));
     }
 

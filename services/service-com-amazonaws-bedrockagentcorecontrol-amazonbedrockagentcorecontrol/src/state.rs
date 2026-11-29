@@ -137,6 +137,7 @@ use crate::ops::types::{
     TargetSummary,
     ToolDefinition, ToolSchema, VersionCreatedBySource, VersionLineageMetadata,
     CreateWorkloadIdentityOutput, GetWorkloadIdentityOutput, UpdateWorkloadIdentityOutput,
+    UpdateConfigurationBundleOutput,
     UpdateGatewayOutput, UpdateGatewayTargetOutput, ValidationException, ValidationExceptionField,
     WafConfiguration,
     WorkloadIdentityDetails, WorkloadIdentityType,
@@ -3200,6 +3201,24 @@ impl ConfigurationBundleRecord {
         }
     }
 
+    /// What an update of this bundle reports: the four members
+    /// `UpdateConfigurationBundleResponse` declares, naming the version the
+    /// update committed and dating the bundle at that commit — `updatedAt` is
+    /// "The timestamp when the configuration bundle was updated", which
+    /// [`Self::commit`] moved to this version's instant, so the update and every
+    /// later read of the bundle report the same instant.
+    pub fn update_output(
+        &self,
+        version: &ConfigurationBundleVersionRecord,
+    ) -> UpdateConfigurationBundleOutput {
+        UpdateConfigurationBundleOutput {
+            bundle_arn: self.bundle_arn.clone(),
+            bundle_id: self.bundle_id.clone(),
+            version_id: version.version_id.clone(),
+            updated_at: timestamp(self.updated_at),
+        }
+    }
+
     /// What the deletion of this bundle reports: the three members
     /// `DeleteConfigurationBundleResponse` declares, with `status` the status of
     /// the deletion operation itself — `DELETING`, the one
@@ -3453,6 +3472,17 @@ pub struct ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState
     /// were first recorded, so the oldest record is the one evicted at the
     /// ceiling.
     configuration_bundle_idempotency_order: VecDeque<String>,
+    /// `<operation>/<clientToken>` -> the (`bundleId`, `versionId`) that token
+    /// first committed, so a replayed `UpdateConfigurationBundle` answers with
+    /// the version it first created instead of committing a second one. Held
+    /// apart from [`Self::configuration_bundle_idempotency`] because the record
+    /// names a VERSION of a bundle rather than the bundle itself; the key
+    /// carries the operation for the same reason as there.
+    configuration_bundle_version_idempotency: BTreeMap<String, (String, String)>,
+    /// The keys of [`Self::configuration_bundle_version_idempotency`] in the
+    /// order they were first recorded, so the oldest record is the one evicted
+    /// at the ceiling.
+    configuration_bundle_version_idempotency_order: VecDeque<String>,
     /// Every dataset, keyed by `datasetId` — the identifier every dataset route
     /// addresses it by, each holding the examples ingested into its DRAFT
     /// working copy. The key order is the deterministic list order a dataset
