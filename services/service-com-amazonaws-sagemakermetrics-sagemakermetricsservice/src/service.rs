@@ -24,7 +24,9 @@
 //!   correctly. EDITED HERE: a request whose ENVELOPE this service refuses is answered
 //!   in front of the modelled operation, because the status, the error code and the body
 //!   member each such refusal carries are this service's own and the refusal-wording
-//!   seam below chooses none of them. See [`envelope`].
+//!   seam below chooses none of them. What answers it takes the authorization decision
+//!   below first, so being answered in front of the operation does not put this service's
+//!   judgement of the request in front of IAM's. See [`envelope`].
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -49,7 +51,9 @@
 //! no point and a refused read reports none. That decision is a property of the request's
 //! identity, the action it names and the resources it addresses rather than of what a handler
 //! goes on to do, so it is stated ONCE in [`authorization`] and taken by each operation
-//! before it reads or writes the metric store.
+//! before it reads or writes the metric store — and by every other path that answers a
+//! request, the envelope refusal above included, before it words anything about what the
+//! request said.
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
@@ -90,6 +94,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The codec every modelled request of this service is read with, built ONCE here
     /// because [`Service::override_protocol`] hands back a borrow of it.
     protocol: unset_members::ItemsReadLeniently,
+    /// What serves a request whose envelope this service refuses, built ONCE here for the
+    /// same reason: [`Service::override_operation`] hands back a borrow of it. It holds the
+    /// shared engine, because the authorization decision it takes in front of that refusal
+    /// reads the caller's own identity and policies out of it.
+    refused_envelope: envelope::RefusedEnvelope<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -98,8 +107,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             protocol: unset_members::ItemsReadLeniently::new(),
+            refused_envelope: envelope::RefusedEnvelope::new(engine),
         }
     }
 }
@@ -145,7 +155,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // which is the only seam that owns the status, the error code and the body member
         // such a refusal carries ([`envelope`] says why). Everything else resolves
         // through the generated routing table and is served by the operation itself.
-        envelope::refuses(self.definition(), req).then_some(&envelope::REFUSED_ENVELOPE as _)
+        //
+        // Answering here does NOT move this service's judgement of the request in front of
+        // the IAM decision: what serves such a request takes that decision first, as every
+        // handler does and for the same reason ([`authorization`]).
+        envelope::refuses(self.definition(), req).then_some(&self.refused_envelope as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

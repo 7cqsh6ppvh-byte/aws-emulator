@@ -67,6 +67,19 @@
 //! nest: a member `Schema` carries its target's KIND but not its target's schema, so the one
 //! pairing of a list member to its item shape is stated here ([`item_schema`]) rather than
 //! walked generically, and anything nested deeper is left to the codec.
+//!
+//! # IAM decides before any of it
+//!
+//! None of the above is a decision about the CALLER, and AWS takes that one first: a request
+//! whose action the principal's identity-based policies do not allow is refused
+//! `AccessDeniedException` at the IAM layer, ahead of the service looking at what the request
+//! named, so it is told nothing about the resource it addressed and the call performs nothing
+//! (`crate::service::authorization`). Answering an envelope refusal in front of the modelled
+//! operation moves this service's own judgement of the request in front of that gate, which
+//! is the wrong order — so [`RefusedEnvelope`] takes the SAME decision each handler takes,
+//! on the resources the submitted body addresses
+//! (`crate::service::authorization::resources_submitted`), before any refusal above is
+//! worded. A caller the decision permits is answered exactly the refusal this layer derived.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
@@ -344,26 +357,46 @@ pub(super) fn refuses(definition: &dyn ErasedServiceDefinition, req: &RtRequest)
 /// body it cannot read stands); or the request names no operation this service serves,
 /// which is the router's routing failure to answer.
 fn refusal(definition: &dyn ErasedServiceDefinition, req: &RtRequest) -> Option<Refusal> {
+    let (_, input, members) = addressed(definition, req)?;
+    refusal_of(input, &members)
+}
+
+/// What `req` addresses and what it carried, read ONCE: the operation its routing key names,
+/// that operation's input shape, and the members its body carries. `None` for the same three
+/// outcomes [`refusal`] states.
+///
+/// One reading, because every layer that answers in front of the modelled operation needs the
+/// same three — the authorization decision taken on the resources the body addresses as much
+/// as the refusals below — and a body read twice is a body a request is charged for twice.
+fn addressed<'d>(
+    definition: &'d dyn ErasedServiceDefinition,
+    req: &'d RtRequest,
+) -> Option<(&'d str, &'static Schema, serde_json::Map<String, Value>)> {
     let key = definition.protocol().routing_key(req).ok()?;
     let input = super::input_schema(key)?;
     let members = submitted_members(req)?;
+    Some((key, input, members))
+}
+
+/// This layer's refusal of a request already read, in the order the passes are stated.
+fn refusal_of(input: &Schema, members: &serde_json::Map<String, Value>) -> Option<Refusal> {
     // A value that never became a value comes first: a member of the wrong JSON type is
     // not a member carrying nothing. The body's own top level is all this pass reads, so
     // the bound below is still decided before any ITEM of a batch is looked at.
-    if let Some(unreadable) = unreadable_top_level_member(input, &members) {
+    if let Some(unreadable) = unreadable_top_level_member(input, members) {
         return Some(unreadable);
     }
     // Then the work one call may ask for, before any item of it is read: the count of a
     // batch member is read off the member, not out of its items.
-    if asks_for_more_items_than_served(input, &members) {
+    if asks_for_more_items_than_served(input, members) {
         return Some(Refusal::UnhandledInternalFailure);
     }
     // Only then the items themselves, which is work this call has been admitted to ask
     // for: a batch past the bound above is never walked.
-    if let Some(unreadable) = unreadable_item_member(input, &members) {
+    if let Some(unreadable) = unreadable_item_member(input, members) {
         return Some(unreadable);
     }
-    unset_member_refusal(input, &members)
+    unset_member_refusal(input, members)
 }
 
 /// Whether the request carries more items in a batch member than one call of this service
@@ -585,18 +618,59 @@ fn carries_no_value(held: Option<&Value>) -> bool {
     }
 }
 
+/// The refusal a caller IAM does not allow is owed, in place of anything this layer judged
+/// about the request, or `None` when IAM allows the call.
+///
+/// The decision is the one every handler of this crate takes first — the action is the
+/// operation the request reached, the resources are the ones the submitted body addresses —
+/// and it is taken through `crate::service::authorization`, the one place this crate states
+/// it, in ONE call that resolves the caller and reads its policies once for every resource.
+/// The refusal is rendered through the protocol's own error serializer, so an unauthorized
+/// caller reads the same status, code and sentence here as from either handler.
+///
+/// It reads the members [`addressed`] already parsed, so taking this decision reads the body
+/// no second time.
+fn authorization_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    definition: &dyn ErasedServiceDefinition,
+    operation: &str,
+    members: &serde_json::Map<String, Value>,
+    ctx: &OperationContext<'_>,
+) -> Option<RtResponse> {
+    let resources = crate::service::authorization::resources_submitted(ctx, operation, members);
+    let denial = crate::service::authorization::refusal(engine, ctx, operation, &resources)?;
+    definition
+        .protocol()
+        .serialize_error(
+            &crate::scaffolded::AccessDeniedException::new(denial),
+            &crate::scaffolded::ACCESS_DENIED_SCHEMA,
+            crate::scaffolded::ACCESS_DENIED_CODE,
+            crate::scaffolded::ACCESS_DENIED_STATUS,
+        )
+        .ok()
+}
+
 /// The operation this service serves for a request its envelope refuses.
 ///
 /// An [`ErasedOperation`] rather than a response built in `Service::override_operation`,
-/// because that seam hands the router a BORROWED operation. It holds no state: the refusal
-/// is re-derived from the same request the router passes back into
-/// [`ErasedOperation::run`], so one value serves every such request.
-pub(super) struct RefusedEnvelope;
+/// because that seam hands the router a BORROWED operation. The refusal itself is re-derived
+/// from the same request the router passes back into [`ErasedOperation::run`], so one value
+/// serves every such request; what it does hold is the shared engine, because the
+/// authorization decision it takes in front of that refusal reads the caller's own identity
+/// and policies out of it — the same engine, reached the same way, as each handler's.
+pub(super) struct RefusedEnvelope<Eng> {
+    engine: ::std::sync::Arc<Eng>,
+}
 
-/// The one value of [`RefusedEnvelope`] this service hands back.
-pub(super) static REFUSED_ENVELOPE: RefusedEnvelope = RefusedEnvelope;
+impl<Eng> RefusedEnvelope<Eng> {
+    /// Build it from the shared engine, as `EmulatedService::new` builds every other part of
+    /// this service.
+    pub(super) fn new(engine: ::std::sync::Arc<Eng>) -> Self {
+        Self { engine }
+    }
+}
 
-impl ErasedOperation for RefusedEnvelope {
+impl<Eng: Send + Sync + 'static> ErasedOperation for RefusedEnvelope<Eng> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -604,12 +678,29 @@ impl ErasedOperation for RefusedEnvelope {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         let definition = svc.definition();
+        // What the request addresses and what it carried, read ONCE for both the decision
+        // below and the refusal after it.
+        let read = addressed(definition, req);
+        // IAM first, as AWS decides it in front of the service: a request this gate refuses
+        // never reached the service, so it is told nothing about what it named and nothing of
+        // this layer's own judgement of it is worded. A request that named no operation of
+        // this service, or carried no JSON object to read members from, names no action and no
+        // resources to decide: the paths below answer it.
+        if let Some((operation, _, members)) = read.as_ref() {
+            if let Some(denied) =
+                authorization_refusal(&*self.engine, definition, operation, members, ctx)
+            {
+                return Box::pin(std::future::ready(denied));
+            }
+        }
         // The same decision `Service::override_operation` made, re-derived from the same
         // request: this operation is reached only when it answered `Some`, so the refusal
         // is found again. Were it somehow not, the request is served exactly as the
         // generated routing table would serve it rather than refused in words nothing
         // decided.
-        let refused = refusal(definition, req).and_then(|refusal| refusal.response(definition));
+        let refused = read
+            .and_then(|(_, input, members)| refusal_of(input, &members))
+            .and_then(|refusal| refusal.response(definition));
         match refused {
             Some(response) => Box::pin(std::future::ready(response)),
             None => match definition

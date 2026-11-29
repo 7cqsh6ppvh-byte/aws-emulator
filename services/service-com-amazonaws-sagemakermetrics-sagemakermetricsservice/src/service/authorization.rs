@@ -37,6 +37,11 @@
 //! a request of this service ADDRESSES ([`trial_component_addressed`],
 //! [`referenced_resources`]).
 //!
+//! EVERY path of this crate that answers a request takes that decision first: each operation's
+//! own handler, from the input it was handed, and the envelope layer that answers a request in
+//! front of the modelled operation, from the members the body carried ([`resources_submitted`])
+//! — a request no input was ever built from is one AWS decides at the IAM layer all the same.
+//!
 //! # The resources a request addresses
 //!
 //! * `BatchPutMetrics` names the trial component it ingests for by NAME, so the resource is
@@ -81,16 +86,24 @@ pub fn trial_component_resource(region: &str, trial_component_name: &str) -> Str
 }
 
 /// The ARN of the trial component ONE request addresses: [`trial_component_resource`] in the
-/// Region the caller signed for.
+/// Region the caller signed for, and [`ANY_RESOURCE`] for a request whose name STATES nothing.
 ///
 /// The Region comes from the caller's own SigV4 credential scope, read through the control
 /// plane's `request_region` — the one reading of it the SageMaker services share, so a scope
 /// naming something that is not a Region cannot reshape the ARN's colon-delimited fields.
+///
+/// A name stating nothing is one the request left unset, by this service's one reading of a
+/// member's text (`crate::service::member_text`), and names no trial component — so such a
+/// request addresses no resource of its own and is judged against the wildcard IAM writes for
+/// one, exactly as a query carrying no reference is ([`referenced_resources`]).
 #[must_use]
 pub fn trial_component_addressed(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     trial_component_name: &str,
 ) -> String {
+    if crate::service::member_text::states_no_value(trial_component_name) {
+        return ANY_RESOURCE.to_string();
+    }
     trial_component_resource(&sagemaker_state::request_region(ctx), trial_component_name)
 }
 
@@ -109,6 +122,7 @@ pub fn trial_component_addressed(
 /// Repeats are collapsed, so a batch naming one resource in many elements is one decision.
 #[must_use]
 pub fn referenced_resources<'a>(references: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut seen: ::std::collections::HashSet<&'a str> = ::std::collections::HashSet::new();
     let mut resources: Vec<String> = Vec::new();
     for reference in references {
         let resource = if crate::service::member_text::states_no_value(reference) {
@@ -116,11 +130,122 @@ pub fn referenced_resources<'a>(references: impl Iterator<Item = &'a str>) -> Ve
         } else {
             reference
         };
-        if !resources.iter().any(|held| held == resource) {
+        // Membership through a set rather than a scan of what is already collected: the
+        // envelope layer takes this decision for a batch whose item count no bound has been
+        // applied to yet, so collapsing repeats must cost the request's own size and not its
+        // square.
+        if seen.insert(resource) {
             resources.push(resource.to_string());
         }
     }
     resources
+}
+
+/// The member a `BatchPutMetrics` names the trial component it ingests for with, as
+/// `smithy_query(query="shape",shape="BatchPutMetricsRequest")` spells it.
+const TRIAL_COMPONENT_NAME_MEMBER: &str = "TrialComponentName";
+
+/// The member a `BatchGetMetrics` carries its queries in, as
+/// `smithy_query(query="shape",shape="BatchGetMetricsRequest")` spells it.
+const METRIC_QUERIES_MEMBER: &str = "MetricQueries";
+
+/// The member one query references the resource it reads with, as
+/// `smithy_query(query="shape",shape="MetricQuery")` spells it.
+const RESOURCE_ARN_MEMBER: &str = "ResourceArn";
+
+/// The resources a request addresses, read off the MEMBERS ITS BODY CARRIED rather than off a
+/// deserialized input.
+///
+/// The envelope layer (`crate::service::envelope`) takes this decision for a request no input
+/// was ever built from — a value whose JSON type its member's shape cannot be read from never
+/// became one — and it has to be the SAME decision that operation's handler would take: the
+/// same action on the same resources. So which submitted member carries them is stated here,
+/// per operation, and each is handed to the one reading of it above:
+/// [`trial_component_addressed`] for the component an ingest names, [`referenced_resources`]
+/// for the references a read's queries carry.
+///
+/// A request that addresses no resource of its own — a batch carrying no item at all — is
+/// judged against [`ANY_RESOURCE`], as a query carrying no reference is, so every request this
+/// service serves is decided on at least one resource. An operation this service does not
+/// serve addresses nothing.
+///
+/// A batch is read only as far as the items ONE CALL SERVES
+/// ([`crate::state::MAX_ITEMS_PER_REQUEST`]): nothing past that bound is work this service
+/// would do for the request, which is refused for its size whatever the decision
+/// (`crate::service::envelope`), so reading it would let the request choose how much deciding
+/// one call costs.
+#[must_use]
+pub(crate) fn resources_submitted(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    routing_key: &str,
+    members: &::serde_json::Map<String, ::serde_json::Value>,
+) -> Vec<String> {
+    let Some(input) = super::input_schema(routing_key) else {
+        return Vec::new();
+    };
+    let addressed = match routing_key {
+        "BatchPutMetrics" => vec![trial_component_addressed(
+            ctx,
+            submitted_text(input, members, TRIAL_COMPONENT_NAME_MEMBER),
+        )],
+        "BatchGetMetrics" => referenced_resources(
+            submitted(input, members, METRIC_QUERIES_MEMBER)
+                .and_then(::serde_json::Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .take(crate::state::MAX_ITEMS_PER_REQUEST)
+                .map(|query| {
+                    // A query that is not an object carries no reference, exactly as one
+                    // leaving the member out does.
+                    query
+                        .as_object()
+                        .map(|fields| {
+                            submitted_text(
+                                crate::ops::types::METRIC_QUERY_SCHEMA,
+                                fields,
+                                RESOURCE_ARN_MEMBER,
+                            )
+                        })
+                        .unwrap_or_default()
+                }),
+        ),
+        // Unreachable while the mapping above names the keys this service serves, and a key it
+        // does not serve addresses nothing rather than everything.
+        _ => return Vec::new(),
+    };
+    if addressed.is_empty() {
+        return vec![ANY_RESOURCE.to_string()];
+    }
+    addressed
+}
+
+/// The text the request carried for the member of `shape` spelled `member_name`, and no text
+/// at all when it carried none there — which [`trial_component_addressed`] and
+/// [`referenced_resources`] both read as the request naming no resource.
+fn submitted_text<'a>(
+    shape: &::aws_smithy_schema::Schema,
+    members: &'a ::serde_json::Map<String, ::serde_json::Value>,
+    member_name: &str,
+) -> &'a str {
+    submitted(shape, members, member_name)
+        .and_then(::serde_json::Value::as_str)
+        .unwrap_or_default()
+}
+
+/// The value the request carried for the member of `shape` spelled `member_name`, found under
+/// the wire name the codec reads that member under
+/// (`service_common::json_wire_values::member_by_wire_name`, the workspace's one reading of a
+/// submitted key), so a member the model gives a `@jsonName` to is read under that name.
+fn submitted<'a>(
+    shape: &::aws_smithy_schema::Schema,
+    members: &'a ::serde_json::Map<String, ::serde_json::Value>,
+    member_name: &str,
+) -> Option<&'a ::serde_json::Value> {
+    members.iter().find_map(|(key, held)| {
+        let member = ::service_common::json_wire_values::member_by_wire_name(shape, key)?;
+        (member.member_name() == Some(member_name)).then_some(held)
+    })
 }
 
 /// `Some(message)` when IAM does not allow `sagemaker:<operation>` on one of the resources
@@ -130,6 +255,10 @@ pub fn referenced_resources<'a>(references: impl Iterator<Item = &'a str>) -> Ve
 /// Call it FIRST in a handler, before the metric store is read or written and before this
 /// service judges anything about the request: a request IAM refuses never reached the service
 /// on AWS, so it ingests nothing and reports nothing.
+///
+/// The whole request is decided in ONE call of the control plane's gate, which resolves the
+/// caller and reads its policy documents once for all of them: a batch addressing many
+/// resources is one caller resolution and one read of each document, not one per resource.
 #[must_use]
 pub fn refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -137,9 +266,8 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     operation: &str,
     resources: &[String],
 ) -> Option<String> {
-    resources
-        .iter()
-        .find_map(|resource| sagemaker_gate::authorize(engine, ctx, operation, resource).err())
+    let addressed: Vec<&str> = resources.iter().map(String::as_str).collect();
+    sagemaker_gate::authorize_each(engine, ctx, operation, &addressed).err()
 }
 
 #[cfg(test)]

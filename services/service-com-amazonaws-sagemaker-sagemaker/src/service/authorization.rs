@@ -92,13 +92,47 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     operation: &str,
     resource: &str,
 ) -> Result<(), String> {
+    authorize_each(engine, ctx, operation, ::std::slice::from_ref(&resource))
+}
+
+/// [`authorize`] over EVERY resource one request addresses: `Ok(())` when IAM permits the
+/// action on all of them, else the sentence refusing the FIRST one it does not.
+///
+/// The same decision, resource by resource, with the two things that do not vary with the
+/// resource hoisted out of the walk: the caller is resolved ONCE and its documents are READ
+/// once ([`iam::prepare_documents`]). So a request addressing many resources costs one
+/// resolution and one read of each document rather than one per resource — which is what
+/// keeps the work of deciding a batch proportional to the batch rather than to the batch times
+/// the documents in force.
+pub fn authorize_each<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    resources: &[&str],
+) -> Result<(), String> {
     let action = format!("{ACTION_PREFIX}:{operation}");
     let caller = caller(engine, ctx);
+    let documents = iam::prepare_documents(&caller.documents);
+    let boundary = caller.boundary.as_deref().map(iam::PreparedDocument::read);
+    resources
+        .iter()
+        .try_for_each(|resource| decide(&caller, &documents, boundary.as_ref(), &action, resource))
+}
+
+/// What IAM's two rules say about `action` on ONE `resource` for a caller already resolved and
+/// its documents already read: `Ok(())` when they permit it, else the sentence that refuses it.
+fn decide(
+    caller: &Caller,
+    documents: &[iam::PreparedDocument],
+    boundary: Option<&iam::PreparedDocument>,
+    action: &str,
+    resource: &str,
+) -> Result<(), String> {
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no such
     // element, so the decision below rests on the action and the resource.
-    let request = iam::Request::new(&action, resource, &caller.principals);
-    let identity_said = iam::identity_decision(&caller.documents, &request);
+    let request = iam::Request::new(action, resource, &caller.principals);
+    let identity_said = iam::identity_decision_prepared(documents, &request);
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
     // emulator cannot read, which only lifts the DEFAULT deny of a request no readable
@@ -106,7 +140,7 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     if identity_said == Decision::Denied {
         return Err(not_authorized(
             &caller.arn,
-            &action,
+            action,
             resource,
             "with an explicit deny in an identity-based policy",
         ));
@@ -116,7 +150,7 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     if !granted {
         return Err(not_authorized(
             &caller.arn,
-            &action,
+            action,
             resource,
             &format!("because no identity-based policy allows the {action} action"),
         ));
@@ -124,8 +158,9 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     // "A permissions boundary sets the maximum permissions that an identity-based policy can
     // grant" (IAM, permissions boundaries): a grant the boundary does not also allow is not a
     // permission the principal has. The account's own credential carries none.
-    if let Some(boundary) = &caller.boundary {
-        let reason = match iam::identity_decision(::std::slice::from_ref(boundary), &request) {
+    if let Some(boundary) = boundary {
+        let capped = ::std::slice::from_ref(boundary);
+        let reason = match iam::identity_decision_prepared(capped, &request) {
             Decision::Allowed => return Ok(()),
             // An explicit deny is a fact about the boundary document, so the refusal names
             // it; a boundary that merely states nothing withheld the grant the
@@ -135,7 +170,7 @@ pub fn authorize<Eng: Send + Sync + 'static>(
                 format!("because no permissions boundary allows the {action} action")
             }
         };
-        return Err(not_authorized(&caller.arn, &action, resource, &reason));
+        return Err(not_authorized(&caller.arn, action, resource, &reason));
     }
     Ok(())
 }
