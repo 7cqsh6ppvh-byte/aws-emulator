@@ -32,6 +32,42 @@ pub mod tabular_data;
 
 pub use recipe_steps::recipe_step_error_message;
 
+/// The forms DataBrew words a NOT-FOUND refusal in, each the whole sentence around the
+/// resource kind and the identifier the request carried.
+///
+/// Which form a refusal takes is decided by the resource kind ([`kind_not_found_form`])
+/// and, at the sites whose recorded wording differs from their kind's, by the site
+/// ([`SITE_NOT_FOUND_FORMS`]). The forms themselves live here once, so two refusals in one
+/// form cannot drift apart in anything but the kind and the identifier they name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotFoundForm {
+    /// The bare predicate: the kind, the identifier and `not found`, with no terminating
+    /// period (`Schedule nightly not found`).
+    ShortPredicate,
+    /// The service's sentence form: the capitalised kind, the identifier and the predicate,
+    /// ended with a period (`Dataset orders wasn't found.`).
+    KindSentence,
+    /// That same sentence without its terminating period (`Recipe orders wasn't found`).
+    KindPredicate,
+    /// The definite article with the kind in LOWER case, ended with a period (`The project
+    /// orders wasn't found.`).
+    ArticleSentence,
+}
+
+/// `form`'s sentence about `kind`'s `identifier`: the kind as DataBrew names it in prose,
+/// capitalised (`Dataset`, `Job`, `Recipe`, `Schedule`), and the identifier the request
+/// looked the resource up by.
+fn stated_not_found(form: NotFoundForm, kind: &str, identifier: &str) -> String {
+    match form {
+        NotFoundForm::ShortPredicate => format!("{kind} {identifier} not found"),
+        NotFoundForm::KindSentence => format!("{kind} {identifier} wasn't found."),
+        NotFoundForm::KindPredicate => format!("{kind} {identifier} wasn't found"),
+        NotFoundForm::ArticleSentence => {
+            format!("The {} {identifier} wasn't found.", kind.to_lowercase())
+        }
+    }
+}
+
 /// The resource kinds DataBrew states a refusal about in its SHORT form: the kind, the
 /// identifier the request carried and the bare predicate, with no terminating period
 /// (`Schedule nightly not found`, `Schedule nightly already exists`). Every other kind
@@ -69,6 +105,20 @@ fn not_found_stated_with_article(kind: &str) -> bool {
     DEFINITE_ARTICLE_NOT_FOUND_KINDS.contains(&kind)
 }
 
+/// The form `kind`'s own not-found refusals are worded in, wherever the kind is looked up
+/// by name: the short predicate for the kinds in [`SHORT_FORM_RESOURCE_KINDS`], the
+/// definite-article sentence for those in [`DEFINITE_ARTICLE_NOT_FOUND_KINDS`], and the
+/// capitalised bare-kind sentence for every other kind.
+fn kind_not_found_form(kind: &str) -> NotFoundForm {
+    if stated_in_short_form(kind) {
+        NotFoundForm::ShortPredicate
+    } else if not_found_stated_with_article(kind) {
+        NotFoundForm::ArticleSentence
+    } else {
+        NotFoundForm::KindSentence
+    }
+}
+
 /// The message DataBrew answers a `ResourceNotFoundException` with: the kind of
 /// resource the lookup addressed, the identifier the request carried for it, and the
 /// predicate stating it was not found.
@@ -79,18 +129,42 @@ fn not_found_stated_with_article(kind: &str) -> bool {
 /// which resource was missing, and of which kind. `kind` is the resource kind as
 /// DataBrew names it in prose, capitalised (`Dataset`, `Job`, `Recipe`, `Schedule`);
 /// `identifier` is what the request looked the resource up by. The sentence is the one
-/// DataBrew words that kind's refusals with: the short, period-less predicate for the
-/// kinds listed in [`SHORT_FORM_RESOURCE_KINDS`], the definite-article sentence for
-/// those in [`DEFINITE_ARTICLE_NOT_FOUND_KINDS`], and the capitalised bare-kind
-/// sentence for every other kind.
+/// DataBrew words that kind's refusals with ([`kind_not_found_form`]) — which is what
+/// every lookup of a kind states, bar the few SITES recorded wording it differently
+/// ([`not_found_message_stated_by`]).
 pub fn not_found_message(kind: &str, identifier: &str) -> String {
-    if stated_in_short_form(kind) {
-        format!("{kind} {identifier} not found")
-    } else if not_found_stated_with_article(kind) {
-        format!("The {} {identifier} wasn't found.", kind.to_lowercase())
-    } else {
-        format!("{kind} {identifier} wasn't found.")
-    }
+    stated_not_found(kind_not_found_form(kind), kind, identifier)
+}
+
+/// The refusal SITES — the operation stating the refusal, together with the resource kind
+/// it addressed — whose recorded not-found wording is NOT the form their kind's own lookups
+/// state ([`kind_not_found_form`]), and the form each of them states instead.
+///
+/// A kind's sentence is a property of the RESOURCE, and almost every refusal is worded by
+/// the kind alone — but not quite every one: the recipe PUBLISH states the recipe sentence
+/// without its terminating period while every recipe read ends in one, and the run lookup
+/// states a missing JOB with the definite article where every job lookup states the bare
+/// kind. What decides those two is therefore the site the refusal is stated at, and a site
+/// off this list keeps its kind's form, so one row here can never reword another operation.
+const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 2] = [
+    ("PublishRecipe", "Recipe", NotFoundForm::KindPredicate),
+    ("DescribeJobRun", "Job", NotFoundForm::ArticleSentence),
+];
+
+/// The message the refusal STATED BY `operation` about `kind`'s `identifier` answers with:
+/// the form that SITE words such a refusal in ([`SITE_NOT_FOUND_FORMS`]), else the form the
+/// kind's own lookups state ([`not_found_message`]).
+///
+/// `operation` is the modelled operation name the refusal is stated by. An operation whose
+/// refusal of a kind is worded like every other lookup of that kind needs no row and calls
+/// [`not_found_message`] directly, so the few sites recorded saying something else are the
+/// only ones that name themselves.
+pub fn not_found_message_stated_by(operation: &str, kind: &str, identifier: &str) -> String {
+    let form = SITE_NOT_FOUND_FORMS
+        .iter()
+        .find(|(stated_by, about, _)| *stated_by == operation && *about == kind)
+        .map_or_else(|| kind_not_found_form(kind), |(_, _, form)| *form);
+    stated_not_found(form, kind, identifier)
 }
 
 /// The message a lookup that addressed a (recipe, VERSION) pair answers its
@@ -103,6 +177,26 @@ pub fn not_found_message(kind: &str, identifier: &str) -> String {
 /// client can tell "no such recipe" from "that recipe holds no such version".
 pub fn recipe_version_not_found_message(name: &str, version: &str) -> String {
     format!("The recipe {name} for version {version} wasn't found.")
+}
+
+/// The message a lookup of a RUN of an existing job answers its
+/// `ResourceNotFoundException` with: the job name the request carried and the run id it
+/// asked for, which is a different sentence from the single-resource one
+/// [`not_found_message`] builds.
+///
+/// A run has no identity of its own — it is addressed by its job's name AND the minted run
+/// id (model: `DescribeJobRun`/`StopJobRun` bind both `Name` and `RunId` as required path
+/// labels) — so the resource that could not be resolved is the PAIR, and the sentence names
+/// both halves, exactly as the (recipe, version) pair sentence
+/// ([`recipe_version_not_found_message`]) does. A client polling a run therefore keeps the
+/// run id it asked for in the message.
+///
+/// This is the sentence for a run of a job that EXISTS. A lookup whose JOB does not exist
+/// never gets as far as the pair: it is refused about the job, in the form that site words a
+/// job miss in ([`not_found_message_stated_by`]), because the first identifier that failed
+/// to resolve is the job's name.
+pub fn job_run_not_found_message(job_name: &str, run_id: &str) -> String {
+    format!("Job Run with job name: {job_name} and runId: {run_id} was not found.")
 }
 
 /// The `ErrorMessage` a PER-ITEM version failure reports for a version the recipe does

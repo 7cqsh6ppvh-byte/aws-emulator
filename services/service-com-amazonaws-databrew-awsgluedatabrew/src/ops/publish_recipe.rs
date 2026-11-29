@@ -158,11 +158,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // This operation publishes a version OF a stored recipe, addressed by name, so
         // a name this account holds no recipe under is the one miss it can report: every
-        // recipe has a working version to publish from the moment it is created.
+        // recipe has a working version to publish from the moment it is created. The
+        // refusal is stated in the sentence this SITE words a recipe miss in — the kind's
+        // own sentence, less its terminating period.
         let Some(recipe) = store.recipes.get_mut(&input.name) else {
             return Err(PublishRecipeErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::not_found_message("Recipe", &input.name)),
+                    message: Some(crate::state::not_found_message_stated_by(
+                        Self::NAME,
+                        "Recipe",
+                        &input.name,
+                    )),
                 },
             )
             .into());

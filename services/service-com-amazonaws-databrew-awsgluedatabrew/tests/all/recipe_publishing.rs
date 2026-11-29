@@ -19,6 +19,16 @@
 //! every shape a `RecipeStepList` takes, and whether the publish carries a description
 //! of its own, none at all, or an empty one.
 //!
+//! Two of this operation's REFUSALS are pinned here as well, each over a table of its own:
+//! the sentence a publish states a recipe miss in — the recipe kind's own predicate with no
+//! terminating period, which the period-ending sentence of the recipe reads is held against
+//! ([`the_publish_refusal_is_the_recipe_sentence_without_its_period`]) — and the value a
+//! constraint refusal quotes, which is the one the request carried in full, wherever the
+//! request carried it and however long it was
+//! ([`a_constraint_refusal_quotes_the_whole_value_the_request_carried`], whose rows span
+//! several of this service's operations because the rule is the service's request-validation
+//! layer rather than this operation's).
+//!
 //! Every case drives the real wire path, so what is asserted is the HTTP status, the
 //! error code and the JSON body a client sees, read back through `DescribeRecipe`.
 
@@ -459,6 +469,12 @@ async fn an_earlier_version_keeps_the_definition_it_was_frozen_with() {
 
 /// A publish of a recipe this account holds none of is 404 `ResourceNotFoundException`
 /// naming the recipe that was looked up, and freezes nothing.
+///
+/// The sentence is the recipe kind's own — `Recipe <Name> wasn't found` — stated WITHOUT
+/// the terminating period: the period belongs to the site the refusal is stated at (this
+/// operation together with the kind it addressed) rather than to the kind alone, which
+/// [`the_publish_refusal_is_the_recipe_sentence_without_its_period`] holds against the
+/// recipe reads.
 #[tokio::test]
 async fn publishing_a_recipe_nobody_created_is_refused() {
     let emulator = Emulator::new();
@@ -484,7 +500,7 @@ async fn publishing_a_recipe_nobody_created_is_refused() {
             "case {case:?} ({name:?}): expected ResourceNotFoundException, got {:?}",
             refused.error_type
         );
-        let expected = format!("Recipe {name} wasn't found.");
+        let expected = publish_miss_message(name);
         assert_eq!(
             error_message(&refused),
             expected,
@@ -516,4 +532,239 @@ async fn publishing_a_recipe_nobody_created_is_refused() {
          got {} {:?}",
         unpublished.status, unpublished.body
     );
+}
+
+/// The sentence a publish states a recipe miss in: the recipe kind's own predicate, with
+/// the name the request carried and NO terminating period.
+fn publish_miss_message(name: &str) -> String {
+    format!("Recipe {name} wasn't found")
+}
+
+/// The period that ends a not-found sentence belongs to the refusal SITE, not to the
+/// resource kind: the publish states the recipe sentence without it, while every lookup
+/// that resolves the same kind by name ends its sentence in one. Both are asserted over the
+/// same names in the same emulator, so the difference is the site's and nothing about the
+/// name.
+#[tokio::test]
+async fn the_publish_refusal_is_the_recipe_sentence_without_its_period() {
+    let emulator = Emulator::new();
+
+    // The forms a recipe name takes: `RecipeName` is `len 1..255`
+    // (`smithy_query(query="shape", shape="RecipeName")`), and a lookup of a name no
+    // create would accept is still just a miss.
+    let names = [
+        ("a plain name", "absent-recipe".to_string()),
+        ("one character, the modelled minimum", "r".to_string()),
+        ("255 characters, the modelled maximum", "r".repeat(255)),
+        ("a name carrying a space", "an absent recipe".to_string()),
+        (
+            "characters a create would refuse, so nothing can hold it",
+            "under_score".to_string(),
+        ),
+    ];
+    for (case, name) in names {
+        let published = publish_recipe(&emulator, &name, None).await;
+        let expected = publish_miss_message(&name);
+        assert_eq!(
+            (published.status, published.error_type.as_deref()),
+            (404, Some("ResourceNotFoundException")),
+            "case {case:?}: expected 404 ResourceNotFoundException, got {} {:?}",
+            published.status,
+            published.body
+        );
+        assert_eq!(
+            error_message(&published),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            error_message(&published)
+        );
+        assert!(
+            !error_message(&published).ends_with('.'),
+            "case {case:?}: the publish states this refusal with no terminating period, got {:?}",
+            error_message(&published)
+        );
+
+        // The same miss, addressed by the recipe UPDATE, keeps the kind's sentence form —
+        // the period and all — so the period-less form is this one site's and has not been
+        // applied to the kind. Same kind, same error class, same emulator.
+        let updated = emulator
+            .call(
+                "PUT",
+                &format!("/recipes/{}", label(&name)),
+                Some(json!({"Description": "unchanged"})),
+            )
+            .await;
+        let with_period = format!("Recipe {name} wasn't found.");
+        assert_eq!(
+            (updated.status, updated.error_type.as_deref()),
+            (404, Some("ResourceNotFoundException")),
+            "case {case:?}: the recipe update must miss too, got {} {:?}",
+            updated.status,
+            updated.body
+        );
+        assert_eq!(
+            error_message(&updated),
+            with_period,
+            "case {case:?}: a recipe UPDATE keeps the kind's sentence, got {:?}",
+            error_message(&updated)
+        );
+    }
+}
+
+/// One refused request: where it is sent, what it carries, and the three things the
+/// clause states about the value that broke a bound.
+struct QuotedValueCase {
+    case: &'static str,
+    method: &'static str,
+    uri: String,
+    body: Option<Value>,
+    /// The lowerCamel member path the clause names.
+    member_path: &'static str,
+    /// The value the request sent, which the clause must echo IN FULL.
+    value: String,
+    /// The `@length` maximum the member declares, which the clause states.
+    limit: usize,
+}
+
+/// The validation envelope over one length-constraint clause.
+fn length_clause(value: &str, member_path: &str, limit: usize) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member_path}' failed to satisfy \
+         constraint: Member must have length less than or equal to {limit}"
+    )
+}
+
+/// Every row of the table: one violated `@length` maximum each, spanning the member
+/// bindings a request can carry a value at (the body, a URI path label, the query string),
+/// the operations that declare them, the size of the value (at the framework's own echo
+/// ceiling of 256 bytes, one past it, and far past it) and its encoding (ASCII and
+/// multi-byte, since `@length` counts characters while the elision counted bytes).
+///
+/// Each limit is the member's own modelled maximum (`smithy_query(query="operation",
+/// operation="PublishRecipe,CreateRecipe,CreateDataset,DescribeJobRun,ListJobRuns")`:
+/// `RecipeDescription` 0..1024, `DatasetName`/`JobRunId` 1..255, `NextToken` 1..2000).
+fn quoted_value_cases() -> Vec<QuotedValueCase> {
+    vec![
+        QuotedValueCase {
+            case: "PublishRecipe's Description, one character past its maximum",
+            method: "POST",
+            uri: "/recipes/any-recipe/publishRecipe".to_string(),
+            body: Some(json!({"Description": "q".repeat(1025)})),
+            member_path: "description",
+            value: "q".repeat(1025),
+            limit: 1024,
+        },
+        QuotedValueCase {
+            case: "PublishRecipe's Description, far past its maximum",
+            method: "POST",
+            uri: "/recipes/any-recipe/publishRecipe".to_string(),
+            body: Some(json!({"Description": "d".repeat(4096)})),
+            member_path: "description",
+            value: "d".repeat(4096),
+            limit: 1024,
+        },
+        QuotedValueCase {
+            case: "PublishRecipe's Description, multi-byte characters",
+            method: "POST",
+            uri: "/recipes/any-recipe/publishRecipe".to_string(),
+            body: Some(json!({"Description": "é".repeat(1025)})),
+            member_path: "description",
+            value: "é".repeat(1025),
+            limit: 1024,
+        },
+        QuotedValueCase {
+            case: "CreateRecipe's Description, the same member on another operation",
+            method: "POST",
+            uri: "/recipes".to_string(),
+            body: Some(json!({
+                "Name": "quoted",
+                "Steps": [{"Action": {"Operation": "DELETE"}}],
+                "Description": "c".repeat(1025),
+            })),
+            member_path: "description",
+            value: "c".repeat(1025),
+            limit: 1024,
+        },
+        QuotedValueCase {
+            case: "CreateDataset's Name in the body",
+            method: "POST",
+            uri: "/datasets".to_string(),
+            body: Some(json!({
+                "Name": "n".repeat(300),
+                "Input": {"S3InputDefinition": {"Bucket": "brew-bucket", "Key": "in.csv"}},
+            })),
+            member_path: "name",
+            value: "n".repeat(300),
+            limit: 255,
+        },
+        QuotedValueCase {
+            case: "CreateDataset's Name at the framework's own echo ceiling",
+            method: "POST",
+            uri: "/datasets".to_string(),
+            body: Some(json!({
+                "Name": "n".repeat(256),
+                "Input": {"S3InputDefinition": {"Bucket": "brew-bucket", "Key": "in.csv"}},
+            })),
+            member_path: "name",
+            value: "n".repeat(256),
+            limit: 255,
+        },
+        QuotedValueCase {
+            case: "DescribeJobRun's RunId, bound to a URI path label",
+            method: "GET",
+            uri: format!("/jobs/any-job/jobRun/{}", "r".repeat(300)),
+            body: None,
+            member_path: "runId",
+            value: "r".repeat(300),
+            limit: 255,
+        },
+        QuotedValueCase {
+            case: "ListJobRuns' NextToken, bound to the query string",
+            method: "GET",
+            uri: format!("/jobs/any-job/jobRuns?nextToken={}", "t".repeat(2001)),
+            body: None,
+            member_path: "nextToken",
+            value: "t".repeat(2001),
+            limit: 2000,
+        },
+    ]
+}
+
+/// A value outside a modelled bound is refused in the validation envelope whose clause
+/// quotes the value the request carried IN FULL — however long it was, and wherever the
+/// request carried it. The envelope, the clause count, the member path and the requirement
+/// stay the framework's; only the value half is the one the caller submitted.
+#[tokio::test]
+async fn a_constraint_refusal_quotes_the_whole_value_the_request_carried() {
+    let emulator = Emulator::new();
+
+    for case in quoted_value_cases() {
+        let refused = emulator
+            .call(case.method, &case.uri, case.body.clone())
+            .await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_deref()),
+            (400, Some("ValidationException")),
+            "case {:?}: expected 400 ValidationException, got {} {:?}",
+            case.case,
+            refused.status,
+            refused.body
+        );
+        let expected = length_clause(&case.value, case.member_path, case.limit);
+        assert_eq!(
+            error_message(&refused),
+            expected,
+            "case {:?}: expected the whole submitted value quoted, got {:?}",
+            case.case,
+            error_message(&refused)
+        );
+        // And nothing of the framework's own elision survives: neither a byte-count
+        // marker AWS never emits, nor a value shorter than the one that was sent.
+        assert!(
+            !error_message(&refused).contains(" bytes]"),
+            "case {:?}: no byte-count marker may appear in the message, got {:?}",
+            case.case,
+            error_message(&refused)
+        );
+    }
 }

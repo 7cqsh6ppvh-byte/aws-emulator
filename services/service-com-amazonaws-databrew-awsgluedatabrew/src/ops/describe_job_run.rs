@@ -187,13 +187,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        // A run is addressed by its job's name AND the minted run id, so which half of
-        // that pair the store does not hold is what the message names: a job nobody
-        // created, or a run id this job never minted.
+        // A run is addressed by its job's name AND the minted run id, so the lookup
+        // resolves that pair in order and the refusal names the FIRST identifier that
+        // failed to resolve: a job this account holds nothing under is refused about the
+        // job, in the form this site words a job miss in, while a job that exists whose
+        // run id names no run it minted is refused about the pair, in the one sentence a
+        // (job, run) miss is worded with — both halves the request carried, so a client
+        // polling a run keeps the run id it asked for.
         if !store.jobs.contains_key(&input.name) {
             return Err(DescribeJobRunErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::not_found_message("Job", &input.name)),
+                    message: Some(crate::state::not_found_message_stated_by(
+                        Self::NAME,
+                        "Job",
+                        &input.name,
+                    )),
                 },
             )
             .into());
@@ -204,7 +212,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(DescribeJobRunErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::not_found_message("Job run", &input.run_id)),
+                    message: Some(crate::state::job_run_not_found_message(
+                        &input.name,
+                        &input.run_id,
+                    )),
                 },
             )
             .into());
