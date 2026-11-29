@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListImports
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListImports`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Lists the import tasks of the account the request acts on, newest page last, with the
+//! status of each read from the clock rather than stored.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListImports::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A listing REPORTS: it places nothing and settles nothing. An import's status follows
+//! from the instants its record holds (`crate::state::ImportRecord::status`), so two reads
+//! at the same instant answer the same task and reading a task never moves it on.
+//!
+//! Application Migration Service is account-scoped, so this operation — which models
+//! `UninitializedAccountException` — refuses with it while the account is uninitialized.
 //!
 //! ## Shape of an operation
 //!
@@ -81,11 +81,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `ListImportsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#ListImports")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#ListImports",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListImportsErrorModeled {
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -139,18 +146,97 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListImports` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListImportsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListImports"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListImportsErrorModeled::InternalServerException(crate::state::state_unavailable())
+        })?;
+        // `ListImports` models no `accountID`, so it lists the imports of the account the
+        // request is signed for.
+        let account = crate::state::account_key(None);
+        let now = ::std::time::SystemTime::now();
+
+        // `nextToken` is this service's own cursor, and only a string this service issued
+        // is a token: the marker below plus the `importID` the previous page ended on. A
+        // resume-after key rather than a positional offset, so the cursor keeps its meaning
+        // when the selection changes between pages.
+        let resume_after = match input.next_token.as_deref() {
+            None | Some("") => None,
+            Some(token) => Some(token.strip_prefix(PAGE_TOKEN_PREFIX).ok_or_else(|| {
+                ListImportsErrorModeled::ValidationException(crate::state::validation_failed())
+            })?),
+        };
+        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+            .unwrap_or(MAX_PAGE_SIZE as usize)
+            // Defensive only: the modelled `MaxResultsType` range 1..1000 is already
+            // refused at the boundary, so no out-of-range value reaches this handler.
+            .clamp(1, MAX_PAGE_SIZE as usize);
+
+        let store = state.lock();
+        if !store.is_initialized(&account) {
+            return Err(ListImportsErrorModeled::UninitializedAccountException(
+                crate::state::uninitialized_account(),
+            )
+            .into());
+        }
+
+        let matching: Vec<&crate::state::ImportRecord> = store
+            .imports_of(&account)
+            .into_iter()
+            .filter(|import| matches_filters(import, input.filters.as_ref()))
+            .collect();
+        // The page starts after the import the token names. A token naming an import this
+        // selection does not hold cannot be resumed — it is a token for a selection that no
+        // longer exists — so it is refused rather than served as some other page.
+        let start = match resume_after {
+            None => 0usize,
+            Some(last_returned) => matching
+                .iter()
+                .position(|import| import.import_id == last_returned)
+                .map(|index| index.saturating_add(1))
+                .ok_or_else(|| {
+                    ListImportsErrorModeled::ValidationException(crate::state::validation_failed())
+                })?,
+        };
+        let page: Vec<&crate::state::ImportRecord> =
+            matching.iter().copied().skip(start).take(page_size).collect();
+        // A token only when imports remain after this page, so a caller that follows tokens
+        // sees every import exactly once.
+        let next_token = if start.saturating_add(page.len()) < matching.len() {
+            page.last()
+                .map(|import| format!("{PAGE_TOKEN_PREFIX}{}", import.import_id))
+        } else {
+            None
+        };
+        let items: Vec<ImportTask> = page.iter().map(|import| import.to_shape(now)).collect();
+
+        Ok(ListImportsOutput {
+            items: Some(items),
+            next_token,
+        })
     }
+}
+
+/// The largest page `maxResults` can ask for, and the page size used when the request names
+/// none: the model's `MaxResultsType` range is 1..1000.
+const MAX_PAGE_SIZE: i32 = 1000;
+
+/// The marker every `nextToken` this operation issues carries, ahead of the `importID` the
+/// page ended on, so a string the service never issued cannot be mistaken for a cursor.
+const PAGE_TOKEN_PREFIX: &str = "mgn-imports-";
+
+/// Whether `import` satisfies every filter the request set. An absent filter, and a
+/// present-but-empty id list, select everything.
+fn matches_filters(
+    import: &crate::state::ImportRecord,
+    filters: Option<&ListImportsRequestFilters>,
+) -> bool {
+    let Some(filters) = filters else {
+        return true;
+    };
+    if let Some(ids) = filters.import_i_ds.as_ref() {
+        if !ids.is_empty() && !ids.contains(&import.import_id) {
+            return false;
+        }
+    }
+    true
 }

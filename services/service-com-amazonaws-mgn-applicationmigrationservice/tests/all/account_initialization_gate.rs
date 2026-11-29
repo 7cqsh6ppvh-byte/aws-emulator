@@ -183,9 +183,9 @@ fn gated_calls(account: Option<&str>) -> Vec<(String, &'static str, Value)> {
 }
 
 /// Every gated operation answers the same modelled refusal, with the same fixed
-/// sentence, while the account it acts on is uninitialized — in the body's `__type`, in
-/// the `x-amzn-errortype` header restJson1 resolves an error shape from, and in
-/// `message`.
+/// sentence, while the account it acts on is not initialized — in the
+/// body's `__type`, in the `x-amzn-errortype` header restJson1 resolves an error shape from,
+/// and in `message`.
 #[tokio::test]
 async fn every_gated_operation_refuses_an_uninitialized_account() {
     // The account this emulator serves is initialized from the start, so its

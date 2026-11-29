@@ -1,15 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartImport
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartImport`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Runs the inventory sheet an Amazon S3 object holds into this account's waves,
+//! applications and source servers, and answers the modelled `ImportTask` that records it.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartImport::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An import is a BULK WRITE of the migration plan. The object the request names is read
+//! through this emulator's own Amazon S3 (`service_common::s3_object_read`, the one reading
+//! of what an object store's answer established), its rows are placed by NAME
+//! (`crate::state::apply_import_sheet`: a name the account already holds is changed in place,
+//! a name it does not hold mints the record), and the task reports per-entity created and
+//! modified counts for what that did. A sheet that could not be read at all places nothing
+//! and its task settles `FAILED`, with `ListImportErrors` reporting why — the task is still
+//! the answer, because the request itself was well formed.
+//!
+//! The rows are placed as the import starts, so every record it creates is in the store from
+//! that moment; what the clock owes is the task's own settlement, read from
+//! `crate::state::IMPORT_SETTLES_AFTER` rather than stored, so a caller that reads the task
+//! straight after starting it still sees it running.
+//!
+//! `clientToken` is modelled `@idempotencyToken`, so the token is recorded WITH the request
+//! it was first used for: a repeat carrying the same arguments answers the first import's
+//! task and starts nothing, and a repeat carrying different arguments is the modelled
+//! `ConflictException` (409) for an idempotent request whose arguments are inconsistent with
+//! the ones the token was first used with.
+//!
+//! Application Migration Service is account-scoped, so this operation — which models
+//! `UninitializedAccountException` — refuses with it, ahead of any other check, while the
+//! account is uninitialized. The import store is bounded by `crate::state::IMPORT_QUOTA` and
+//! refuses past it with the modelled `ServiceQuotaExceededException` (402).
 //!
 //! ## Shape of an operation
 //!
@@ -86,7 +104,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `StartImportError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#StartImport")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#StartImport",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum StartImportErrorModeled {
     ConflictException(ConflictException),
@@ -94,6 +118,7 @@ pub enum StartImportErrorModeled {
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -147,18 +172,224 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartImport` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartImportErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartImport"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartImportErrorModeled::InternalServerException(crate::state::state_unavailable())
+        })?;
+        // `StartImport` models no `accountID`, so the import runs for the account the
+        // request is signed for.
+        let account = crate::state::account_key(None);
+        let region = crate::state::request_region(ctx.parts());
+        let started_at = ::std::time::SystemTime::now();
+        let source = input.s3_bucket_source.clone();
+        // Stored sorted, so the tags a read reports are in one stable order.
+        let tags: ::std::collections::BTreeMap<String, String> =
+            input.tags.clone().unwrap_or_default().into_iter().collect();
+        let client_token = input
+            .client_token
+            .as_deref()
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+
+        // The checks that decide whether this call runs at all are taken under the store,
+        // which is released again before the object store is asked anything: nothing here
+        // holds a store guard across a hop.
+        {
+            let store = state.lock();
+
+            // The account gate is evaluated ahead of every other check, so an
+            // uninitialized account is told so rather than being told about an object, a
+            // token or a quota.
+            if !store.is_initialized(&account) {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &source.s3_bucket,
+                    "refused: UninitializedAccountException",
+                );
+                return Err(StartImportErrorModeled::UninitializedAccountException(
+                    crate::state::uninitialized_account(),
+                )
+                .into());
+            }
+
+            // `@idempotencyToken`: a repeat under a token an import was already started
+            // with is about THAT import. Carrying the same arguments it is a retry of the
+            // call that started it, so it answers that task and starts nothing; carrying
+            // different ones it is a different request reusing the token, which is the
+            // modelled conflict.
+            if let Some(token) = client_token.as_deref() {
+                if let Some(existing) = store.import_with_token(&account, token) {
+                    if existing.was_started_by(&source, &tags) {
+                        let replayed = existing.to_shape(started_at);
+                        crate::state::audit(
+                            ctx.parts(),
+                            Self::NAME,
+                            &account,
+                            &existing.import_id,
+                            "replayed",
+                        );
+                        return Ok(StartImportOutput {
+                            import_task: Some(replayed),
+                        });
+                    }
+                    crate::state::audit(
+                        ctx.parts(),
+                        Self::NAME,
+                        &account,
+                        &existing.import_id,
+                        "refused: ConflictException",
+                    );
+                    return Err(StartImportErrorModeled::ConflictException(
+                        crate::state::idempotent_arguments_inconsistent(),
+                    )
+                    .into());
+                }
+            }
+
+            // The store is bounded per account AND in total, and the bound is read ahead
+            // of reading anything: see `crate::state::IMPORT_QUOTA`.
+            if store.import_store_is_full(&account) {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &source.s3_bucket,
+                    "refused: ServiceQuotaExceededException",
+                );
+                return Err(StartImportErrorModeled::ServiceQuotaExceededException(
+                    crate::state::import_quota_exceeded(&account),
+                )
+                .into());
+            }
+        }
+
+        // The sheet is the object's BYTES, so it is read from the object store that owns
+        // them — this emulator's own Amazon S3, over the in-process callback — and what
+        // that store ANSWERED decides what the import can place.
+        let read = ::service_common::s3_object_read::read_object(
+            ctx.callback(),
+            &region,
+            &source.s3_bucket,
+            &source.s3_key,
+            None,
+            crate::state::MAX_IMPORT_SHEET_BYTES,
+        )
+        .await;
+        let sheet = sheet_of(&read, &source);
+
+        let mut store = state.lock();
+        // Re-read under the borrow the record is written with: both gates hold however
+        // many imports are in flight.
+        if !store.is_initialized(&account) {
+            return Err(StartImportErrorModeled::UninitializedAccountException(
+                crate::state::uninitialized_account(),
+            )
+            .into());
+        }
+        if store.import_store_is_full(&account) {
+            return Err(StartImportErrorModeled::ServiceQuotaExceededException(
+                crate::state::import_quota_exceeded(&account),
+            )
+            .into());
+        }
+
+        // The rows are placed as the import starts, so every record it creates is in the
+        // store from this moment. A sheet that could not be read places nothing, and its
+        // task settles `FAILED` carrying the one error that says why.
+        let (counts, failures, unplaceable) = match sheet {
+            Ok(rows) => {
+                let (counts, failures) =
+                    store.apply_import_sheet(&account, &region, &rows, started_at);
+                (counts, failures, false)
+            }
+            Err(failure) => (crate::state::ImportCounts::default(), vec![failure], true),
+        };
+
+        let import_id = store.mint_import_id();
+        let import = crate::state::ImportRecord {
+            arn: crate::state::import_arn(&region, &import_id),
+            import_id,
+            account_id: account.clone(),
+            s3_bucket_source: source,
+            client_token,
+            tags,
+            started_at,
+            settles_at: started_at + crate::state::IMPORT_SETTLES_AFTER,
+            counts,
+            failures,
+            unplaceable,
+        };
+
+        let started = import.to_shape(started_at);
+        // The store answers whether it took the record, and a success is reported only for
+        // a record it holds.
+        if !store.insert_import(import) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                started.import_id.as_deref().unwrap_or_default(),
+                "refused: InternalServerException",
+            );
+            return Err(StartImportErrorModeled::InternalServerException(
+                crate::state::import_not_stored(),
+            )
+            .into());
+        }
+        crate::state::audit(
+            ctx.parts(),
+            Self::NAME,
+            &account,
+            started.import_id.as_deref().unwrap_or_default(),
+            "started",
+        );
+        Ok(StartImportOutput {
+            import_task: Some(started),
+        })
+    }
+}
+
+/// The rows the object store's answer established, or the ONE failure an import that can
+/// place nothing reports.
+///
+/// Each outcome of the read is a different fact: an object the store answered it holds
+/// nothing at, or may not be read, is an error in what the REQUEST named (the modelled
+/// `VALIDATION_ERROR`), while an object no read could get through — larger than one import
+/// reads, or a read nothing answered — is an error in RUNNING the import
+/// (`PROCESSING_ERROR`), and so is a file that is no inventory sheet only once it has been
+/// read: a file whose header names no column of the template is what the request pointed at,
+/// so that is a validation error too.
+fn sheet_of(
+    read: &::service_common::s3_object_read::ObjectRead,
+    source: &S3BucketSource,
+) -> Result<Vec<crate::state::SheetRow>, crate::state::ImportFailure> {
+    use ::service_common::s3_object_read::ObjectRead;
+
+    match read {
+        ObjectRead::Served(bytes) => crate::state::import_sheet::read_sheet(
+            bytes,
+            crate::state::MAX_IMPORT_SHEET_ROWS,
+        )
+        .map_err(|fault| {
+            crate::state::ImportFailure::of_the_import(
+                crate::state::IMPORT_ERROR_VALIDATION,
+                crate::state::sheet_fault_raw_error(&fault),
+            )
+        }),
+        ObjectRead::Absent => Err(crate::state::ImportFailure::of_the_import(
+            crate::state::IMPORT_ERROR_VALIDATION,
+            crate::state::absent_object_raw_error(source),
+        )),
+        ObjectRead::Denied => Err(crate::state::ImportFailure::of_the_import(
+            crate::state::IMPORT_ERROR_VALIDATION,
+            crate::state::denied_object_raw_error(source),
+        )),
+        ObjectRead::Unreadable | ObjectRead::Unanswered => {
+            Err(crate::state::ImportFailure::of_the_import(
+                crate::state::IMPORT_ERROR_PROCESSING,
+                crate::state::unreadable_object_raw_error(source),
+            ))
+        }
     }
 }

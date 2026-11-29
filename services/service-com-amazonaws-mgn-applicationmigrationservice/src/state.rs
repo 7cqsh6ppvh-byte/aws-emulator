@@ -66,6 +66,19 @@ pub use launch_configuration_defaults::*;
 mod network_migration_insights;
 pub use network_migration_insights::*;
 
+/// The IMPORT concern: the import task `StartImport` records, what running its inventory
+/// sheet placed in the account's waves, applications and source servers, and the rows it
+/// could not place, which `ListImports` and `ListImportErrors` report. Re-exported like
+/// every other part of this state.
+mod imports;
+pub use imports::*;
+
+/// The INVENTORY SHEET an import reads: the ONE reading of what each column of the import
+/// template names. Re-exported, so a handler reaches it through `crate::state` like every
+/// other part of this state.
+pub mod import_sheet;
+pub use import_sheet::{SheetFault, SheetRow};
+
 use crate::ops::types::{
     ApplicationAggregatedStatus, CidrMapping, ConflictException, ConnectorSsmCommandConfig,
     CreateApplicationOutput, CreateConnectorOutput, CreateNetworkMigrationDefinitionOutput,
@@ -381,6 +394,11 @@ pub struct ComAmazonawsMgnApplicationmigrationserviceState {
     /// `ListNetworkMigrationInsights` pages in a stable order and a `nextToken` resumes
     /// where the previous page stopped.
     pub network_migration_insight_order: Vec<String>,
+    /// Every import task, by `importID`.
+    pub imports: HashMap<String, ImportRecord>,
+    /// The `importID`s in the order the imports were started, so `ListImports` pages in a
+    /// stable order and a `nextToken` resumes where the previous page stopped.
+    pub import_order: Vec<String>,
 }
 
 impl ComAmazonawsMgnApplicationmigrationserviceState {
