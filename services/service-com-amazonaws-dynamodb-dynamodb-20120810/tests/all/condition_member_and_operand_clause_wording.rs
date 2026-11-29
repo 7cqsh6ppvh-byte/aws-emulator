@@ -6,10 +6,11 @@
 //! than one request:
 //!
 //! * a value operand outside the closed set of types its update operator accepts is refused
-//!   naming the operator, the operand's own type in the UPPER-CASE vocabulary this family of
-//!   messages spells a type with, and the one name DynamoDB gives the value-operand type
-//!   set — whichever of the two operators refused it and whichever surface carried the
-//!   expression;
+//!   naming the operator, the operand's own type and the name of the value-operand domain
+//!   the clause is about — the domain that ADMITS that type when either of the two does (a
+//!   number is an `ADD` operand and nothing else) and otherwise the domain the refusing
+//!   operator required, each domain spelling the type in its own vocabulary — whichever
+//!   surface carried the expression;
 //! * which ENVELOPE a clause about one of the legacy condition members carries follows the
 //!   OPERATION: the two reads that narrow their result with such a member state the clause
 //!   bare, while the single-item writes that state their intent through one count it in the
@@ -35,9 +36,14 @@ fn key() -> Value {
     json!({"pk": {"S": "k1"}})
 }
 
-/// The one name an operand-type refusal gives the value-operand domain, whichever of the two
-/// operators refused the operand.
-const TYPE_SET: &str = "ALLOWED_FOR_ADD_OPERAND";
+/// The NAME DynamoDB publishes for the domain of the types that may be an `ADD` operand,
+/// which is the domain a clause names when the operand's type belongs to it — or when `ADD`
+/// is the operator that refused the operand.
+const ADD_TYPE_SET: &str = "ALLOWED_FOR_ADD_OPERAND";
+
+/// The NAME it publishes for the domain of the types that may be a `DELETE` operand, which
+/// is the domain a `DELETE` clause names for a type NEITHER domain admits.
+const DELETE_TYPE_SET: &str = "ALLOWED_FOR_DELETE_OPERAND";
 
 /// The envelope a clause the operation counts carries.
 const ENVELOPE: &str = "1 validation error detected: ";
@@ -62,38 +68,40 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 }
 
 /// Every `AttributeValue` type NEITHER update operator accepts, as a value of that type,
-/// beside the type name the operand-type refusal spells it with: the documented type name in
-/// upper case (`smithy_query(query="shape",
-/// shape="com.amazonaws.dynamodb#AttributeValue")`), one word per part of it.
-fn operands_outside_both_domains() -> Vec<(&'static str, Value)> {
+/// beside the two type names the two operand-type clauses spell it with: the documented type
+/// name in UPPER CASE for the ADD-operand clause and that documented name as written for the
+/// DELETE-operand one (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#AttributeValue")`).
+fn operands_outside_both_domains() -> Vec<(&'static str, &'static str, Value)> {
     vec![
-        ("STRING", json!({"S": "text"})),
-        ("BINARY", json!({"B": "AQI="})),
-        ("MAP", json!({"M": {"inner": {"S": "v"}}})),
-        ("LIST", json!({"L": [{"S": "v"}]})),
-        ("NULL", json!({"NULL": true})),
-        ("BOOL", json!({"BOOL": true})),
+        ("STRING", "String", json!({"S": "text"})),
+        ("BINARY", "Binary", json!({"B": "AQI="})),
+        ("MAP", "Map", json!({"M": {"inner": {"S": "v"}}})),
+        ("LIST", "List", json!({"L": [{"S": "v"}]})),
+        ("NULL", "Null", json!({"NULL": true})),
+        ("BOOL", "Boolean", json!({"BOOL": true})),
     ]
 }
 
 /// The whole message such an operand earns.
-fn operand_message(operator: &str, operand_type: &str) -> String {
+fn operand_message(operator: &str, operand_type: &str, type_set: &str) -> String {
     format!(
         "{ENVELOPE}Invalid UpdateExpression: Incorrect operand type for operator or function; \
-         operator: {operator}, operand type: {operand_type}, typeSet: {TYPE_SET}"
+         operator: {operator}, operand type: {operand_type}, typeSet: {type_set}"
     )
 }
 
 #[tokio::test]
-async fn a_value_operand_outside_its_operator_domain_names_its_type_in_upper_case() {
+async fn a_value_operand_outside_its_operator_domain_names_the_domain_the_clause_is_about() {
     let router = seeded().await;
 
     // Every type outside both domains, through both operators, on the path each operator
-    // could otherwise be applied to.
+    // could otherwise be applied to. A type neither domain admits names the domain of the
+    // operator that refused it, in that domain's own vocabulary.
     for operator in ["ADD", "DELETE"] {
         let path = if operator == "ADD" { "n" } else { "ss" };
-        for (type_name, operand) in operands_outside_both_domains() {
-            let case = format!("{operator} {path} an operand of type {type_name}");
+        for (upper_case, documented, operand) in operands_outside_both_domains() {
+            let case = format!("{operator} {path} an operand of type {upper_case}");
             let (status, body) = call(
                 &router,
                 "UpdateItem",
@@ -105,7 +113,11 @@ async fn a_value_operand_outside_its_operator_domain_names_its_type_in_upper_cas
                 }),
             )
             .await;
-            let expected = operand_message(operator, type_name);
+            let expected = if operator == "ADD" {
+                operand_message(operator, upper_case, ADD_TYPE_SET)
+            } else {
+                operand_message(operator, documented, DELETE_TYPE_SET)
+            };
             assert_eq!(
                 (status, error_code(&body).as_str(), message(&body)),
                 (400, "ValidationException", expected.clone()),
@@ -115,7 +127,8 @@ async fn a_value_operand_outside_its_operator_domain_names_its_type_in_upper_cas
     }
 
     // A NUMBER is inside `ADD`'s domain and outside `DELETE`'s, so it is the one type whose
-    // refusal depends on the operator: `DELETE` names it, `ADD` applies it.
+    // refusal depends on the operator: `DELETE` names it — against the ADD-operand domain,
+    // the domain a number belongs to — and `ADD` applies it.
     let (status, body) = call(
         &router,
         "UpdateItem",
@@ -127,7 +140,7 @@ async fn a_value_operand_outside_its_operator_domain_names_its_type_in_upper_cas
         }),
     )
     .await;
-    let expected = operand_message("DELETE", "NUMBER");
+    let expected = operand_message("DELETE", "NUMBER", ADD_TYPE_SET);
     assert_eq!(
         (status, error_code(&body).as_str(), message(&body)),
         (400, "ValidationException", expected.clone()),
