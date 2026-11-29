@@ -3585,6 +3585,15 @@ impl ComAmazonawsCloudformationCloudformationState {
     /// ([`stack_for_physical_resource_does_not_exist`]), rather than reporting a deleted
     /// resource as a live one.
     ///
+    /// What each stack is searched for is the resources a read of it REPORTS right now
+    /// ([`StoredStack::reported_resources`]) — the same set `DescribeStackResource`,
+    /// `DescribeStackResources` and `ListStackResources` answer from — so every resource a
+    /// client can read an id off locates the stack holding it, including one an operation
+    /// still in flight has already created (a resource of a stack held at a wait condition,
+    /// or one whose owning service has not reported it ready). A lookup over the last
+    /// COMPLETED deployment instead would answer that a stack carrying the resource does not
+    /// exist while another reader of the same stack reports that resource under that very id.
+    ///
     /// The first stack carrying the id wins, and this emulator derives a generated physical
     /// id from the stack id, so two stacks collide only where their templates NAME the same
     /// resource.
@@ -3603,7 +3612,7 @@ impl ComAmazonawsCloudformationCloudformationState {
             .iter()
             .filter(|stack| stack.region == region && stack.is_live())
             .find(|stack| {
-                stack.resources.iter().any(|deployed| {
+                stack.reported_resources().iter().any(|deployed| {
                     deployed.resource.physical_resource_id == physical_resource_id
                 })
             })
