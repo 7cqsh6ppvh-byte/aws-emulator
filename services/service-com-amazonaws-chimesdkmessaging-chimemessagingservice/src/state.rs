@@ -780,6 +780,35 @@ impl ChannelRecord {
         }
     }
 
+    /// Whether this channel is ELASTIC: a channel created with an
+    /// `ElasticChannelConfiguration` is the only kind that has sub-channels.
+    pub fn is_elastic(&self) -> bool {
+        self.elastic_channel_configuration.is_some()
+    }
+
+    /// Whether a request carrying `sub_channel_id` is admitted on this channel, and why it
+    /// is not when it is not.
+    ///
+    /// `SubChannelId` is modelled OPTIONAL on every operation that takes it and addresses a
+    /// SUB-CHANNEL of the channel the request names. Only an elastic channel has
+    /// sub-channels, so a channel with no `ElasticChannelConfiguration` must not be given
+    /// one — a verdict that depends on the RESOLVED channel and on nothing else about the
+    /// request, least of all on the value supplied.
+    ///
+    /// One function, so every operation that accepts the member decides elasticity from the
+    /// same place and refuses for the same reason.
+    pub fn sub_channel_admission(
+        &self,
+        sub_channel_id: Option<&str>,
+    ) -> Result<(), SubChannelRefusal> {
+        match (sub_channel_id, self.is_elastic()) {
+            // The request addresses the channel itself, which every channel is.
+            (None, _) => Ok(()),
+            (Some(_), false) => Err(SubChannelRefusal::NonElasticChannel),
+            (Some(_), true) => Err(SubChannelRefusal::SubChannelsUnserved),
+        }
+    }
+
     /// The message with `message_id`, if this channel holds it.
     pub fn message(&self, message_id: &str) -> Option<&ChannelMessageRecord> {
         self.messages.iter().find(|m| m.message_id == message_id)
@@ -913,7 +942,8 @@ impl ChannelMessageRecord {
             persistence: Some(self.persistence.clone()),
             status: Some(self.status_structure()),
             message_attributes: self.visible_attributes(),
-            // Sub-channels belong to elastic channels, which this slice does not serve.
+            // No message a sub-channel holds is stored here, and a request addressing one
+            // never reaches this projection ([`ChannelRecord::sub_channel_admission`]).
             sub_channel_id: None,
             content_type: self.content_type.clone(),
             target: self.target.clone(),
@@ -1003,7 +1033,9 @@ impl ChannelMembershipRecord {
             channel_arn: Some(channel_arn.to_string()),
             created_timestamp: Some(date_time(self.created_millis)),
             last_updated_timestamp: Some(date_time(self.last_updated_millis)),
-            // Sub-channels belong to elastic channels, which this slice does not serve.
+            // No membership a sub-channel holds is stored here, and a request addressing
+            // one never reaches this projection
+            // ([`ChannelRecord::sub_channel_admission`]).
             sub_channel_id: None,
         }
     }
@@ -1120,6 +1152,50 @@ pub const CHANNEL_FLOW_STILL_ASSOCIATED_MESSAGE: &str =
 /// sentence states.
 pub const CHANNEL_FLOW_NOT_ASSOCIATED_MESSAGE: &str =
     "Channel flow provided in the request is not associated with the channel.";
+
+/// The `Message` a request that names a `SubChannelId` on a channel that is NOT elastic is
+/// refused with, beside the modelled `BadRequestException` (HTTP 400, `Code` `BadRequest`)
+/// that every operation accepting the member declares.
+///
+/// A sub-channel is a dimension only an ELASTIC channel has — one created with an
+/// `ElasticChannelConfiguration` — so a channel without that configuration has no
+/// sub-channel for the request to address, whatever value it supplied. The sentence is the
+/// one Amazon Chime SDK Messaging itself answers for that refusal (observed in the AWS wire
+/// recordings this behaviour was implemented against) and it is FIXED text: it names
+/// neither the sub-channel the caller asked for nor the channel it asked on, so a client
+/// that matches on it matches every such refusal.
+pub const NON_ELASTIC_SUB_CHANNEL_MESSAGE: &str =
+    "Non elastic channel must not specify SubChannelId.";
+
+/// Why a request's `SubChannelId` is not admitted on the channel it addresses —
+/// [`ChannelRecord::sub_channel_admission`]'s verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubChannelRefusal {
+    /// The channel carries no `ElasticChannelConfiguration`, so it has no sub-channels at
+    /// all: the modelled `BadRequestException` with [`NON_ELASTIC_SUB_CHANNEL_MESSAGE`].
+    NonElasticChannel,
+    /// The channel IS elastic, so the request addresses one of its sub-channels — the
+    /// routing dimension this service holds no state for ([`sub_channels_unserved`]).
+    SubChannelsUnserved,
+}
+
+/// The answer a request that addresses a sub-channel of an ELASTIC channel owes: HTTP 501,
+/// because nothing here holds a sub-channel's memberships or messages, so there is no state
+/// to serve the read or to write the change into.
+///
+/// Stated once, generically over an operation's error channel, so the honest "not written
+/// yet" answer reads the same whichever operation carried the `SubChannelId` — and so it
+/// can never be confused with the modelled 400 a NON-elastic channel owes
+/// ([`NON_ELASTIC_SUB_CHANNEL_MESSAGE`]), which is a property of the request rather than of
+/// this emulator.
+pub fn sub_channels_unserved<E>(operation: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::NotImplemented(crate::scaffolded::NotImplemented {
+        message: format!(
+            "{operation} with a SubChannelId is not implemented in this emulator: an elastic \
+             channel's sub-channels hold no memberships and no messages here"
+        ),
+    })
+}
 
 /// Why a `NextToken` yielded no cursor — the REASON the refusal below names.
 ///

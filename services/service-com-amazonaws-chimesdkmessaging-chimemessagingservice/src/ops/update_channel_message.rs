@@ -179,18 +179,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // Sub-channels exist only on elastic channels, which this slice does not serve.
-        if let Some(sub_channel_id) = &input.sub_channel_id {
-            return Err(UpdateChannelMessageErrorModeled::BadRequestException(
-                BadRequestException {
-                    code: Some("BadRequest".to_string()),
-                    message: Some(format!(
-                        "SubChannelId {sub_channel_id:?} is not supported: this emulator does not serve elastic channels"
-                    )),
-                },
-            )
-            .into());
-        }
         // The edited content is stored, so it is held to the same per-message retention
         // budget as the content a send stores.
         let request_bytes = crate::state::message_bytes(
@@ -221,6 +209,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
+        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
+        // elastic one has.
+        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
+            return Err(sub_channel_refused(refusal, Self::NAME));
+        }
         let channel_arn = channel.arn.clone();
         let message = channel
             .messages
@@ -277,6 +270,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Sub-channels are not served, so no sub-channel is echoed back.
             sub_channel_id: None,
         })
+    }
+}
+
+/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
+/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
+/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
+fn sub_channel_refused(
+    refusal: crate::state::SubChannelRefusal,
+    operation: &str,
+) -> UpdateChannelMessageError {
+    match refusal {
+        crate::state::SubChannelRefusal::NonElasticChannel => {
+            UpdateChannelMessageErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string()),
+            })
+            .into()
+        }
+        crate::state::SubChannelRefusal::SubChannelsUnserved => {
+            crate::state::sub_channels_unserved(operation)
+        }
     }
 }
 

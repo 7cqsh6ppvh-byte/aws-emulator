@@ -18,6 +18,12 @@
 //! this slice implements that resolves a channel resource: reads, lists, creates, updates
 //! and deletes), the reason the resource cannot be resolved (never created, deleted, the
 //! sub-resource absent, the channel unreadable, the caller banned), and the HTTP method.
+//!
+//! The suite also covers the refusal a RESOLVED channel owes a request that addresses a
+//! resource dimension it does not have: a `SubChannelId` names a sub-channel, which only an
+//! ELASTIC channel has, so every operation that accepts the member refuses it on a channel
+//! created without an `ElasticChannelConfiguration` with HTTP 400 `BadRequestException`,
+//! `Code` `BadRequest` and one fixed sentence that carries no value from the request.
 
 use serde_json::{json, Value};
 
@@ -1164,4 +1170,591 @@ async fn an_app_instance_arn_that_names_no_app_instance_is_refused() {
         listed.status,
         listed.body
     );
+}
+
+// ---------------------------------------------------------------------------
+// SubChannelId: the dimension only an ELASTIC channel has
+// ---------------------------------------------------------------------------
+
+/// The `Message` a `SubChannelId` on a channel that is NOT elastic is refused with, as AWS
+/// words that refusal. The WHOLE sentence is fixed text: it carries neither the sub-channel
+/// the caller named nor the channel it named, so every such refusal reads identically.
+const NON_ELASTIC_SUB_CHANNEL: &str = "Non elastic channel must not specify SubChannelId.";
+
+/// The `SubChannelId` values the tables below span, taken from the modelled shape's own
+/// constraints (`smithy_query(query="shape", shape="SubChannelId")`: `len 1..128`, pattern
+/// `^[-_a-zA-Z0-9]*$`): the shortest id the length allows, a digits-only id, one carrying
+/// both punctuation characters the pattern admits, and one at the modelled maximum length.
+/// The refusal must be the same sentence for all of them.
+fn sub_channel_ids() -> Vec<String> {
+    vec![
+        "a".to_string(),
+        "1".to_string(),
+        "sub-channel_7B".to_string(),
+        "s".repeat(128),
+    ]
+}
+
+/// Every request this slice serves that accepts the optional `SubChannelId`, carrying
+/// `sub`: the operation's name, HTTP method, URI and body, with the member in the query or
+/// in the body exactly as the model binds it.
+///
+/// `token` keeps the idempotency tokens distinct between rows of one table.
+fn sub_channel_requests(
+    channel: &str,
+    message_id: &str,
+    member: &str,
+    sub: &str,
+    token: &str,
+) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
+    vec![
+        (
+            "ListChannelMemberships",
+            "GET",
+            format!(
+                "/channels/{}/memberships?sub-channel-id={}",
+                encode(channel),
+                encode(sub)
+            ),
+            None,
+        ),
+        (
+            "ListChannelMessages",
+            "GET",
+            format!(
+                "/channels/{}/messages?sub-channel-id={}",
+                encode(channel),
+                encode(sub)
+            ),
+            None,
+        ),
+        (
+            "GetChannelMessage",
+            "GET",
+            format!(
+                "/channels/{}/messages/{}?sub-channel-id={}",
+                encode(channel),
+                encode(message_id),
+                encode(sub)
+            ),
+            None,
+        ),
+        (
+            "GetChannelMessageStatus",
+            "GET",
+            format!(
+                "/channels/{}/messages/{}?scope=message-status&sub-channel-id={}",
+                encode(channel),
+                encode(message_id),
+                encode(sub)
+            ),
+            None,
+        ),
+        (
+            "DeleteChannelMessage",
+            "DELETE",
+            format!(
+                "/channels/{}/messages/{}?sub-channel-id={}",
+                encode(channel),
+                encode(message_id),
+                encode(sub)
+            ),
+            None,
+        ),
+        (
+            "RedactChannelMessage",
+            "POST",
+            format!(
+                "/channels/{}/messages/{}?operation=redact",
+                encode(channel),
+                encode(message_id)
+            ),
+            Some(json!({ "SubChannelId": sub })),
+        ),
+        (
+            "UpdateChannelMessage",
+            "PUT",
+            format!(
+                "/channels/{}/messages/{}",
+                encode(channel),
+                encode(message_id)
+            ),
+            Some(json!({ "Content": "edited", "SubChannelId": sub })),
+        ),
+        (
+            "SendChannelMessage",
+            "POST",
+            format!("/channels/{}/messages", encode(channel)),
+            Some(json!({
+                "Content": "routed nowhere",
+                "Type": "STANDARD",
+                "Persistence": "PERSISTENT",
+                "ClientRequestToken": format!("sub-send-{token}"),
+                "SubChannelId": sub,
+            })),
+        ),
+        (
+            "CreateChannelMembership",
+            "POST",
+            format!("/channels/{}/memberships", encode(channel)),
+            Some(json!({ "MemberArn": OUTSIDER, "Type": "DEFAULT", "SubChannelId": sub })),
+        ),
+        (
+            "DescribeChannelMembership",
+            "GET",
+            format!(
+                "/channels/{}/memberships/{}?sub-channel-id={}",
+                encode(channel),
+                encode(member),
+                encode(sub)
+            ),
+            None,
+        ),
+        (
+            "DeleteChannelMembership",
+            "DELETE",
+            format!(
+                "/channels/{}/memberships/{}?sub-channel-id={}",
+                encode(channel),
+                encode(member),
+                encode(sub)
+            ),
+            None,
+        ),
+    ]
+}
+
+/// Seed one PERSISTENT message sent by `bearer` and answer its `MessageId`.
+async fn seed_message(emulator: &Emulator, bearer: &str, channel: &str, token: &str) -> String {
+    let reply = emulator
+        .call(
+            bearer,
+            "POST",
+            &format!("/channels/{}/messages", encode(channel)),
+            Some(&json!({
+                "Content": "seeded",
+                "Type": "STANDARD",
+                "Persistence": "PERSISTENT",
+                "ClientRequestToken": token,
+            })),
+        )
+        .await;
+    assert_eq!(
+        reply.status, 201,
+        "seeding a message must answer 201, got {} {:?}",
+        reply.status, reply.body
+    );
+    reply.body["MessageId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("SendChannelMessage must return a MessageId, got {:?}", reply.body))
+        .to_string()
+}
+
+/// RULE: a `SubChannelId` addresses a SUB-CHANNEL of the channel the request names, and only
+/// an elastic channel — one created with an `ElasticChannelConfiguration` — has any, so every
+/// operation that accepts the member refuses it on a channel that carries no such
+/// configuration with HTTP 400 `BadRequestException`, `Code` `BadRequest` and the one fixed
+/// sentence [`NON_ELASTIC_SUB_CHANNEL`], into which nothing from the request is interpolated.
+///
+/// The rows span the operation (every one this slice serves that accepts `SubChannelId`,
+/// with the member bound in the query and in the body), the id supplied
+/// ([`sub_channel_ids`], across the modelled length and pattern), and the channel's `Mode`
+/// and `Privacy` — because the verdict depends on the channel's elasticity and on nothing
+/// else. `DeleteChannelMessage` and `DeleteChannelMembership` also pin the ORDER: the
+/// request is malformed for this channel whoever sent it, so the 400 is reached by a caller
+/// whose role on the channel would not carry the action at all.
+#[tokio::test]
+async fn a_sub_channel_id_on_a_non_elastic_channel_is_refused_with_the_fixed_sentence() {
+    let emulator = Emulator::new();
+
+    // Both `ChannelMode` values beside both `ChannelPrivacy` values: the creator is a
+    // member and a moderator of each, so every row's channel resolves for it.
+    for (index, (mode, privacy)) in [
+        ("UNRESTRICTED", "PUBLIC"),
+        ("RESTRICTED", "PRIVATE"),
+        ("UNRESTRICTED", "PRIVATE"),
+        ("RESTRICTED", "PUBLIC"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let label = format!("{mode}/{privacy}");
+        let channel = emulator
+            .channel(
+                &format!("standard-{index}"),
+                &format!("standard-token-{index}"),
+                mode,
+                privacy,
+            )
+            .await;
+        let added = emulator
+            .call(
+                CREATOR,
+                "POST",
+                &format!("/channels/{}/memberships", encode(&channel)),
+                Some(&json!({ "MemberArn": MEMBER, "Type": "DEFAULT" })),
+            )
+            .await;
+        assert_eq!(
+            added.status, 201,
+            "case {label}: seeding the member must answer 201, got {} {:?}",
+            added.status, added.body
+        );
+        let message_id = seed_message(
+            &emulator,
+            CREATOR,
+            &channel,
+            &format!("seed-token-{index}"),
+        )
+        .await;
+
+        for (position, sub) in sub_channel_ids().iter().enumerate() {
+            for (operation, method, uri, body) in sub_channel_requests(
+                &channel,
+                &message_id,
+                MEMBER,
+                sub,
+                &format!("{index}-{position}"),
+            ) {
+                let reply = emulator.call(CREATOR, method, &uri, body.as_ref()).await;
+                assert_eq!(
+                    (
+                        reply.status,
+                        reply.error_code(),
+                        error_shape(&reply),
+                        reply.body["Code"].as_str().unwrap_or("<no Code>"),
+                        refusal_message(&reply),
+                    ),
+                    (
+                        400,
+                        "BadRequestException",
+                        "BadRequestException",
+                        "BadRequest",
+                        NON_ELASTIC_SUB_CHANNEL,
+                    ),
+                    "case {operation} on a {label} channel with SubChannelId of {} \
+                     character(s): expected HTTP 400 BadRequestException / BadRequest \
+                     {NON_ELASTIC_SUB_CHANNEL:?}, got {} {:?}",
+                    sub.len(),
+                    reply.status,
+                    reply.body
+                );
+                // A one- or two-character id can occur inside the sentence's own words, so
+                // the "nothing is interpolated" check is made with the ids that cannot.
+                if sub.len() > 2 {
+                    assert!(
+                        !refusal_message(&reply).contains(sub.as_str()),
+                        "case {operation} on a {label} channel: the sentence is fixed text, \
+                         so the supplied SubChannelId must not appear in it, got {:?}",
+                        refusal_message(&reply)
+                    );
+                }
+            }
+        }
+
+        // Nothing the refused calls addressed changed: the message is still readable and
+        // unredacted, with the content it was sent with, and both memberships survive.
+        let read = emulator
+            .call(
+                CREATOR,
+                "GET",
+                &format!(
+                    "/channels/{}/messages/{}",
+                    encode(&channel),
+                    encode(&message_id)
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (
+                read.status,
+                read.body["ChannelMessage"]["Content"].as_str(),
+                read.body["ChannelMessage"]["Redacted"].as_bool(),
+            ),
+            (200, Some("seeded"), Some(false)),
+            "case {label}: a refused SubChannelId request must leave the message as it was, \
+             got {} {:?}",
+            read.status,
+            read.body
+        );
+        let listed = emulator
+            .call(
+                CREATOR,
+                "GET",
+                &format!("/channels/{}/memberships", encode(&channel)),
+                None,
+            )
+            .await;
+        let mut members: Vec<&str> = listed.body["ChannelMemberships"]
+            .as_array()
+            .unwrap_or_else(|| panic!("expected a ChannelMemberships list, got {:?}", listed.body))
+            .iter()
+            .filter_map(|row| row["Member"]["Arn"].as_str())
+            .collect();
+        members.sort_unstable();
+        assert_eq!(
+            (listed.status, members),
+            (200, vec![CREATOR, MEMBER]),
+            "case {label}: a refused SubChannelId request must neither add nor remove a \
+             membership, got {} {:?}",
+            listed.status,
+            listed.body
+        );
+    }
+}
+
+/// RULE's other side: the refusal is a property of the CHANNEL, so a channel that IS
+/// elastic — created with an `ElasticChannelConfiguration`, which `DescribeChannel` reports
+/// back — is never answered the non-elastic sentence. This emulator holds no state for a
+/// sub-channel's memberships or messages, so addressing one is answered HTTP 501
+/// `NotImplemented` ("not written yet"), which a caller can tell apart from the modelled
+/// 400 a standard channel owes.
+#[tokio::test]
+async fn a_sub_channel_id_on_an_elastic_channel_is_not_the_non_elastic_refusal() {
+    let emulator = Emulator::new();
+    // The configuration's members at the bounds the model states
+    // (`smithy_query(query="shape", shape="ElasticChannelConfiguration")`:
+    // `MaximumSubChannels` min 2, `TargetMembershipsPerSubChannel` min 2,
+    // `MinimumMembershipPercentage` range 1..40).
+    let configuration = json!({
+        "MaximumSubChannels": 2,
+        "TargetMembershipsPerSubChannel": 2,
+        "MinimumMembershipPercentage": 40,
+    });
+    let created = emulator
+        .call(
+            CREATOR,
+            "POST",
+            "/channels",
+            Some(&json!({
+                "AppInstanceArn": APP_INSTANCE,
+                "Name": "elastic",
+                "ClientRequestToken": "elastic-token",
+                "ElasticChannelConfiguration": configuration,
+            })),
+        )
+        .await;
+    assert_eq!(
+        created.status, 201,
+        "CreateChannel with an ElasticChannelConfiguration must answer 201, got {} {:?}",
+        created.status, created.body
+    );
+    let channel = created.body["ChannelArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("CreateChannel must return a ChannelArn, got {:?}", created.body))
+        .to_string();
+
+    // The channel really is elastic: the store reports the configuration it was created
+    // with, which is what the admission rule reads.
+    let described = emulator
+        .call(
+            CREATOR,
+            "GET",
+            &format!("/channels/{}", encode(&channel)),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (
+            described.status,
+            &described.body["Channel"]["ElasticChannelConfiguration"],
+        ),
+        (200, &configuration),
+        "DescribeChannel must report the ElasticChannelConfiguration it stored, got {} {:?}",
+        described.status,
+        described.body
+    );
+
+    let added = emulator
+        .call(
+            CREATOR,
+            "POST",
+            &format!("/channels/{}/memberships", encode(&channel)),
+            Some(&json!({ "MemberArn": MEMBER, "Type": "DEFAULT" })),
+        )
+        .await;
+    assert_eq!(
+        added.status, 201,
+        "seeding the member must answer 201, got {} {:?}",
+        added.status, added.body
+    );
+    let message_id = seed_message(&emulator, CREATOR, &channel, "elastic-seed").await;
+
+    for (operation, method, uri, body) in
+        sub_channel_requests(&channel, &message_id, MEMBER, "subone", "elastic")
+    {
+        let reply = emulator.call(CREATOR, method, &uri, body.as_ref()).await;
+        assert_ne!(
+            refusal_message(&reply),
+            NON_ELASTIC_SUB_CHANNEL,
+            "case {operation}: an ELASTIC channel must never be answered the non-elastic \
+             refusal, got {} {:?}",
+            reply.status,
+            reply.body
+        );
+        assert_eq!(
+            (reply.status, error_shape(&reply)),
+            (501, "NotImplemented"),
+            "case {operation}: addressing a sub-channel of an elastic channel is not served \
+             here, so it must answer 501 NotImplemented, got {} {:?}",
+            reply.status,
+            reply.body
+        );
+    }
+}
+
+/// RULE: `GetChannelMessageStatus` reports the status the addressed message carries in the
+/// store — the status the send recorded — and only to the message's SENDER, as the model
+/// states ("Only the message sender can invoke this API"); every other caller, and a
+/// message the channel does not hold, is the modelled `ForbiddenException`. Reading the
+/// status changes nothing a later caller sees.
+///
+/// The rows span the caller's role on the message (its sender, a plain member who sent
+/// another message, the channel's moderator who did not send it, an outsider) and the
+/// message addressed (one each sender sent, one the channel never held, one redacted after
+/// it was sent).
+#[tokio::test]
+async fn get_channel_message_status_reports_the_stored_status_to_the_sender() {
+    let emulator = Emulator::new();
+    let channel = emulator
+        .channel("status", "status-token", "UNRESTRICTED", "PUBLIC")
+        .await;
+    let added = emulator
+        .call(
+            CREATOR,
+            "POST",
+            &format!("/channels/{}/memberships", encode(&channel)),
+            Some(&json!({ "MemberArn": MEMBER, "Type": "DEFAULT" })),
+        )
+        .await;
+    assert_eq!(
+        added.status, 201,
+        "seeding the member must answer 201, got {} {:?}",
+        added.status, added.body
+    );
+    let by_creator = seed_message(&emulator, CREATOR, &channel, "status-creator").await;
+    let by_member = seed_message(&emulator, MEMBER, &channel, "status-member").await;
+
+    let status_uri = |message_id: &str| {
+        format!(
+            "/channels/{}/messages/{}?scope=message-status",
+            encode(&channel),
+            encode(message_id)
+        )
+    };
+
+    // Each sender reads its OWN message's status, and the status is the one the send
+    // recorded rather than a value this read invented.
+    for (label, bearer, message_id) in [
+        ("the creator reads the message it sent", CREATOR, &by_creator),
+        ("the member reads the message it sent", MEMBER, &by_member),
+    ] {
+        let reply = emulator
+            .call(bearer, "GET", &status_uri(message_id), None)
+            .await;
+        assert_eq!(
+            (
+                reply.status,
+                reply.body["Status"]["Value"].as_str(),
+                reply.body["Status"].get("Detail"),
+            ),
+            (200, Some("SENT"), None),
+            "case {label:?}: expected HTTP 200 with the stored status, got {} {:?}",
+            reply.status,
+            reply.body
+        );
+        // The send itself reported the same status for the same message, so the read is
+        // computed from what was stored.
+        let sent = emulator
+            .call(
+                bearer,
+                "GET",
+                &format!(
+                    "/channels/{}/messages/{}",
+                    encode(&channel),
+                    encode(message_id)
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            sent.body["ChannelMessage"]["Status"]["Value"].as_str(),
+            reply.body["Status"]["Value"].as_str(),
+            "case {label:?}: the status read must agree with the message's own, got {:?} and \
+             {:?}",
+            sent.body,
+            reply.body
+        );
+    }
+
+    // Everyone who did not send the message, and a message the channel never held, are the
+    // modelled 403 with this service's one authorization sentence.
+    for (label, bearer, message_id) in [
+        (
+            "the channel's moderator did not send it",
+            CREATOR,
+            by_member.clone(),
+        ),
+        ("a member did not send it", MEMBER, by_creator.clone()),
+        (
+            "an outsider of the channel",
+            OUTSIDER,
+            by_creator.clone(),
+        ),
+        (
+            "a message the channel never held",
+            CREATOR,
+            ABSENT_MESSAGE_ID.to_string(),
+        ),
+    ] {
+        let reply = emulator
+            .call(bearer, "GET", &status_uri(&message_id), None)
+            .await;
+        assert_eq!(
+            (
+                reply.status,
+                error_shape(&reply),
+                refusal_message(&reply)
+            ),
+            (403, "ForbiddenException", INSUFFICIENT_ACCESS),
+            "case {label:?}: expected HTTP 403 ForbiddenException {INSUFFICIENT_ACCESS:?}, \
+             got {} {:?}",
+            reply.status,
+            reply.body
+        );
+    }
+
+    // A redaction removes what the message carried and leaves the message in the channel,
+    // so its sender still reads a status for it — and reading it twice never changes it.
+    let redacted = emulator
+        .call(
+            CREATOR,
+            "POST",
+            &format!(
+                "/channels/{}/messages/{}?operation=redact",
+                encode(&channel),
+                encode(&by_creator)
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        redacted.status, 200,
+        "RedactChannelMessage must answer 200, got {} {:?}",
+        redacted.status, redacted.body
+    );
+    for round in ["first read after the redaction", "second read"] {
+        let reply = emulator
+            .call(CREATOR, "GET", &status_uri(&by_creator), None)
+            .await;
+        assert_eq!(
+            (reply.status, reply.body["Status"]["Value"].as_str()),
+            (200, Some("SENT")),
+            "case {round:?}: the status read must report the stored status unchanged, got {} \
+             {:?}",
+            reply.status,
+            reply.body
+        );
+    }
 }

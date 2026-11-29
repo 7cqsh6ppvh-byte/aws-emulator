@@ -206,14 +206,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.r#type
             )));
         }
-        // Sub-channels exist only on elastic channels, which this slice does not serve;
-        // accepting the member would place the membership somewhere no reader looks.
-        if let Some(sub_channel_id) = &input.sub_channel_id {
-            return Err(bad_request(format!(
-                "SubChannelId {sub_channel_id:?} is not supported: this emulator does not serve elastic channels"
-            )));
-        }
-
         let now = crate::state::now_millis();
         let mut store = state.lock();
         let channel = store.channels.get_mut(&input.channel_arn).ok_or_else(|| {
@@ -222,6 +214,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(format!("channel {} not found", input.channel_arn)),
             })
         })?;
+        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
+        // elastic one has; a membership accepted for one would sit where no reader looks.
+        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
+            return Err(sub_channel_refused(refusal, Self::NAME));
+        }
 
         // Who may add a member: a moderator always, a plain member only on an
         // UNRESTRICTED channel.
@@ -289,6 +286,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Sub-channels are not served, so no sub-channel is echoed back.
             sub_channel_id: None,
         })
+    }
+}
+
+/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
+/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
+/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
+fn sub_channel_refused(
+    refusal: crate::state::SubChannelRefusal,
+    operation: &str,
+) -> CreateChannelMembershipError {
+    match refusal {
+        crate::state::SubChannelRefusal::NonElasticChannel => {
+            bad_request(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string())
+        }
+        crate::state::SubChannelRefusal::SubChannelsUnserved => {
+            crate::state::sub_channels_unserved(operation)
+        }
     }
 }
 

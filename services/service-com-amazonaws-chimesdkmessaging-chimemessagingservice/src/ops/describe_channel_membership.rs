@@ -178,19 +178,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // Sub-channels exist only on elastic channels, which this slice does not serve.
-        if let Some(sub_channel_id) = &input.sub_channel_id {
-            return Err(DescribeChannelMembershipErrorModeled::BadRequestException(
-                BadRequestException {
-                    code: Some("BadRequest".to_string()),
-                    message: Some(format!(
-                        "SubChannelId {sub_channel_id:?} is not supported: this emulator does not serve elastic channels"
-                    )),
-                },
-            )
-            .into());
-        }
-
         let store = state.lock();
         // Both identities on a membership — the member and the caller that invited it —
         // carry the `Name` the identity service published in the family's shared directory.
@@ -201,6 +188,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .readable_channel(&input.channel_arn, &input.chime_bearer)
             .map_err(forbidden)?;
+        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
+        // elastic one has.
+        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
+            return Err(sub_channel_refused(refusal, Self::NAME));
+        }
         // The membership is what the access decision resolves, so a membership this
         // channel does not hold is refused as forbidden rather than reported as absent:
         // a membership that is not the caller's to see is not disclosed either way.
@@ -211,6 +203,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DescribeChannelMembershipOutput {
             channel_membership: Some(membership.to_channel_membership(&channel.arn, &names)),
         })
+    }
+}
+
+/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
+/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
+/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
+fn sub_channel_refused(
+    refusal: crate::state::SubChannelRefusal,
+    operation: &str,
+) -> DescribeChannelMembershipError {
+    match refusal {
+        crate::state::SubChannelRefusal::NonElasticChannel => {
+            DescribeChannelMembershipErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string()),
+            })
+            .into()
+        }
+        crate::state::SubChannelRefusal::SubChannelsUnserved => {
+            crate::state::sub_channels_unserved(operation)
+        }
     }
 }
 

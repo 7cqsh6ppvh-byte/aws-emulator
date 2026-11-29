@@ -199,12 +199,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "SortOrder must be one of {SORT_ORDER_VALUES:?}; got {sort_order:?}"
             )));
         }
-        // Sub-channels exist only on elastic channels, which this slice does not serve.
-        if let Some(sub_channel_id) = &input.sub_channel_id {
-            return Err(bad_request(format!(
-                "SubChannelId {sub_channel_id:?} is not supported: this emulator does not serve elastic channels"
-            )));
-        }
         // `MaxResults` is modelled `range 1..50`; an omitted page size takes that
         // maximum, so a caller that asks for no size still gets a bounded page.
         let requested = input.max_results.unwrap_or(MAX_RESULTS_MAX);
@@ -229,6 +223,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .readable_channel(&input.channel_arn, &input.chime_bearer)
             .map_err(forbidden)?;
+        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
+        // elastic one has.
+        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
+            return Err(sub_channel_refused(refusal, Self::NAME));
+        }
 
         // The stored order IS ascending `CreatedTimestamp`, because messages are
         // appended as they are accepted; DESCENDING is that view reversed. The
@@ -297,6 +296,23 @@ fn unresolvable_next_token(
     crate::scaffolded::Scaffolded::validation(crate::state::pagination_token_exception(
         operation, refusal,
     ))
+}
+
+/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
+/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
+/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
+fn sub_channel_refused(
+    refusal: crate::state::SubChannelRefusal,
+    operation: &str,
+) -> ListChannelMessagesError {
+    match refusal {
+        crate::state::SubChannelRefusal::NonElasticChannel => {
+            bad_request(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string())
+        }
+        crate::state::SubChannelRefusal::SubChannelsUnserved => {
+            crate::state::sub_channels_unserved(operation)
+        }
+    }
 }
 
 /// Refuse the request with this service's own client-input error, HTTP 400.

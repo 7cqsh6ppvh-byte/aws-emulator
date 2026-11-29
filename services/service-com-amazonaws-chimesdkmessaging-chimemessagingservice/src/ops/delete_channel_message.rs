@@ -197,19 +197,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // Sub-channels exist only on elastic channels, which this slice does not serve.
-        if let Some(sub_channel_id) = &input.sub_channel_id {
-            return Err(DeleteChannelMessageErrorModeled::BadRequestException(
-                BadRequestException {
-                    code: Some("BadRequest".to_string()),
-                    message: Some(format!(
-                        "SubChannelId {sub_channel_id:?} is not supported: this emulator does not serve elastic channels"
-                    )),
-                },
-            )
-            .into());
-        }
-
         let mut store = state.lock();
         // A channel ARN this service cannot resolve names a channel scope the caller
         // cannot reach, which is the modelled `ForbiddenException` — the only terminal
@@ -217,6 +204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
+        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
+        // elastic one has. The request is malformed for this channel whoever sent it, so
+        // the verdict is reached before the caller's role on the channel is weighed.
+        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
+            return Err(sub_channel_refused(refusal, Self::NAME));
+        }
 
         // Only an administrator of the channel's app instance deletes a message: the
         // caller's role on the CHANNEL — sender, member or moderator — does not carry the
@@ -246,6 +239,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .retain(|_, message_id| *message_id != input.message_id);
 
         Ok(DeleteChannelMessageOutput)
+    }
+}
+
+/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
+/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
+/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
+fn sub_channel_refused(
+    refusal: crate::state::SubChannelRefusal,
+    operation: &str,
+) -> DeleteChannelMessageError {
+    match refusal {
+        crate::state::SubChannelRefusal::NonElasticChannel => {
+            DeleteChannelMessageErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string()),
+            })
+            .into()
+        }
+        crate::state::SubChannelRefusal::SubChannelsUnserved => {
+            crate::state::sub_channels_unserved(operation)
+        }
     }
 }
 

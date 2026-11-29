@@ -226,13 +226,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.persistence
             )));
         }
-        // Sub-channels exist only on elastic channels, which this slice does not serve;
-        // accepting the member would silently drop the routing it asks for.
-        if let Some(sub_channel_id) = &input.sub_channel_id {
-            return Err(bad_request(format!(
-                "SubChannelId {sub_channel_id:?} is not supported: this emulator does not serve elastic channels"
-            )));
-        }
         // `Content` carries a size ceiling per message TYPE, counted in UTF-8 bytes: a
         // control message is a small signalling payload and a standard message a body, and
         // a request over its type's ceiling is refused with the sentence that ceiling owns
@@ -289,6 +282,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
+        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
+        // elastic one has; a message accepted for one would be routed nowhere.
+        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
+            return Err(sub_channel_refused(refusal, Self::NAME));
+        }
 
         // Sending is a MEMBER's action on both a public and a private channel — the rule
         // the model states on `CreateChannelMembership` — and a moderator of the channel
@@ -367,6 +365,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: Some(status),
             sub_channel_id: None,
         })
+    }
+}
+
+/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
+/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
+/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
+fn sub_channel_refused(
+    refusal: crate::state::SubChannelRefusal,
+    operation: &str,
+) -> SendChannelMessageError {
+    match refusal {
+        crate::state::SubChannelRefusal::NonElasticChannel => {
+            bad_request(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string())
+        }
+        crate::state::SubChannelRefusal::SubChannelsUnserved => {
+            crate::state::sub_channels_unserved(operation)
+        }
     }
 }
 

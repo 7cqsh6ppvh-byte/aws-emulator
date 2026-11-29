@@ -18,9 +18,11 @@
 //! provisioning half of the feature; the automatic deletion that interval owes is NOT
 //! implemented here, and belongs with `PutChannelExpirationSettings` (still a 501) and
 //! its own gap issue. `ElasticChannelConfiguration` is persisted and reported the same
-//! way, and is likewise provisioning ONLY: nothing in this slice serves elastic
-//! behaviour, so `SubChannelId` is refused on send/get/list and `ListSubChannels` is
-//! still a 501. A 201 for a channel carrying it is not a claim of elastic support.
+//! way, and is likewise provisioning ONLY: it is what makes a channel ELASTIC, so a
+//! `SubChannelId` is admitted on it rather than refused as it is on every other channel,
+//! but no sub-channel here holds memberships or messages, so addressing one answers 501
+//! and `ListSubChannels` is still a 501 too. A 201 for a channel carrying it is not a
+//! claim of elastic support.
 //!
 //! ## Shape of an operation
 //!

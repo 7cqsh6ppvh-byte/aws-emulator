@@ -172,17 +172,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // Sub-channels exist only on elastic channels, which this slice does not serve.
-        if let Some(sub_channel_id) = &input.sub_channel_id {
-            return Err(GetChannelMessageErrorModeled::BadRequestException(BadRequestException {
-                code: Some("BadRequest".to_string()),
-                message: Some(format!(
-                    "SubChannelId {sub_channel_id:?} is not supported: this emulator does not serve elastic channels"
-                )),
-            })
-            .into());
-        }
-
         let store = state.lock();
         // One gate: a channel ARN this service cannot resolve, a PRIVATE channel the
         // caller is not in and a caller BANNED from it are all the modelled
@@ -192,6 +181,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .readable_channel(&input.channel_arn, &input.chime_bearer)
             .map_err(forbidden)?;
+        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
+        // elastic one has.
+        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
+            return Err(sub_channel_refused(refusal, Self::NAME));
+        }
         let message = channel.message(&input.message_id).ok_or_else(|| {
             // A message the channel does not hold — one never persisted, or one this
             // emulator's retention cap dropped — is not readable, and the modelled
@@ -206,6 +200,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetChannelMessageOutput {
             channel_message: Some(message.to_channel_message(&channel.arn, &names)),
         })
+    }
+}
+
+/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
+/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
+/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
+fn sub_channel_refused(
+    refusal: crate::state::SubChannelRefusal,
+    operation: &str,
+) -> GetChannelMessageError {
+    match refusal {
+        crate::state::SubChannelRefusal::NonElasticChannel => {
+            GetChannelMessageErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string()),
+            })
+            .into()
+        }
+        crate::state::SubChannelRefusal::SubChannelsUnserved => {
+            crate::state::sub_channels_unserved(operation)
+        }
     }
 }
 

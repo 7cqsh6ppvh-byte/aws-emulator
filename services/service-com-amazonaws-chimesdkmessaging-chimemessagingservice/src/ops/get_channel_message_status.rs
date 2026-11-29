@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetChannelMessageStatus
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetChannelMessageStatus`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetChannelMessageStatus::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the delivery status the channel's stored message carries, which is the status
+//! `SendChannelMessage` recorded for it and `UpdateChannelMessage` keeps. Only the
+//! message's SENDER may read it, as the model states on this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -164,20 +159,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetChannelMessageStatus` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetChannelMessageStatusErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetChannelMessageStatus"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetChannelMessageStatusErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the channel store is unavailable".to_string()),
+            })
+        })?;
+
+        let store = state.lock();
+        // One gate: a channel ARN this service cannot resolve, a PRIVATE channel the caller
+        // is not in and a caller BANNED from it are all the modelled `ForbiddenException` —
+        // the only terminal client error this operation declares for a resource it will not
+        // report on.
+        let channel = store
+            .readable_channel(&input.channel_arn, &input.chime_bearer)
+            .map_err(forbidden)?;
+        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
+        // elastic one has.
+        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
+            return Err(sub_channel_refused(refusal, Self::NAME));
+        }
+        let message = channel.message(&input.message_id).ok_or_else(|| {
+            // This operation models no `NotFoundException`, so a message the channel does
+            // not hold — one never persisted, or one this emulator's retention cap dropped
+            // — is refused at the message level with the modelled `ForbiddenException`, the
+            // way the other message operations refuse it.
+            forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE)
+        })?;
+        // "Only the message sender can invoke this API" — the model's own documentation for
+        // this operation; moderating the channel does not carry the capability.
+        if message.sender_arn != input.chime_bearer {
+            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        }
+
+        Ok(GetChannelMessageStatusOutput {
+            status: Some(message.status_structure()),
+        })
     }
+}
+
+/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
+/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
+/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
+fn sub_channel_refused(
+    refusal: crate::state::SubChannelRefusal,
+    operation: &str,
+) -> GetChannelMessageStatusError {
+    match refusal {
+        crate::state::SubChannelRefusal::NonElasticChannel => {
+            GetChannelMessageStatusErrorModeled::BadRequestException(BadRequestException {
+                code: Some("BadRequest".to_string()),
+                message: Some(crate::state::NON_ELASTIC_SUB_CHANNEL_MESSAGE.to_string()),
+            })
+            .into()
+        }
+        crate::state::SubChannelRefusal::SubChannelsUnserved => {
+            crate::state::sub_channels_unserved(operation)
+        }
+    }
+}
+
+/// Refuse the read with the modelled 403 and the sentence the refusal owes: the caller may
+/// not read this channel, the channel holds no such message, or the caller did not send it.
+fn forbidden(message: &str) -> GetChannelMessageStatusError {
+    GetChannelMessageStatusErrorModeled::ForbiddenException(ForbiddenException {
+        code: Some("Forbidden".to_string()),
+        message: Some(message.to_string()),
+    })
+    .into()
 }
