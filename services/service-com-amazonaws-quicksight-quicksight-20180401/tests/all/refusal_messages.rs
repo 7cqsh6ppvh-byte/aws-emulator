@@ -32,6 +32,15 @@
 //! of an account-scoped route (a data source, a folder) states it in that header alone and
 //! its document is the members its class fills. So each row below carries which surface it
 //! addresses, and the tables span both.
+//!
+//! The last three suites read that same rule across the BREADTH of each surface — six
+//! account-scoped resource kinds and five namespace-scoped ones, over four methods, two
+//! error classes, two regions and two accounts — and then across the one thing the surface
+//! is decided by: the POSITION of the namespaces segment in the route, so a resource whose
+//! own id reads like that segment is still the account's and a namespace whose own name
+//! reads like it is still one namespace's.
+
+use std::collections::HashSet;
 
 use serde_json::{json, Value};
 
@@ -847,7 +856,7 @@ struct RefusalRow {
     /// Whether the DOCUMENT states that same id too, which is what the surface the call
     /// was addressed to decides: a route scoped to a namespace states it, an account-scoped
     /// route states it in the header alone.
-    states_the_id_in_its_document: bool,
+    namespace_scoped: bool,
 }
 
 #[tokio::test]
@@ -885,7 +894,7 @@ async fn a_refusal_reports_its_request_id_in_its_header_and_in_the_document_of_i
             shape: "ResourceNotFoundException",
             resource_type: None,
             reports_a_request_id: true,
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
         RefusalRow {
             case: "a data source nothing created, on the update, 404",
@@ -896,7 +905,7 @@ async fn a_refusal_reports_its_request_id_in_its_header_and_in_the_document_of_i
             shape: "ResourceNotFoundException",
             resource_type: None,
             reports_a_request_id: true,
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
         RefusalRow {
             case: "a second create of the same folder id, 409",
@@ -907,7 +916,7 @@ async fn a_refusal_reports_its_request_id_in_its_header_and_in_the_document_of_i
             shape: "ResourceExistsException",
             resource_type: None,
             reports_a_request_id: true,
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
         RefusalRow {
             case: "a second create of the same data source id, 409",
@@ -922,7 +931,7 @@ async fn a_refusal_reports_its_request_id_in_its_header_and_in_the_document_of_i
             shape: "ResourceExistsException",
             resource_type: Some("DATA_SOURCE"),
             reports_a_request_id: true,
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
         RefusalRow {
             case: "a second create of the same group name, which reports a ResourceType",
@@ -933,7 +942,7 @@ async fn a_refusal_reports_its_request_id_in_its_header_and_in_the_document_of_i
             shape: "ResourceExistsException",
             resource_type: Some("GROUP"),
             reports_a_request_id: true,
-            states_the_id_in_its_document: true,
+            namespace_scoped: true,
         },
         RefusalRow {
             case: "a folder the account holds none of, 404",
@@ -944,7 +953,7 @@ async fn a_refusal_reports_its_request_id_in_its_header_and_in_the_document_of_i
             shape: "ResourceNotFoundException",
             resource_type: None,
             reports_a_request_id: true,
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
         RefusalRow {
             case: "a namespace nothing holds, on the delete, 404",
@@ -955,7 +964,7 @@ async fn a_refusal_reports_its_request_id_in_its_header_and_in_the_document_of_i
             shape: "ResourceNotFoundException",
             resource_type: Some("NAMESPACE"),
             reports_a_request_id: true,
-            states_the_id_in_its_document: true,
+            namespace_scoped: true,
         },
         RefusalRow {
             case: "a parameter value naming an address with no route, 400",
@@ -971,7 +980,7 @@ async fn a_refusal_reports_its_request_id_in_its_header_and_in_the_document_of_i
             shape: "InvalidParameterValueException",
             resource_type: None,
             reports_a_request_id: true,
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
         RefusalRow {
             // `DescribeIpRestriction` is still a stub, so its 501 is rendered from the
@@ -985,12 +994,12 @@ async fn a_refusal_reports_its_request_id_in_its_header_and_in_the_document_of_i
             shape: "NotImplemented",
             resource_type: None,
             reports_a_request_id: false,
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
     ];
 
     // Every id reported across the table, so no two answers can report the same one.
-    let mut reported_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut reported_ids: HashSet<String> = HashSet::new();
 
     for row in rows {
         let RefusalRow {
@@ -1002,7 +1011,7 @@ async fn a_refusal_reports_its_request_id_in_its_header_and_in_the_document_of_i
             shape,
             resource_type,
             reports_a_request_id,
-            states_the_id_in_its_document,
+            namespace_scoped,
         } = row;
 
         let (status, document, headers) = harness
@@ -1069,7 +1078,7 @@ async fn a_refusal_reports_its_request_id_in_its_header_and_in_the_document_of_i
                 is_uuid_shaped(&reported),
                 "case {case:?}: expected a UUID-shaped request id, got {reported:?}"
             );
-            if states_the_id_in_its_document {
+            if namespace_scoped {
                 assert_eq!(
                     document[REQUEST_ID_MEMBER],
                     json!(reported),
@@ -1182,18 +1191,120 @@ fn is_uuid_shaped(value: &str) -> bool {
             })
 }
 
-/// One refusal of the request-id table: the call to make and the answer it renders.
-struct RequestIdRow {
+/// One answer of a request-id table: the call to make, and what the answer it renders must
+/// state.
+///
+/// Every request-id table of this file is a `Vec` of these, driven through
+/// [`assert_each_refusal_states_its_id_where_its_surface_states_it`], so the rule is read the
+/// same way for every row of every table and the reading cannot drift between them.
+struct RefusalAnswerRow {
     case: &'static str,
+    /// The region the request is signed for; the handlers take it from the credential scope,
+    /// and the surface a refusal answers on does not depend on it.
+    region: &'static str,
     method: &'static str,
     path: String,
     body: Option<Value>,
+    /// The status the class is rendered under.
     status: u16,
+    /// The error class, as the JSON envelope's `__type` names it.
     shape: &'static str,
-    /// Whether the DOCUMENT states the id its header reports: a route scoped to a
-    /// namespace states it there too, an account-scoped route states it in the header
-    /// alone.
-    states_the_id_in_its_document: bool,
+    /// Whether the route is scoped to a NAMESPACE, which is what decides whether the
+    /// DOCUMENT states the id its header reports: a namespace-scoped route states it there
+    /// too, an account-scoped route states it in the header alone.
+    namespace_scoped: bool,
+}
+
+/// Drive every row and read the rule off its answer: the id of the call in the
+/// `x-amzn-RequestId` header always, in the [`REQUEST_ID_MEMBER`] member of the document
+/// exactly on the namespace-scoped surface, and the SAME id in both places — searched for in
+/// the WHOLE rendered document, so an answer that moved the id to another member name,
+/// carried it twice, or carried it on the surface that reports it in the header alone fails
+/// here. The document also carries no member outside [`REFUSAL_BODY_MEMBERS`].
+///
+/// `reported` carries the ids already seen, so no two answers driven through one harness can
+/// report the same one — which is what a suite that drives one table TWICE reads: the second
+/// pass states ids of its own, because an id belongs to one call. The table is BORROWED, so
+/// driving it twice is two calls rather than a copy of the rows.
+async fn assert_each_refusal_states_its_id_where_its_surface_states_it(
+    harness: &Harness,
+    rows: &[RefusalAnswerRow],
+    reported: &mut HashSet<String>,
+) {
+    for row in rows {
+        let case = row.case;
+        let shape = row.shape;
+        let expected_status = row.status;
+        let (status, document, headers) = harness
+            .call_reporting_headers(row.region, row.method, &row.path, row.body.clone())
+            .await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected {expected_status}, got {status} with {document}"
+        );
+        assert_eq!(
+            document["__type"],
+            json!(shape),
+            "case {case:?}: expected the class {shape}, got {document}"
+        );
+
+        let in_header = headers
+            .get(REQUEST_ID_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the call's id in the {REQUEST_ID_HEADER} header, \
+                     got {headers:?}"
+                )
+            })
+            .to_string();
+        assert!(
+            is_uuid_shaped(&in_header),
+            "case {case:?}: expected a UUID-shaped request id, got {in_header:?}"
+        );
+
+        let rendered = document.to_string();
+        let occurrences = rendered.matches(&in_header).count();
+        if row.namespace_scoped {
+            assert_eq!(
+                document[REQUEST_ID_MEMBER],
+                json!(in_header),
+                "case {case:?}: a refusal of a namespace-scoped route states the id its header \
+                 reports ({in_header:?}) in {REQUEST_ID_MEMBER}, got {rendered}"
+            );
+            assert_eq!(
+                occurrences, 1,
+                "case {case:?}: the document must carry the call's id once, under \
+                 {REQUEST_ID_MEMBER} alone, got {occurrences} of {in_header:?} in {rendered}"
+            );
+        } else {
+            assert!(
+                document.get(REQUEST_ID_MEMBER).is_none(),
+                "case {case:?}: a refusal of an account-scoped route states the id in its \
+                 header alone, got {rendered}"
+            );
+            assert_eq!(
+                occurrences, 0,
+                "case {case:?}: the document of an account-scoped refusal must carry the \
+                 call's id under no member, got {in_header:?} in {rendered}"
+            );
+        }
+        let carried: Vec<String> = document
+            .as_object()
+            .map(|object| object.keys().cloned().collect())
+            .unwrap_or_default();
+        assert!(
+            carried
+                .iter()
+                .all(|member| REFUSAL_BODY_MEMBERS.contains(&member.as_str())),
+            "case {case:?}: the document carries members the class does not fill {carried:?}: \
+             {document}"
+        );
+        assert!(
+            reported.insert(in_header.clone()),
+            "case {case:?}: the request id {in_header:?} was reported for another call too"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1226,80 +1337,89 @@ async fn every_refusal_class_reports_its_request_id_in_the_places_its_surface_st
     // Source: smithy_query(query="operation", operation="DescribeGroup,CreateGroup,
     // DescribeIAMPolicyAssignment,CreateIAMPolicyAssignment,DeleteNamespace,DescribeFolder,
     // CreateFolder,DescribeUser,CreateDataSource,ListRoleMemberships").
-    let rows: Vec<RequestIdRow> = vec![
-        RequestIdRow {
+    let rows: Vec<RefusalAnswerRow> = vec![
+        RefusalAnswerRow {
+            region: WEST,
             case: "a group nothing created, on the read, 404",
             method: "GET",
             path: format!("/accounts/{ACCOUNT}/namespaces/{DEFAULT_NAMESPACE}/groups/absent-group"),
             body: None,
             status: 404,
             shape: "ResourceNotFoundException",
-            states_the_id_in_its_document: true,
+            namespace_scoped: true,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a second create of the same group name, 409",
             method: "POST",
             path: format!("/accounts/{ACCOUNT}/namespaces/{DEFAULT_NAMESPACE}/groups"),
             body: Some(json!({ "GroupName": held_group })),
             status: 409,
             shape: "ResourceExistsException",
-            states_the_id_in_its_document: true,
+            namespace_scoped: true,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "an assignment nothing created, on the read, 404",
             method: "GET",
             path: format!("{assignments}/absent-assignment"),
             body: None,
             status: 404,
             shape: "ResourceNotFoundException",
-            states_the_id_in_its_document: true,
+            namespace_scoped: true,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a second create of the same assignment name, 409",
             method: "POST",
             path: assignments.clone(),
             body: Some(assignment_body),
             status: 409,
             shape: "ResourceExistsException",
-            states_the_id_in_its_document: true,
+            namespace_scoped: true,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a namespace nothing holds, on the delete, 404",
             method: "DELETE",
             path: format!("/accounts/{ACCOUNT}/namespaces/absent-ns"),
             body: None,
             status: 404,
             shape: "ResourceNotFoundException",
-            states_the_id_in_its_document: true,
+            namespace_scoped: true,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a folder nothing created, on the read, 404",
             method: "GET",
             path: format!("/accounts/{ACCOUNT}/folders/absent-folder"),
             body: None,
             status: 404,
             shape: "ResourceNotFoundException",
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a second create of the same folder id, 409",
             method: "POST",
             path: format!("/accounts/{ACCOUNT}/folders/{held_folder}"),
             body: Some(json!({ "Name": "a folder" })),
             status: 409,
             shape: "ResourceExistsException",
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a user nothing registered, on the read, 404",
             method: "GET",
             path: format!("/accounts/{ACCOUNT}/namespaces/{DEFAULT_NAMESPACE}/users/absent-user"),
             body: None,
             status: 404,
             shape: "ResourceNotFoundException",
-            states_the_id_in_its_document: true,
+            namespace_scoped: true,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a create naming an address with no route, 400",
             method: "POST",
             path: format!("/accounts/{ACCOUNT}/data-sources"),
@@ -1311,78 +1431,24 @@ async fn every_refusal_class_reports_its_request_id_in_the_places_its_surface_st
             })),
             status: 400,
             shape: "InvalidParameterValueException",
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a role of an account with no QuickSight identity store, 401",
             method: "GET",
             path: format!("/accounts/{ACCOUNT}/namespaces/{DEFAULT_NAMESPACE}/roles/ADMIN/members"),
             body: None,
             status: 401,
             shape: "AccessDeniedException",
-            states_the_id_in_its_document: true,
+            namespace_scoped: true,
         },
     ];
 
     // Every id stated across the table, so no two refusals can state the same one.
-    let mut stated: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    for row in rows {
-        let RequestIdRow {
-            case,
-            method,
-            path,
-            body,
-            status: expected_status,
-            shape,
-            states_the_id_in_its_document,
-        } = row;
-        let (status, document, headers) = harness
-            .call_reporting_headers(WEST, method, &path, body)
-            .await;
-        assert_eq!(
-            status, expected_status,
-            "case {case:?}: expected {expected_status}, got {status} with {document}"
-        );
-        assert_eq!(
-            document["__type"],
-            json!(shape),
-            "case {case:?}: expected the class {shape}, got {document}"
-        );
-
-        let in_header = headers
-            .get(REQUEST_ID_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_else(|| {
-                panic!(
-                    "case {case:?}: expected the call's id in the {REQUEST_ID_HEADER} header, \
-                     got {headers:?}"
-                )
-            })
-            .to_string();
-        assert!(
-            is_uuid_shaped(&in_header),
-            "case {case:?}: expected a UUID-shaped request id, got {in_header:?}"
-        );
-        if states_the_id_in_its_document {
-            assert_eq!(
-                document[REQUEST_ID_MEMBER],
-                json!(in_header),
-                "case {case:?}: the document must state the id its header reports \
-                 ({in_header:?}) in {REQUEST_ID_MEMBER}, got {document}"
-            );
-        } else {
-            assert!(
-                document.get(REQUEST_ID_MEMBER).is_none(),
-                "case {case:?}: a refusal of an account-scoped route carries no \
-                 {REQUEST_ID_MEMBER} member, got {document}"
-            );
-        }
-        assert!(
-            stated.insert(in_header.clone()),
-            "case {case:?}: the request id {in_header:?} was stated for another call too"
-        );
-    }
+    let mut stated: HashSet<String> = HashSet::new();
+    assert_each_refusal_states_its_id_where_its_surface_states_it(&harness, &rows, &mut stated)
+        .await;
 }
 
 #[tokio::test]
@@ -1698,7 +1764,7 @@ async fn every_operation_reports_the_request_id_of_the_call_it_refused() {
     ];
 
     // Every id stated across the table, so no two refusals can state the same one.
-    let mut stated: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut stated: HashSet<String> = HashSet::new();
 
     for row in rows {
         let FailedOperationRow {
@@ -1793,20 +1859,22 @@ async fn a_refusal_carries_its_request_id_under_no_member_name_its_surface_does_
     let (status, body) = call_data_source(&harness, "DELETE", WEST, ACCOUNT, gone_source).await;
     assert_eq!(status, 200, "fixture delete: got {status} with {body}");
 
-    // The rows: one per class/method/resource, built as [`RequestIdRow`] so the table is
+    // The rows: one per class/method/resource, built as [`RefusalAnswerRow`] so the table is
     // the one every request-id suite of this file reads — and spanning both surfaces, since
     // which of them served the call is what decides where the id is stated.
-    let rows: Vec<RequestIdRow> = vec![
-        RequestIdRow {
+    let rows: Vec<RefusalAnswerRow> = vec![
+        RefusalAnswerRow {
+            region: WEST,
             case: "a data source read after its delete, 404",
             method: "GET",
             path: format!("/accounts/{ACCOUNT}/data-sources/{gone_source}"),
             body: None,
             status: 404,
             shape: "ResourceNotFoundException",
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a group nothing created, on the delete, 404",
             method: "DELETE",
             path: format!(
@@ -1815,36 +1883,40 @@ async fn a_refusal_carries_its_request_id_under_no_member_name_its_surface_does_
             body: None,
             status: 404,
             shape: "ResourceNotFoundException",
-            states_the_id_in_its_document: true,
+            namespace_scoped: true,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a data source nothing created, on the update, 404",
             method: "PUT",
             path: format!("/accounts/{ACCOUNT}/data-sources/channel-absent"),
             body: Some(json!({ "Name": "whatever" })),
             status: 404,
             shape: "ResourceNotFoundException",
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a second create of the same folder id, 409",
             method: "POST",
             path: format!("/accounts/{ACCOUNT}/folders/{held_folder}"),
             body: Some(json!({ "Name": "a folder" })),
             status: 409,
             shape: "ResourceExistsException",
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a second create of the same group name, 409",
             method: "POST",
             path: format!("/accounts/{ACCOUNT}/namespaces/{DEFAULT_NAMESPACE}/groups"),
             body: Some(json!({ "GroupName": held_group })),
             status: 409,
             shape: "ResourceExistsException",
-            states_the_id_in_its_document: true,
+            namespace_scoped: true,
         },
-        RequestIdRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "a create naming an address with no route, 400",
             method: "POST",
             path: format!("/accounts/{ACCOUNT}/data-sources"),
@@ -1856,106 +1928,17 @@ async fn a_refusal_carries_its_request_id_under_no_member_name_its_surface_does_
             })),
             status: 400,
             shape: "InvalidParameterValueException",
-            states_the_id_in_its_document: false,
+            namespace_scoped: false,
         },
     ];
 
-    let mut reported: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for row in rows {
-        let RequestIdRow {
-            case,
-            method,
-            path,
-            body,
-            status: expected_status,
-            shape,
-            states_the_id_in_its_document,
-        } = row;
-        for attempt in ["first", "second"] {
-            let (status, document, headers) = harness
-                .call_reporting_headers(WEST, method, &path, body.clone())
-                .await;
-            assert_eq!(
-                status, expected_status,
-                "case {case:?}/{attempt}: expected {expected_status}, got {status} with \
-                 {document}"
-            );
-            assert_eq!(
-                document["__type"],
-                json!(shape),
-                "case {case:?}/{attempt}: expected the class {shape}, got {document}"
-            );
-            let id = headers
-                .get(REQUEST_ID_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or_else(|| {
-                    panic!(
-                        "case {case:?}/{attempt}: expected the call's id in the \
-                         {REQUEST_ID_HEADER} header, got {headers:?}"
-                    )
-                })
-                .to_string();
-            assert!(
-                is_uuid_shaped(&id),
-                "case {case:?}/{attempt}: expected a UUID-shaped request id, got {id:?}"
-            );
-            // The id is in the HEADER, and in the document under the member the model
-            // declares for it where the surface states it there — and under no other
-            // member name, and not at all where the surface states it in the header
-            // alone.
-            let rendered = document.to_string();
-            let occurrences = rendered.matches(&id).count();
-            if states_the_id_in_its_document {
-                assert_eq!(
-                    document[REQUEST_ID_MEMBER],
-                    json!(id),
-                    "case {case:?}/{attempt}: the document must state the id in \
-                     {REQUEST_ID_MEMBER}, got {rendered}"
-                );
-                assert_eq!(
-                    occurrences, 1,
-                    "case {case:?}/{attempt}: the document must carry the call's id once, \
-                     under {REQUEST_ID_MEMBER} alone, got {occurrences} of {id:?} in \
-                     {rendered}"
-                );
-            } else {
-                assert_eq!(
-                    occurrences, 0,
-                    "case {case:?}/{attempt}: the document must carry the call's id under no \
-                     member, got {id:?} in {rendered}"
-                );
-            }
-            let carried: Vec<String> = document
-                .as_object()
-                .map(|object| object.keys().cloned().collect())
-                .unwrap_or_default();
-            assert!(
-                carried
-                    .iter()
-                    .all(|member| REFUSAL_BODY_MEMBERS.contains(&member.as_str())),
-                "case {case:?}/{attempt}: the document carries members the class does not \
-                 fill {carried:?}: {document}"
-            );
-            assert!(
-                reported.insert(id.clone()),
-                "case {case:?}/{attempt}: the request id {id:?} was reported for another call \
-                 too"
-            );
-        }
-    }
-}
-
-/// One row of the surface table: a call that fails, and the surface its route belongs to.
-struct SurfaceRow {
-    case: &'static str,
-    method: &'static str,
-    path: String,
-    body: Option<Value>,
-    /// The status the refusal is rendered under.
-    status: u16,
-    /// Whether the route is scoped to a NAMESPACE, which is what decides whether the
-    /// document states the id of the call beside the header that always reports it.
-    namespace_scoped: bool,
+    // Each row is driven TWICE: the id belongs to one call, so the second pass states ids of
+    // its own, and `reported` is what refuses a reused one — whichever pass carried it.
+    let mut reported: HashSet<String> = HashSet::new();
+    assert_each_refusal_states_its_id_where_its_surface_states_it(&harness, &rows, &mut reported)
+        .await;
+    assert_each_refusal_states_its_id_where_its_surface_states_it(&harness, &rows, &mut reported)
+        .await;
 }
 
 /// RULE: every refusal of this service reports the id of the call in the
@@ -1993,40 +1976,49 @@ async fn a_refusal_states_the_id_of_its_call_where_the_surface_it_addresses_stat
     let long_group = "g".repeat(128);
     let groups = format!("/accounts/{ACCOUNT}/namespaces/{DEFAULT_NAMESPACE}/groups");
 
-    let rows: Vec<SurfaceRow> = vec![
-        SurfaceRow {
+    let rows: Vec<RefusalAnswerRow> = vec![
+        RefusalAnswerRow {
+            region: WEST,
             case: "DescribeGroup of a name nothing holds, 404",
             method: "GET",
             path: format!("{groups}/absent-surface-group"),
             body: None,
             status: 404,
+            shape: "ResourceNotFoundException",
             namespace_scoped: true,
         },
-        SurfaceRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "DescribeGroup of a name holding a space and a non-ASCII letter, 404",
             method: "GET",
             path: format!("{groups}/{}", group_label(spaced_group)),
             body: None,
             status: 404,
+            shape: "ResourceNotFoundException",
             namespace_scoped: true,
         },
-        SurfaceRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "DescribeGroup of a 128-character name, 404",
             method: "GET",
             path: format!("{groups}/{}", group_label(&long_group)),
             body: None,
             status: 404,
+            shape: "ResourceNotFoundException",
             namespace_scoped: true,
         },
-        SurfaceRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "CreateGroup onto a name the namespace holds, 409",
             method: "POST",
             path: groups.clone(),
             body: Some(json!({ "GroupName": held_group })),
             status: 409,
+            shape: "ResourceExistsException",
             namespace_scoped: true,
         },
-        SurfaceRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "DescribeUser of a name nothing registered, 404",
             method: "GET",
             path: format!(
@@ -2034,9 +2026,11 @@ async fn a_refusal_states_the_id_of_its_call_where_the_surface_it_addresses_stat
             ),
             body: None,
             status: 404,
+            shape: "ResourceNotFoundException",
             namespace_scoped: true,
         },
-        SurfaceRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "DescribeIAMPolicyAssignment of a name nothing holds, 404",
             method: "GET",
             path: format!(
@@ -2045,9 +2039,11 @@ async fn a_refusal_states_the_id_of_its_call_where_the_surface_it_addresses_stat
             ),
             body: None,
             status: 404,
+            shape: "ResourceNotFoundException",
             namespace_scoped: true,
         },
-        SurfaceRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "DescribeGroup under an account holding no namespace of that name, 404",
             method: "GET",
             path: format!(
@@ -2055,102 +2051,69 @@ async fn a_refusal_states_the_id_of_its_call_where_the_surface_it_addresses_stat
             ),
             body: None,
             status: 404,
+            shape: "ResourceNotFoundException",
             namespace_scoped: true,
         },
-        SurfaceRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "DeleteNamespace of a name the account does not hold, 404",
             method: "DELETE",
             path: format!("/accounts/{ACCOUNT}/namespaces/surface-absent-ns"),
             body: None,
             status: 404,
+            shape: "ResourceNotFoundException",
             namespace_scoped: true,
         },
-        SurfaceRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "DescribeDataSource of an id nothing created, 404",
             method: "GET",
             path: format!("/accounts/{ACCOUNT}/data-sources/absent-surface-source"),
             body: None,
             status: 404,
+            shape: "ResourceNotFoundException",
             namespace_scoped: false,
         },
-        SurfaceRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "DescribeDataSet of an id nothing created, 404",
             method: "GET",
             path: format!("/accounts/{ACCOUNT}/data-sets/absent-surface-set"),
             body: None,
             status: 404,
+            shape: "ResourceNotFoundException",
             namespace_scoped: false,
         },
-        SurfaceRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "DescribeFolder of an id nothing created, 404",
             method: "GET",
             path: format!("/accounts/{ACCOUNT}/folders/absent-surface-folder"),
             body: None,
             status: 404,
+            shape: "ResourceNotFoundException",
             namespace_scoped: false,
         },
-        SurfaceRow {
+        RefusalAnswerRow {
+            region: WEST,
             case: "CreateFolder onto an id the account holds, 409",
             method: "POST",
             path: format!("/accounts/{ACCOUNT}/folders/{held_folder}"),
             body: Some(json!({ "Name": "a folder" })),
             status: 409,
+            shape: "ResourceExistsException",
             namespace_scoped: false,
         },
     ];
 
     // Every id reported across the table, so no two refusals can report the same one.
-    let mut reported_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    for row in rows {
-        let SurfaceRow {
-            case,
-            method,
-            path,
-            body,
-            status: expected_status,
-            namespace_scoped,
-        } = row;
-        let (status, document, headers) = harness
-            .call_reporting_headers(WEST, method, &path, body)
-            .await;
-        assert_eq!(
-            status, expected_status,
-            "case {case:?}: expected {expected_status}, got {status} with {document}"
-        );
-        let reported = headers
-            .get(REQUEST_ID_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_else(|| {
-                panic!(
-                    "case {case:?}: expected the call's id in the {REQUEST_ID_HEADER} header, \
-                     got {headers:?}"
-                )
-            })
-            .to_string();
-        assert!(
-            is_uuid_shaped(&reported),
-            "case {case:?}: expected a UUID-shaped request id, got {reported:?}"
-        );
-        if namespace_scoped {
-            assert_eq!(
-                document[REQUEST_ID_MEMBER],
-                json!(reported),
-                "case {case:?}: a refusal of a namespace-scoped route states the id its \
-                 header reports ({reported:?}) in {REQUEST_ID_MEMBER}, got {document}"
-            );
-        } else {
-            assert!(
-                document.get(REQUEST_ID_MEMBER).is_none(),
-                "case {case:?}: a refusal of an account-scoped route states the id in its \
-                 header alone, got {document}"
-            );
-        }
-        assert!(
-            reported_ids.insert(reported.clone()),
-            "case {case:?}: the request id {reported:?} was reported for another call too"
-        );
-    }
+    let mut reported_ids: HashSet<String> = HashSet::new();
+    assert_each_refusal_states_its_id_where_its_surface_states_it(
+        &harness,
+        &rows,
+        &mut reported_ids,
+    )
+    .await;
 
     // A SUCCESS is the other half of the contract, on either surface: it states its own id
     // in the `RequestId` member its OUTPUT shape declares, and no refusal above took that
@@ -2207,4 +2170,396 @@ async fn describe_group_by_label(
             None,
         )
         .await
+}
+
+/// The segment the identity surface scopes its resources under, used in the closing suite
+/// BOTH as a resource id of the account's surface and as a namespace's own name — the two
+/// forms that tell a surface read off the ROUTE's shape from one read off a label's text.
+/// Source: smithy_query(query="operation", operation="DescribeFolder,DescribeTheme,
+/// DescribeGroup") — `RestrictiveResourceId` and `ShortRestrictiveResourceId` admit
+/// `^[\w\-]+$` and `Namespace` admits `^[a-zA-Z0-9._-]*$`, so each of them admits this word.
+const NAMESPACES_SEGMENT: &str = "namespaces";
+
+/// A refusal of an ACCOUNT-scoped route reports the id of its call in the
+/// `x-amzn-RequestId` header and states it in no member of its document — read over six
+/// resource kinds, four methods, two error classes, two regions and two accounts, so what
+/// the rows span is the SURFACE rather than the two calls a recording happens to hold.
+/// Source: smithy_query(query="operation", operation="DescribeDataSource,UpdateDataSource,
+/// DeleteDataSource,CreateDataSource,DescribeDataSet,DescribeRefreshSchedule,CreateFolder,
+/// DeleteFolder,DescribeTheme,DescribeTopic") — each operation's `@http` uri is its route,
+/// each declares `ResourceNotFoundException` (404), and each create declares
+/// `ResourceExistsException` (409).
+#[tokio::test]
+async fn an_account_scoped_refusal_of_every_resource_kind_reports_its_id_in_its_header_alone() {
+    let harness = Harness::new();
+
+    // The fixtures the rows refuse against: a data source id and a folder id the account
+    // holds, and a data source created and then deleted.
+    let held_source = "breadth-held-source";
+    let (status, body) = create_data_source(&harness, WEST, ACCOUNT, held_source).await;
+    assert_eq!(status, 202, "fixture source: got {status} with {body}");
+    let held_folder = "breadth-held-folder";
+    let (status, body) = create_folder(&harness, WEST, ACCOUNT, held_folder).await;
+    assert_eq!(status, 200, "fixture folder: got {status} with {body}");
+    let gone_source = "breadth-gone-source";
+    let (status, body) = create_data_source(&harness, WEST, ACCOUNT, gone_source).await;
+    assert_eq!(status, 202, "fixture deleted source: got {status} with {body}");
+    let (status, body) = call_data_source(&harness, "DELETE", WEST, ACCOUNT, gone_source).await;
+    assert_eq!(status, 200, "fixture delete: got {status} with {body}");
+
+    let rows = vec![
+        RefusalAnswerRow {
+            case: "DescribeDataSource of an id the account holds none of",
+            region: WEST,
+            method: "GET",
+            path: format!("/accounts/{ACCOUNT}/data-sources/breadth-absent-source"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "DescribeDataSource after the delete",
+            region: WEST,
+            method: "GET",
+            path: format!("/accounts/{ACCOUNT}/data-sources/{gone_source}"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "UpdateDataSource of an id nothing created, in another account",
+            region: WEST,
+            method: "PUT",
+            path: format!("/accounts/{OTHER_ACCOUNT}/data-sources/breadth-absent-source"),
+            body: Some(json!({ "Name": "a renamed source" })),
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "DeleteDataSource of an id nothing created",
+            region: EAST,
+            method: "DELETE",
+            path: format!("/accounts/{ACCOUNT}/data-sources/breadth-absent-source"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "CreateDataSource onto an id the account holds",
+            region: WEST,
+            method: "POST",
+            path: format!("/accounts/{ACCOUNT}/data-sources"),
+            body: Some(json!({
+                "DataSourceId": held_source,
+                "Name": "a source again",
+                "Type": "ATHENA",
+            })),
+            status: 409,
+            shape: "ResourceExistsException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "DescribeDataSet of an id nothing created",
+            region: WEST,
+            method: "GET",
+            path: format!("/accounts/{ACCOUNT}/data-sets/breadth-absent-set"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "DescribeRefreshSchedule under a data set nothing created",
+            region: WEST,
+            method: "GET",
+            path: format!(
+                "/accounts/{ACCOUNT}/data-sets/breadth-absent-set/refresh-schedules/\
+                 breadth-absent-schedule"
+            ),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "CreateFolder onto an id the account holds",
+            region: WEST,
+            method: "POST",
+            path: format!("/accounts/{ACCOUNT}/folders/{held_folder}"),
+            body: Some(json!({ "Name": "a folder again" })),
+            status: 409,
+            shape: "ResourceExistsException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "DeleteFolder of an id nothing created, in another region",
+            region: EAST,
+            method: "DELETE",
+            path: format!("/accounts/{ACCOUNT}/folders/breadth-absent-folder"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "DescribeTheme of an id nothing created",
+            region: WEST,
+            method: "GET",
+            path: format!("/accounts/{ACCOUNT}/themes/breadth-absent-theme"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "DescribeTopic of an id nothing created, in another account",
+            region: WEST,
+            method: "GET",
+            path: format!("/accounts/{OTHER_ACCOUNT}/topics/breadth-absent-topic"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: false,
+        },
+    ];
+
+    let mut reported: HashSet<String> = HashSet::new();
+    assert_each_refusal_states_its_id_where_its_surface_states_it(&harness, &rows, &mut reported)
+        .await;
+
+    // None of the refusals disturbed the store: the source and the folder the fixtures
+    // created are still readable, and each read states an id of its OWN in the member its
+    // output shape declares — the other half of the contract.
+    let successes = [
+        (
+            "DescribeDataSource of the source the fixture created",
+            format!("/accounts/{ACCOUNT}/data-sources/{held_source}"),
+        ),
+        (
+            "DescribeFolder of the folder the fixture created",
+            format!("/accounts/{ACCOUNT}/folders/{held_folder}"),
+        ),
+    ];
+    for (case, path) in successes {
+        let (status, document) = harness.call_in_region(WEST, "GET", &path, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status} with {document}"
+        );
+        let stated = document[REQUEST_ID_MEMBER]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: a success states its id as a body member: {document}")
+            })
+            .to_string();
+        assert!(
+            is_uuid_shaped(&stated),
+            "case {case:?}: expected a UUID-shaped request id, got {stated:?}"
+        );
+        assert!(
+            reported.insert(stated.clone()),
+            "case {case:?}: the request id {stated:?} was reported for another call too"
+        );
+    }
+}
+
+/// A refusal of a NAMESPACE-scoped route reports the id of its call in the
+/// `x-amzn-RequestId` header AND states that same id in the `RequestId` member of its
+/// document — read over the namespace itself and four resources inside it, three methods,
+/// two error classes, two regions and two accounts.
+/// Source: smithy_query(query="operation", operation="DescribeGroup,CreateGroup,DeleteGroup,
+/// DescribeGroupMembership,DescribeUser,DescribeIAMPolicyAssignment,DescribeNamespace") —
+/// each route is `/accounts/{AwsAccountId}/namespaces/{Namespace}/…` or a namespace's own.
+#[tokio::test]
+async fn a_namespace_scoped_refusal_of_every_resource_kind_also_states_its_id_in_its_document() {
+    let harness = Harness::new();
+
+    // The fixture the conflict row collides with: a group name the namespace holds.
+    let held_group = "breadth-held-group";
+    let (status, body) = create_group(&harness, WEST, ACCOUNT, DEFAULT_NAMESPACE, held_group).await;
+    assert_eq!(status, 201, "fixture group: got {status} with {body}");
+
+    let groups = format!("/accounts/{ACCOUNT}/namespaces/{DEFAULT_NAMESPACE}/groups");
+    let rows = vec![
+        RefusalAnswerRow {
+            case: "DescribeGroup of a name nothing holds",
+            region: WEST,
+            method: "GET",
+            path: format!("{groups}/breadth-absent-group"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: true,
+        },
+        RefusalAnswerRow {
+            case: "CreateGroup onto a name the namespace holds",
+            region: WEST,
+            method: "POST",
+            path: groups.clone(),
+            body: Some(json!({ "GroupName": held_group })),
+            status: 409,
+            shape: "ResourceExistsException",
+            namespace_scoped: true,
+        },
+        RefusalAnswerRow {
+            case: "DeleteGroup of a name nothing holds, in another region",
+            region: EAST,
+            method: "DELETE",
+            path: format!("{groups}/breadth-absent-group"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: true,
+        },
+        RefusalAnswerRow {
+            case: "DescribeGroupMembership of a member of a group nothing holds",
+            region: WEST,
+            method: "GET",
+            path: format!("{groups}/breadth-absent-group/members/breadth-absent-member"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: true,
+        },
+        RefusalAnswerRow {
+            case: "DescribeUser of a name nothing registered",
+            region: WEST,
+            method: "GET",
+            path: format!(
+                "/accounts/{ACCOUNT}/namespaces/{DEFAULT_NAMESPACE}/users/breadth-absent-user"
+            ),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: true,
+        },
+        RefusalAnswerRow {
+            case: "DescribeIAMPolicyAssignment of a name nothing holds, in another account",
+            region: WEST,
+            method: "GET",
+            path: format!(
+                "/accounts/{OTHER_ACCOUNT}/namespaces/{DEFAULT_NAMESPACE}/\
+                 iam-policy-assignments/breadth-absent-assignment"
+            ),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: true,
+        },
+        RefusalAnswerRow {
+            case: "DescribeNamespace of a name the account does not hold",
+            region: EAST,
+            method: "GET",
+            path: format!("/accounts/{ACCOUNT}/namespaces/breadth-absent-ns"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: true,
+        },
+    ];
+
+    let mut reported: HashSet<String> = HashSet::new();
+    assert_each_refusal_states_its_id_where_its_surface_states_it(&harness, &rows, &mut reported)
+        .await;
+
+    // The group the fixture created is still readable, and its answer states an id of its
+    // own in the member its output shape declares.
+    let (status, document) =
+        describe_group_by_label(&harness, ACCOUNT, DEFAULT_NAMESPACE, held_group).await;
+    assert_eq!(
+        status, 200,
+        "the refusals must leave the stored group readable, got {status} with {document}"
+    );
+    let stated = document[REQUEST_ID_MEMBER]
+        .as_str()
+        .unwrap_or_else(|| panic!("a success states its id as a body member: {document}"))
+        .to_string();
+    assert!(
+        is_uuid_shaped(&stated),
+        "the read expected a UUID-shaped request id, got {stated:?}"
+    );
+    assert!(
+        reported.insert(stated.clone()),
+        "the read's request id {stated:?} was reported for another call too"
+    );
+}
+
+/// The surface a refusal answers on is the ROUTE's shape, not a label's text: an
+/// account-scoped resource whose own id is the word the identity surface is scoped under
+/// keeps the account's answer, and a namespace whose own NAME is that word keeps the
+/// identity surface's — so a caller cannot move a refusal from one surface to the other
+/// through the id or name it sends.
+///
+/// The rows put the word at the namespace position and past it, on the two account-scoped
+/// kinds whose id patterns admit it and on a namespace's own route and a resource inside
+/// it, which is the whole set of positions the rule distinguishes.
+#[tokio::test]
+async fn the_surface_follows_the_route_not_a_label_that_reads_like_the_namespaces_segment() {
+    let harness = Harness::new();
+
+    let rows = vec![
+        RefusalAnswerRow {
+            case: "DescribeFolder of a folder id that is the segment's word",
+            region: WEST,
+            method: "GET",
+            path: format!("/accounts/{ACCOUNT}/folders/{NAMESPACES_SEGMENT}"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "DescribeTheme of a theme id that is the segment's word",
+            region: EAST,
+            method: "GET",
+            path: format!("/accounts/{ACCOUNT}/themes/{NAMESPACES_SEGMENT}"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "DescribeRefreshSchedule under a data set id that is the segment's word",
+            region: WEST,
+            method: "GET",
+            path: format!(
+                "/accounts/{ACCOUNT}/data-sets/{NAMESPACES_SEGMENT}/refresh-schedules/\
+                 breadth-absent-schedule"
+            ),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: false,
+        },
+        RefusalAnswerRow {
+            case: "DescribeNamespace of a namespace whose own name is the segment's word",
+            region: WEST,
+            method: "GET",
+            path: format!("/accounts/{ACCOUNT}/namespaces/{NAMESPACES_SEGMENT}"),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: true,
+        },
+        RefusalAnswerRow {
+            case: "DescribeGroup inside a namespace whose own name is the segment's word",
+            region: WEST,
+            method: "GET",
+            path: format!(
+                "/accounts/{ACCOUNT}/namespaces/{NAMESPACES_SEGMENT}/groups/breadth-absent-group"
+            ),
+            body: None,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            namespace_scoped: true,
+        },
+    ];
+
+    let mut reported: HashSet<String> = HashSet::new();
+    assert_each_refusal_states_its_id_where_its_surface_states_it(&harness, &rows, &mut reported)
+        .await;
 }
