@@ -3206,3 +3206,290 @@ async fn a_feed_arn_outside_its_published_pattern_is_a_bad_request() {
     );
 }
 
+/// MediaConvert's published warning code for an input whose embedded timecode the service
+/// could not count frames from, so it counted them from zero instead.
+///
+/// `WarningGroup$Code` is "Warning code that identifies a specific warning in the job. For
+/// more information, see
+/// <https://docs.aws.amazon.com/mediaconvert/latest/ug/warning_codes.html>", so the codes
+/// come from that published catalogue; this suite asserts the two entries a run here can
+/// establish, exactly as the sibling router suite asserts the published job error code 1404.
+const EMBEDDED_TIMECODE_ABSENT_WARNING: i64 = 230_001;
+
+/// MediaConvert's published warning code for an output produced with no audio in it.
+const OUTPUT_WITHOUT_AUDIO_WARNING: i64 = 230_005;
+
+/// One row of the warnings table: the media the job's input IS, the settings it is submitted
+/// with, and the `(code, count)` groups its completed `Job$Warnings` must report.
+struct WarningCase {
+    case: &'static str,
+    /// The key this row's input media is written at, inside the probe suite's bucket.
+    key: String,
+    /// The input file's own bytes, muxed by this crate's test muxer.
+    media: Vec<u8>,
+    /// The `Settings` the job is submitted with.
+    settings: Value,
+    /// One `(code, count)` per warning class the job must report, ordered as the response
+    /// carries them.
+    warnings: Vec<(i64, i64)>,
+}
+
+/// A completed job reports ONE `warnings` entry per warning class its run RAISED — the
+/// class's published code and the number of occasions it was raised on — and none for a
+/// class nothing raised.
+///
+/// The two classes a run here establishes are both things the service has to report about a
+/// job it COMPLETED: an input whose frames were to be counted from the timecode EMBEDDED in
+/// its media (`Input$TimecodeSource`: "Choose Embedded to use the timecodes in your input
+/// video... If you don't specify a value for Timecode source, the service will use Embedded
+/// by default") where the media carries none, and an output file written with no audio in it
+/// at all, which is one of the "potential issues with your input, output, or job" the member
+/// exists to identify.
+///
+/// The rows span what the rule generalises over: which classes a job raises (one, both,
+/// neither), what the media the run read carries (video and audio, video alone, audio alone),
+/// whether the input asked to count frames from an embedded timecode at all (counting from
+/// zero, or from a specified start, asks for none), and how many OCCASIONS one class was
+/// raised on, which is the `count` — two outputs produced without audio report ONE group
+/// with a count of two, never two groups.
+///
+/// The media is REAL: each row's input is muxed by the sibling `media_probe` suite's ISO base
+/// media writer into a bucket of an S3 mounted beside MediaConvert on one engine, and every
+/// warning is read off the file the run really read or wrote.
+#[tokio::test]
+async fn a_completed_job_reports_one_warning_group_per_class_its_run_raised() {
+    use super::media_probe::{
+        create_bucket, iso_bmff, put_object, s3_uri, AudioTrack, VideoTrack, BUCKET,
+    };
+
+    /// A video track of `frames` samples at 30 fps, 1280x720.
+    fn video(frames: u32) -> VideoTrack {
+        VideoTrack {
+            width: 1_280,
+            height: 720,
+            timescale: 30_000,
+            frames,
+            sample_duration: 1_000,
+        }
+    }
+
+    /// An AAC track of `frames` frames at 48 kHz, stereo.
+    fn audio(frames: u32) -> AudioTrack {
+        AudioTrack {
+            sample_rate: ::mp4::SampleFreqIndex::Freq48000,
+            channels: ::mp4::ChannelConfig::Stereo,
+            frames,
+            samples_per_frame: 1_024,
+        }
+    }
+
+    /// One output in the MP4 container, asking for `audio_tracks` audio descriptions.
+    fn output(name_modifier: &str, audio_tracks: usize) -> Value {
+        let descriptions: Vec<Value> = (0..audio_tracks)
+            .map(|_| {
+                json!({
+                    "codecSettings": {
+                        "codec": "AAC",
+                        "aacSettings": { "bitrate": 96_000, "codingMode": "CODING_MODE_2_0" }
+                    }
+                })
+            })
+            .collect();
+        let mut output = json!({
+            "nameModifier": name_modifier,
+            "containerSettings": { "container": "MP4" }
+        });
+        if !descriptions.is_empty() {
+            output["audioDescriptions"] = Value::Array(descriptions);
+        }
+        output
+    }
+
+    /// The `Settings` of a job reading `key`, with the timecode source given (when it states
+    /// one) and the outputs given in one file group.
+    fn settings(key: &str, timecode_source: Option<&str>, outputs: Value) -> Value {
+        let mut input = json!({ "fileInput": s3_uri(key) });
+        if let Some(stated) = timecode_source {
+            input["timecodeSource"] = json!(stated);
+            if stated == "SPECIFIEDSTART" {
+                input["timecodeStart"] = json!("01:00:00:00");
+            }
+        }
+        json!({
+            "inputs": [input],
+            "outputGroups": [{
+                "name": "File Group",
+                "outputs": outputs,
+                "outputGroupSettings": {
+                    "type": "FILE_GROUP_SETTINGS",
+                    "fileGroupSettings": { "destination": format!("s3://{BUCKET}/warned/") }
+                }
+            }]
+        })
+    }
+
+    let cases = vec![
+        WarningCase {
+            case: "audio carried over, frames counted from an absent embedded timecode",
+            key: "warn/with-audio.mp4".to_string(),
+            media: iso_bmff(b"isom", Some(video(60)), Some(audio(94))),
+            settings: settings("warn/with-audio.mp4", None, json!([output("_a", 1)])),
+            warnings: vec![(EMBEDDED_TIMECODE_ABSENT_WARNING, 1)],
+        },
+        WarningCase {
+            case: "both classes: no embedded timecode, and a silent output",
+            key: "warn/silent.mp4".to_string(),
+            media: iso_bmff(b"isom", Some(video(60)), None),
+            settings: settings("warn/silent.mp4", Some("EMBEDDED"), json!([output("_b", 1)])),
+            warnings: vec![
+                (EMBEDDED_TIMECODE_ABSENT_WARNING, 1),
+                (OUTPUT_WITHOUT_AUDIO_WARNING, 1),
+            ],
+        },
+        WarningCase {
+            case: "frames counted from zero, so only the silent output is raised",
+            key: "warn/zerobased.mp4".to_string(),
+            media: iso_bmff(b"isom", Some(video(30)), None),
+            settings: settings(
+                "warn/zerobased.mp4",
+                Some("ZEROBASED"),
+                json!([output("_c", 1)]),
+            ),
+            warnings: vec![(OUTPUT_WITHOUT_AUDIO_WARNING, 1)],
+        },
+        WarningCase {
+            case: "nothing raised: a specified start, and audio the input carries",
+            key: "warn/specified.mp4".to_string(),
+            media: iso_bmff(b"isom", Some(video(30)), Some(audio(47))),
+            settings: settings(
+                "warn/specified.mp4",
+                Some("SPECIFIEDSTART"),
+                json!([output("_d", 2)]),
+            ),
+            warnings: Vec::new(),
+        },
+        WarningCase {
+            case: "media carrying audio alone, so the output is not silent",
+            key: "warn/audio-only.mp4".to_string(),
+            media: iso_bmff(b"isom", None, Some(audio(47))),
+            settings: settings(
+                "warn/audio-only.mp4",
+                Some("ZEROBASED"),
+                json!([output("_e", 1)]),
+            ),
+            warnings: Vec::new(),
+        },
+        WarningCase {
+            case: "two outputs produced without audio, so one class occurred twice",
+            key: "warn/two-outputs.mp4".to_string(),
+            media: iso_bmff(b"isom", Some(video(30)), None),
+            settings: settings(
+                "warn/two-outputs.mp4",
+                Some("ZEROBASED"),
+                json!([output("_f", 1), output("_g", 3)]),
+            ),
+            warnings: vec![(OUTPUT_WITHOUT_AUDIO_WARNING, 2)],
+        },
+        WarningCase {
+            case: "an output that described no audio at all is still a silent file",
+            key: "warn/video-only.mp4".to_string(),
+            media: iso_bmff(b"isom", Some(video(30)), None),
+            settings: settings(
+                "warn/video-only.mp4",
+                Some("ZEROBASED"),
+                json!([output("_h", 0)]),
+            ),
+            warnings: vec![(OUTPUT_WITHOUT_AUDIO_WARNING, 1)],
+        },
+    ];
+
+    let emulator = Emulator::with_settle_span(SHORT_SETTLE)
+        .mount(service_com_amazonaws_s3_amazons3::EmulatedService::new);
+    create_bucket(&emulator).await;
+
+    // Every input is written and every job submitted first, so the jobs run beside one
+    // another rather than one row at a time.
+    let mut ids = Vec::new();
+    for case in &cases {
+        put_object(&emulator, &case.key, &case.media).await;
+        let created = emulator
+            .create_job(json!({ "role": ROLE, "settings": case.settings }))
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {:?}: CreateJob must succeed, got {} with body {}",
+            case.case, created.status, created.body
+        );
+        ids.push(created.string("/job/id"));
+    }
+
+    for (case, id) in cases.iter().zip(&ids) {
+        // The CONDITION, not a span: the due instants are stored and never slept for by a
+        // handler, so each row reads the job again until its run has ended.
+        let started = std::time::Instant::now();
+        let read = loop {
+            let read = emulator.get_job(id).await;
+            let status = read.string("/job/status");
+            if matches!(status.as_str(), "COMPLETE" | "ERROR" | "CANCELED") {
+                break read;
+            }
+            assert!(
+                started.elapsed() < RUN_DEADLINE,
+                "case {:?}: the clock never ran the job to a terminal status; it is \
+                 {status:?}",
+                case.case
+            );
+            tokio::time::sleep(RUN_POLL_PAUSE).await;
+        };
+        assert_eq!(
+            read.string("/job/status"),
+            "COMPLETE",
+            "case {:?}: a job whose transcode this service can perform must reach COMPLETE, \
+             got {}",
+            case.case,
+            read.body
+        );
+        let reported: Vec<(i64, i64)> = read
+            .at("/job/warnings")
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|group| {
+                (
+                    group
+                        .pointer("/code")
+                        .and_then(Value::as_i64)
+                        .unwrap_or_default(),
+                    group
+                        .pointer("/count")
+                        .and_then(Value::as_i64)
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reported, case.warnings,
+            "case {:?}: expected the warning groups {:?}, got {:?} in {}",
+            case.case, case.warnings, reported, read.body
+        );
+        // The same accumulated state is what the job's OTHER view projects, so the two
+        // agree: `ListJobs` reports the warnings `GetJob` does.
+        let listed = emulator.list_jobs("").await;
+        let from_list = listed
+            .at("/jobs")
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|job| job.pointer("/id").and_then(Value::as_str) == Some(id.as_str()))
+            .unwrap_or(Value::Null);
+        assert_eq!(
+            from_list.pointer("/warnings").unwrap_or(&Value::Null),
+            read.at("/job/warnings"),
+            "case {:?}: ListJobs must report the warnings GetJob does, got {from_list}",
+            case.case
+        );
+    }
+}
+

@@ -67,8 +67,8 @@ use std::time::{Duration, Instant};
 use smithy_server_runtime::EmbeddedEmulator;
 
 use super::{
-    ComAmazonawsMediaconvertMediaconvertState, JobRecord, PresetRecord, JOB_STATUS_PROGRESSING,
-    JOB_STATUS_SUBMITTED,
+    ComAmazonawsMediaconvertMediaconvertState, JobRecord, JobWarning, PresetRecord, WarningTally,
+    JOB_STATUS_PROGRESSING, JOB_STATUS_SUBMITTED,
 };
 use crate::ops::types::{Input, Output, OutputGroup, VideoDescription};
 
@@ -128,7 +128,7 @@ const MAX_OUTPUT_BYTES: usize = MAX_INPUT_BYTES;
 /// all is unaffected.
 const MAX_CARRIED_TRACKS: usize = 32;
 
-/// How many samples one remuxed track carries.
+/// How many samples one remuxed FILE carries, counted across every track of it.
 ///
 /// A CHOSEN ceiling, and the ITERATION-count counterpart of [`MAX_OUTPUT_BYTES`]: a sample
 /// table is written by whoever wrote the input file, and a table declares its sample count in
@@ -136,8 +136,27 @@ const MAX_CARRIED_TRACKS: usize = 32;
 /// which the byte ceiling never stops while the samples it indexes carry no bytes. More
 /// samples than this is more than a file inside this engine's own input ceiling really holds,
 /// so such a table is not carried at all and the run says what it could not produce rather
-/// than occupying a thread for it.
+/// than occupying a thread for it. Counted over the WHOLE file, as the bytes are, because
+/// every track of it is carried into the one produced file ([`remux`]).
 const MAX_CARRIED_SAMPLES: u32 = 500_000;
+
+/// What one carried sample costs in the produced file BESIDE its payload bytes.
+///
+/// Every sample written adds entries to the produced file's own sample tables — its size, its
+/// timing, its chunk offset — which the writer holds in memory and then emits, so what a
+/// sample really costs is its payload plus that fixed metadata. Counted against
+/// [`MAX_OUTPUT_BYTES`] together with the payload, so a table declaring a vast number of
+/// empty samples cannot grow the file, or the writer's own tables, past the ceiling.
+const PER_SAMPLE_METADATA_BYTES: usize = 32;
+
+/// How long ONE RUN may spend carrying an input's tracks over before it gives up.
+///
+/// A CHOSEN wall-clock budget, the counterpart of [`GENERATED_RENDER_BUDGET`] for the path
+/// that CARRIES media over rather than coding it, and counted across every output the run
+/// writes rather than per output: the sample tables that drive the work are the caller's own,
+/// so this bounds how long one job can hold a thread of the blocking pool whatever those
+/// tables ask for, however many outputs its settings describe.
+const REMUX_BUDGET: Duration = Duration::from_secs(20);
 
 /// How many frames one GENERATED input's video holds.
 ///
@@ -172,7 +191,8 @@ pub struct JobRunRecord {
     /// `Job$OutputGroupDetails` reports.
     pub output_groups: Vec<OutputGroupRun>,
     /// The warning classes this run raised, each with the number of times it occurred, as
-    /// `Job$Warnings` reports them. Empty for a run that raised none.
+    /// `Job$Warnings` reports them ([`super::WarningTally`]). Empty for a run that raised
+    /// none.
     pub warnings: Vec<JobWarning>,
     /// Why the run produced nothing, for a run that failed; `None` for one that produced
     /// every output the job's settings describe.
@@ -194,14 +214,6 @@ pub struct OutputRun {
     /// both absent for an output that carries no video at all.
     pub width: Option<i32>,
     pub height: Option<i32>,
-}
-
-/// One warning class a run raised: the published warning code, and how many times it
-/// occurred in the job (`WarningGroup$Code` and `$Count`, both required).
-#[derive(Debug, Clone, Copy)]
-pub struct JobWarning {
-    pub code: i32,
-    pub count: i32,
 }
 
 /// Why a run produced no outputs.
@@ -283,14 +295,25 @@ struct ClaimedRun {
     groups: Vec<PlannedGroup>,
 }
 
-/// What one input of a job IS.
+/// What one input of a job IS, and how its frames are counted.
+#[derive(Debug)]
+struct PlannedInput {
+    /// The media this input IS ([`PlannedMedia`]).
+    media: PlannedMedia,
+    /// `Input$TimecodeSource`, "how the service counts input video frames", as the input
+    /// states it — `None` for an input that states none, which the member documents as
+    /// Embedded ([`super::embedded_timecode_fell_back`]).
+    timecode_source: Option<String>,
+}
+
+/// What one input of a job's media IS.
 ///
 /// `Input$VideoGenerator`: "When you include Video generator, MediaConvert creates a video
 /// input with black frames. Use this setting if you do not have a video input... You can
 /// specify Video generator, or you can specify an Input file, but you cannot specify both" —
 /// so an input is one or the other, and the file is what the input names when it names one.
 #[derive(Debug)]
-enum PlannedInput {
+enum PlannedMedia {
     /// `Input$FileInput`, "the source file for your transcoding job".
     File(String),
     /// `Input$VideoGenerator`, the video this service CREATES instead of reading one: black
@@ -547,18 +570,26 @@ fn claim_run(
 }
 
 /// What one input of a job IS: the file it names, or the video it has this service generate
-/// ([`PlannedInput`]). `None` for an input that states neither, which is nothing to
-/// transcode.
+/// ([`PlannedMedia`]), with the timecode source its frames are counted from. `None` for an
+/// input that states neither, which is nothing to transcode.
 fn planned_input(input: &Input) -> Option<PlannedInput> {
+    Some(PlannedInput {
+        media: planned_media(input)?,
+        timecode_source: input.timecode_source.clone(),
+    })
+}
+
+/// The media one input of a job IS ([`PlannedMedia`]).
+fn planned_media(input: &Input) -> Option<PlannedMedia> {
     if let Some(file) = input
         .file_input
         .as_deref()
         .filter(|uri| !super::carries_no_characters(uri))
     {
-        return Some(PlannedInput::File(file.to_string()));
+        return Some(PlannedMedia::File(file.to_string()));
     }
     input.video_generator.as_ref().map(|generator| {
-        PlannedInput::Generated(GeneratedInput {
+        PlannedMedia::Generated(GeneratedInput {
             duration_ms: generator.duration,
             width: generator.width.filter(|width| *width > 0),
             height: generator.height.filter(|height| *height > 0),
@@ -691,10 +722,19 @@ async fn produce(callback: &EmbeddedEmulator, region: &str, claim: &ClaimedRun) 
             claim.inputs.len()
         )));
     };
-    match input {
-        PlannedInput::File(uri) => produce_from_file(callback, region, claim, uri).await,
-        PlannedInput::Generated(generated) => {
-            produce_from_generator(callback, region, claim, *generated).await
+    match &input.media {
+        PlannedMedia::File(uri) => {
+            produce_from_file(callback, region, claim, uri, input.timecode_source.as_deref()).await
+        }
+        PlannedMedia::Generated(generated) => {
+            produce_from_generator(
+                callback,
+                region,
+                claim,
+                *generated,
+                input.timecode_source.as_deref(),
+            )
+            .await
         }
     }
 }
@@ -708,13 +748,12 @@ fn failed(failure: JobRunFailure) -> JobRunRecord {
     }
 }
 
-/// A run whose outputs were produced: one entry per output group, in settings order.
-fn produced(groups: Vec<OutputGroupRun>) -> JobRunRecord {
+/// A run whose outputs were produced: one entry per output group, in settings order, with
+/// the warning classes the run RAISED while producing them ([`super::job_warnings`]).
+fn produced(groups: Vec<OutputGroupRun>, warnings: &WarningTally) -> JobRunRecord {
     JobRunRecord {
         output_groups: groups,
-        // Nothing this engine's run does raises one of MediaConvert's published warning
-        // classes, so a job that ran reports no warning rather than a code invented for it.
-        warnings: Vec::new(),
+        warnings: warnings.groups(),
         failure: None,
     }
 }
@@ -727,6 +766,7 @@ async fn produce_from_file(
     region: &str,
     claim: &ClaimedRun,
     uri: &str,
+    timecode_source: Option<&str>,
 ) -> JobRunRecord {
     let Some((bucket, key)) = ::service_common::s3_uri::url_object_address(uri) else {
         // Not an address this emulator can read — and nothing outside this process is
@@ -771,7 +811,19 @@ async fn produce_from_file(
         return failed(JobRunFailure::InputNotDemuxable(uri.to_string()));
     };
 
+    // The warning classes this run RAISES as it reads the input and writes the outputs, each
+    // established from the job's own settings and the media the run really handled.
+    let mut warnings = WarningTally::default();
+    warnings.raise_if(
+        super::embedded_timecode_fell_back(timecode_source, measured.embedded_timecode),
+        super::EMBEDDED_TIMECODE_ABSENT_WARNING,
+    );
+
     let mut groups: Vec<OutputGroupRun> = Vec::with_capacity(claim.groups.len());
+    // The instant every output of this run has to be carried over by ([`REMUX_BUDGET`]): one
+    // budget for the whole run, so a job describing many outputs cannot ask for the budget
+    // once per output.
+    let deadline = Instant::now() + REMUX_BUDGET;
     for group in &claim.groups {
         let mut produced: Vec<OutputRun> = Vec::with_capacity(group.outputs.len());
         for output in &group.outputs {
@@ -793,11 +845,19 @@ async fn produce_from_file(
             // it started.
             let written = {
                 let media = media.clone();
-                ::tokio::task::spawn_blocking(move || remux_in_barrier(&media, frame)).await
+                ::tokio::task::spawn_blocking(move || remux_in_barrier(&media, frame, deadline))
+                    .await
             };
-            let Ok(Some(bytes)) = written else {
+            let Ok(Some(remuxed)) = written else {
                 return failed(JobRunFailure::InputNotDemuxable(uri.to_string()));
             };
+            // What the produced file really CARRIES: a file written with no audio in it is a
+            // silent output, whatever the output's own audio descriptions asked for.
+            warnings.raise_if(
+                super::output_produced_without_audio(remuxed.carries_audio),
+                super::OUTPUT_WITHOUT_AUDIO_WARNING,
+            );
+            let bytes = remuxed.bytes;
             let Some(destination) = group.destination.as_deref() else {
                 return failed(JobRunFailure::NotProducible(
                     "an output group names no destination to write its outputs to".to_string(),
@@ -831,7 +891,7 @@ async fn produce_from_file(
         }
         groups.push(OutputGroupRun { outputs: produced });
     }
-    produced(groups)
+    produced(groups, &warnings)
 }
 
 /// Produce every output from a GENERATED input: the black frames `Input$VideoGenerator`
@@ -847,7 +907,15 @@ async fn produce_from_generator(
     region: &str,
     claim: &ClaimedRun,
     generated: GeneratedInput,
+    timecode_source: Option<&str>,
 ) -> JobRunRecord {
+    // A video this service GENERATES carries no embedded timecode, so an input whose frames
+    // were to be counted from one fell back to counting them from zero.
+    let mut warnings = WarningTally::default();
+    warnings.raise_if(
+        super::embedded_timecode_fell_back(timecode_source, false),
+        super::EMBEDDED_TIMECODE_ABSENT_WARNING,
+    );
     let mut groups: Vec<OutputGroupRun> = Vec::with_capacity(claim.groups.len());
     for group in &claim.groups {
         let mut produced: Vec<OutputRun> = Vec::with_capacity(group.outputs.len());
@@ -936,6 +1004,12 @@ async fn produce_from_generator(
                     "the produced output could not be read back".to_string(),
                 ));
             };
+            // Read off the file that was WRITTEN: the frames coded here are video, so an
+            // output produced from a generated input is a silent one.
+            warnings.raise_if(
+                super::output_produced_without_audio(measured.audio),
+                super::OUTPUT_WITHOUT_AUDIO_WARNING,
+            );
             produced.push(OutputRun {
                 duration_ms: measured.duration_ms,
                 width: measured.frame.map(|(width, _)| width),
@@ -944,7 +1018,7 @@ async fn produce_from_generator(
         }
         groups.push(OutputGroupRun { outputs: produced });
     }
-    produced(groups)
+    produced(groups, &warnings)
 }
 
 /// Why the video a generated input asks for is past what this engine codes, or `None` when
@@ -1154,7 +1228,20 @@ struct MeasuredMedia {
     duration_ms: Option<i32>,
     /// The frame size of its video, or `None` for media carrying no video track.
     frame: Option<(i32, i32)>,
+    /// Whether it carries an audio track at all.
+    audio: bool,
+    /// Whether it carries an EMBEDDED TIMECODE, which an ISO base media file carries as a
+    /// track of its own ([`TIMECODE_HANDLER`]) — what `Input$TimecodeSource`'s Embedded
+    /// counts an input's frames from.
+    embedded_timecode: bool,
 }
+
+/// The ISO base media handler type a TIMECODE track declares.
+///
+/// An embedded timecode is carried in an MP4 or QuickTime file as a track whose media handler
+/// is `tmcd`, so a file carrying one declares that handler and a file carrying none declares
+/// it nowhere.
+const TIMECODE_HANDLER: &[u8; 4] = b"tmcd";
 
 /// Whether `container` names an ISO base media container, which is what this engine writes
 /// (`ContainerSettings$Container`'s `MP4` and `MOV` values).
@@ -1165,8 +1252,12 @@ fn is_iso_bmff_container(container: &str) -> bool {
 /// [`remux`] inside a panic barrier, as every read of a caller's container in this crate is:
 /// a demuxer that trips an assertion on a file nobody wrote by the book must leave the job
 /// failing rather than take the process down.
-fn remux_in_barrier(media: &[u8], frame: Option<(i32, i32)>) -> Option<Vec<u8>> {
-    ::std::panic::catch_unwind(|| remux(media, frame))
+fn remux_in_barrier(
+    media: &[u8],
+    frame: Option<(i32, i32)>,
+    deadline: Instant,
+) -> Option<Remuxed> {
+    ::std::panic::catch_unwind(|| remux(media, frame, deadline))
         .ok()
         .flatten()
 }
@@ -1178,6 +1269,16 @@ fn measure_in_barrier(media: &[u8]) -> Option<MeasuredMedia> {
         .flatten()
 }
 
+/// What one remux PRODUCED: the file it wrote, and what that file carries.
+#[derive(Debug)]
+struct Remuxed {
+    /// The produced file's own bytes.
+    bytes: Vec<u8>,
+    /// Whether an AUDIO track of the input was carried into it — a file with none is a silent
+    /// output ([`super::output_produced_without_audio`]).
+    carries_audio: bool,
+}
+
 /// Write the tracks of the ISO base media file `media` into a new one, carrying every sample
 /// over in order.
 ///
@@ -1187,7 +1288,7 @@ fn measure_in_barrier(media: &[u8]) -> Option<MeasuredMedia> {
 /// left out of the output rather than stopping it. A file no track at all could be carried
 /// from is unproducible: the essence is copied rather than re-encoded, so there would be
 /// nothing in the output.
-fn remux(media: &[u8], frame: Option<(i32, i32)>) -> Option<Vec<u8>> {
+fn remux(media: &[u8], frame: Option<(i32, i32)>, deadline: Instant) -> Option<Remuxed> {
     let size = u64::try_from(media.len()).ok()?;
     let mut reader = ::mp4::Mp4Reader::read_header(Cursor::new(media), size).ok()?;
     let config = ::mp4::Mp4Config {
@@ -1221,22 +1322,36 @@ fn remux(media: &[u8], frame: Option<(i32, i32)>) -> Option<Vec<u8>> {
     // counted across every track of the file and the file is abandoned at the ceiling rather
     // than grown to whatever those tables ask for.
     let mut carried = 0usize;
+    // How many samples this file has asked for so far, across every track of it: that count
+    // and `deadline` bound the WORK a caller's sample tables can ask one run for.
+    let mut asked = 0u32;
     for (position, (id, _)) in tracks.iter().enumerate() {
         // The writer numbers the tracks it was given in the order it was given them, which
         // is not the input's numbering once a track has been left out: the samples of the
         // input track `id` are written onto the track that was added for it.
         let written = u32::try_from(position + 1).ok()?;
         let samples = reader.sample_count(*id).ok()?;
-        // What the table DECLARES is read before any of it is followed: a count past the
-        // ceiling is a table this engine does not carry ([`MAX_CARRIED_SAMPLES`]), so the
-        // loop below runs a bounded number of times whatever the samples it indexes hold.
-        if samples > MAX_CARRIED_SAMPLES {
+        // What the tables DECLARE is read before any of them is followed: a count past the
+        // ceiling is a file this engine does not carry ([`MAX_CARRIED_SAMPLES`]), counted
+        // across the tracks carried so far, so the loop below runs a bounded number of times
+        // over the whole file whatever the samples those tables index hold.
+        asked = asked.saturating_add(samples);
+        if asked > MAX_CARRIED_SAMPLES {
             return None;
         }
         for index in 1..=samples {
+            // And the work itself is bounded in TIME as well as in count, exactly as the path
+            // that codes video is: a file whose tables cannot be carried inside the run's
+            // budget is abandoned rather than holding this thread for them.
+            if Instant::now() >= deadline {
+                return None;
+            }
             match reader.read_sample(*id, index) {
                 Ok(Some(sample)) => {
-                    carried = carried.saturating_add(sample.bytes.len());
+                    // The payload AND what the written file's own tables cost for it.
+                    carried = carried.saturating_add(
+                        sample.bytes.len().saturating_add(PER_SAMPLE_METADATA_BYTES),
+                    );
                     if carried > MAX_OUTPUT_BYTES {
                         return None;
                     }
@@ -1250,7 +1365,13 @@ fn remux(media: &[u8], frame: Option<(i32, i32)>) -> Option<Vec<u8>> {
         }
     }
     writer.write_end().ok()?;
-    Some(writer.into_writer().into_inner())
+    Some(Remuxed {
+        bytes: writer.into_writer().into_inner(),
+        // What the produced file CARRIES, read off the tracks that were written onto it.
+        carries_audio: tracks
+            .iter()
+            .any(|(_, config)| matches!(config.track_type, ::mp4::TrackType::Audio)),
+    })
 }
 
 /// The written track that carries `track`'s samples: the same kind of track, in the same
@@ -1301,7 +1422,8 @@ fn track_config(
     })
 }
 
-/// What one media file IS: how long it runs, and the frame size of its video.
+/// What one media file IS: how long it runs, the frame size of its video, and which of the
+/// tracks a job's settings can name it carries.
 ///
 /// Read off the file's own bytes, with the same demuxer `Probe` reports a file with, so what
 /// an output states is measured on the media it was produced from: a MediaConvert output runs
@@ -1322,6 +1444,14 @@ fn measure(media: &[u8]) -> Option<MeasuredMedia> {
         frame: video
             .map(|track| (i32::from(track.width()), i32::from(track.height())))
             .filter(|(width, height)| *width > 0 && *height > 0),
+        audio: read
+            .tracks()
+            .values()
+            .any(|track| matches!(track.track_type(), Ok(::mp4::TrackType::Audio))),
+        embedded_timecode: read
+            .tracks()
+            .values()
+            .any(|track| track.trak.mdia.hdlr.handler_type == ::mp4::FourCC::from(*TIMECODE_HANDLER)),
     })
 }
 
@@ -1466,6 +1596,116 @@ async fn write_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An ISO base media file carrying a video track and, when asked, an audio track — muxed
+    /// with the same writer a run writes its outputs with.
+    ///
+    /// `timecode` relabels the first track's media handler as the TIMECODE handler
+    /// ([`TIMECODE_HANDLER`]), which is how a file that carries an embedded timecode declares
+    /// it: the writer this workspace muxes with writes video, audio and subtitle handlers
+    /// only, so the handler is written into the `hdlr` box the writer produced — four bytes
+    /// in, at that box's own handler-type field.
+    fn iso_bmff(audio: bool, timecode: bool) -> Vec<u8> {
+        let config = ::mp4::Mp4Config {
+            major_brand: ::mp4::FourCC::from(*b"isom"),
+            minor_version: 512,
+            compatible_brands: vec![::mp4::FourCC::from(*b"isom")],
+            timescale: 1_000,
+        };
+        let mut writer = ::mp4::Mp4Writer::write_start(Cursor::new(Vec::new()), &config)
+            .expect("the writer starts");
+        writer
+            .add_track(&::mp4::TrackConfig {
+                track_type: ::mp4::TrackType::Video,
+                timescale: 1_000,
+                language: "und".to_string(),
+                media_conf: ::mp4::MediaConfig::AvcConfig(::mp4::AvcConfig {
+                    width: 16,
+                    height: 16,
+                    seq_param_set: vec![0x67, 0x42, 0x00, 0x0a],
+                    pic_param_set: vec![0x68, 0xce, 0x3c, 0x80],
+                }),
+            })
+            .expect("the writer takes a video track");
+        if audio {
+            writer
+                .add_track(&::mp4::TrackConfig {
+                    track_type: ::mp4::TrackType::Audio,
+                    timescale: 48_000,
+                    language: "und".to_string(),
+                    media_conf: ::mp4::MediaConfig::AacConfig(::mp4::AacConfig {
+                        bitrate: 96_000,
+                        profile: ::mp4::AudioObjectType::AacLowComplexity,
+                        freq_index: ::mp4::SampleFreqIndex::Freq48000,
+                        chan_conf: ::mp4::ChannelConfig::Stereo,
+                    }),
+                })
+                .expect("the writer takes an audio track");
+        }
+        writer
+            .write_sample(
+                1,
+                &::mp4::Mp4Sample {
+                    start_time: 0,
+                    duration: 1_000,
+                    rendering_offset: 0,
+                    is_sync: true,
+                    bytes: ::bytes::Bytes::from_static(&[0, 0, 0, 1, 0x65, 0x88]),
+                },
+            )
+            .expect("the writer takes a sample");
+        writer.write_end().expect("the file is finished");
+        let mut file = writer.into_writer().into_inner();
+        if timecode {
+            let at = file
+                .windows(4)
+                .position(|window| window == b"hdlr")
+                .expect("the written file declares a media handler");
+            let handler = at + 12;
+            file[handler..handler + 4].copy_from_slice(TIMECODE_HANDLER);
+        }
+        file
+    }
+
+    /// RULE: what a file IS is read off the file's OWN tracks — the frame size of its video,
+    /// whether it carries audio at all, and whether it carries an EMBEDDED TIMECODE, which an
+    /// ISO base media file declares as a track whose media handler is the timecode one. The
+    /// timecode a job's frames are counted from therefore comes from the media, not from the
+    /// request: media that carries one leaves nothing to fall back from, whatever the input
+    /// asked for.
+    #[test]
+    fn measuring_a_file_reports_the_tracks_it_declares() {
+        let cases = [
+            ("video alone", false, false, false, false),
+            ("video and audio", true, false, true, false),
+            ("a file declaring a timecode handler", false, true, false, true),
+            ("audio beside a timecode handler", true, true, true, true),
+        ];
+        for (case, audio, timecode, expected_audio, expected_timecode) in cases {
+            let media = iso_bmff(audio, timecode);
+            let measured = measure(&media).expect("the written file is readable");
+            assert_eq!(
+                measured.audio, expected_audio,
+                "case {case:?}: expected audio {expected_audio}, got {measured:?}"
+            );
+            assert_eq!(
+                measured.embedded_timecode, expected_timecode,
+                "case {case:?}: expected an embedded timecode {expected_timecode}, got \
+                 {measured:?}"
+            );
+            // And the one thing the class is decided by: an input that asks for the embedded
+            // timecode falls back only where the media carries none.
+            let fell_back = super::super::embedded_timecode_fell_back(
+                Some("EMBEDDED"),
+                measured.embedded_timecode,
+            );
+            assert_eq!(
+                fell_back, !expected_timecode,
+                "case {case:?}: expected the fallback {}, got {fell_back}",
+                !expected_timecode
+            );
+        }
+    }
 
     /// RULE: a destination ending in `/` names a place, so the output is named after the
     /// input file; one that ends in a base name uses that base name. The `NameModifier` is
@@ -1618,9 +1858,9 @@ mod tests {
                 video_generator: generated.then(generator).flatten(),
                 ..Input::default()
             };
-            let planned = planned_input(&input).map(|planned| match planned {
-                PlannedInput::File(_) => "file",
-                PlannedInput::Generated(_) => "generated",
+            let planned = planned_input(&input).map(|planned| match planned.media {
+                PlannedMedia::File(_) => "file",
+                PlannedMedia::Generated(_) => "generated",
             });
             assert_eq!(
                 planned, expected,
