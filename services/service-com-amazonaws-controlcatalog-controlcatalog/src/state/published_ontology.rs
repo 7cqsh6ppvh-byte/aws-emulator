@@ -23,11 +23,11 @@
 //! The names and the parentage follow the common-control library Amazon Web Services
 //! publishes for the Control Catalog: the security domains it organizes controls by
 //! (asset management, business continuity and recovery, data protection, identity and
-//! access management, logging and monitoring, network security, physical security,
-//! secure configuration management, secure development lifecycle and change
-//! management, incident response, third-party management, workforce management,
-//! governance and risk management, and data privacy), the control objectives inside
-//! each domain, and the common controls each objective is met by.
+//! access management, legal, logging and monitoring, network security, physical
+//! security, secure configuration management, secure development lifecycle and change
+//! management, incident management, third-party management, workforce management, risk
+//! management and security assessments, and data privacy), the control objectives
+//! inside each domain, and the common controls each objective is met by.
 //!
 //! An entry's identity — its kind and the opaque identifier its ARN carries — is the
 //! library's own wherever this crate records it in [`PUBLISHED_CATALOG_IDENTIFIERS`], and an
@@ -286,6 +286,8 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
         "Business continuity and recovery",
         "This control domain focuses on planning and preparation of procedures and resources to ensure the continued operation of critical business functions in the event of a disruption, and to facilitate the recovery of normal operations afterwards.",
         &[
+            // The library publishes this objective under the identifier recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below, under this name.
             (
                 "crisis-and-emergency-management",
                 "Crisis and emergency management",
@@ -318,9 +320,14 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
+            // The library publishes the restoration of a disrupted workload from the
+            // copies held for that purpose as "Disaster recovery" (its published
+            // identifier is recorded in PUBLISHED_CATALOG_IDENTIFIERS below), met by the
+            // common controls below; the paragraph is this table's own voice, which is all
+            // an entry whose published wording this crate does not have can carry.
             (
-                "backup-and-recovery",
-                "Backup and recovery",
+                "disaster-recovery",
+                "Disaster recovery",
                 "Copy data so that a workload can be restored after a disruption.",
                 &[
                     (
@@ -345,10 +352,14 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
+            // The library publishes the planning and preparation that lets critical
+            // business functions survive a disruption as "Business continuity", under the
+            // identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS below and with the
+            // paragraph below, which is the library's own.
             (
-                "continuity-planning",
-                "Continuity planning",
-                "Plan the continuity of a service: what it must survive, how quickly it must return, and who decides.",
+                "business-continuity",
+                "Business continuity",
+                "This control objective focuses on developing and maintaining plans, procedures, and protocols that support an organization's ability to recover critical business functions in the event of a disruption, including backup and recovery and business impact analysis.",
                 &[
                     (
                         "business-impact-analysis",
@@ -377,10 +388,10 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
     (
         "data-protection",
         "Data protection",
-        // The library's own paragraph for this domain, as far as a recorded response of
-        // `ListDomains` quotes it; the quote ends here, and nothing of this table's own
-        // wording is appended to it.
-        "This control domain focuses on data protection measures and practices used to safeguard information, including confidentiality, integrity, and availability, while ensuring compliance with applicable laws and regulations governing data handling, cryptography, and encryption key management.",
+        // The library's own paragraph for this domain, in full: a recorded response of
+        // `ListDomains` quotes it to its closing sentence, and nothing of this table's
+        // own wording is appended to it.
+        "This control domain focuses on data protection measures and practices used to safeguard information, including confidentiality, integrity, and availability, while ensuring compliance with applicable laws and regulations governing data handling, cryptography, and encryption key management. This supports an organization's ability to safeguard important information from corruption, compromise, or loss.",
         &[
             (
                 "encryption-of-data-at-rest",
@@ -995,9 +1006,11 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
         ],
     ),
     (
-        "incident-response",
-        "Incident response",
-        "Controls that detect a security incident, handle it, and learn from it.",
+        "incident-management",
+        "Incident management",
+        // The library's own paragraph for this domain, as a recorded response of
+        // `ListDomains` quotes it in full.
+        "This control domain focuses on incident management processes including, identifying, analyzing, and resolving security incidents, to restore normal operations quickly and reduce the risk of adverse impact to business operations.",
         &[
             (
                 "incident-detection-and-reporting",
@@ -1158,9 +1171,9 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
         ],
     ),
     (
-        "governance-and-risk-management",
-        "Governance and risk management",
-        "Controls that set the organization's policies, measure its risk, and demonstrate its compliance.",
+        "risk-management-and-security-assessments",
+        "Risk management and security assessments",
+        "Controls that measure the organization's risk, set the policies that treat it, and have the result assessed.",
         &[
             (
                 "risk-management",
@@ -1206,6 +1219,19 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
+        ],
+    ),
+    // The library publishes the practices that keep an organization in accordance with
+    // the law as a domain of its own, under the identifier recorded in
+    // PUBLISHED_CATALOG_IDENTIFIERS below and with the paragraph below, which is the
+    // library's own. The compliance objective — tracking the obligations the
+    // organization is held to, and the evidence that it meets them — is the objective the
+    // library publishes under it.
+    (
+        "legal",
+        "Legal",
+        "This control domain focuses on legal matters encompassing practices, systems, or actions that are in accordance with established laws and regulations.",
+        &[
             (
                 "compliance-management",
                 "Compliance management",
@@ -1337,6 +1363,14 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "secure-development-lifecycle-and-change-management",
         "eyrstdrz8kmo28x5j8vgal6au",
     ),
+    (DOMAIN, "incident-management", "acslzu9jr992jv4hjejegjnf0"),
+    (DOMAIN, "legal", "1yz9ep0ymkt1vufn0y3kyyhzv"),
+    (DOMAIN, "network-security", "2oc9yao2szxsquya737481hw9"),
+    (
+        DOMAIN,
+        "risk-management-and-security-assessments",
+        "70qzkmyi2s3oxheokg6jqqiy7",
+    ),
     (
         OBJECTIVE,
         "asset-inventory-management",
@@ -1355,6 +1389,15 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "ags5wgkyvwriix77zegtwhyo9",
     ),
     (OBJECTIVE, "change-management", "14qj3s9axkdma059lhktc14dx"),
+    // The objectives the library publishes under the business continuity and recovery
+    // domain.
+    (OBJECTIVE, "business-continuity", "9l3arklghxiyc6ehiknf70gti"),
+    (OBJECTIVE, "disaster-recovery", "8fub2rjbldjmrseky5zqny6b0"),
+    (
+        OBJECTIVE,
+        "crisis-and-emergency-management",
+        "3s5p8yvz8hb972himz4wdvag5",
+    ),
     // The common controls published under the `asset-inventory-management` objective.
     (
         COMMON_CONTROL,

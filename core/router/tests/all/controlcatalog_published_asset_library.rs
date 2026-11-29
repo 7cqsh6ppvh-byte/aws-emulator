@@ -40,7 +40,11 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 
 /// Every page size a listing is walked with: its own page, one entry at a time (so a
 /// filter's `NextToken` is resumed), and a size that splits the larger sets unevenly.
-const PAGE_SIZES: [Option<u32>; 3] = [None, Some(1), Some(3)];
+///
+/// `pub(crate)`: the sibling Control Catalog suite of this target walks the same listings,
+/// so the page sizes, the session, the ARN form and the paginated walk below are shared
+/// rather than written a second time.
+pub(crate) const PAGE_SIZES: [Option<u32>; 3] = [None, Some(1), Some(3)];
 
 /// One common control whose published paragraph this project holds: `(published identifier,
 /// the ARN of the objective it is published under, the published paragraph)`.
@@ -73,7 +77,7 @@ const PUBLISHED_PARAGRAPHS: &[(&str, &str, &str)] = &[
 ];
 
 /// A router with the Control Catalog mounted over one engine — one emulator session.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -84,7 +88,7 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// The ARN the catalog names an entry of `kind` and `identifier` by.
-fn catalog_arn(kind: &str, identifier: &str) -> String {
+pub(crate) fn catalog_arn(kind: &str, identifier: &str) -> String {
     format!("arn:aws:controlcatalog:::{kind}/{identifier}")
 }
 
@@ -119,6 +123,22 @@ async fn common_controls(
     body: &str,
     case: &str,
 ) -> BTreeMap<String, Value> {
+    listed_by_arn(router, "/common-controls", "CommonControls", page_size, body, case).await
+}
+
+/// Walk the listing at `path` to its end, following `NextToken`, and return every entry it
+/// served, keyed by `Arn`.
+///
+/// `pub(crate)`: one paginated walk of this service's listings for this target, so a sibling
+/// suite reading `/domains` or `/objectives` resumes a token exactly as the walk here does.
+pub(crate) async fn listed_by_arn(
+    router: &MultiServiceRouter,
+    path: &str,
+    items_key: &str,
+    page_size: Option<u32>,
+    body: &str,
+    case: &str,
+) -> BTreeMap<String, Value> {
     /// More pages than the published library could ever hold at one entry per page: a token
     /// that failed to advance would otherwise loop forever.
     const PAGE_LIMIT: usize = 2_000;
@@ -135,17 +155,17 @@ async fn common_controls(
             query.push(format!("nextToken={token}"));
         }
         let uri = if query.is_empty() {
-            "/common-controls".to_string()
+            path.to_string()
         } else {
-            format!("/common-controls?{}", query.join("&"))
+            format!("{path}?{}", query.join("&"))
         };
         let page = list_page(router, &uri, body, case).await;
         let items = page
-            .get("CommonControls")
+            .get(items_key)
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_else(|| {
-                panic!("case {case}: {uri} must answer a CommonControls list, got {page}")
+                panic!("case {case}: {uri} must answer a {items_key} list, got {page}")
             });
         for item in items {
             let arn = item

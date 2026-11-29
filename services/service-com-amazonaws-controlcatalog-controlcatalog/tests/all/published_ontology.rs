@@ -28,12 +28,12 @@ use crate::control_catalog::{at_path, by_arn, drain, Emulator};
 /// Catalog, as this emulator serves it in
 /// `src/state/published_ontology.rs` (that module records the provenance of the table
 /// and of the ARN identifiers). The rows deliberately reach into the corners of the
-/// ontology rather than its first entries: domains such as data privacy, governance and
-/// risk management, third-party management and workforce management are exactly the
-/// slices a sampled catalog leaves empty.
+/// ontology rather than its first entries: domains such as data privacy, legal,
+/// third-party management and workforce management are exactly the slices a sampled
+/// catalog leaves empty.
 ///
 /// `(domain name, objective name, common control name)`.
-const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
+const PUBLISHED_ROWS: [(&str, &str, &str); 15] = [
     (
         "Asset management",
         "Asset handling",
@@ -41,7 +41,7 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
     ),
     (
         "Business continuity and recovery",
-        "Backup and recovery",
+        "Disaster recovery",
         "Backup restoration testing",
     ),
     (
@@ -80,7 +80,7 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
         "Artifact integrity verification",
     ),
     (
-        "Incident response",
+        "Incident management",
         "Incident handling",
         "Breach notification",
     ),
@@ -95,10 +95,11 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
         "Phishing simulation",
     ),
     (
-        "Governance and risk management",
+        "Risk management and security assessments",
         "Policy management",
         "Policy exception approval",
     ),
+    ("Legal", "Compliance management", "Independent audit"),
     (
         "Data privacy",
         "Data subject rights",

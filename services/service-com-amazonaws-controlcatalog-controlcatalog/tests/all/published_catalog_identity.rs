@@ -88,13 +88,17 @@ const CONTROL: &str = "control";
 const ASSET_MANAGEMENT: &str = "Asset management";
 /// The name of the domain the change-management common controls below belong to.
 const SECURE_DEVELOPMENT_LIFECYCLE: &str = "Secure development lifecycle and change management";
+/// The name of the domain the business-continuity objectives below belong to.
+const BUSINESS_CONTINUITY_AND_RECOVERY: &str = "Business continuity and recovery";
 
 /// Library entries whose published identity the catalog records, spanning all three kinds
 /// the library listings serve and, within the objectives and common controls, entries under
 /// a parent domain that is itself recorded here as well as entries published under a
-/// different domain. The common-control rows additionally span four objectives, published
-/// descriptions of one, two and three sentences, and records whose published paragraph is
-/// not recorded at all.
+/// different domain. The domain and objective rows span entries whose published paragraph a
+/// recorded listing response quotes as well as entries the catalog identifies and names
+/// without this project holding their paragraph. The common-control rows additionally span
+/// four objectives, published descriptions of one, two and three sentences, and records
+/// whose published paragraph is not recorded at all.
 ///
 /// `pub(crate)`: read by the sibling common-control suite, which cross-checks the
 /// common-control rows through an objective filter as well.
@@ -115,7 +119,7 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
     PublishedEntry {
         kind: DOMAIN,
         identifier: "33mjpzadrlwo1by3c1012ai5i",
-        name: "Business continuity and recovery",
+        name: BUSINESS_CONTINUITY_AND_RECOVERY,
         domain: None,
         description: Some(
             "This control domain focuses on planning and preparation of procedures and \
@@ -133,7 +137,9 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
             "This control domain focuses on data protection measures and practices used \
              to safeguard information, including confidentiality, integrity, and \
              availability, while ensuring compliance with applicable laws and regulations \
-             governing data handling, cryptography, and encryption key management.",
+             governing data handling, cryptography, and encryption key management. This \
+             supports an organization's ability to safeguard important information from \
+             corruption, compromise, or loss.",
         ),
     },
     PublishedEntry {
@@ -146,6 +152,48 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
              and technologies used to control and manage access to digital resources, \
              systems, and data based on the identity and roles of users and devices.",
         ),
+    },
+    // Two further domains the catalog names by the identifier recorded here and whose
+    // published paragraph a recorded `ListDomains` response quotes in full.
+    PublishedEntry {
+        kind: DOMAIN,
+        identifier: "acslzu9jr992jv4hjejegjnf0",
+        name: "Incident management",
+        domain: None,
+        description: Some(
+            "This control domain focuses on incident management processes including, \
+             identifying, analyzing, and resolving security incidents, to restore normal \
+             operations quickly and reduce the risk of adverse impact to business \
+             operations.",
+        ),
+    },
+    PublishedEntry {
+        kind: DOMAIN,
+        identifier: "1yz9ep0ymkt1vufn0y3kyyhzv",
+        name: "Legal",
+        domain: None,
+        description: Some(
+            "This control domain focuses on legal matters encompassing practices, \
+             systems, or actions that are in accordance with established laws and \
+             regulations.",
+        ),
+    },
+    // Two domains the catalog names by the identifier recorded here and publishes under
+    // the name recorded here, and whose published paragraph this crate does not have (the
+    // tests below still require a description to be served).
+    PublishedEntry {
+        kind: DOMAIN,
+        identifier: "2oc9yao2szxsquya737481hw9",
+        name: "Network security",
+        domain: None,
+        description: None,
+    },
+    PublishedEntry {
+        kind: DOMAIN,
+        identifier: "70qzkmyi2s3oxheokg6jqqiy7",
+        name: "Risk management and security assessments",
+        domain: None,
+        description: None,
     },
     PublishedEntry {
         kind: OBJECTIVE,
@@ -208,6 +256,35 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         identifier: "14qj3s9axkdma059lhktc14dx",
         name: "Change management",
         domain: Some(SECURE_DEVELOPMENT_LIFECYCLE),
+        description: None,
+    },
+    // The objectives the catalog publishes under the business continuity and recovery
+    // domain: one whose published paragraph a recorded `ListObjectives` response quotes in
+    // full, and two it names and identifies without this crate having their paragraph.
+    PublishedEntry {
+        kind: OBJECTIVE,
+        identifier: "9l3arklghxiyc6ehiknf70gti",
+        name: "Business continuity",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: Some(
+            "This control objective focuses on developing and maintaining plans, \
+             procedures, and protocols that support an organization's ability to recover \
+             critical business functions in the event of a disruption, including backup \
+             and recovery and business impact analysis.",
+        ),
+    },
+    PublishedEntry {
+        kind: OBJECTIVE,
+        identifier: "8fub2rjbldjmrseky5zqny6b0",
+        name: "Disaster recovery",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: None,
+    },
+    PublishedEntry {
+        kind: OBJECTIVE,
+        identifier: "3s5p8yvz8hb972himz4wdvag5",
+        name: "Crisis and emergency management",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
         description: None,
     },
     PublishedEntry {
