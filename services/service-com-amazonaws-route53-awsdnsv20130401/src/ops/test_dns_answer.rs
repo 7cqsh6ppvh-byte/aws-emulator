@@ -109,8 +109,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::state::client_location::{self, ClientLocation};
 use crate::state::{
-    canonical_dns_name, dns_name_address, name_is_in_zone, no_such_hosted_zone, normalize_zone_id,
-    ComAmazonawsRoute53Awsdnsv20130401State, StoredZone,
+    authoritative_dns::name_server_address, canonical_dns_name, dns_name_address, name_is_in_zone,
+    no_such_hosted_zone, normalize_zone_id, ComAmazonawsRoute53Awsdnsv20130401State, StoredZone,
 };
 
 /// The transport the simulated query is answered over (`TransportProtocol`).
@@ -680,6 +680,32 @@ pub(crate) fn answer(
     (RESPONSE_CODE_NOERROR, values)
 }
 
+/// The name server that served this query, as `Nameserver` names it.
+///
+/// `Nameserver`'s own documentation: "The Amazon Route 53 name server used to
+/// respond to the request" — the server that ANSWERED, named the way a server is
+/// named rather than by restating the delegation the caller already holds from
+/// `CreateHostedZone`. A query reaches ONE of the servers the zone is delegated
+/// to, and each of them is reached at the address it answers DNS at
+/// ([`crate::state::authoritative_dns::name_server_address`]) — the very address
+/// a client following the delegation exchanges its own DNS message with, so what
+/// a caller is told answered is a server it can go and ask itself.
+///
+/// WHICH of them a query reaches is a resolver's own choice among servers that
+/// answer alike, so it is drawn per query ([`draw_below`]) rather than fixed:
+/// two queries of one zone are not always answered by the same server, which is
+/// what makes a per-server diagnostic observable at all.
+///
+/// A zone delegated to nothing names no server, which is the empty value the
+/// member's own `length 0..255` admits.
+fn answering_name_server(zone: &StoredZone) -> String {
+    let drawn = usize::try_from(draw_below(zone.name_servers.len() as u64)).unwrap_or(0);
+    zone.name_servers
+        .get(drawn)
+        .map(|host| name_server_address(host).to_string())
+        .unwrap_or_default()
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -795,11 +821,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             answer(&store, zone, &record_name, &input.record_type, origin);
 
         Ok(TestDNSAnswerOutput {
-            // A query reaches ONE of the zone's four authoritative name servers,
-            // and the answer names the one that served it. Read off the zone's
-            // delegation set, so the name server a caller is told answered is
-            // always one of the four the zone's `NS` record delegates to.
-            nameserver: zone.name_servers.first().cloned().unwrap_or_default(),
+            // The name server that answered, as the server it is: one of the
+            // four this zone is delegated to, named by the address it answers
+            // DNS at ([`answering_name_server`]).
+            nameserver: answering_name_server(zone),
             record_name,
             record_type: input.record_type,
             record_data,

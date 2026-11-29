@@ -7,7 +7,8 @@
 //! that zone persists — the response code from whether the zone holds the
 //! queried name and the queried type at all, the record data from the record set
 //! the routing policy at that name and type answers with, and the name server
-//! from the zone's own delegation set. Nothing in the answer is canned: a zone
+//! from the server of that zone's own delegation set that answered, named by the
+//! address it answers DNS at. Nothing in the answer is canned: a zone
 //! that holds no record for a name answers that it holds none, and a zone whose
 //! records change answers differently afterwards.
 //!
@@ -24,6 +25,7 @@
 
 use std::collections::BTreeSet;
 
+use service_com_amazonaws_route53_awsdnsv20130401::state::authoritative_dns::name_server_address;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::hosted_zone_records::{call, create_zone_body, create_zone_ok, router, Reply};
@@ -100,6 +102,16 @@ async fn seed(router: &MultiServiceRouter, zone_id: &str, record: &Rrset) {
         "seeding {record:?}: expected 200, got {} with body {}",
         reply.status, reply.body
     );
+}
+
+/// The addresses the name servers published under `hosts` answer DNS at, which
+/// is how `Nameserver` names the one that served a query: the server itself,
+/// reached where this emulator serves it.
+fn answering_addresses(hosts: &[String]) -> Vec<String> {
+    hosts
+        .iter()
+        .map(|host| name_server_address(host).to_string())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -283,10 +295,11 @@ async fn an_answer_carries_the_record_data_the_zone_holds_at_that_name_and_type(
             reply.first("Protocol")
         );
         let nameserver = reply.first("Nameserver").unwrap_or("").to_string();
+        let answering = answering_addresses(&name_servers);
         assert!(
-            name_servers.contains(&nameserver),
-            "case {:?}: the answering name server must be one of the zone's \
-             ({name_servers:?}), got {nameserver:?}",
+            answering.contains(&nameserver),
+            "case {:?}: the answering name server must be reported as the address one of \
+             the zone's answers at ({answering:?}), got {nameserver:?}",
             case.label
         );
         if case.seed_name.is_some() {
@@ -1400,13 +1413,13 @@ struct DelegatedZone {
 #[tokio::test]
 async fn the_answering_name_server_is_one_the_queried_zone_is_delegated_to() {
     // The rule: `Nameserver` is "the Amazon Route 53 name server used to
-    // respond to the request", so it is one of the name servers the QUERIED
-    // zone is delegated to — the set `GetHostedZone` publishes for that zone —
-    // and never a constant or another zone's. The rows span how a zone's
-    // delegation set came about (four minted for the zone alone, four shared
-    // with another zone through a reusable delegation set), and each zone is
-    // queried for every outcome a query has, because a name server answers the
-    // query either way.
+    // respond to the request", so it names one of the name servers the QUERIED
+    // zone is delegated to — reported as the address that server answers DNS at,
+    // never a constant and never a server only another zone is delegated to. The
+    // rows span how a zone's delegation set came about (four minted for the zone
+    // alone, four shared with another zone through a reusable delegation set),
+    // and each zone is queried for every outcome a query has, because a name
+    // server answers the query either way.
     let rows = [
         NameServerZone {
             case: "a zone delegated to four name servers minted for it",
@@ -1500,11 +1513,11 @@ async fn the_answering_name_server_is_one_the_queried_zone_is_delegated_to() {
             let reply = ask_for(&router, &zone.zone_id, name, rr_type).await;
             assert_served(&case, &reply);
             let answering = reply.first("Nameserver").unwrap_or("").to_string();
+            let serving = answering_addresses(&zone.published);
             assert!(
-                zone.published.contains(&answering),
+                serving.contains(&answering),
                 "case {case:?}: the answering name server must be one the zone is delegated \
-                 to ({:?}), got {answering:?}",
-                zone.published
+                 to, by the address it answers at ({serving:?}), got {answering:?}"
             );
             // And never one only ANOTHER zone is delegated to: a zone sharing a
             // reusable set shares its name servers, a zone with its own set
@@ -1517,12 +1530,12 @@ async fn the_answering_name_server_is_one_the_queried_zone_is_delegated_to() {
                 {
                     continue;
                 }
+                let elsewhere = answering_addresses(&other.published);
                 assert!(
-                    !other.published.contains(&answering),
+                    !elsewhere.contains(&answering),
                     "case {case:?}: the answering name server must not come from the \
-                     delegation set of {:?} ({:?}), got {answering:?}",
-                    other.case,
-                    other.published
+                     delegation set of {:?} ({elsewhere:?}), got {answering:?}",
+                    other.case
                 );
             }
         }

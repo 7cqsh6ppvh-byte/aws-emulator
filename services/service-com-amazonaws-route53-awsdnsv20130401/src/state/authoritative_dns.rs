@@ -10,7 +10,7 @@
 //! server there for a name of the zone. Both halves are this service's: it published the names,
 //! and it holds the record sets the answer comes out of. This module is both halves —
 //!
-//! * the ADDRESS those names answer at ([`NAME_SERVER_ADDRESS`]), which is the address this
+//! * the ADDRESS those names answer at ([`name_server_address`]), which is the address this
 //!   emulator serves their DNS at, so a name this service published resolves to a server that
 //!   really answers for the zone rather than to nothing at all;
 //! * the ANSWER itself: one DNS message in, one out, read off the zones and record sets this
@@ -49,16 +49,73 @@ use super::{
     StoredZone,
 };
 
-/// The address the name servers of this emulator's hosted zones answer DNS at: this machine's
-/// own loopback interface, which is where every plane this emulator serves in process is reached
+/// The network every name server of this emulator's hosted zones answers DNS on: this machine's
+/// own loopback network, which is where every plane this emulator serves in process is reached
 /// ([`::service_common::dialable_data_planes`]).
+const NAME_SERVER_NETWORK: u8 = 127;
+
+/// How many addresses of that network name a HOST: the last octet `0` names the network itself
+/// and `255` its broadcast address, so a name server's address is drawn from the 254 in between.
+const NAME_SERVER_HOST_OCTETS: u8 = 254;
+
+/// The address the name server published under `host` answers DNS at.
 ///
 /// The names themselves stay what Route 53 publishes (`ns-<n>.awsdns-<n>.<tld>`, minted per zone
-/// by [`ComAmazonawsRoute53Awsdnsv20130401State::mint_name_servers`]); what this address answers
-/// is WHERE one of them is reached, which is the only address a server of this emulator can be
-/// reached at — a client inside this emulator resolves the published name here and exchanges a
-/// real DNS message with the server at it.
-pub const NAME_SERVER_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+/// by [`ComAmazonawsRoute53Awsdnsv20130401State::mint_name_servers`]); what this answers is WHERE
+/// one of them is reached — a client inside this emulator resolves the published name to this
+/// address and exchanges a real DNS message with the server at it.
+///
+/// Each published host answers at its OWN address, so the four servers a zone is delegated to are
+/// four servers a client can tell apart and address one at a time, and the one that served a
+/// query can be named by the address it answers at ([`crate::ops::test_dns_answer`]). All of them
+/// are addresses of the one machine this emulator serves its planes on, which are the only
+/// addresses a server of this emulator can be reached at.
+///
+/// Read off the name itself through the maintained `sha2` digest rather than recorded beside it:
+/// the address a published name answers at is then the same for as long as that name is
+/// published, and the same for every hosted zone and reusable delegation set that publishes it,
+/// with no second record to keep in step with the names. The network holds 254 host addresses
+/// under each of its 65 536 interior pairs, so two names of one account share an address only
+/// once an account publishes name servers in the thousands — far past the four a zone is
+/// delegated to and the eight a reusable set shares — and two that did would be one server
+/// published under two names, which answers for both zones alike.
+#[must_use]
+pub fn name_server_address(host: &str) -> IpAddr {
+    use ::sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(canonical_dns_name(host).as_bytes());
+    IpAddr::V4(Ipv4Addr::new(
+        NAME_SERVER_NETWORK,
+        digest[0],
+        digest[1],
+        digest[2] % NAME_SERVER_HOST_OCTETS + 1,
+    ))
+}
+
+/// Whether this account PUBLISHES a name server `matching` names: a name server is published by a
+/// public hosted zone's own delegation set and by a reusable delegation set the account holds;
+/// either way it is a server THIS emulator answers for.
+///
+/// Read off the published names themselves rather than off a second index of them, so a zone the
+/// control plane has just created or deleted publishes exactly what it holds now; the reading
+/// costs one comparison per name server the account publishes, which is four per hosted zone.
+fn publishes_a_name_server(
+    store: &ComAmazonawsRoute53Awsdnsv20130401State,
+    matching: impl Fn(&str) -> bool,
+) -> bool {
+    store
+        .zones
+        .values()
+        .filter(|zone| !zone.private_zone)
+        .flat_map(|zone| zone.name_servers.iter())
+        .chain(
+            store
+                .delegation_sets
+                .values()
+                .flat_map(|set| set.name_servers.iter()),
+        )
+        .any(|host| matching(host))
+}
 
 /// The response codes a name server answers with are the tree's one reading of them
 /// ([`::service_common::dns_record_wire`], imported above): no error, a name that does not exist
@@ -134,27 +191,20 @@ impl AuthoritativeDns for AuthoritativeZones {
             return Vec::new();
         }
         let store = self.0.lock();
-        let published = |published: &String| canonical_dns_name(published) == asked;
-        // A name server is published by a public hosted zone's own delegation set and by a
-        // reusable delegation set the account holds; either way it is a server THIS emulator
-        // answers for, so it resolves to the address it answers at.
-        let on_a_zone = store
-            .zones
-            .values()
-            .filter(|zone| !zone.private_zone)
-            .any(|zone| zone.name_servers.iter().any(published));
-        let on_a_set = store
-            .delegation_sets
-            .values()
-            .any(|set| set.name_servers.iter().any(published));
-        if on_a_zone || on_a_set {
-            return vec![NAME_SERVER_ADDRESS];
+        // A name this account publishes a name server under resolves to the address that server
+        // answers at; every other name is one this emulator's own DNS says nothing about.
+        if publishes_a_name_server(&store, |published| canonical_dns_name(published) == asked) {
+            return vec![name_server_address(&asked)];
         }
         Vec::new()
     }
 
     fn answers_at(&self, server: IpAddr, port: u16) -> bool {
-        server == NAME_SERVER_ADDRESS && port == DNS_PORT
+        if port != DNS_PORT {
+            return false;
+        }
+        let store = self.0.lock();
+        publishes_a_name_server(&store, |host| name_server_address(host) == server)
     }
 
     fn reply(&self, server: IpAddr, port: u16, query: &[u8]) -> Option<Vec<u8>> {
