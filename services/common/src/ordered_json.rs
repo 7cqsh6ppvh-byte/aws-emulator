@@ -143,6 +143,27 @@ impl Document {
         Some(current)
     }
 
+    /// This value as the general-purpose JSON value the SHARED readings of ONE value take —
+    /// which class of value it is and which modelled member it can be read into
+    /// ([`crate::json_wire_values`]) — carrying exactly what those readings ask of it: a
+    /// scalar's own value, and for a list or an object its CLASS and NONE of its entries.
+    ///
+    /// Entries are left out because they are not what such a question is about: a reader
+    /// asking it of an entry walks to that entry — which is what holding a document in its
+    /// declared order is for — and asks it there, so no reader pays for a copy of what lies
+    /// beneath the value it is asking about.
+    #[must_use]
+    pub fn class_value(&self) -> ::serde_json::Value {
+        match self {
+            Self::Null => ::serde_json::Value::Null,
+            Self::Bool(held) => ::serde_json::Value::Bool(*held),
+            Self::Number(number) => ::serde_json::Value::Number(number.clone()),
+            Self::Text(text) => ::serde_json::Value::String(text.clone()),
+            Self::List(_) => ::serde_json::Value::Array(Vec::new()),
+            Self::Object(_) => ::serde_json::Value::Object(::serde_json::Map::new()),
+        }
+    }
+
     /// This document as its own COMPACT JSON text, written by the maintained serializer:
     /// no insignificant whitespace, every object's members in the order it holds them.
     ///
@@ -403,6 +424,54 @@ mod tests {
                 again, document,
                 "case {case:?}: expected the rendered document to read back the same"
             );
+        }
+    }
+
+    /// RULE: a value's class value carries that value's own CLASS — and, for a scalar, the
+    /// value itself — so the shared readings of one value answer the same of it as of the
+    /// document it was read from, while nothing beneath a list or an object is copied.
+    ///
+    /// The rows span every JSON kind a document holds, with a composite that does carry
+    /// entries, so the two halves of the rule are both stated.
+    #[test]
+    fn a_values_class_value_states_its_class_and_carries_no_entries() {
+        // (case, the document text, the class name the shared reading gives it)
+        let rows: &[(&str, &str, &str)] = &[
+            ("null", "null", "NULL_VALUE"),
+            ("a flag", "true", "BOOLEAN_VALUE"),
+            ("a whole number", "7", "NUMBER_VALUE"),
+            ("a fraction", "1.5", "NUMBER_VALUE"),
+            ("a string", r#""text""#, "STRING_VALUE"),
+            ("an empty list", "[]", "ARRAY_VALUE"),
+            ("a list with entries", "[1, 2, 3]", "ARRAY_VALUE"),
+            ("an empty object", "{}", "OBJECT_VALUE"),
+            ("an object with members", r#"{ "b": 1, "a": 2 }"#, "OBJECT_VALUE"),
+        ];
+        for (case, text, class) in rows {
+            let document = Document::read(text)
+                .unwrap_or_else(|error| panic!("case {case:?}: expected a document, got {error}"));
+            let value = document.class_value();
+            let named = crate::json_wire_values::json_value_class(&value);
+            assert_eq!(
+                named, *class,
+                "case {case:?}: expected the class {class:?}, got {named:?}"
+            );
+            // A scalar keeps its own value; a composite carries none of its entries.
+            match &value {
+                ::serde_json::Value::Array(entries) => assert!(
+                    entries.is_empty(),
+                    "case {case:?}: expected no entries beneath the class value, got {value}"
+                ),
+                ::serde_json::Value::Object(members) => assert!(
+                    members.is_empty(),
+                    "case {case:?}: expected no members beneath the class value, got {value}"
+                ),
+                scalar => assert_eq!(
+                    scalar.to_string(),
+                    document.to_string(),
+                    "case {case:?}: expected the scalar's own value, got {scalar}"
+                ),
+            }
         }
     }
 

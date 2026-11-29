@@ -21,7 +21,11 @@
 //!   ([`UNEXPECTED_JSON_TYPE`]). Which values those are is the codec's own reading, so for
 //!   the two kinds of member whose wire form decides it — a float, which reads a quoted
 //!   non-finite number, and a timestamp, which reads only text its own `@timestampFormat`
-//!   parses — this layer asks what the codec asks ([`reads_into`]);
+//!   parses — this layer asks what the codec asks ([`reads_into`]). A body carrying SEVERAL
+//!   such values is refused for the one the request carries FIRST, as the codec stops at the
+//!   first value it cannot read: the body is walked in the order its own text declares its
+//!   members ([`submitted_members`] reads it as the document it arrived as), so one request
+//!   earns one sentence rather than one decided by how its keys sort;
 //! * a `BatchPutMetrics` that names no trial component to associate the metrics with:
 //!   HTTP 400 with the constant [`INVALID_RESOURCE`] in the body member spelled `message`;
 //! * a `BatchPutMetrics` that carries no metric data to ingest: HTTP 500 with the constant
@@ -87,7 +91,7 @@ use aws_smithy_schema::traits::TimestampFormat;
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
-use serde_json::Value;
+use service_common::ordered_json::Document;
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext, Service,
 };
@@ -132,8 +136,8 @@ pub const UNEXPECTED_JSON_TYPE: &str = " is not an expected Json type";
 /// (`service_common::json_wire_values::json_value_class`, the workspace's one naming of
 /// those classes), so the sentence is the same whatever the caller sent and a long value
 /// cannot be echoed back into the response.
-fn unexpected_json_type(value: &Value) -> String {
-    let class = ::service_common::json_wire_values::json_value_class(value);
+fn unexpected_json_type(value: &Document) -> String {
+    let class = ::service_common::json_wire_values::json_value_class(&value.class_value());
     format!("{class}{UNEXPECTED_JSON_TYPE}")
 }
 
@@ -371,7 +375,7 @@ fn refusal(definition: &dyn ErasedServiceDefinition, req: &RtRequest) -> Option<
 fn addressed<'d>(
     definition: &'d dyn ErasedServiceDefinition,
     req: &'d RtRequest,
-) -> Option<(&'d str, &'static Schema, serde_json::Map<String, Value>)> {
+) -> Option<(&'d str, &'static Schema, Document)> {
     let key = definition.protocol().routing_key(req).ok()?;
     let input = super::input_schema(key)?;
     let members = submitted_members(req)?;
@@ -379,7 +383,7 @@ fn addressed<'d>(
 }
 
 /// This layer's refusal of a request already read, in the order the passes are stated.
-fn refusal_of(input: &Schema, members: &serde_json::Map<String, Value>) -> Option<Refusal> {
+fn refusal_of(input: &Schema, members: &Document) -> Option<Refusal> {
     // A value that never became a value comes first: a member of the wrong JSON type is
     // not a member carrying nothing. The body's own top level is all this pass reads, so
     // the bound below is still decided before any ITEM of a batch is looked at.
@@ -405,16 +409,13 @@ fn refusal_of(input: &Schema, members: &serde_json::Map<String, Value>) -> Optio
 /// Read off the ALREADY PARSED body, so counting costs nothing a request did not already
 /// spend, and read for every list member the input declares an item shape for — so the bound
 /// holds for whichever batch an operation takes.
-fn asks_for_more_items_than_served(
-    input: &Schema,
-    members: &serde_json::Map<String, Value>,
-) -> bool {
+fn asks_for_more_items_than_served(input: &Schema, members: &Document) -> bool {
     declared_members(input, members).any(|(member, held)| {
         member
             .member_name()
             .and_then(item_schema)
             .is_some_and(|_| {
-                held.as_array()
+                held.entries()
                     .is_some_and(|items| items.len() > crate::state::MAX_ITEMS_PER_REQUEST)
             })
     })
@@ -422,15 +423,25 @@ fn asks_for_more_items_than_served(
 
 /// The members `req`'s body carries, or `None` when the body is not a JSON object.
 ///
+/// Read as the DOCUMENT it arrived as (`service_common::ordered_json`, the workspace's one
+/// reading of a JSON document that keeps its members where the text put them), because this
+/// layer words a refusal from the FIRST value of the body that earns one and so has to walk
+/// the body in the order the request carries it. A general-purpose JSON value is a SORTED map
+/// unless the whole build resolves its reader's ordering feature, so a body walked through one
+/// is walked in lexicographic order and the member a refusal names would be decided by how the
+/// keys spell rather than by what the request sent — and differently in two builds.
+///
 /// A request with no body at all carries no member rather than being unreadable: it is the
-/// request that states nothing, which is what the unset-member rules below answer.
-fn submitted_members(req: &RtRequest) -> Option<serde_json::Map<String, Value>> {
+/// request that states nothing, which is what the unset-member rules below answer. A body that
+/// is not UTF-8 text is no JSON document either, so it is left to the framework's own
+/// rendering exactly as a body that does not parse is.
+fn submitted_members(req: &RtRequest) -> Option<Document> {
     let bytes = req.body().bytes().unwrap_or_default();
     if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Some(serde_json::Map::new());
+        return Some(Document::Object(Vec::new()));
     }
-    match serde_json::from_slice::<Value>(bytes) {
-        Ok(Value::Object(members)) => Some(members),
+    match Document::read(::std::str::from_utf8(bytes).ok()?) {
+        Ok(members @ Document::Object(_)) => Some(members),
         _ => None,
     }
 }
@@ -459,18 +470,18 @@ const NON_FINITE_TEXTS: &[&str] = &["NaN", "Infinity", "-Infinity"];
 ///
 /// Both corrections ask what this protocol's codec asks, so a value this layer calls
 /// readable is one the codec goes on to read.
-fn reads_into(member: &Schema, held: &Value) -> bool {
+fn reads_into(member: &Schema, held: &Document) -> bool {
     if matches!(member.shape_type(), ShapeType::Timestamp) {
         return reads_as_instant(member, held);
     }
-    if ::service_common::json_wire_values::reads_as(member.shape_type(), held) {
+    if ::service_common::json_wire_values::reads_as(member.shape_type(), &held.class_value()) {
         return true;
     }
     matches!(
         member.shape_type(),
         ShapeType::Float | ShapeType::Double | ShapeType::BigDecimal
     ) && held
-        .as_str()
+        .text()
         .is_some_and(|text| NON_FINITE_TEXTS.contains(&text))
 }
 
@@ -482,10 +493,10 @@ fn reads_into(member: &Schema, held: &Value) -> bool {
 /// (`vendor/smithy-schema-server/src/json.rs`'s `read_timestamp`), so the two cannot
 /// disagree about which text is an instant and a string the codec never turned into one is
 /// refused here as the deserialization failure it is rather than inside the operation.
-fn reads_as_instant(member: &Schema, held: &Value) -> bool {
+fn reads_as_instant(member: &Schema, held: &Document) -> bool {
     match held {
-        Value::Null | Value::Number(_) => true,
-        Value::String(text) => DateTime::from_str(text, instant_format(member)).is_ok(),
+        Document::Null | Document::Number(_) => true,
+        Document::Text(text) => DateTime::from_str(text, instant_format(member)).is_ok(),
         _ => false,
     }
 }
@@ -508,15 +519,16 @@ fn instant_format(member: &Schema) -> Format {
 /// The first value of the body's own TOP level the member it is bound to cannot be read
 /// from, as the refusal it earns.
 ///
+/// FIRST is the order the request CARRIES its members in ([`declared_members`]), which is the
+/// order the codec itself reads them in — so the value a refusal names is the one the request
+/// stated first, whatever the keys spell.
+///
 /// One of the two unreadable passes, and the one that reads nothing inside a batch: it
 /// judges each member of the body against the member's own shape, which is what the item
 /// bound ([`asks_for_more_items_than_served`]) needs decided before it reads a batch's
 /// length. A key naming no member of the shape it is read against is ignored, exactly as
 /// the codec ignores it.
-fn unreadable_top_level_member(
-    input: &Schema,
-    members: &serde_json::Map<String, Value>,
-) -> Option<Refusal> {
+fn unreadable_top_level_member(input: &Schema, members: &Document) -> Option<Refusal> {
     declared_members(input, members).find_map(|(member, held)| {
         (!reads_into(member, held)).then(|| Refusal::Unreadable(unexpected_json_type(held)))
     })
@@ -525,26 +537,24 @@ fn unreadable_top_level_member(
 /// The first value carried by an ITEM of a batch that the member it is bound to cannot be
 /// read from, as the refusal it earns.
 ///
+/// FIRST again in the order the request carries them: the items in the order the batch lists
+/// them, and within an item the order that item declares its own members in.
+///
 /// The second unreadable pass, run only for a request this layer has already admitted:
 /// the members of each item of a batch are as deep as this service's inputs nest, and
 /// walking them is per-item work, so it is done after the bound on how much of that work
 /// one call may ask for. A key naming no member of the item shape is ignored, exactly as
 /// the codec ignores it.
-fn unreadable_item_member(
-    input: &Schema,
-    members: &serde_json::Map<String, Value>,
-) -> Option<Refusal> {
+fn unreadable_item_member(input: &Schema, members: &Document) -> Option<Refusal> {
     declared_members(input, members).find_map(|(member, held)| {
         let item = item_schema(member.member_name()?)?;
-        let Value::Array(elements) = held else {
-            return None;
-        };
+        let elements = held.entries()?;
         elements.iter().find_map(|element| match element {
             // An item that is not an object cannot be read as the shape it is bound to.
-            Value::Object(fields) => declared_members(item, fields).find_map(|(field, held)| {
+            Document::Object(_) => declared_members(item, element).find_map(|(field, held)| {
                 (!reads_into(field, held)).then(|| Refusal::Unreadable(unexpected_json_type(held)))
             }),
-            Value::Null => None,
+            Document::Null => None,
             other => Some(Refusal::Unreadable(unexpected_json_type(other))),
         })
     })
@@ -553,20 +563,30 @@ fn unreadable_item_member(
 /// The values of `submitted` that `shape` declares a member for, each with that member's
 /// own schema, in the order the request carries them.
 ///
+/// The ORDER is the submitted document's own, at every depth, because that is what
+/// `submitted` is ([`submitted_members`] reads the body as the document it arrived as): a
+/// pass that words a refusal from the first value earning one names the value the request
+/// stated first, in this build and in every other. A key the body declares twice is walked
+/// twice, as the text carries it.
+///
 /// This module's ONE pairing of a body key to a member: the rule itself — a member's wire
 /// name is its `@jsonName` when the model gives one, else its Smithy member name — is the
 /// workspace's single statement of it (`service_common::json_wire_values`), so every pass
 /// of this layer reads a key the way the codec reads it.
 fn declared_members<'a>(
     shape: &'a Schema,
-    submitted: &'a serde_json::Map<String, Value>,
-) -> impl Iterator<Item = (&'a Schema, &'a Value)> {
-    submitted.iter().filter_map(move |(key, held)| {
-        Some((
-            ::service_common::json_wire_values::member_by_wire_name(shape, key)?,
-            held,
-        ))
-    })
+    submitted: &'a Document,
+) -> impl Iterator<Item = (&'a Schema, &'a Document)> {
+    submitted
+        .members()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(move |(key, held)| {
+            Some((
+                ::service_common::json_wire_values::member_by_wire_name(shape, key)?,
+                held,
+            ))
+        })
 }
 
 /// The value the request carries for the member of `shape` the model names `member_name`,
@@ -577,9 +597,9 @@ fn declared_members<'a>(
 /// member the model later gives another wire name is followed by both or by neither.
 fn submitted_value<'a>(
     shape: &'a Schema,
-    submitted: &'a serde_json::Map<String, Value>,
+    submitted: &'a Document,
     member_name: &str,
-) -> Option<&'a Value> {
+) -> Option<&'a Document> {
     declared_members(shape, submitted)
         .find(|(member, _)| member.member_name() == Some(member_name))
         .map(|(_, held)| held)
@@ -588,10 +608,7 @@ fn submitted_value<'a>(
 /// The refusal earned by the first member of `input` that
 /// [`unset_member_refusal_for`] names and the request carries no value for, in the order
 /// the shape declares its members.
-fn unset_member_refusal(
-    input: &Schema,
-    members: &serde_json::Map<String, Value>,
-) -> Option<Refusal> {
+fn unset_member_refusal(input: &Schema, members: &Document) -> Option<Refusal> {
     input.members().iter().find_map(|member| {
         let name = member.member_name()?;
         let refusal = unset_member_refusal_for(name)?;
@@ -607,13 +624,13 @@ fn unset_member_refusal(
 /// reading of that question, so every layer that judges a string reads one of these the
 /// same way.
 ///
-/// A value of another JSON class is a value (one the member may not be readable from,
-/// which [`unreadable_member`] answers first).
-fn carries_no_value(held: Option<&Value>) -> bool {
+/// A value of another JSON class is a value (one the member may not be readable from, which
+/// [`unreadable_top_level_member`] answers first).
+fn carries_no_value(held: Option<&Document>) -> bool {
     match held {
-        None | Some(Value::Null) => true,
-        Some(Value::Array(elements)) => elements.is_empty(),
-        Some(Value::String(text)) => super::member_text::states_no_value(text),
+        None | Some(Document::Null) => true,
+        Some(Document::List(entries)) => entries.is_empty(),
+        Some(Document::Text(text)) => super::member_text::states_no_value(text),
         Some(_) => false,
     }
 }
@@ -634,7 +651,7 @@ fn authorization_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     definition: &dyn ErasedServiceDefinition,
     operation: &str,
-    members: &serde_json::Map<String, Value>,
+    members: &Document,
     ctx: &OperationContext<'_>,
 ) -> Option<RtResponse> {
     let resources = crate::service::authorization::resources_submitted(ctx, operation, members);
@@ -728,16 +745,28 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RefusedEnvelope<Eng> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
+
+    /// One submitted value as this layer reads it: the document that value's own JSON text
+    /// is. For a value whose member ORDER a case is about, [`as_body`] reads the body's TEXT
+    /// instead — a value built through a general-purpose JSON value has already lost it.
+    fn as_submitted(value: &Value) -> Document {
+        Document::read(&value.to_string())
+            .unwrap_or_else(|error| panic!("the case states a JSON value, got {error}"))
+    }
+
+    /// One submitted BODY as this layer reads it: from its own TEXT, so the order a case
+    /// writes its members in is the order the request carries them.
+    fn as_body(text: &str) -> Document {
+        Document::read(text)
+            .unwrap_or_else(|error| panic!("the case states a JSON body, got {error}"))
+    }
 
     /// Both unreadable passes in the order [`refusal`] runs them, which is the order the
     /// rows below read: the body's own top level, then the items of a batch. The item bound
     /// [`refusal`] applies between the two is pinned on the wire, by the precedence suite in
     /// this crate's integration tests.
-    fn unreadable_member(
-        input: &Schema,
-        members: &serde_json::Map<String, Value>,
-    ) -> Option<Refusal> {
+    fn unreadable_member(input: &Schema, members: &Document) -> Option<Refusal> {
         unreadable_top_level_member(input, members)
             .or_else(|| unreadable_item_member(input, members))
     }
@@ -759,7 +788,8 @@ mod tests {
             ("an object", Some(json!({})), false),
         ];
         for (case, held, expected) in rows {
-            let actual = carries_no_value(held.as_ref());
+            let submitted = held.as_ref().map(as_submitted);
+            let actual = carries_no_value(submitted.as_ref());
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected carries_no_value == {expected}, got {actual}"
@@ -801,7 +831,7 @@ mod tests {
             ),
         ];
         for (case, value, expected) in rows {
-            let actual = unexpected_json_type(&value);
+            let actual = unexpected_json_type(&as_submitted(&value));
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
@@ -857,9 +887,13 @@ mod tests {
     fn the_refusal_is_about_a_member_the_input_declares() {
         let get = crate::ops::types::BATCH_GET_METRICS_INPUT_SCHEMA;
         let put = crate::ops::types::BATCH_PUT_METRICS_INPUT_SCHEMA;
-        let object = |body: Value| match body {
-            Value::Object(members) => members,
-            other => panic!("the test bodies are objects, got {other}"),
+        let object = |body: Value| {
+            let submitted = as_submitted(&body);
+            assert!(
+                submitted.is_object(),
+                "the test bodies are objects, got {submitted}"
+            );
+            submitted
         };
 
         assert_eq!(
@@ -941,6 +975,98 @@ mod tests {
             None,
             "a put carrying both is served, however little the point says"
         );
+    }
+
+    /// RULE: a body carrying SEVERAL values their members cannot be read from is refused for
+    /// the value the request carries FIRST — the order the body's own text declares its
+    /// members in, at the body's top level and inside a batch item alike — and never an order
+    /// the keys happen to sort in.
+    ///
+    /// The two passes keep their stated order (the body's own top level, then the items of a
+    /// batch, with the item bound between them); what this pins is the order WITHIN each pass,
+    /// so every row states its unreadable values at one depth.
+    ///
+    /// The rows span what the rule generalises over: which of the members comes first (each
+    /// order of the same two values, so a sorted walk names the other one in at least one
+    /// direction), the class of the value named, the depth it sits at (the body's own members,
+    /// an item of either operation's batch), how many unreadable values the body carries, and
+    /// which ITEM of a batch carries the first one.
+    #[test]
+    fn the_refusal_names_the_first_unreadable_value_the_request_carries() {
+        let get = crate::ops::types::BATCH_GET_METRICS_INPUT_SCHEMA;
+        let put = crate::ops::types::BATCH_PUT_METRICS_INPUT_SCHEMA;
+        // (case, the addressed input, the body as its text, the class the sentence names)
+        let rows: &[(&str, &Schema, &str, &str)] = &[
+            (
+                "two members of the body, the one carried first naming no list",
+                put,
+                r#"{"TrialComponentName": 7, "MetricData": true}"#,
+                "NUMBER_VALUE",
+            ),
+            (
+                "the same two values the other way round",
+                put,
+                r#"{"MetricData": true, "TrialComponentName": 7}"#,
+                "BOOLEAN_VALUE",
+            ),
+            (
+                "an unmodelled key carried before both of them states nothing",
+                put,
+                r#"{"Unmodelled": 7, "TrialComponentName": [], "MetricData": true}"#,
+                "ARRAY_VALUE",
+            ),
+            (
+                "a point's two values, the one carried first being no measurement",
+                put,
+                r#"{"TrialComponentName": "tc-1",
+                    "MetricData": [{"Value": "x", "Timestamp": true}]}"#,
+                "STRING_VALUE",
+            ),
+            (
+                "the same point's values the other way round",
+                put,
+                r#"{"TrialComponentName": "tc-1",
+                    "MetricData": [{"Timestamp": true, "Value": "x"}]}"#,
+                "BOOLEAN_VALUE",
+            ),
+            (
+                "a readable value carried before two unreadable ones",
+                put,
+                r#"{"TrialComponentName": "tc-1",
+                    "MetricData": [{"MetricName": "loss", "Step": 1.5, "Value": []}]}"#,
+                "NUMBER_VALUE",
+            ),
+            (
+                "the first unreadable value sits in the second item of the batch",
+                put,
+                r#"{"TrialComponentName": "tc-1",
+                    "MetricData": [{"MetricName": "loss", "Timestamp": 1700000000, "Value": 1.0},
+                                   {"Value": [], "Timestamp": "no"}]}"#,
+                "ARRAY_VALUE",
+            ),
+            (
+                "a query's two values, the one carried first being no instant",
+                get,
+                r#"{"MetricQueries": [{"Start": "not-a-number", "MetricName": 7}]}"#,
+                "STRING_VALUE",
+            ),
+            (
+                "three unreadable values of one query",
+                get,
+                r#"{"MetricQueries": [{"XAxisType": [], "Period": 7, "MetricName": false}]}"#,
+                "ARRAY_VALUE",
+            ),
+        ];
+        for (case, input, body, class) in rows {
+            let actual = unreadable_member(input, &as_body(body));
+            let expected = Some(Refusal::Unreadable(format!(
+                "{class}{UNEXPECTED_JSON_TYPE}"
+            )));
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 
     /// A timestamp member carrying `format`, built as a model-driven member schema is, so
@@ -1055,7 +1181,7 @@ mod tests {
         ];
         for (case, format, held, expected) in rows {
             let member = timestamp_member(format);
-            let actual = reads_into(&member, &held);
+            let actual = reads_into(&member, &as_submitted(&held));
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected reads_into == {expected}, got {actual}"
@@ -1115,9 +1241,9 @@ mod tests {
             ),
         ];
         for (case, input, member, items, expected) in rows {
-            let body = serde_json::Map::from_iter([(
+            let body = Document::Object(vec![(
                 member.to_string(),
-                Value::Array(vec![json!({}); items]),
+                Document::List(vec![Document::Object(Vec::new()); items]),
             )]);
             let actual = asks_for_more_items_than_served(input, &body);
             assert_eq!(

@@ -178,7 +178,7 @@ const RESOURCE_ARN_MEMBER: &str = "ResourceArn";
 pub(crate) fn resources_submitted(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     routing_key: &str,
-    members: &::serde_json::Map<String, ::serde_json::Value>,
+    members: &::service_common::ordered_json::Document,
 ) -> Vec<String> {
     let Some(input) = super::input_schema(routing_key) else {
         return Vec::new();
@@ -190,24 +190,22 @@ pub(crate) fn resources_submitted(
         )],
         "BatchGetMetrics" => referenced_resources(
             submitted(input, members, METRIC_QUERIES_MEMBER)
-                .and_then(::serde_json::Value::as_array)
-                .map(Vec::as_slice)
+                .and_then(::service_common::ordered_json::Document::entries)
                 .unwrap_or_default()
                 .iter()
                 .take(crate::state::MAX_ITEMS_PER_REQUEST)
                 .map(|query| {
                     // A query that is not an object carries no reference, exactly as one
                     // leaving the member out does.
-                    query
-                        .as_object()
-                        .map(|fields| {
-                            submitted_text(
-                                crate::ops::types::METRIC_QUERY_SCHEMA,
-                                fields,
-                                RESOURCE_ARN_MEMBER,
-                            )
-                        })
-                        .unwrap_or_default()
+                    if query.is_object() {
+                        submitted_text(
+                            crate::ops::types::METRIC_QUERY_SCHEMA,
+                            query,
+                            RESOURCE_ARN_MEMBER,
+                        )
+                    } else {
+                        ""
+                    }
                 }),
         ),
         // Unreachable while the mapping above names the keys this service serves, and a key it
@@ -225,11 +223,11 @@ pub(crate) fn resources_submitted(
 /// [`referenced_resources`] both read as the request naming no resource.
 fn submitted_text<'a>(
     shape: &::aws_smithy_schema::Schema,
-    members: &'a ::serde_json::Map<String, ::serde_json::Value>,
+    members: &'a ::service_common::ordered_json::Document,
     member_name: &str,
 ) -> &'a str {
     submitted(shape, members, member_name)
-        .and_then(::serde_json::Value::as_str)
+        .and_then(::service_common::ordered_json::Document::text)
         .unwrap_or_default()
 }
 
@@ -237,15 +235,23 @@ fn submitted_text<'a>(
 /// the wire name the codec reads that member under
 /// (`service_common::json_wire_values::member_by_wire_name`, the workspace's one reading of a
 /// submitted key), so a member the model gives a `@jsonName` to is read under that name.
+///
+/// The body is the document it arrived as (`service_common::ordered_json`), the one reading of
+/// it this service's request layers share (`crate::service::envelope`), so this decision is
+/// taken on the values that layer judges.
 fn submitted<'a>(
     shape: &::aws_smithy_schema::Schema,
-    members: &'a ::serde_json::Map<String, ::serde_json::Value>,
+    members: &'a ::service_common::ordered_json::Document,
     member_name: &str,
-) -> Option<&'a ::serde_json::Value> {
-    members.iter().find_map(|(key, held)| {
-        let member = ::service_common::json_wire_values::member_by_wire_name(shape, key)?;
-        (member.member_name() == Some(member_name)).then_some(held)
-    })
+) -> Option<&'a ::service_common::ordered_json::Document> {
+    members
+        .members()
+        .unwrap_or_default()
+        .iter()
+        .find_map(|(key, held)| {
+            let member = ::service_common::json_wire_values::member_by_wire_name(shape, key)?;
+            (member.member_name() == Some(member_name)).then_some(held)
+        })
 }
 
 /// `Some(message)` when IAM does not allow `sagemaker:<operation>` on one of the resources
