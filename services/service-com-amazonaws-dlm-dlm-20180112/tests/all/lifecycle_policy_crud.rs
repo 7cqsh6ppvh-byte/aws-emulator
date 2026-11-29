@@ -349,8 +349,18 @@ async fn a_created_policy_is_read_back_from_what_was_stored() {
         ),
     ];
     // One row per `DefaultPolicyTypeValues` member, each stating its
-    // configuration in the request body rather than in `PolicyDetails`.
+    // configuration in the request body rather than in `PolicyDetails`. The
+    // exclusions are the ones the kind of default policy admits: `Exclusions`
+    // documents `ExcludeBootVolumes` for "[Default policies for EBS snapshots
+    // only]" and `ExcludeTags` for "[Default policies for EBS-backed AMIs
+    // only]" (`smithy_query(query="shape", shape="Exclusions")`), which
+    // `policy_configuration_validation.rs` owns the rule for.
     for (default_type, _) in DEFAULT_POLICY_TYPES {
+        let exclusions = if *default_type == "VOLUME" {
+            json!({"ExcludeBootVolumes": true})
+        } else {
+            json!({"ExcludeTags": [{"Key": "backup", "Value": "never"}]})
+        };
         cases.push((
             "a default policy stated as body parameters",
             json!({
@@ -363,7 +373,7 @@ async fn a_created_policy_is_read_back_from_what_was_stored() {
                 "CopyTags": true,
                 "ExtendDeletion": true,
                 "CrossRegionCopyTargets": [{"TargetRegion": OTHER_REGION}],
-                "Exclusions": {"ExcludeBootVolumes": true},
+                "Exclusions": exclusions,
             }),
         ));
     }
@@ -1663,7 +1673,10 @@ fn no_member_update_subjects() -> Vec<(&'static str, Value)> {
                 "CopyTags": true,
                 "ExtendDeletion": true,
                 "CrossRegionCopyTargets": [{"TargetRegion": OTHER_REGION}],
-                "Exclusions": {"ExcludeBootVolumes": true},
+                // `ExcludeTags` is the exclusion `Exclusions` documents for
+                // "[Default policies for EBS-backed AMIs only]", which is what
+                // an `INSTANCE` default policy is.
+                "Exclusions": {"ExcludeTags": [{"Key": "backup", "Value": "never"}]},
             }),
         ),
     ]

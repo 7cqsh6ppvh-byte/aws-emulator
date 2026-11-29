@@ -327,13 +327,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // And, by the same rule as at create, which configuration members the
-        // resource type the policy TARGETS admits: a replacement configuration
-        // may state none that the target it restates does not admit, so an
-        // accepted policy cannot be mutated into a shape AWS would never have
-        // created. Judged before the first write, so a refused update leaves the
-        // stored policy exactly as it was.
-        if let Some(refusal) =
-            crate::state::target_resource_type_violation(input.policy_details.as_ref())
+        // resource type the policy TARGETS admits: a request may state none that
+        // the target admits nowhere, so an accepted policy cannot be mutated
+        // into a shape AWS would never have created. The target is the policy's
+        // own — a custom policy's `ResourceTypes` as the replacement restates
+        // it, or the kind of default policy the record holds, which an update
+        // cannot change — and the members are read wherever this request stated
+        // them, the request body's `Exclusions` included. Judged before the
+        // first write, so a refused update leaves the stored policy exactly as
+        // it was.
+        if let Some(refusal) = (crate::state::TargetedConfiguration {
+            default_policy_resource_type: policy.default_policy_type.as_deref(),
+            body_exclusions: input.exclusions.as_ref(),
+            details: input.policy_details.as_ref(),
+        })
+        .violation()
         {
             return Err(
                 UpdateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),

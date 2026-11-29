@@ -318,10 +318,14 @@ fn replacements() -> Vec<Replacement> {
             updated: json!({"ExcludeVolumeTypes": ["gp2", "io1"]}),
         },
         Replacement {
-            case: "exclusions by instance tag",
+            // Both values stay inside what an EBS-snapshot default policy
+            // admits: `Exclusions$ExcludeTags` is documented "[Default policies
+            // for EBS-backed AMIs only]", so a `VOLUME` policy may not state it
+            // (`policy_configuration_validation.rs` owns that rule).
+            case: "exclusions by volume type, one type in place of two",
             member: "Exclusions",
-            created: json!({"ExcludeVolumeTypes": ["gp2"]}),
-            updated: json!({"ExcludeTags": [{"Key": "backup", "Value": "never"}]}),
+            created: json!({"ExcludeVolumeTypes": ["gp2", "io1"]}),
+            updated: json!({"ExcludeVolumeTypes": ["gp3"]}),
         },
     ]
 }

@@ -384,10 +384,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // depends on the combination of policy type and target resource type",
         // and the members documented for policies that target one of the two
         // resource types only are refused for a policy that targets the other.
-        // Refused before anything is stored, so no policy is left carrying a
-        // member its target admits nowhere for a read to report.
-        if let Some(refusal) =
-            crate::state::target_resource_type_violation(input.policy_details.as_ref())
+        // The target is what this request states for the policy it creates, in
+        // whichever member its kind of policy names it by — a custom policy's
+        // `ResourceTypes` or the kind of default policy resolved above — and
+        // the members are read wherever the request stated them, the request
+        // body's `Exclusions` included. Refused before anything is stored, so no
+        // policy is left carrying a member its target admits nowhere for a read
+        // to report.
+        if let Some(refusal) = (crate::state::TargetedConfiguration {
+            default_policy_resource_type: default_policy_kind.as_deref(),
+            body_exclusions: input.exclusions.as_ref(),
+            details: input.policy_details.as_ref(),
+        })
+        .violation()
         {
             return Err(
                 CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
