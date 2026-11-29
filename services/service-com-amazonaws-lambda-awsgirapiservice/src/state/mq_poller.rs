@@ -234,26 +234,33 @@ pub fn drive_mq_pollers_of<Eng: Send + Sync + 'static>(
     let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
         return;
     };
-    let claimed: Vec<PollerClaim> = {
+    let claimed: Vec<String> = {
         let mut store = state.lock();
         wanted_broker_mappings(&store)
             .into_iter()
             .filter(|uuid| only.is_none_or(|named| named == uuid))
             .filter(|uuid| store.claim_event_source_poller(uuid))
-            .map(|uuid| PollerClaim {
-                state: ::engine::ServiceState::clone(&state),
-                uuid,
-                held: true,
-            })
             .collect()
     };
     let callback = ctx.callback().clone();
-    for claim in claimed {
+    for uuid in claimed {
         let callback = callback.clone();
         let engine = Arc::clone(engine);
-        runtime.spawn(async move {
-            poll_one_mapping(&callback, claim, &*engine).await;
-        });
+        // The loop is SUPERVISED, so a pass of it that ends badly costs this mapping the
+        // poller that made it and not its polling
+        // ([`super::poller_supervision::spawn_supervised_poller`]).
+        super::poller_supervision::spawn_supervised_poller(
+            &runtime,
+            ::engine::ServiceState::clone(&state),
+            uuid,
+            move |claim| {
+                let callback = callback.clone();
+                let engine = Arc::clone(&engine);
+                async move {
+                    poll_one_mapping(&callback, claim, &*engine).await;
+                }
+            },
+        );
     }
 }
 

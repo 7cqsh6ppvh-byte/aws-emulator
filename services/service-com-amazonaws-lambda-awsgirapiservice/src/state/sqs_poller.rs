@@ -384,7 +384,7 @@ pub fn drive_sqs_pollers_of<Eng: Send + Sync + 'static>(
     };
     // Which mappings want a poller this call has to start: the ones that want polling and
     // whose claim is free, each claimed here so two tasks never poll one mapping.
-    let claimed: Vec<PollerClaim> = {
+    let claimed: Vec<String> = {
         let mut store = state.lock();
         // A caller that drives the passes itself holds the store's claim: nothing else polls
         // that store while it does.
@@ -396,23 +396,31 @@ pub fn drive_sqs_pollers_of<Eng: Send + Sync + 'static>(
             .into_iter()
             .filter(|uuid| only.is_none_or(|named| named == uuid))
             .filter(|uuid| store.claim_event_source_poller(uuid))
-            .map(|uuid| PollerClaim {
-                state: ::engine::ServiceState::clone(&state),
-                uuid,
-                held: true,
-            })
             .collect()
     };
     let callback = ctx.callback().clone();
-    for claim in claimed {
+    for uuid in claimed {
         let callback = callback.clone();
         let engine = Arc::clone(engine);
         // The CloudWatch store this poller's work is published to, resolved once per poller
         // because the handle does not change.
         let metrics = FunctionMetrics::new(super::metrics::cloudwatch_state(&*engine));
-        runtime.spawn(async move {
-            poll_one_mapping(&callback, claim, &metrics, &*engine).await;
-        });
+        // The loop is SUPERVISED, so a pass of it that ends badly costs this mapping the
+        // poller that made it and not its polling
+        // ([`super::poller_supervision::spawn_supervised_poller`]).
+        super::poller_supervision::spawn_supervised_poller(
+            &runtime,
+            ::engine::ServiceState::clone(&state),
+            uuid,
+            move |claim| {
+                let callback = callback.clone();
+                let engine = Arc::clone(&engine);
+                let metrics = metrics.clone();
+                async move {
+                    poll_one_mapping(&callback, claim, &metrics, &*engine).await;
+                }
+            },
+        );
     }
 }
 

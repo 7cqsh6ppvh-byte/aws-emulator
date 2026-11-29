@@ -336,24 +336,32 @@ pub fn drive_mapping<Eng: Send + Sync + 'static>(
         }
     }
     let callback = ctx.callback().clone();
-    // The stores this poller reads and publishes through, resolved once because none of the
-    // handles changes while it runs ([`PollerStores`]).
-    let stores = PollerStores {
-        metrics: FunctionMetrics::new(super::metrics::cloudwatch_state(&**engine)),
-        policies: PolicyStores {
-            iam: super::event_source_authorization::iam_state(&**engine),
-            sources: super::event_source_resource_policy::SourcePolicies::of(&**engine),
+    let engine = ::std::sync::Arc::clone(engine);
+    // The loop is SUPERVISED, so a pass of it that ends badly costs this mapping the poller
+    // that made it and not its polling
+    // ([`super::poller_supervision::spawn_supervised_poller`]); the stores each poller holds
+    // are resolved for the poller that holds them.
+    super::poller_supervision::spawn_supervised_poller(
+        &runtime,
+        ::engine::ServiceState::clone(&state),
+        uuid.to_string(),
+        move |claim| {
+            let callback = callback.clone();
+            // The stores this poller reads and publishes through, resolved once because none
+            // of the handles changes while it runs ([`PollerStores`]).
+            let stores = PollerStores {
+                metrics: FunctionMetrics::new(super::metrics::cloudwatch_state(&*engine)),
+                policies: PolicyStores {
+                    iam: super::event_source_authorization::iam_state(&*engine),
+                    sources: super::event_source_resource_policy::SourcePolicies::of(&*engine),
+                },
+                arrivals: super::event_source_arrival::SourceArrivals::of(&*engine),
+            };
+            async move {
+                poll_mapping(&callback, claim, stores).await;
+            }
         },
-        arrivals: super::event_source_arrival::SourceArrivals::of(&**engine),
-    };
-    let claim = PollerClaim {
-        state: ::engine::ServiceState::clone(&state),
-        uuid: uuid.to_string(),
-        held: true,
-    };
-    runtime.spawn(async move {
-        poll_mapping(&callback, claim, stores).await;
-    });
+    );
 }
 
 /// The engine-resolved stores ONE poller holds for as long as it runs: where the work it does
@@ -399,6 +407,23 @@ pub(crate) struct PollerClaim {
 }
 
 impl PollerClaim {
+    /// The claim of a poller that is being stood up: a fresh claim is a HELD one, which is why
+    /// no caller writes that field.
+    ///
+    /// The claim itself was taken from the store by the caller
+    /// ([`ComAmazonawsLambdaAwsgirapiserviceState::claim_event_source_poller`]); this is the
+    /// handle that gives it back.
+    pub(crate) fn new(
+        state: &::engine::ServiceState<ComAmazonawsLambdaAwsgirapiserviceState>,
+        uuid: &str,
+    ) -> Self {
+        Self {
+            state: ::engine::ServiceState::clone(state),
+            uuid: uuid.to_string(),
+            held: true,
+        }
+    }
+
     /// Release the claim through a store lock the caller already holds.
     pub(crate) fn release(&mut self, store: &mut ComAmazonawsLambdaAwsgirapiserviceState) {
         if self.held {
