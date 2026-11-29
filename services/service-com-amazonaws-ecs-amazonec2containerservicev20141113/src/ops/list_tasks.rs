@@ -284,12 +284,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut guard = state.lock();
         guard.advance_clock(now);
 
-        if !guard.has_active_cluster(&region, &cluster_name) {
+        // A listing of the tasks a cluster holds answers ABOUT the cluster rather than
+        // acting in it, so it resolves the cluster record whatever status that record is in:
+        // the tombstone a delete leaves is still one ("Clusters with an INACTIVE status may
+        // remain discoverable in your account for a period of time"), and the answer is the
+        // tasks there are left to list — none, since the delete dropped the tasks the cluster
+        // held. Only a reference that resolves to NO record at all leaves the listing nothing
+        // to answer about, which is what `ClusterNotFoundException` states
+        // ([`crate::state::holds_cluster`], the check `ListServices`, `DescribeTasks` and
+        // `DescribeServices` make too).
+        if !guard.holds_cluster(&region, &cluster_name) {
             return Err(ListTasksErrorModeled::ClusterNotFoundException(
                 ClusterNotFoundException {
-                    message: Some(crate::state::cluster_refusal_message(
-                        guard.cluster(&region, &cluster_name),
-                    )),
+                    message: Some(crate::state::CLUSTER_NOT_FOUND_MESSAGE.to_string()),
                 },
             )
             .into());

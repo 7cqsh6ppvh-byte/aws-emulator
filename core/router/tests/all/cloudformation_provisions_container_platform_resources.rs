@@ -20,7 +20,8 @@
 //!
 //! Deleting the stack deletes the cluster again: the last case drives that, because a
 //! resource a stack created and no longer records must not be left behind in the service
-//! that holds it.
+//! that holds it — read through the cluster's own `Cluster$status`, since the tombstone a
+//! delete leaves still answers the reads of what the cluster held.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -255,6 +256,46 @@ async fn stack_once_settled(router: &MultiServiceRouter, case: &str, stack_name:
         last = describe_stack(router, case, stack_name).await;
     }
     last
+}
+
+/// The `Cluster$status` Amazon ECS reports for `cluster_name` once `settled` holds for it, or
+/// the last reading taken before the deadline passed — `None` where `DescribeClusters` answers
+/// a `MISSING` failure rather than a cluster.
+///
+/// Waits for the CONDITION rather than for a span of the clock: what the create and the delete
+/// of a stack's cluster wait on is CloudFormation's own spans, which this suite cannot time, so
+/// every reading is taken again until the caller's condition holds.
+async fn cluster_status_once(
+    router: &MultiServiceRouter,
+    cluster_name: &str,
+    settled: impl Fn(Option<&str>) -> bool,
+) -> Option<String> {
+    let mut last = cluster_status(router, cluster_name).await;
+    for _ in 0..LOOKS {
+        if settled(last.as_deref()) {
+            return last;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+        last = cluster_status(router, cluster_name).await;
+    }
+    last
+}
+
+/// One reading of that status, through Amazon ECS's own `DescribeClusters`.
+async fn cluster_status(router: &MultiServiceRouter, cluster_name: &str) -> Option<String> {
+    let (status, described) = ecs(
+        router,
+        "DescribeClusters",
+        &json!({ "clusters": [cluster_name] }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected HTTP 200 from DescribeClusters, got {status} with body {described}"
+    );
+    described["clusters"][0]["status"]
+        .as_str()
+        .map(str::to_string)
 }
 
 /// One row of the table: a template, and the output key carrying the cluster's name.
@@ -496,16 +537,18 @@ async fn deleting_the_stack_deletes_the_cluster_it_created() {
         "    Value: !Ref Cluster\n",
     );
     create_stack(&router, case, "transient-stack", template).await;
-    tokio::time::sleep(PAST_THE_SPAN).await;
-    let (status, _) = ecs(
-        &router,
-        "ListTasks",
-        &json!({ "cluster": "transient-cluster" }),
-    )
+    // Waited out as the CONDITION it is: the stack's create is settled when its status says
+    // so, and the cluster exists when Amazon ECS reports it ACTIVE — never after a span of
+    // this suite's own choosing ([`stack_once_settled`], [`cluster_status_once`]).
+    stack_once_settled(&router, case, "transient-stack").await;
+    let before = cluster_status_once(&router, "transient-cluster", |status| {
+        status == Some("ACTIVE")
+    })
     .await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: expected the cluster to exist before the delete"
+        before.as_deref(),
+        Some("ACTIVE"),
+        "case {case:?}: expected the cluster to exist before the delete, got {before:?}"
     );
 
     let (status, body) = cloudformation(
@@ -518,8 +561,20 @@ async fn deleting_the_stack_deletes_the_cluster_it_created() {
         status, 200,
         "case {case:?}: expected HTTP 200 from DeleteStack, got {status} with body {body}"
     );
-    tokio::time::sleep(PAST_THE_SPAN).await;
 
+    // The probe is the cluster's own status rather than a refused read of its tasks: a
+    // deleted cluster is a tombstone its account still holds ("Clusters with an INACTIVE
+    // status may remain discoverable in your account for a period of time"), so the reads of
+    // what it held still answer — with nothing — and what says the stack's resource is gone is
+    // that Amazon ECS no longer holds it as an ACTIVE cluster.
+    let after = cluster_status_once(&router, "transient-cluster", |status| {
+        status.is_none_or(|status| status == "INACTIVE")
+    })
+    .await;
+    assert!(
+        after.as_deref().is_none_or(|status| status == "INACTIVE"),
+        "case {case:?}: expected the cluster to be gone with the stack, got {after:?}"
+    );
     let (status, listed) = ecs(
         &router,
         "ListTasks",
@@ -527,17 +582,10 @@ async fn deleting_the_stack_deletes_the_cluster_it_created() {
     )
     .await;
     assert_eq!(
-        status, 400,
-        "case {case:?}: expected the cluster to be gone with the stack, got {status} with \
+        (status, listed["taskArns"].as_array().map(Vec::len)),
+        (200, Some(0)),
+        "case {case:?}: expected the deleted cluster to list no task, got {status} with \
          body {listed}"
-    );
-    assert!(
-        listed["__type"]
-            .as_str()
-            .unwrap_or_default()
-            .ends_with("ClusterNotFoundException"),
-        "case {case:?}: expected ClusterNotFoundException once the stack deleted its \
-         cluster, got {listed}"
     );
 }
 

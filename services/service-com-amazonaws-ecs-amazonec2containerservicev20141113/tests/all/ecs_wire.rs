@@ -896,6 +896,34 @@ pub(crate) fn emulator_with_cloudwatch() -> MultiServiceRouter {
     router
 }
 
+/// A router carrying this service, CloudWatch AND CloudWatch Logs over ONE shared engine —
+/// the metric store a published series goes into beside the log group the performance log
+/// events are written to — holding the Amazon VPC subnets an `awsvpc` placement of these
+/// suites names ([`seed_awsvpc_subnets`]).
+///
+/// The ONE such harness of these suites, so every suite that reads a published series back
+/// beside the log events it was collected with mounts the three the same way.
+pub(crate) fn emulator_with_cloudwatch_and_logs() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    seed_awsvpc_subnets(&engine);
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(
+        service_com_amazonaws_ecs_amazonec2containerservicev20141113::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_cloudwatch_graniteserviceversion20100801::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(engine),
+    );
+    router
+}
+
 /// One CloudWatch Logs call, the way a client makes it: `POST /` with
 /// `X-Amz-Target: Logs_20140328.<operation>` and a credential scoped to `logs`, which is what
 /// the router picks the service from. Answered with the HTTP status and the parsed body, because

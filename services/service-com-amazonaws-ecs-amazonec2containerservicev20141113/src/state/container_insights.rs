@@ -443,8 +443,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Whether Container Insights is ON for `cluster`: the value of its
     /// `containerInsights` setting as the cluster CARRIES it — the one its create named or
     /// captured and its own updates wrote — exactly as `Cluster$settings` reports it
-    /// ([`Self::cluster_settings_view`]).
+    /// ([`Self::cluster_settings_view`]), for a cluster there still is to collect for.
     fn container_insights_on(&self, cluster: &ClusterRecord) -> bool {
+        // A tombstone collects nothing. `Cluster$status`: "The cluster has been deleted" — the
+        // tasks, services and registrations it held went with it, so there is nothing left to
+        // measure, and the collection stops where the cluster did rather than going on to
+        // publish for it and to keep its performance log group alive.
+        if cluster.status == CLUSTER_INACTIVE {
+            return false;
+        }
         self.cluster_settings_view(cluster)
             .iter()
             .filter(|setting| setting.name.as_deref() == Some(CONTAINER_INSIGHTS_SETTING))
@@ -454,6 +461,29 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     .as_deref()
                     .is_some_and(|value| CONTAINER_INSIGHTS_ON.contains(&value))
             })
+    }
+
+    /// When the next Container Insights collection this store owes comes due, if any.
+    ///
+    /// What keeps the clock pump awake while a cluster is being collected FOR: Container
+    /// Insights collects at a fixed interval for as long as the setting is on for the cluster,
+    /// and nothing calls again between one collection and the next — so the series of a
+    /// cluster whose records have settled goes on being published, exactly as the `AWS/ECS`
+    /// series of a running service does ([`super::service_utilization`]) and as the client
+    /// watching a Container Insights dashboard expects. A cluster the setting is OFF for owes
+    /// no collection, so it keeps nothing awake.
+    pub(super) fn next_container_insights_due_at(&self, now: SystemTime) -> Option<SystemTime> {
+        self.clusters
+            .values()
+            .filter(|cluster| self.container_insights_on(cluster))
+            .map(|cluster| match cluster.insights_published_at {
+                // The spacing between one collection and the next
+                // ([`Self::due_container_insights`])...
+                Some(published_at) => published_at + PUBLISH_SPACING,
+                // ...and at once for a cluster nothing has collected for yet.
+                None => now,
+            })
+            .min()
     }
 }
 

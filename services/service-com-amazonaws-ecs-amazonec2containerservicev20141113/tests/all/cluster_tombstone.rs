@@ -979,16 +979,17 @@ async fn a_tombstoned_cluster_is_no_longer_a_cluster_an_operation_can_work_in() 
     // operations refuses it with the same error code it answers for a name that never
     // existed, and with the sentence that says the cluster is STILL there and inactive,
     // which is what tells the two states apart. Rows: every implemented operation that
-    // resolves a `cluster` to WORK IN. The describes that answer per NAME report the
-    // tombstone's names as `MISSING` failures instead — their own table below.
-    let rows: [TombstoneRow; 7] = [
+    // resolves a `cluster` to WORK IN. The READS that answer ABOUT the record answer instead —
+    // the describes that answer per NAME report its names as `MISSING` failures, and the
+    // listings of the cluster's own tasks and services answer with the records there are left
+    // to list: their own tables below.
+    let rows: [TombstoneRow; 6] = [
         ("RunTask", |cluster| {
             json!({ "cluster": cluster, "taskDefinition": "gonefamily" })
         }),
         ("StopTask", |cluster| {
             json!({ "cluster": cluster, "task": "a".repeat(32) })
         }),
-        ("ListTasks", |cluster| json!({ "cluster": cluster })),
         ("CreateService", |cluster| {
             json!({
                 "cluster": cluster,
@@ -1003,6 +1004,9 @@ async fn a_tombstoned_cluster_is_no_longer_a_cluster_an_operation_can_work_in() 
         ("DeleteService", |cluster| {
             json!({ "cluster": cluster, "service": "web" })
         }),
+        // A listing of the cluster's container INSTANCES is one of them too: an instance is
+        // registered INTO a cluster by the agent on it, so the read works in the cluster
+        // rather than answering about the record it left.
         ("ListContainerInstances", |cluster| {
             json!({ "cluster": cluster })
         }),
@@ -1073,6 +1077,56 @@ async fn a_tombstoned_cluster_is_no_longer_a_cluster_an_operation_can_work_in() 
             string(&failures[0], "reason", &case),
             "MISSING",
             "case {case:?}: expected a MISSING failure, got {body}"
+        );
+    }
+
+    // And the LISTINGS of what the cluster held are the third half: such a listing answers
+    // about the record, so the tombstone is one it has an answer for — the records there are
+    // left to list, which is none of them, since the delete dropped the tasks the cluster
+    // held. Rows: each implemented listing of the resources a cluster OWNS, and the member it
+    // answers under.
+    for (operation, request, reported) in [
+        (
+            "ListTasks",
+            json!({ "cluster": "gone" }),
+            "taskArns",
+        ),
+        (
+            "ListTasks",
+            json!({ "cluster": "gone", "desiredStatus": "STOPPED" }),
+            "taskArns",
+        ),
+        (
+            "ListServices",
+            json!({ "cluster": "gone" }),
+            "serviceArns",
+        ),
+    ] {
+        let case = format!("{operation} against a deleted cluster");
+        let body = ok(&router, operation, request, &case).await;
+        assert!(
+            list(&body, reported, &case).is_empty(),
+            "case {case:?}: expected the tombstone to list no {reported}, got {body}"
+        );
+        // The SAME request against a name this account never held is still refused: a
+        // reference that resolves to no record at all leaves the listing nothing to answer
+        // about, and that is the one condition the error code reports.
+        let missing = format!("{operation} against a cluster that never existed");
+        let (code, message) = refusal(
+            &router,
+            operation,
+            json!({ "cluster": "nosuchcluster" }),
+            &missing,
+        )
+        .await;
+        assert_eq!(
+            code, "ClusterNotFoundException",
+            "case {missing:?}: expected a missing cluster to be not found, got {code:?} \
+             with {message:?}"
+        );
+        assert_eq!(
+            message, "Cluster not found.",
+            "case {missing:?}: expected the fixed not-found sentence, got {message:?}"
         );
     }
 

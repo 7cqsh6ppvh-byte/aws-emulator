@@ -370,6 +370,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // for as long as the provider's wiring stands, and nothing calls again between one
             // datapoint and the next ([`super::capacity_provider_reservation_series`]).
             self.next_capacity_provider_reservation_due_at(),
+            // And so is the next Container Insights collection of a cluster the setting is ON
+            // for: that series — and the performance log events beside it — is published for as
+            // long as the setting stands, whether or not the cluster's own records are still
+            // moving, so a client watching the namespace is not left with whatever the last
+            // task transition happened to publish ([`super::container_insights`]).
+            self.next_container_insights_due_at(now),
             // And so is the stop a task holding a container that GAVE UP on resolving a
             // dependency earns: that container never starts, so nothing else will ever move
             // the task ([`super::container_health`], `ContainerDefinition$startTimeout`).

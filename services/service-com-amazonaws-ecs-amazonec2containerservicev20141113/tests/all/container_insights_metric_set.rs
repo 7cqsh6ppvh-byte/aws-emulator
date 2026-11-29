@@ -24,15 +24,14 @@
 //! OWN `DescribeLogGroups` and `FilterLogEvents`, which are the same stores a client's
 //! `PutMetricData` and `PutLogEvents` write into.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    awsvpc_network_configuration, create_cluster, list, ok, register_capacity, seed_awsvpc_subnets,
-    ACCOUNT, SIGNED_REGION,
+    awsvpc_network_configuration, create_cluster, emulator_with_cloudwatch_and_logs, list, ok,
+    register_capacity, ACCOUNT, SIGNED_REGION,
 };
 
 /// The namespace Amazon ECS publishes Container Insights metrics in, spelled out here rather
@@ -156,26 +155,9 @@ const ROWS: &[Row] = &[
 /// An emulator with Amazon ECS, CloudWatch — which owns the metric store the series are
 /// published into — and CloudWatch Logs — which owns the log group the performance log events
 /// are written to — on ONE shared engine, holding the Amazon VPC subnet an `awsvpc` placement
-/// of this suite names.
+/// of this suite names ([`crate::ecs_wire::emulator_with_cloudwatch_and_logs`]).
 fn emulator() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    seed_awsvpc_subnets(&engine);
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_ecs_amazonec2containerservicev20141113::EmulatedService::new(
-            Arc::clone(&engine),
-        ),
-    );
-    router.register_service(
-        service_com_amazonaws_cloudwatch_graniteserviceversion20100801::EmulatedService::new(
-            Arc::clone(&engine),
-        ),
-    );
-    router.register_service(
-        service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(engine),
-    );
-    router
+    emulator_with_cloudwatch_and_logs()
 }
 
 /// One CloudWatch call, the way a client makes it.

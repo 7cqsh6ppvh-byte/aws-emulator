@@ -245,6 +245,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut guard = state.lock();
         guard.advance_clock(now);
 
+        // A listing of a cluster's container instances acts in the cluster the agent of each
+        // instance registered INTO, so it resolves a cluster this endpoint can act in. Unlike
+        // the task listing beside it, no recording shows AWS answering this read for the
+        // tombstone a delete leaves, so the tombstone keeps the refusal every other
+        // cluster-resolving call answers, worded by the cluster's own stored state
+        // ([`crate::state::cluster_refusal_message`]).
         if !guard.has_active_cluster(&region, &cluster_name) {
             return Err(
                 ListContainerInstancesErrorModeled::ClusterNotFoundException(
