@@ -422,9 +422,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it: the `DecisionTaskCompleted` event names the task by both of its events.
         let scheduled_event_id = handle.scheduled_event_id;
 
-        // What the decider CANNOT have seen: whatever was recorded after the task it is
-        // answering was handed over.
-        let unseen_events = execution.needs_decision_since(started_event_id);
+        // What was appended after the task this decider is holding was handed over: the
+        // events it cannot have seen, and so cannot have handled, whichever decisions it
+        // came back with.
+        let unhandled_before_completion = execution.needs_decision_since(started_event_id);
 
         let completed_event_id = execution.append_event(
             now,
@@ -470,13 +471,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for decision in &decisions {
             // A closed run's history takes no further events, so the decisions after one
             // that closed the run are not applied.
-            if domain
-                .executions
-                .get(&key)
-                .is_none_or(|execution| !execution.is_open())
-            {
+            let Some(execution) = domain.executions.get(&key) else {
+                break;
+            };
+            if !execution.is_open() {
                 break;
             }
+            // What this decider has NOT handled, asked again for EVERY decision as the
+            // list is walked rather than once before the first: whatever had been
+            // appended since the task it is answering was handed over, PLUS whatever a
+            // decision already applied from this same list could not be applied and
+            // recorded a `*Failed` event for. Such a failure is as new to the decider as
+            // a signal that arrived mid-decision — it was recorded by this very call, so
+            // the decider cannot have taken it into account — and a closing decision
+            // taken without it is refused the same way.
+            let unseen_events = unhandled_before_completion
+                || execution.failed_decision_since(completed_event_id);
             apply_decision(
                 domain,
                 &key,

@@ -648,6 +648,13 @@ pub struct EventEffect {
     /// task was outstanding — or recorded by the completion of one — gets a decision
     /// task of its own, which is how the decider is told about it.
     pub needs_decision: bool,
+    /// Whether this event records a DECISION that could not be applied: the `*Failed`
+    /// event one decision of a completed decision task's list produced instead of what
+    /// that decision asked for. "The preceding error events might occur due to an error
+    /// in the decider logic, which might put the workflow execution in an unstable
+    /// state" — so it is an event the decider that made that decision has not handled,
+    /// which is what [`Execution::failed_decision_since`] reads.
+    pub failed_decision: bool,
 }
 
 impl EventAttributes {
@@ -815,12 +822,10 @@ impl EventAttributes {
                 needs_decision: true,
                 ..Default::default()
             },
-            // Everything a decider has to act on but that takes nothing out of flight:
-            // what arrived from outside the run, what a decision of its own failed on,
-            // and what a child run reported back.
-            Self::WorkflowExecutionSignaled(_)
-            | Self::WorkflowExecutionCancelRequested(_)
-            | Self::ScheduleActivityTaskFailed(_)
+            // One decision of a completed decision task's list that could not be
+            // applied: the decider has to act on the failure it records, and nothing of
+            // the run went into flight for it.
+            Self::ScheduleActivityTaskFailed(_)
             | Self::RequestCancelActivityTaskFailed(_)
             | Self::StartTimerFailed(_)
             | Self::CancelTimerFailed(_)
@@ -829,16 +834,25 @@ impl EventAttributes {
             | Self::CancelWorkflowExecutionFailed(_)
             | Self::ContinueAsNewWorkflowExecutionFailed(_)
             | Self::StartChildWorkflowExecutionFailed(_)
+            | Self::SignalExternalWorkflowExecutionFailed(_)
+            | Self::RequestCancelExternalWorkflowExecutionFailed(_)
+            | Self::ScheduleLambdaFunctionFailed(_) => EventEffect {
+                needs_decision: true,
+                failed_decision: true,
+                ..Default::default()
+            },
+            // Everything else a decider has to act on but that takes nothing out of
+            // flight: what arrived from outside the run, and what a child or an external
+            // run reported back.
+            Self::WorkflowExecutionSignaled(_)
+            | Self::WorkflowExecutionCancelRequested(_)
             | Self::ChildWorkflowExecutionCompleted(_)
             | Self::ChildWorkflowExecutionFailed(_)
             | Self::ChildWorkflowExecutionCanceled(_)
             | Self::ChildWorkflowExecutionTimedOut(_)
             | Self::ChildWorkflowExecutionTerminated(_)
             | Self::ExternalWorkflowExecutionSignaled(_)
-            | Self::SignalExternalWorkflowExecutionFailed(_)
-            | Self::ExternalWorkflowExecutionCancelRequested(_)
-            | Self::RequestCancelExternalWorkflowExecutionFailed(_)
-            | Self::ScheduleLambdaFunctionFailed(_) => EventEffect {
+            | Self::ExternalWorkflowExecutionCancelRequested(_) => EventEffect {
                 needs_decision: true,
                 ..Default::default()
             },
@@ -2046,6 +2060,20 @@ impl Execution {
         self.history
             .iter()
             .any(|event| event.event_id > event_id && event.attributes.effect().needs_decision)
+    }
+
+    /// Whether this run's history holds, after `event_id`, a decision that could not be
+    /// applied (see [`EventEffect::failed_decision`]).
+    ///
+    /// Measured from the `DecisionTaskCompleted` event of a decision task being answered,
+    /// this is what the decisions of THAT list have failed on so far: events this very
+    /// call recorded, which the decider that sent the list cannot have taken into
+    /// account, so a closing decision later in the same list is refused on them just as
+    /// one taken without an event that arrived mid-decision is.
+    pub fn failed_decision_since(&self, event_id: i64) -> bool {
+        self.history
+            .iter()
+            .any(|event| event.event_id > event_id && event.attributes.effect().failed_decision)
     }
 
     /// Schedule one decision task on this run's effective task list at `at`, unless a

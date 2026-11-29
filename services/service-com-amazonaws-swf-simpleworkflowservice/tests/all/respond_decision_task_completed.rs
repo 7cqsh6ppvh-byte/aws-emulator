@@ -33,6 +33,15 @@ use super::workflow_execution_lifecycle::{
     REGION,
 };
 
+/// The cases where one call's decision list pairs a decision that cannot be applied with
+/// a workflow-closing one — a module of THIS suite rather than a second suite beside it,
+/// so it drives the service through the same harness and the same seeding helpers. The
+/// `#[path]` is what keeps it one: this crate's `tests/all.rs` declares the suites
+/// directly under `tests/all/`, and a module of a `#[path]`-declared file resolves next
+/// to that file unless it says otherwise.
+#[path = "respond_decision_task_completed/a_failed_decision_in_the_same_list.rs"]
+mod a_failed_decision_in_the_same_list;
+
 /// The workflow type every run in this suite is started with.
 const WORKFLOW_TYPE: (&str, &str) = ("decider-wf", "1.0");
 
