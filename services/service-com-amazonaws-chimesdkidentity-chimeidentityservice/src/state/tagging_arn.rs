@@ -10,8 +10,13 @@
 //! only wraps it in the variant of its own enum. A change to the rule is then made in one
 //! place and the three answers cannot drift apart.
 //!
-//! Two stores answer it, read in the lock order [`super::service_state`] documents: this
-//! service's own store first and released again, then the family's shared tag directory.
+//! Two stores answer it, LOCKED TOGETHER in the lock order [`super::chime_tags`] documents
+//! — this service's own store first, the family's shared tag directory second
+//! ([`lock_store_and_tag_directory`]) — and both held by the caller from the verdict through
+//! the directory read or write that verdict admits. The verdict and that access are one
+//! call's view of ONE resource: a delete landing between them would have a handler write
+//! tags under an ARN whose resource is already gone, which no later delete withdraws, or
+//! report the tags of a resource that no longer exists.
 //!
 //! * This service's store knows whether an ARN of its own still names a live resource, and
 //!   whether the `AppInstance` behind it has been deleted
@@ -32,6 +37,8 @@
 //! the shared directory. Both directions are then one statement of the rule, so the refusal
 //! a sibling serves for one of this service's deleted ARNs is the refusal this service
 //! serves for it.
+
+use ::std::sync::MutexGuard;
 
 use ::service_common::chime_tags::{ChimeTagDirectory, WithdrawnClass};
 
@@ -138,20 +145,50 @@ pub fn withdrawal_for(
     }
 }
 
+/// This service's own store and the family's shared tag directory, LOCKED TOGETHER in the
+/// order [`super::chime_tags`] documents — this service's store first, the shared directory
+/// second.
+///
+/// A tagging call spans the two stores to serve ONE fact about one resource: that it exists
+/// and carries these tags, or that it is gone and its ARN addresses nothing. So the verdict
+/// ([`tagging_arn_refusal`]) and the directory read or write it admits are made under BOTH
+/// guards, held across the pair: a delete of this service's own resource publishes its two
+/// halves — the record removed from this store, the ARN withdrawn in the shared directory —
+/// under the same two guards, so a handler that released the store between its verdict and
+/// its write would let that delete land in between and store tags under an ARN no resource
+/// is held under, which no later delete withdraws and no tagging route can read or remove.
+///
+/// Stating the order in ONE place is what keeps every call that spans the two taking the
+/// guards the same way round, so the order cannot invert and no pair of them can deadlock.
+pub fn lock_store_and_tag_directory<'stores>(
+    state: &'stores ::engine::ServiceState<ComAmazonawsChimesdkidentityChimeidentityserviceState>,
+    directory: &'stores ::engine::ServiceState<ChimeTagDirectory>,
+) -> (
+    MutexGuard<'stores, ComAmazonawsChimesdkidentityChimeidentityserviceState>,
+    MutexGuard<'stores, ChimeTagDirectory>,
+) {
+    let store = state.lock();
+    let tags = directory.lock();
+    (store, tags)
+}
+
 /// Why a tagging call may not address `resource_arn`, or `None` when it may.
 ///
+/// `store` is this service's own state and `directory` the family's shared ARN-keyed tag
+/// directory, BOTH already locked by the caller ([`lock_store_and_tag_directory`]) and held
+/// across the directory read or write this verdict admits, so no delete can land between the
+/// two.
+///
 /// Reads only: whichever way it answers, neither store is changed.
+#[must_use]
 pub fn tagging_arn_refusal(
-    state: &::engine::ServiceState<ComAmazonawsChimesdkidentityChimeidentityserviceState>,
-    directory: &::engine::ServiceState<ChimeTagDirectory>,
+    store: &ComAmazonawsChimesdkidentityChimeidentityserviceState,
+    directory: &ChimeTagDirectory,
     resource_arn: &str,
 ) -> Option<TaggingArnRefusal> {
     // `None` when the ARN names a resource a tagging call may address; otherwise WHY
     // it does not, which is what decides the refusal.
-    let unresolved = {
-        let store = state.lock();
-        (!store.taggable(resource_arn)).then(|| store.unresolved_arn(resource_arn))
-    };
+    let unresolved = (!store.taggable(resource_arn)).then(|| store.unresolved_arn(resource_arn));
     if let Some(unresolved) = unresolved {
         return Some(match unresolved {
             // The AppInstance this ARN belongs to has been deleted, so it can no longer
@@ -177,7 +214,6 @@ pub fn tagging_arn_refusal(
     // resource is gone is read from the shared directory its owner recorded it in, and each
     // class is mapped onto the shape THIS model declares.
     let withdrawn = directory
-        .lock()
         .withdrawn_refusal(resource_arn)
         .map(|refusal| (refusal.class, refusal.message.to_string()));
     withdrawn.map(|(class, message)| match class {

@@ -62,8 +62,8 @@ pub mod tagging_arn;
 pub mod pinpoint_application;
 
 pub use tagging_arn::{
-    tagging_arn_refusal, too_many_tags_message, withdrawal_for, TaggingArnRefusal,
-    RESOURCE_LIMIT_EXCEEDED_CODE,
+    lock_store_and_tag_directory, tagging_arn_refusal, too_many_tags_message, withdrawal_for,
+    TaggingArnRefusal, RESOURCE_LIMIT_EXCEEDED_CODE,
 };
 
 /// The region used for a minted ARN when the request carries no SigV4 credential

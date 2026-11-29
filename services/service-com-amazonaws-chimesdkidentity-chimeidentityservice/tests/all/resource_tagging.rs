@@ -19,10 +19,22 @@
 //! an `AppInstanceUser`, each tagged at CREATE time and afterwards), how many keys an
 //! untag names (one, several, one the resource never carried), and the order the calls
 //! arrive in.
+//!
+//! One more thing the three routes share is pinned here: the verdict that a call may address
+//! an ARN and the shared-directory access that verdict admits are ONE critical section over
+//! this service's store and the family's shared directory, so a delete cannot land between
+//! them — pinned by `a_tagging_call_holds_this_services_store_across_its_shared_directory_access`
+//! and `a_tag_write_cannot_outlive_the_delete_of_the_resource_it_names`.
 
 use std::collections::BTreeMap;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_common::chime_tags::ChimeTagDirectory;
+use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state::service_state;
 
 use crate::app_instance_lifecycle::{uri_encode, Emulator};
 
@@ -561,5 +573,286 @@ async fn create_time_tags_answer_to_the_per_resource_maximum_the_tagging_routes_
             (200, Some("re-valued"), whole_tag_list.len()),
             "case {case:?}: expected the re-valued key and no growth, got {listed:?}"
         );
+    }
+}
+
+/// How long the observer below keeps looking at this service's own store while the family's
+/// shared tag directory is held.
+///
+/// A bound on LOOKING, not a measurement: nothing here asserts on elapsed time, and an
+/// observer that cannot even take the store — because the tagging call under test holds it
+/// across the directory access it is waiting for — is the rule holding rather than a slow
+/// host. The looking starts only once the call under test has reported itself in flight, so
+/// what the window has to cover is one dispatch of one buffered request and nothing else.
+const OBSERVER_WINDOW: Duration = Duration::from_secs(2);
+
+/// How long that observer waits between two looks, so a store that stays free is seen
+/// without spinning on the lock.
+const OBSERVER_POLL: Duration = Duration::from_millis(5);
+
+/// How long this suite waits for the observer's report: generously longer than
+/// [`OBSERVER_WINDOW`], which is when an observer that CAN take the store reports at the
+/// latest, so only an observer blocked on a store the tagging call holds reaches this
+/// deadline.
+const REPORT_DEADLINE: Duration = Duration::from_secs(6);
+
+/// How long this suite waits for the call under test to report itself in flight. Generous:
+/// it covers nothing but a task of this runtime starting to run.
+const IN_FLIGHT_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Take and release this service's own store, from a thread of its own, until a look cannot
+/// start at all or [`OBSERVER_WINDOW`] passes — reporting only in the second case.
+///
+/// Taking that store is what every delete of one of this service's resources starts with, so
+/// an observer that keeps getting it is a window a delete fits through. A thread and a
+/// channel rather than a plain call, because the look may never be able to start: that it
+/// cannot is itself the rule holding, and it must leave this suite free to carry on instead
+/// of blocking behind the call it is observing.
+fn watch_for_a_free_store(engine: &Arc<engine::InMemoryEngine>) -> mpsc::Receiver<()> {
+    let store = service_state(&**engine).expect("this service's store resolves on this engine");
+    let (report, reports) = mpsc::channel();
+    thread::spawn(move || {
+        let until = Instant::now() + OBSERVER_WINDOW;
+        loop {
+            drop(store.lock());
+            if Instant::now() >= until {
+                let _ = report.send(());
+                return;
+            }
+            thread::sleep(OBSERVER_POLL);
+        }
+    });
+    reports
+}
+
+/// Which of the three generic tagging routes a row below drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaggingRoute {
+    Tag,
+    Untag,
+    List,
+}
+
+/// RULE: the verdict that a tagging call may address the ARN it named and the shared-directory
+/// access that verdict admits are ONE critical section — this service's own store and the
+/// family's shared tag directory are taken in that order and BOTH held across the pair — so a
+/// delete of the resource cannot land between the two.
+///
+/// The rows are the three routes that take that verdict: each is driven while the shared
+/// directory is held by another party, and each must then be holding this service's store,
+/// which is the store a concurrent delete needs before it can remove anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tagging_call_holds_this_services_store_across_its_shared_directory_access() {
+    for (index, route) in [TaggingRoute::Tag, TaggingRoute::Untag, TaggingRoute::List]
+        .into_iter()
+        .enumerate()
+    {
+        let case = format!("{route:?} on an AppInstanceUser");
+        let emulator = Arc::new(Emulator::new());
+        let instance = emulator
+            .app_instance("atomic-tagging", &format!("tok-atomic-{index}"))
+            .await;
+        let arn = emulator
+            .user(&instance, "alice", &format!("tok-atomic-u-{index}"))
+            .await;
+        // So every route has a tag to read or to remove, not only one to write.
+        let (status, body) = tag(&emulator, &arn, &owned(&[("env", "dev")])).await;
+        assert_eq!(
+            status, 204,
+            "case {case:?}: expected the first tag write to answer 204, got {status} {body:?}"
+        );
+
+        let directory = emulator.engine().state::<ChimeTagDirectory>();
+        let serving = {
+            // The shared directory, held the way the member serving another of the family's
+            // tagging calls holds it. The guard lives in a block of its own, which holds no
+            // `await`: the call under test runs on a task and the observation is a blocking
+            // receive, so nothing here needs the runtime while a lock of the emulator's
+            // state is held.
+            let _shared = directory.lock();
+
+            let (in_flight, reported) = mpsc::channel();
+            let serving = tokio::spawn({
+                let worker = Arc::clone(&emulator);
+                let arn = arn.clone();
+                async move {
+                    // In flight: from here the call is inside the router, so a store that is
+                    // still free says something about the rule rather than about task
+                    // start-up.
+                    let _ = in_flight.send(());
+                    match route {
+                        TaggingRoute::Tag => tag(&worker, &arn, &owned(&[("team", "core")])).await,
+                        TaggingRoute::Untag => untag(&worker, &arn, &keys(&["env"])).await,
+                        TaggingRoute::List => list_raw(&worker, &arn).await,
+                    }
+                }
+            });
+            reported
+                .recv_timeout(IN_FLIGHT_DEADLINE)
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: the tagging call never started: {error:?}")
+                });
+
+            match watch_for_a_free_store(emulator.engine()).recv_timeout(REPORT_DEADLINE) {
+                // The call holds this service's store while it waits for the shared
+                // directory, so the look could not even start: the verdict and the access it
+                // admits are one critical section and no delete fits between them.
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("case {case:?}: the observer ended without reporting")
+                }
+                Ok(()) => panic!(
+                    "case {case:?}: this service's store stayed free for the whole window \
+                     while a tagging call that had already decided {arn} names a live \
+                     resource was waiting for the shared tag directory, so a delete could \
+                     run between that verdict and the directory access it authorises"
+                ),
+            }
+            serving
+        };
+
+        let (status, body) = serving.await.expect("the tagging call answered");
+        let expected = if route == TaggingRoute::List { 200 } else { 204 };
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected the tagging call to answer {expected} once the shared \
+             directory was free, got {status} {body:?}"
+        );
+    }
+}
+
+/// `GET /tags?arn=…` with the raw body, for a row that asserts on the status rather than on
+/// the tags.
+async fn list_raw(emulator: &Emulator, arn: &str) -> (u16, Value) {
+    emulator
+        .call("GET", &format!("/tags?arn={}", uri_encode(arn)), None)
+        .await
+}
+
+/// One row of the interleaving table: the pairs the in-flight `TagResource` carries, and
+/// whether the delete racing it removes the user itself or the `AppInstance` it hangs off.
+struct InterleavedCase {
+    case: &'static str,
+    pairs: Vec<(String, String)>,
+    cascade: bool,
+}
+
+/// RULE: a tag write and the delete of the resource it names cannot both take effect — once
+/// both have answered, the family's shared directory holds no tags under an ARN this service
+/// holds no resource for, whichever of the two ran first.
+///
+/// A user ARN is fully determined by the id the caller chose, so a stale entry would be
+/// reported as the tags of the NEXT user created under that id: the rows that delete the user
+/// itself re-create it and read the tagging route back, and the row whose delete cascades from
+/// the parent `AppInstance` reads the refusal the cascade earns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tag_write_cannot_outlive_the_delete_of_the_resource_it_names() {
+    let rows = vec![
+        InterleavedCase {
+            case: "one pair, the user deleted underneath it",
+            pairs: owned(&[("k", "v")]),
+            cascade: false,
+        },
+        InterleavedCase {
+            case: "three pairs, the user deleted underneath it",
+            pairs: owned(&[("env", "dev"), ("team", "core"), ("tier", "gold")]),
+            cascade: false,
+        },
+        InterleavedCase {
+            case: "one pair, the parent AppInstance deleted underneath it",
+            pairs: owned(&[("env", "prod")]),
+            cascade: true,
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let InterleavedCase {
+            case,
+            pairs,
+            cascade,
+        } = row;
+        let emulator = Arc::new(Emulator::new());
+        let instance = emulator
+            .app_instance("raced-tagging", &format!("tok-raced-{index}"))
+            .await;
+        let user = emulator
+            .user(&instance, "alice", &format!("tok-raced-u-{index}"))
+            .await;
+        let delete_path = if cascade {
+            format!("/app-instances/{}", uri_encode(&instance))
+        } else {
+            format!("/app-instance-users/{}", uri_encode(&user))
+        };
+
+        let directory = emulator.engine().state::<ChimeTagDirectory>();
+        let (tagging, deleting) = {
+            // Both calls are started while the shared directory is held, so each of them is
+            // in flight before either can touch it: the pair is interleaved as far as the
+            // locks allow, which is what the two critical sections have to serialise. No
+            // `await` runs while the guard is held.
+            let _shared = directory.lock();
+            let tagging = tokio::spawn({
+                let worker = Arc::clone(&emulator);
+                let arn = user.clone();
+                let pairs = pairs.clone();
+                async move { tag(&worker, &arn, &pairs).await }
+            });
+            let deleting = tokio::spawn({
+                let worker = Arc::clone(&emulator);
+                async move { worker.call("DELETE", &delete_path, None).await }
+            });
+            (tagging, deleting)
+        };
+
+        let (tag_status, tag_body) = tagging.await.expect("the tag write answered");
+        let (delete_status, delete_body) = deleting.await.expect("the delete answered");
+        assert_eq!(
+            delete_status, 204,
+            "case {case:?}: expected the delete to answer 204, got {delete_status} \
+             {delete_body:?}"
+        );
+        // Either the write landed on the live resource (204) or it was refused for an ARN
+        // that names none: the modelled 400 `NotFound` for a user that is gone, or the
+        // modelled 403 for one whose `AppInstance` is.
+        assert!(
+            [204, 400, 403].contains(&tag_status),
+            "case {case:?}: expected the tag write to be served or refused as a tagging call \
+             on an absent resource, got {tag_status} {tag_body:?}"
+        );
+
+        let left = directory.lock().tags_of(&user);
+        assert!(
+            left.is_empty(),
+            "case {case:?}: expected no tags left under {user}, whose resource the delete \
+             removed, got {left:?}"
+        );
+
+        if cascade {
+            // The parent is gone, so every ARN under it is one this caller may no longer
+            // address — tags or no tags.
+            let (status, body) = list_raw(&emulator, &user).await;
+            assert_eq!(
+                (status, body["Code"].as_str()),
+                (403, Some("Forbidden")),
+                "case {case:?}: expected the cascaded-away user's ARN to be refused, got \
+                 {status} {body:?}"
+            );
+        } else {
+            // The same id re-mints the same ARN: the re-created user must carry no tag the
+            // raced write left behind.
+            let recreated = emulator
+                .user(&instance, "alice", &format!("tok-raced-again-{index}"))
+                .await;
+            assert_eq!(
+                recreated, user,
+                "case {case:?}: expected the same AppInstanceUserId to re-mint {user}"
+            );
+            let (status, listed) = list(&emulator, &recreated).await;
+            assert_eq!(
+                (status, &listed),
+                (200, &BTreeMap::new()),
+                "case {case:?}: expected the re-created user to carry no tags, got {listed:?}"
+            );
+        }
     }
 }

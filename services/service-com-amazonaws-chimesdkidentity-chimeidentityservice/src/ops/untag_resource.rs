@@ -175,12 +175,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the AppInstance store is unavailable".to_string()),
             })
         })?;
+        // The two stores are locked TOGETHER, in the order `crate::state` documents, and
+        // both guards are held from the verdict below THROUGH the removal it admits: the
+        // verdict is that this ARN names a live resource, so a delete landing between the
+        // two would have this handler remove tags from a resource the store no longer holds.
+        let (store, mut tags) = crate::state::lock_store_and_tag_directory(&state, &directory);
         // The same ONE rule `TagResource` resolves: whether a tagging call may address this
         // ARN, and the class and wording of the refusal when it may not, decided in
         // `crate::state::tagging_arn_refusal` for all three tagging handlers. Only the
         // variant of this operation's own error enum is chosen here.
         if let Some(refusal) =
-            crate::state::tagging_arn_refusal(&state, &directory, &input.resource_arn)
+            crate::state::tagging_arn_refusal(&store, &tags, &input.resource_arn)
         {
             return Err(match refusal {
                 crate::state::TaggingArnRefusal::BadRequest { code, message } => {
@@ -202,7 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Untagging is stated by what the resource carries AFTERWARDS: a key the
         // resource does not have is nothing to remove, so repeating the call answers the
         // same as making it once.
-        directory.lock().untag(&input.resource_arn, &input.tag_keys);
+        tags.untag(&input.resource_arn, &input.tag_keys);
 
         Ok(UntagResourceOutput)
     }

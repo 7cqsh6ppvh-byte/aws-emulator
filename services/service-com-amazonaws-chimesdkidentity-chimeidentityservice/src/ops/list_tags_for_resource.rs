@@ -154,13 +154,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the AppInstance store is unavailable".to_string()),
             })
         })?;
+        // The two stores are locked TOGETHER, in the order `crate::state` documents, and
+        // both guards are held from the verdict below THROUGH the read it admits, so the
+        // tags this listing reports are the tags of the resource the verdict was made about:
+        // a delete landing between the two would have this handler report the tags of a
+        // resource the store no longer holds.
+        let (store, shared) = crate::state::lock_store_and_tag_directory(&state, &directory);
         // The same ONE rule the two tagging WRITES resolve: whether a tagging call may
         // address this ARN, and the class and wording of the refusal when it may not, decided
         // in `crate::state::tagging_arn_refusal` for all three tagging handlers — which reads
         // both stores and changes neither. Only the variant of this operation's own error
         // enum is chosen here.
         if let Some(refusal) =
-            crate::state::tagging_arn_refusal(&state, &directory, &input.resource_arn)
+            crate::state::tagging_arn_refusal(&store, &shared, &input.resource_arn)
         {
             return Err(match refusal {
                 crate::state::TaggingArnRefusal::BadRequest { code, message } => {
@@ -179,8 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let tags: Vec<Tag> = directory
-            .lock()
+        let tags: Vec<Tag> = shared
             .tags_of(&input.resource_arn)
             .into_iter()
             .map(|(key, value)| Tag { key, value })

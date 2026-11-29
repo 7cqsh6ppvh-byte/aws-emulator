@@ -182,13 +182,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the AppInstance store is unavailable".to_string()),
             })
         })?;
+        // The two stores are locked TOGETHER, in the order `crate::state` documents, and both
+        // guards are held from the verdict below THROUGH the write it admits: the verdict is
+        // that this ARN names a live resource, so a delete landing between the two would turn
+        // this handler's own refusal into tags stored under an ARN no resource is held under
+        // — tags no later delete withdraws and no tagging route can read or remove.
+        let (store, mut tags) = crate::state::lock_store_and_tag_directory(&state, &directory);
         // Whether a tagging call may address this ARN — and, where it may not, the class and
         // the wording the refusal carries — is ONE rule over those two stores, resolved by
         // `crate::state::tagging_arn_refusal` so this operation, `UntagResource` and
         // `ListTagsForResource` cannot answer it differently. All this handler adds is the
         // variant of its OWN error enum for each class.
         if let Some(refusal) =
-            crate::state::tagging_arn_refusal(&state, &directory, &input.resource_arn)
+            crate::state::tagging_arn_refusal(&store, &tags, &input.resource_arn)
         {
             return Err(match refusal {
                 crate::state::TaggingArnRefusal::BadRequest { code, message } => {
@@ -212,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .map(|tag| (tag.key, tag.value))
             .collect::<Vec<_>>();
-        let outcome = directory.lock().tag(&input.resource_arn, pairs);
+        let outcome = tags.tag(&input.resource_arn, pairs);
         match outcome {
             ::service_common::chime_tags::Tagged::Stored => Ok(TagResourceOutput),
             // Past the tag count every Chime `TagList` is bounded by, nothing is written
