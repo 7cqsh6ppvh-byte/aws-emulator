@@ -182,9 +182,13 @@ pub struct ArchivedStream {
     pub name: String,
     /// The stream ARN (`StreamARN`).
     pub arn: String,
-    /// How long the stream retains data. `0` means no retention is configured,
-    /// which is what makes the archived-media operations answer
-    /// `NoDataRetentionException`.
+    /// How long the stream retains data, as the control plane held it when this
+    /// entry was last written. `0` means no retention is configured, which is
+    /// what makes the archived-media operations that model it answer
+    /// `NoDataRetentionException` and leaves the rest of them nothing to report.
+    /// The stream's CURRENT retention is the control plane's
+    /// ([`ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState::resolve_stream`]),
+    /// which decides wherever the two disagree.
     pub data_retention_in_hours: u32,
     /// The stream's `MediaType` (e.g. `video/h264`).
     pub media_type: String,
@@ -269,8 +273,9 @@ impl ArchivedStream {
     }
 
     /// Whether this stream retains data at all. A stream with no retention
-    /// holds no archive, which the archived-media operations report as
-    /// `NoDataRetentionException`.
+    /// holds no archive: the archived-media operations that model
+    /// `NoDataRetentionException` report it as that error, and the ones that do
+    /// not model it answer from the empty archive such a stream has.
     #[must_use]
     pub fn retains_data(&self) -> bool {
         self.data_retention_in_hours > 0
@@ -474,31 +479,37 @@ pub fn range_holds_media(
 /// Its IDENTITY and RETENTION are the Kinesis Video Streams control plane's,
 /// read through [`ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState::resolve_stream`]
 /// on every call, so a retention change the control plane accepted is observed
-/// by the very next read rather than by a copy taken earlier. Its FRAGMENTS are
-/// this service's archive for THAT stream record, which is empty for a stream
-/// nothing has been ingested into — including a stream created again under a
-/// name whose previous incarnation left an archive behind.
+/// by the very next read rather than through a copy taken earlier. Its FRAGMENTS
+/// are this service's archive for THAT stream record, which is empty for a
+/// stream nothing has been ingested into — including a stream created again
+/// under a name whose previous incarnation left an archive behind — and for a
+/// stream the control plane holds with no retention, which retains no media at
+/// all.
 #[derive(Debug)]
 pub struct ResolvedStream<'a> {
     /// The stream's `StreamName`.
     pub name: String,
     /// The stream's `StreamARN`.
     pub arn: String,
-    /// How long the stream retains data, in hours. `0` means no retention is
-    /// configured, which is what makes the archived-media operations answer
-    /// `NoDataRetentionException`.
+    /// How long the stream retains data, in hours, as the control plane holds it
+    /// right now. `0` means no retention is configured, which is what makes the
+    /// archived-media operations that model it answer `NoDataRetentionException`
+    /// — and what empties [`Self::fragments`], because a stream at zero retains
+    /// no media for any read to report.
     pub data_retention_in_hours: i64,
     /// The content type of the archived container, reported by
     /// `GetMediaForFragmentList$ContentType`.
     pub archive_content_type: String,
-    /// This stream's archive, in ingestion order (ascending fragment number).
+    /// This stream's archive, in ingestion order (ascending fragment number) —
+    /// empty for a stream that retains no data, which holds no archive.
     pub fragments: &'a [StoredFragment],
 }
 
 impl ResolvedStream<'_> {
     /// Whether this stream retains data at all. A stream with no retention
-    /// holds no archive, which the archived-media operations report as
-    /// `NoDataRetentionException`.
+    /// holds no archive: the archived-media operations that model
+    /// `NoDataRetentionException` report it as that error, and the ones that do
+    /// not model it answer from the empty archive such a stream has.
     #[must_use]
     pub fn retains_data(&self) -> bool {
         self.data_retention_in_hours > 0
@@ -1598,6 +1609,13 @@ impl ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState {
     /// the same name, which is a different stream with a new ARN and an empty
     /// archive until something is ingested into it.
     ///
+    /// A stream the registry holds with a `DataRetentionInHours` of `0` gets NO
+    /// archive attached: media is archived only while a stream retains data, so
+    /// such a stream holds none for any read of this plane to report — the
+    /// reads that model `NoDataRetentionException` refuse it on that same
+    /// retention value, and the reads that do not model it answer as they do for
+    /// any empty archive.
+    ///
     /// `addressed_endpoint` is the emulator address the request reached, when it
     /// reached one this emulator serves
     /// ([`::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`]).
@@ -1656,14 +1674,22 @@ impl ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState {
         // THIS record's archive: the entry held under the resolved ARN, the
         // identity an archive is written and indexed under ([`Self::put_stream`]).
         // `None` — an empty archive, which is what the per-operation
-        // no-fragments behaviour is computed from — both for a registered stream
-        // nothing has been ingested into and for one whose name an earlier,
-        // removed stream left an archive under: that archive belongs to the ARN
-        // it was ingested for, which is not this stream's.
+        // no-fragments behaviour is computed from — for a registered stream
+        // nothing has been ingested into, for one whose name an earlier, removed
+        // stream left an archive under (that archive belongs to the ARN it was
+        // ingested for, which is not this stream's), and for one the registry
+        // holds with NO retention, which archives nothing at all: media is
+        // retained only while the stream's `DataRetentionInHours` is above zero,
+        // so a stream at zero has no archived media for ANY read of this plane
+        // to report. Retention is the registry's, re-read on every call, so the
+        // archive a read serves follows the retention the control plane holds
+        // now; an ingest into such a stream persists nothing here either, so the
+        // two sides agree.
         let archive = self
             .arn_index
             .get(&registered.arn)
-            .and_then(|name| self.streams.get(name));
+            .and_then(|name| self.streams.get(name))
+            .filter(|_| registered.data_retention_in_hours > 0);
         Ok(ResolvedStream {
             name: registered.name,
             arn: registered.arn,

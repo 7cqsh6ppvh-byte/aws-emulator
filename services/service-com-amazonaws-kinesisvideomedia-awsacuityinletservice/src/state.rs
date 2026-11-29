@@ -395,6 +395,11 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     /// that reported a fragment the other did not would be reporting media nothing
     /// produced.
     ///
+    /// The ARCHIVED view is written only while the stream RETAINS data: media is
+    /// persisted for later reading for as long as the control plane's
+    /// `DataRetentionInHours` says, and a stream at `0` persists none of it, so its
+    /// fragments are the live stream's alone ([`archive_fragment`]).
+    ///
     /// The fragment number the ingest minted, or `None` when the control-plane registry
     /// holds no such stream — the producer side of `ResourceNotFoundException`.
     ///
@@ -746,6 +751,11 @@ fn registered_stream_record<Eng: Send + Sync + 'static>(
 /// are re-read from the registry on every ingest, so the archive reports what the
 /// control plane holds now.
 ///
+/// NOTHING is archived for a stream the registry holds with a `DataRetentionInHours` of
+/// `0`: media is persisted for later reading only while a stream retains data, so such a
+/// stream's fragments live on this service's own log alone — which still takes them, and
+/// still serves them to a real-time `GetMedia` read — and in no archive.
+///
 /// The archive store is locked while this service's own store is already locked (the
 /// caller holds that guard); the archive read plane never reads this service's state, so
 /// there is no cycle between the two. A missing archive store is not an error here: the
@@ -760,6 +770,9 @@ fn archive_fragment<Eng: Send + Sync + 'static>(
     registered: &RegisteredStream,
     fragment: archive::StoredFragment,
 ) {
+    if registered.data_retention_in_hours == 0 {
+        return;
+    }
     let Some(store) = archive::service_state(engine) else {
         return;
     };
