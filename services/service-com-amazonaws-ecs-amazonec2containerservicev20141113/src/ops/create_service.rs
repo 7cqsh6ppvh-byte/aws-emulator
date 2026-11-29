@@ -1292,14 +1292,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             enable_execute_command: input.enable_execute_command,
             // "For create service requests, when no value is specified for
             // AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED" — the
-            // default a create resolves wherever the service's tasks are placed
-            // ([`crate::state::default_az_rebalancing`]). The created service carries what
-            // that resolves to, so an update that names none keeps it
+            // value such a service is REPORTED with, wherever its tasks are placed
+            // ([`crate::state::default_az_rebalancing`], read where the record is
+            // projected). The record keeps only what a REQUEST named, so a create that
+            // named none leaves a service that "never had an AvailabilityZoneRebalancing
+            // value set" — the case an update that names none resolves
             // ([`crate::state::az_rebalancing_after_update`]).
-            availability_zone_rebalancing: input
-                .availability_zone_rebalancing
-                .clone()
-                .unwrap_or_else(|| crate::state::default_az_rebalancing().to_string()),
+            availability_zone_rebalancing: input.availability_zone_rebalancing.clone(),
             tags: input.tags.clone().unwrap_or_default(),
             // "The principal that created the service": the authenticated caller, the
             // identity every request to this emulator signs as.

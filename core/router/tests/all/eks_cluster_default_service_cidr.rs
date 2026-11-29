@@ -1,33 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The Kubernetes service CIDR Amazon EKS ASSIGNS a cluster that was created without
-//! one, against the address space of the VPC it is created in.
+//! one, whatever the address space of the VPC it is created in.
 //!
 //! RULE under test: "If you didn't specify a CIDR block when you created the cluster,
 //! then Kubernetes assigns addresses from either the `10.100.0.0/16` or
 //! `172.20.0.0/16` CIDR blocks"
 //! (`smithy_query(query="shape", shape="KubernetesNetworkConfigResponse")`) — the
-//! block is one of those two and WHICH of them is chosen per cluster, by the same
-//! constraint the member states for a block a CALLER names: it does not overlap any
-//! CIDR block assigned to the VPC the cluster is placed in. So a cluster whose VPC
-//! leaves `172.20.0.0/16` free reports that block, a cluster whose VPC collides with
-//! it reports `10.100.0.0/16`, and a cluster that named a block of its own keeps
-//! exactly that one.
+//! member names the two blocks in that order and makes the choice between them a
+//! property of neither the request nor the network the cluster is placed in, so a
+//! create that named no block reports the FIRST of them, and a cluster that named a
+//! block of its own keeps exactly that one. A service range is internal to Kubernetes
+//! rather than allocated out of the VPC, so a VPC whose own ranges overlap the assigned
+//! block does not move the cluster onto the other one; the VPC's ranges bound only a
+//! block a CALLER names, which the EKS crate's `cluster_admission_rules` drives.
 //!
-//! That makes the VPC's ranges the requirement, which is why this suite lives here
-//! rather than in the EKS crate: a VPC's associated CIDR blocks are Amazon EC2's to
-//! report, so only an emulator with EC2 mounted beside Amazon EKS can answer the
-//! question at all. The half that needs no EC2 — the choice itself over a table of
-//! VPC ranges, and the block a cluster that named one keeps — is
-//! `services/service-com-amazonaws-eks-awswesleyfrontend/tests/all/cluster_plane_reported_members.rs`.
+//! The VPC is what this suite varies, which is why it lives here rather than in the EKS
+//! crate: a VPC's associated CIDR blocks are Amazon EC2's to report, so only an emulator
+//! with EC2 mounted beside Amazon EKS can place a cluster in one at all.
 //!
 //! The table spans what the rule generalises over: a VPC that overlaps neither block,
-//! one whose range IS the preferred block, one that sits inside it, one that overlaps
-//! only the other block, and one whose SECOND associated range is what overlaps — so
-//! no row is about one recorded VPC. (A range CONTAINING the preferred block is in the
-//! crate-local table instead: Amazon EC2 admits no VPC wider than a `/16`.) Each row
-//! also asserts the invariant behind the rule: the assigned block overlaps none of the
-//! ranges EC2 reports for that cluster's VPC.
+//! one whose range IS the assigned block, one that sits inside it, one that overlaps
+//! only the other block, one whose SECOND associated range is what overlaps, and a
+//! cluster that named a block of its own — so no row is about one recorded VPC.
 //!
 //! Assembling the whole router costs stack (see `boot_serve.rs`), so it is built —
 //! and the requests driven — on a sized thread.
@@ -46,14 +41,15 @@ use crate::query_wire::element;
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
 const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
 
-/// The two blocks the model documents, as this service orders them: the one a cluster
-/// is assigned when the VPC leaves it free, and the one it falls back to.
-const PREFERRED: &str = "172.20.0.0/16";
+/// The two blocks the model documents, as this service orders them: the one every
+/// cluster that named none is assigned, and the other one.
+const PREFERRED: &str = "10.100.0.0/16";
 /// See [`PREFERRED`].
-const ALTERNATE: &str = "10.100.0.0/16";
+const ALTERNATE: &str = "172.20.0.0/16";
 
-/// One row: the VPC a cluster is created in, the two subnets it gets, and the service
-/// CIDR Amazon EKS must assign it.
+/// One row: the VPC a cluster is created in, the two subnets it gets, the block the
+/// create NAMES (`None` for a create that names none), and the service CIDR Amazon EKS
+/// must report for it.
 struct Row {
     case: &'static str,
     cluster: &'static str,
@@ -64,6 +60,8 @@ struct Row {
     secondary_cidr: Option<&'static str>,
     /// Two subnets inside the VPC, one per Availability Zone.
     subnet_cidrs: [&'static str; 2],
+    /// The `kubernetesNetworkConfig.serviceIpv4Cidr` the create carries.
+    requested: Option<&'static str>,
     assigned: &'static str,
 }
 
@@ -74,39 +72,44 @@ const ROWS: &[Row] = &[
         vpc_cidr: "10.30.0.0/16",
         secondary_cidr: None,
         subnet_cidrs: ["10.30.1.0/24", "10.30.2.0/24"],
+        requested: None,
         assigned: PREFERRED,
     },
     Row {
-        case: "a VPC whose range IS the preferred block",
+        case: "a VPC whose range IS the assigned block",
         cluster: "default-cidr-same",
-        vpc_cidr: "172.20.0.0/16",
-        secondary_cidr: None,
-        subnet_cidrs: ["172.20.1.0/24", "172.20.2.0/24"],
-        assigned: ALTERNATE,
-    },
-    Row {
-        case: "a VPC whose range sits INSIDE the preferred block",
-        cluster: "default-cidr-inside",
-        vpc_cidr: "172.20.8.0/22",
-        secondary_cidr: None,
-        subnet_cidrs: ["172.20.8.0/24", "172.20.9.0/24"],
-        assigned: ALTERNATE,
-    },
-    Row {
-        case: "a VPC that overlaps only the other block",
-        cluster: "default-cidr-other",
         vpc_cidr: "10.100.0.0/16",
         secondary_cidr: None,
         subnet_cidrs: ["10.100.1.0/24", "10.100.2.0/24"],
+        requested: None,
         assigned: PREFERRED,
     },
     Row {
-        case: "a VPC whose SECOND associated range overlaps the preferred block",
+        case: "a VPC whose range sits INSIDE the assigned block",
+        cluster: "default-cidr-inside",
+        vpc_cidr: "10.100.8.0/22",
+        secondary_cidr: None,
+        subnet_cidrs: ["10.100.8.0/24", "10.100.9.0/24"],
+        requested: None,
+        assigned: PREFERRED,
+    },
+    Row {
+        case: "a VPC that overlaps only the other documented block",
+        cluster: "default-cidr-other",
+        vpc_cidr: "172.20.0.0/16",
+        secondary_cidr: None,
+        subnet_cidrs: ["172.20.1.0/24", "172.20.2.0/24"],
+        requested: None,
+        assigned: PREFERRED,
+    },
+    Row {
+        case: "a VPC whose SECOND associated range overlaps the assigned block",
         cluster: "default-cidr-secondary",
-        vpc_cidr: "10.40.0.0/16",
-        secondary_cidr: Some("172.20.0.0/16"),
-        subnet_cidrs: ["10.40.1.0/24", "10.40.2.0/24"],
-        assigned: ALTERNATE,
+        vpc_cidr: "172.16.0.0/16",
+        secondary_cidr: Some("10.100.0.0/16"),
+        subnet_cidrs: ["172.16.1.0/24", "172.16.2.0/24"],
+        requested: None,
+        assigned: PREFERRED,
     },
     Row {
         case: "a VPC in another private range altogether",
@@ -114,42 +117,22 @@ const ROWS: &[Row] = &[
         vpc_cidr: "192.168.0.0/16",
         secondary_cidr: None,
         subnet_cidrs: ["192.168.1.0/24", "192.168.2.0/24"],
+        requested: None,
         assigned: PREFERRED,
+    },
+    Row {
+        case: "a create that NAMES the other documented block, which it keeps",
+        cluster: "named-cidr-alternate",
+        vpc_cidr: "10.40.0.0/16",
+        secondary_cidr: None,
+        subnet_cidrs: ["10.40.1.0/24", "10.40.2.0/24"],
+        requested: Some(ALTERNATE),
+        assigned: ALTERNATE,
     },
 ];
 
-/// Two CIDR blocks overlap exactly when one contains the other — read here without a
-/// parser, by comparing the first `prefix` bits of the two networks, so the suite
-/// checks the invariant independently of the service's own reading.
-fn overlaps(left: &str, right: &str) -> bool {
-    let (left_bits, left_prefix) = network_bits(left);
-    let (right_bits, right_prefix) = network_bits(right);
-    let shared = left_prefix.min(right_prefix);
-    let mask = if shared == 0 {
-        0
-    } else {
-        u32::MAX << (32 - shared)
-    };
-    left_bits & mask == right_bits & mask
-}
-
-/// `block` as its network address and prefix length.
-fn network_bits(block: &str) -> (u32, u32) {
-    let (address, prefix) = block
-        .split_once('/')
-        .expect("every block this suite names carries a netmask");
-    let octets: Vec<u32> = address
-        .split('.')
-        .map(|octet| octet.parse().expect("an IPv4 octet"))
-        .collect();
-    let bits = octets
-        .iter()
-        .fold(0_u32, |packed, octet| (packed << 8) | octet);
-    (bits, prefix.parse().expect("a netmask length"))
-}
-
 #[test]
-fn eks_assigns_a_service_cidr_that_avoids_the_vpc_address_space() {
+fn eks_assigns_the_documented_service_cidr_whatever_the_vpc_address_space() {
     std::thread::Builder::new()
         .name("eks-default-service-cidr".to_string())
         .stack_size(BOOT_STACK_SIZE)
@@ -180,7 +163,6 @@ fn eks_assigns_a_service_cidr_that_avoids_the_vpc_address_space() {
                     row.case, row.vpc_cidr
                 );
                 let vpc_id = element(&created.text, "vpcId");
-                let mut vpc_ranges = vec![row.vpc_cidr.to_string()];
                 if let Some(secondary) = row.secondary_cidr {
                     let associated = ec2(
                         &router,
@@ -194,7 +176,6 @@ fn eks_assigns_a_service_cidr_that_avoids_the_vpc_address_space() {
                          {associated:?}",
                         row.case
                     );
-                    vpc_ranges.push(secondary.to_string());
                 }
                 // Each subnet in its OWN Availability Zone: a control plane is placed
                 // across at least two zones.
@@ -219,19 +200,16 @@ fn eks_assigns_a_service_cidr_that_avoids_the_vpc_address_space() {
                     subnets.push(element(&answer.text, "subnetId"));
                 }
 
-                // A create that names NO `kubernetesNetworkConfig` at all, which is
-                // what makes the service choose the block.
-                let answer = eks(
-                    &router,
-                    &runtime,
-                    "POST",
-                    "/clusters",
-                    Some(serde_json::json!({
-                        "name": row.cluster,
-                        "roleArn": role_arn("eksClusterRole"),
-                        "resourcesVpcConfig": { "subnetIds": subnets },
-                    })),
-                );
+                let mut body = serde_json::json!({
+                    "name": row.cluster,
+                    "roleArn": role_arn("eksClusterRole"),
+                    "resourcesVpcConfig": { "subnetIds": subnets },
+                });
+                if let Some(requested) = row.requested {
+                    body["kubernetesNetworkConfig"] =
+                        serde_json::json!({ "serviceIpv4Cidr": requested });
+                }
+                let answer = eks(&router, &runtime, "POST", "/clusters", Some(body));
                 assert_eq!(
                     answer.status, 200,
                     "case {:?}: the create must be served, got {answer:?} ({})",
@@ -243,31 +221,20 @@ fn eks_assigns_a_service_cidr_that_avoids_the_vpc_address_space() {
                 assert_eq!(
                     reported,
                     &serde_json::json!(row.assigned),
-                    "case {:?}: CreateCluster must assign {}, got {}",
+                    "case {:?}: CreateCluster must report {}, got {}",
                     row.case,
                     row.assigned,
                     answer.text
                 );
                 assert!(
                     SERVICE_IPV4_CIDR_BLOCKS.contains(&row.assigned),
-                    "case {:?}: the assigned block must be one the model documents, got {}",
+                    "case {:?}: the reported block must be one the model documents, got {}",
                     row.case,
                     row.assigned
                 );
-                // The invariant behind the rule: the assigned block overlaps none of
-                // the ranges EC2 reports for the VPC the cluster sits in.
-                for range in &vpc_ranges {
-                    assert!(
-                        !overlaps(row.assigned, range),
-                        "case {:?}: the assigned block {} must not overlap the VPC range \
-                         {range}",
-                        row.case,
-                        row.assigned
-                    );
-                }
 
                 // ROUND TRIP: the block is settled at create and read back from the
-                // stored cluster, which also reports the VPC whose ranges decided it.
+                // stored cluster, which also reports the VPC it was placed in.
                 let read = eks(
                     &router,
                     &runtime,
@@ -291,8 +258,7 @@ fn eks_assigns_a_service_cidr_that_avoids_the_vpc_address_space() {
                 assert_eq!(
                     read.body["cluster"]["resourcesVpcConfig"]["vpcId"],
                     serde_json::json!(vpc_id),
-                    "case {:?}: the cluster must sit in the VPC whose ranges were read, \
-                     got {}",
+                    "case {:?}: the cluster must sit in the VPC its subnets named, got {}",
                     row.case,
                     read.text
                 );

@@ -5,11 +5,13 @@
 //! The rule under test: the member states its create default with no condition on it — "For
 //! create service requests, when no value is specified for AvailabilityZoneRebalancing,
 //! Amazon ECS defaults the value to ENABLED" — so every service a create that names no value
-//! leaves behind carries `ENABLED`, wherever its tasks are placed. `DISABLED` is the value of
-//! a service whose own request stated it. Whatever the create resolved is the value every
-//! later read reports and the value an update that names none keeps ("For update service
-//! requests, when no value is specified ... Amazon ECS defaults to the existing service's
-//! AvailabilityZoneRebalancing value").
+//! leaves behind is REPORTED `ENABLED`, wherever its tasks are placed. `DISABLED` is the
+//! value of a service whose own request stated it. What a request SET is what every later
+//! read reports and what an update that names none keeps ("For update service requests, when
+//! no value is specified ... Amazon ECS defaults to the existing service's
+//! AvailabilityZoneRebalancing value"); a service no request ever named the member for is the
+//! one that "never had an AvailabilityZoneRebalancing value set", which such an update
+//! resolves to `DISABLED`, as the same member's closing sentence states.
 //!
 //! The rows differ along WHERE the service is placed, which is exactly what the create
 //! default does NOT depend on: a launch type the create names (the one Amazon ECS places
@@ -146,14 +148,15 @@ fn create_request(row: &Row, service_name: &str, requested: Option<&str>) -> Val
     request
 }
 
-/// Create the service, then assert the create, the read after it and an update that names no
-/// value all report `expect`.
+/// Create the service, then assert the create and the read after it report `expect`, and that
+/// an update that names no value leaves `after_update`.
 async fn create_and_assert(
     router: &MultiServiceRouter,
     row: &Row,
     service_name: &str,
     requested: Option<&str>,
     expect: &str,
+    after_update: &str,
 ) {
     let case = row.case;
     let cluster = cluster_of(row);
@@ -192,8 +195,10 @@ async fn create_and_assert(
     );
 
     // "For update service requests, when no value is specified ... Amazon ECS defaults
-    // to the existing service's AvailabilityZoneRebalancing value": an unrelated update
-    // keeps it.
+    // to the existing service's AvailabilityZoneRebalancing value. If the service never had
+    // an AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED": an
+    // unrelated update keeps a value a request set, and resolves a service that was never
+    // given one.
     let updated = ok(
         router,
         "UpdateService",
@@ -203,9 +208,9 @@ async fn create_and_assert(
     .await;
     let after = string(&updated["service"], "availabilityZoneRebalancing", case);
     assert_eq!(
-        after, expect,
-        "case {case:?} (create naming {requested:?}): an update naming no value keeps the \
-         service's value, expected {expect:?}, got {after:?} in {updated}"
+        after, after_update,
+        "case {case:?} (create naming {requested:?}): an update naming no value must leave \
+         {after_update:?}, got {after:?} in {updated}"
     );
 }
 
@@ -291,8 +296,17 @@ async fn a_create_that_names_no_rebalancing_enables_it_wherever_the_service_is_p
 
     for (index, row) in rows.iter().enumerate() {
         // A create that names NO value: the member's documented create default, whatever
-        // this row's placement is.
-        create_and_assert(&router, row, &format!("rebalance{index}"), None, ENABLED).await;
+        // this row's placement is — and an update that names none then resolves the service
+        // that was never given a value to the off position.
+        create_and_assert(
+            &router,
+            row,
+            &format!("rebalance{index}"),
+            None,
+            ENABLED,
+            DISABLED,
+        )
+        .await;
         // And a create that NAMES the other value of the enum keeps that one, so the row
         // above is reading the record rather than a constant.
         create_and_assert(
@@ -301,6 +315,18 @@ async fn a_create_that_names_no_rebalancing_enables_it_wherever_the_service_is_p
             &format!("rebalanceoff{index}"),
             Some(DISABLED),
             DISABLED,
+            DISABLED,
+        )
+        .await;
+        // A create that NAMES the create default sets it, so the update keeps it: that is
+        // what tells a value the service was SET to from one it merely reports.
+        create_and_assert(
+            &router,
+            row,
+            &format!("rebalanceon{index}"),
+            Some(ENABLED),
+            ENABLED,
+            ENABLED,
         )
         .await;
     }

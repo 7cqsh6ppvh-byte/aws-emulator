@@ -157,7 +157,7 @@ fn rows(profile: &str) -> Vec<Row> {
                     Some(vec![ContentTypeMapping::new("text/html", Some(profile))]),
                 )),
             ),
-            forwards_unknown_profile: true,
+            forwards_unknown_profile: false,
             content_type: ExpectedContentType {
                 forward_when_unknown: true,
                 mappings: Some(vec![ExpectedMapping::new("text/html", Some(profile))]),
@@ -485,7 +485,7 @@ fn stored_query_arg(row: &Row) -> Section<QueryArgMapping> {
         .config
         .query_arg
         .clone()
-        .unwrap_or_else(|| Section::new(true, Some(Vec::new())));
+        .unwrap_or_else(|| Section::new(false, Some(Vec::new())));
     section.forward_when_unknown = row.forwards_unknown_profile;
     section
 }

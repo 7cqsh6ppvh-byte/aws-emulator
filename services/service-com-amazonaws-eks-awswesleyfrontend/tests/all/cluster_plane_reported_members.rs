@@ -8,12 +8,10 @@
 //! Each suite asserts ONE rule over a TABLE of inputs rather than one recorded
 //! request, and every assertion names its case and prints the actual value:
 //!
-//! * `serviceIpv4Cidr` on a cluster created without one is one of the two blocks
-//!   Kubernetes assigns from, chosen so it does not overlap the address space of the
-//!   VPC the cluster is created in. The choice itself is driven over the rows of
-//!   `default_service_ipv4_cidr`, because the VPC's ranges are Amazon EC2's to report
-//!   — the end-to-end half, with EC2 mounted beside this service, is
-//!   `core/router/tests/all/eks_cluster_default_service_cidr.rs`.
+//! * `serviceIpv4Cidr` on a cluster created without one is the first of the two blocks
+//!   Kubernetes assigns service addresses from — the one the member names first —
+//!   whatever network the cluster is placed in; the VPC's own ranges bound only a block
+//!   a CALLER names, which `cluster_admission_rules` is what drives.
 //! * `identity.oidc.issuer` is a URL a relying party FETCHES, so it names the
 //!   endpoint of THIS emulator the create was made through, under the `/id/<resource
 //!   id>` path Amazon EKS publishes a cluster's issuer at — only a client that
@@ -36,9 +34,7 @@
 //! The wire harness (`Answer`, `emulator`, `call`, `encode_label`) is the shared one
 //! in `tests/all/wire.rs`; the cluster builders are `cluster_lifecycle`'s.
 
-use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    default_service_ipv4_cidr, SERVICE_IPV4_CIDR_BLOCKS,
-};
+use service_com_amazonaws_eks_awswesleyfrontend::state::SERVICE_IPV4_CIDR_BLOCKS;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::{create, delete, describe, minimal_request, REGION};
@@ -47,98 +43,31 @@ use crate::nodegroup_lifecycle::{
 };
 use crate::wire::{call, emulator, encode_label, read_until, Answer, TAG_MUTATION_STATUS};
 
-/// The block Amazon EKS assigns when the VPC's address space leaves it free: the
-/// first of the two the model documents, as this service orders them.
+/// The block Amazon EKS assigns a cluster that named none: the first of the two the
+/// model documents, as this service orders them.
 fn preferred_block() -> &'static str {
     SERVICE_IPV4_CIDR_BLOCKS[0]
 }
 
-/// The other of the two: what a cluster gets when the preferred one would overlap the
-/// VPC it is created in.
+/// The other of the two blocks the member documents, which a cluster is assigned only
+/// where its request NAMED it.
 fn alternate_block() -> &'static str {
     SERVICE_IPV4_CIDR_BLOCKS[1]
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the service CIDR a cluster is assigned is one of the two blocks
-// Kubernetes assigns service addresses from, and it is the first of them that
-// overlaps none of the VPC's own CIDR blocks.
+// RULE: the service CIDR a cluster created without one is assigned is the first
+// of the two blocks Kubernetes assigns service addresses from, whatever the
+// address space of the VPC the cluster sits in. The block itself is pinned to
+// the value the member documents by
+// `cluster_default_service_cidr_block_choice.rs`, and driven against VPCs whose
+// ranges do and do not overlap it by
+// `core/router/tests/all/eks_cluster_default_service_cidr.rs`, which is where a
+// VPC can be varied at all; what is asserted HERE is the member every call that
+// reports a cluster carries.
 // ---------------------------------------------------------------------------
 
-#[test]
-fn the_assigned_service_cidr_avoids_the_vpc_address_space() {
-    // The rows span what the rule generalises over: a VPC nothing reported ranges
-    // for, ranges that overlap neither block, ranges that overlap the preferred one
-    // (equal to it, containing it, contained in it), ranges that overlap only the
-    // other one, several ranges of one VPC, and a range that is not a block at all.
-    let rows: Vec<(&str, Vec<String>, &str)> = vec![
-        ("a VPC nothing reported a range for", vec![], preferred_block()),
-        (
-            "a VPC that overlaps neither block",
-            vec!["192.168.0.0/16".to_string()],
-            preferred_block(),
-        ),
-        (
-            "a VPC whose range IS the preferred block",
-            vec![preferred_block().to_string()],
-            alternate_block(),
-        ),
-        (
-            "a VPC whose range CONTAINS the preferred block",
-            vec!["172.16.0.0/12".to_string()],
-            alternate_block(),
-        ),
-        (
-            "a VPC whose range sits INSIDE the preferred block",
-            vec!["172.20.5.0/24".to_string()],
-            alternate_block(),
-        ),
-        (
-            "a VPC that overlaps only the other block",
-            vec!["10.100.0.0/24".to_string()],
-            preferred_block(),
-        ),
-        (
-            "a VPC with several ranges, one of them overlapping the preferred block",
-            vec![
-                "172.20.0.0/20".to_string(),
-                "10.1.0.0/20".to_string(),
-                "192.168.8.0/22".to_string(),
-            ],
-            alternate_block(),
-        ),
-        (
-            "a VPC with several ranges, none of them overlapping either block",
-            vec!["10.0.0.0/16".to_string(), "192.168.0.0/16".to_string()],
-            preferred_block(),
-        ),
-        (
-            "ranges that overlap both blocks, where there is no third to assign",
-            vec!["172.16.0.0/12".to_string(), "10.0.0.0/8".to_string()],
-            preferred_block(),
-        ),
-        (
-            "a reported range that is not a CIDR block at all",
-            vec!["not-a-block".to_string()],
-            preferred_block(),
-        ),
-    ];
-
-    for (case, vpc_cidr_blocks, expected) in rows {
-        let assigned = default_service_ipv4_cidr(&vpc_cidr_blocks);
-        assert_eq!(
-            assigned, expected,
-            "case {case:?}: expected {expected} for {vpc_cidr_blocks:?}, got {assigned:?}"
-        );
-        assert!(
-            SERVICE_IPV4_CIDR_BLOCKS.contains(&assigned.as_str()),
-            "case {case:?}: the assigned block must be one the model documents, got {assigned:?}"
-        );
-    }
-}
-
-/// The same member END TO END on this service alone, where no EC2 is mounted and so
-/// no VPC range rules a block out: a cluster that named no block reports the
+/// The same member END TO END: a cluster that named no block reports the
 /// preferred one, a cluster that named one reports exactly that, and an `ipv6`
 /// cluster reports none at all.
 #[tokio::test]

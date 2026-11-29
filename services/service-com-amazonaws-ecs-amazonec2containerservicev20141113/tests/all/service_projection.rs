@@ -1113,6 +1113,10 @@ struct ServiceRecordRow {
     expect_version: &'static str,
     /// The `availabilityZoneRebalancing` every answer must report.
     expect_rebalancing: &'static str,
+    /// The `availabilityZoneRebalancing` every answer AFTER an update that names none must
+    /// report: the value a request SET, or the off position for a service that was never
+    /// given one.
+    expect_rebalancing_after_update: &'static str,
 }
 
 /// Every instant a service record carries, as `(member, value)` pairs: the service's own
@@ -1142,7 +1146,8 @@ fn reported_instants(service_view: &Value, case: &str) -> Vec<(String, Value)> {
 ///
 /// * `availabilityZoneRebalancing` — "For create service requests, when no value is
 ///   specified for AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED",
-///   and an update that names none keeps the value the service carries;
+///   and an update that names none keeps the value a request SET, resolving a service that
+///   never had one set to DISABLED;
 /// * `platformVersion` — the version the service's tasks are placed with, which for a
 ///   service whose tasks come from a task set is the concrete version the `LATEST` alias
 ///   resolves to for the revision's operating system, never the alias;
@@ -1183,6 +1188,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: None,
             expect_version: "LATEST",
             expect_rebalancing: "ENABLED",
+            expect_rebalancing_after_update: "DISABLED",
         },
         ServiceRecordRow {
             case: "an ECS-controlled service that pinned a version and disabled rebalancing",
@@ -1193,6 +1199,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: Some("DISABLED"),
             expect_version: "1.4.0",
             expect_rebalancing: "DISABLED",
+            expect_rebalancing_after_update: "DISABLED",
         },
         ServiceRecordRow {
             case: "a CodeDeploy-controlled service that named neither member",
@@ -1203,6 +1210,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: None,
             expect_version: "1.4.0",
             expect_rebalancing: "ENABLED",
+            expect_rebalancing_after_update: "DISABLED",
         },
         ServiceRecordRow {
             case: "a CodeDeploy-controlled Windows service that named the alias",
@@ -1213,6 +1221,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: Some("ENABLED"),
             expect_version: "1.0.0",
             expect_rebalancing: "ENABLED",
+            expect_rebalancing_after_update: "ENABLED",
         },
     ];
 
@@ -1294,6 +1303,12 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
         ] {
             let case = format!("{} through {source}", row.case);
             let case = case.as_str();
+            // Every answer BEFORE the update reports what the create resolved; the update
+            // and the answers after it report what it left behind.
+            let expect_rebalancing = match source {
+                "CreateService" | "DescribeServices" => row.expect_rebalancing,
+                _ => row.expect_rebalancing_after_update,
+            };
             assert_eq!(
                 string(reported, "serviceArn", case),
                 service_arn,
@@ -1301,9 +1316,9 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             );
             assert_eq!(
                 string(reported, "availabilityZoneRebalancing", case),
-                row.expect_rebalancing,
-                "case {case:?}: expected availabilityZoneRebalancing {:?}, got {reported}",
-                row.expect_rebalancing
+                expect_rebalancing,
+                "case {case:?}: expected availabilityZoneRebalancing {expect_rebalancing:?}, \
+                 got {reported}"
             );
             assert_eq!(
                 string(reported, "platformVersion", case),

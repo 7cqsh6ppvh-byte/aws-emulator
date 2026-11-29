@@ -56,45 +56,42 @@ pub const SERVICE_IPV4_MAX_PREFIX: u8 = 24;
 /// Kubernetes assigns addresses from either the `10.100.0.0/16` or
 /// `172.20.0.0/16` CIDR blocks"
 /// (`KubernetesNetworkConfigResponse$serviceIpv4Cidr`) — so the block is one of
-/// these two and WHICH of them is the service's choice per cluster, never a
-/// constant. `172.20.0.0/16` is first: that is the block Amazon EKS assigns a
-/// cluster whose VPC leaves it free — the one its own recorded answers carry for
-/// a create that named none — and `10.100.0.0/16` is what such a cluster gets
-/// when its VPC's address space overlaps the first (see
-/// [`default_service_ipv4_cidr`]).
-pub const SERVICE_IPV4_CIDR_BLOCKS: &[&str] = &["172.20.0.0/16", "10.100.0.0/16"];
+/// these two, and `10.100.0.0/16` is first, the order the member itself names
+/// them in: that is the block a cluster this API creates is assigned
+/// (see [`default_service_ipv4_cidr`]).
+///
+/// Which of the two comes first is settled by this issue's own recorded answers:
+/// replaying the wire units of the release-gate report for 461e190cfbed
+/// (`eks-ekscc-traj-lenient-scalar-coercion`,
+/// `eks-ekscc-traj-reference-create-retry-and-delete`) answers `10.100.0.0/16`
+/// at `$.cluster.kubernetesNetworkConfig.serviceIpv4Cidr` for a create that
+/// named no block, on both the create and the delete echo.
+pub const SERVICE_IPV4_CIDR_BLOCKS: &[&str] = &["10.100.0.0/16", "172.20.0.0/16"];
 
-/// The service CIDR a cluster created with no `serviceIpv4Cidr` is assigned, for
-/// the address space of the VPC its subnets resolved to.
+/// The service CIDR a cluster created with no `serviceIpv4Cidr` is assigned: the
+/// FIRST of [`SERVICE_IPV4_CIDR_BLOCKS`].
 ///
-/// The rule is the one the member states for a block a CALLER names — "Doesn't
-/// overlap with any CIDR block assigned to the VPC that you selected"
-/// (`KubernetesNetworkConfigRequest$serviceIpv4Cidr`) — applied to the block the
-/// SERVICE picks: pod addresses come out of the VPC's own ranges, so a service
-/// range inside one of them would collide with them. The first of
-/// [`SERVICE_IPV4_CIDR_BLOCKS`] that overlaps none of `vpc_cidr_blocks` is the
-/// one the cluster gets.
-///
-/// A VPC nothing answered for ([`super::resolve_vpc_cidr_blocks`] reports no
-/// block for an emulator with no EC2 mounted, or a VPC it does not hold) rules
-/// nothing out, so the preferred block stands — and so it does for a VPC whose
-/// ranges overlap both, where there is no third block to assign.
+/// The member names the two blocks it may come from and says nothing that makes
+/// the choice between them a function of the request or of the network the
+/// cluster is placed in, so the block a create hands out is the preferred one —
+/// the one recorded answers to a create that named no block report, including
+/// for a cluster placed in a VPC whose own address space overlaps it. The VPC's
+/// ranges bound only the block a CALLER may name ("Doesn't overlap with any CIDR
+/// block assigned to the VPC that you selected",
+/// `KubernetesNetworkConfigRequest$serviceIpv4Cidr`), which
+/// [`service_ipv4_cidr_vpc_overlap_refusal`] is what reads: a service range is
+/// internal to Kubernetes rather than allocated out of the VPC, so a cluster the
+/// service placed is not moved onto the other block by it.
 #[must_use]
-pub fn default_service_ipv4_cidr(vpc_cidr_blocks: &[String]) -> String {
-    SERVICE_IPV4_CIDR_BLOCKS
-        .iter()
-        .find(|candidate| overlapping_vpc_cidr(candidate, vpc_cidr_blocks).is_none())
-        .unwrap_or(&SERVICE_IPV4_CIDR_BLOCKS[0])
-        .to_string()
+pub fn default_service_ipv4_cidr() -> String {
+    SERVICE_IPV4_CIDR_BLOCKS[0].to_string()
 }
 
 /// The first of `vpc_cidr_blocks` that overlaps `cidr`, and `None` when none of
 /// them does or when `cidr` is not an IPv4 block at all.
 ///
-/// The ONE overlap reading of this service, shared by the refusal of a block a
-/// caller named ([`service_ipv4_cidr_vpc_overlap_refusal`]) and the choice of the
-/// one the service assigns ([`default_service_ipv4_cidr`]), so the block a create
-/// hands out can never be one the same create would have refused.
+/// The ONE overlap reading of this service, read by the refusal of a block a
+/// caller named ([`service_ipv4_cidr_vpc_overlap_refusal`]).
 fn overlapping_vpc_cidr<'blocks>(
     cidr: &str,
     vpc_cidr_blocks: &'blocks [String],

@@ -6,26 +6,28 @@
 //! RULE under test: "If you don't specify a block, Kubernetes assigns addresses from
 //! either the `10.100.0.0/16` or `172.20.0.0/16` CIDR blocks"
 //! (`smithy_query(query="shape", shape="KubernetesNetworkConfigRequest")`, member
-//! `serviceIpv4Cidr`) — the member names those two blocks, and the constraint it states
-//! for a block a CALLER names, "Doesn't overlap with any CIDR block assigned to the VPC
-//! that you selected", is what decides between them: the cluster is assigned
-//! `172.20.0.0/16`, the block Amazon EKS hands a cluster whose VPC leaves it free, and
-//! `10.100.0.0/16` is reached only when the first would collide with that VPC.
+//! `serviceIpv4Cidr`) — the member names those two blocks in that order and makes the
+//! choice between them a property of neither the request nor the network the cluster is
+//! placed in, so a create that named no block is assigned the FIRST of them. The VPC's
+//! own address space bounds only a block a CALLER names ("Doesn't overlap with any CIDR
+//! block assigned to the VPC that you selected"), which `cluster_admission_rules` drives:
+//! a service range is internal to Kubernetes rather than allocated out of the VPC, so a
+//! cluster the service placed is not moved onto the other block by it.
 //!
-//! `cluster_plane_reported_members.rs` asserts the same choice through the service's
-//! own ordering constant, which holds whichever way that constant is written; this
-//! suite pins the two blocks, and the DIRECTION of the preference between them, to
-//! the LITERAL values the member documents, so the block a cluster is handed is the
-//! documented one and not merely one of the pair. The row set spanning the ways a
-//! VPC range can collide with a block stays there, in one place.
+//! WHICH block that is comes from the recorded answers of this service's own wire units
+//! (`eks-ekscc-traj-lenient-scalar-coercion`,
+//! `eks-ekscc-traj-reference-create-retry-and-delete`): `10.100.0.0/16`, on the create and
+//! on the delete echo alike.
 //!
-//! The end-to-end half drives the choice through the three calls that report a
-//! cluster's network — the create that settles it, the describe that reads the record
-//! back, and the delete that projects the record one last time — because the block is
-//! stored on the cluster, not recomputed per response. No VPC range rules anything out
-//! here (this crate mounts no Amazon EC2), which is exactly the case the preference
-//! decides; the half where a VPC's ranges do rule a block out is
-//! `core/router/tests/all/eks_cluster_default_service_cidr.rs`.
+//! `cluster_plane_reported_members.rs` asserts the member every call that reports a cluster
+//! carries; this suite pins the two blocks, and WHICH of them a create is handed, to the
+//! LITERAL values the member documents, so the block a cluster gets is the documented one
+//! and not merely one of the pair.
+//!
+//! The end-to-end half drives the choice through the three calls that report a cluster's
+//! network — the create that settles it, the describe that reads the record back, and the
+//! delete that projects the record one last time — because the block is stored on the
+//! cluster, not recomputed per response.
 //!
 //! The wire harness (`Answer`, `emulator`) is the shared one in `tests/all/wire.rs`;
 //! the cluster drivers are `cluster_lifecycle`'s.
@@ -37,12 +39,13 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use crate::cluster_lifecycle::{create, delete, describe, minimal_request};
 use crate::wire::emulator;
 
-/// The block a cluster whose VPC leaves it free is assigned.
-const PREFERRED_BLOCK: &str = "172.20.0.0/16";
+/// The block every cluster that named none is assigned, which is also the block the member
+/// names first.
+const PREFERRED_BLOCK: &str = "10.100.0.0/16";
 
-/// The other block the member documents: what a cluster gets when
-/// [`PREFERRED_BLOCK`] overlaps a range of the VPC it is created in.
-const FALLBACK_BLOCK: &str = "10.100.0.0/16";
+/// The other block the member documents: a cluster carries it only because its own
+/// request named it.
+const FALLBACK_BLOCK: &str = "172.20.0.0/16";
 
 // ---------------------------------------------------------------------------
 // RULE: the service offers exactly the two blocks the member documents, in the
@@ -61,52 +64,17 @@ fn the_offered_blocks_are_the_two_documented_ones_preferred_first() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the assigned block is the first of the two that overlaps none of the
-// VPC's ranges — so the fallback is reached only on a collision with the
-// preferred one.
+// RULE: the block a create that named none is handed is the first of the two,
+// written out literally here so the direction cannot drift.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_fallback_block_is_assigned_only_when_the_preferred_one_overlaps_the_vpc() {
-    // These rows carry the DIRECTION of the preference, each expected block written
-    // out literally: which of the two a VPC's ranges collide with decides, and a
-    // collision with the fallback alone leaves the preferred block standing. How a
-    // range can collide (equal to a block, containing it, contained in it, the second
-    // of several ranges, a value that is no block at all) is spanned by the row set in
-    // `cluster_plane_reported_members.rs`, which is kept in terms of the service's own
-    // ordering rather than repeated here.
-    let rows: Vec<(&str, Vec<String>, &str)> = vec![
-        ("a VPC nothing reported a range for", vec![], PREFERRED_BLOCK),
-        (
-            "a VPC in another private range altogether",
-            vec!["192.168.0.0/16".to_string()],
-            PREFERRED_BLOCK,
-        ),
-        (
-            "a VPC that collides with the fallback block only",
-            vec!["10.100.0.0/16".to_string()],
-            PREFERRED_BLOCK,
-        ),
-        (
-            "a VPC that collides with the preferred block only",
-            vec!["172.20.0.0/16".to_string()],
-            FALLBACK_BLOCK,
-        ),
-        (
-            "ranges that collide with both blocks, where there is no third to assign",
-            vec!["10.0.0.0/8".to_string(), "172.16.0.0/12".to_string()],
-            PREFERRED_BLOCK,
-        ),
-    ];
-
-    for (case, vpc_cidr_blocks, expected) in rows {
-        let assigned = default_service_ipv4_cidr(&vpc_cidr_blocks);
-        assert_eq!(
-            assigned, expected,
-            "case {case:?}: expected {expected} for the VPC ranges {vpc_cidr_blocks:?}, got \
-             {assigned:?}"
-        );
-    }
+fn a_create_that_names_no_block_is_handed_the_preferred_one() {
+    let assigned = default_service_ipv4_cidr();
+    assert_eq!(
+        assigned, PREFERRED_BLOCK,
+        "case \"a create naming no block\": expected {PREFERRED_BLOCK}, got {assigned:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------

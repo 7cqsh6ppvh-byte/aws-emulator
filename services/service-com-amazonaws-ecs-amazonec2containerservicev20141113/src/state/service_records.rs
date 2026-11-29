@@ -87,13 +87,17 @@ pub struct ServiceRecord {
     /// AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED. For update
     /// service requests, when no value is specified ... Amazon ECS defaults to the existing
     /// service's AvailabilityZoneRebalancing value. If the service never had an
-    /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." Every
-    /// service this API creates comes out of its create with one of the two enum values —
-    /// the one the create named, else the create's own default
-    /// ([`default_az_rebalancing`]) — so the value a record holds IS "the existing service's
-    /// value" an update that names none defaults to, and a service that was never given one
-    /// carries the value that closing sentence reads it as.
-    pub availability_zone_rebalancing: String,
+    /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
+    ///
+    /// `None` is precisely the service that "never had an AvailabilityZoneRebalancing value
+    /// SET" — one no request has ever named the member for. The create's own default is the
+    /// value such a service is REPORTED with ([`default_az_rebalancing`], read where the
+    /// record is projected), which is what the first sentence states; the closing sentence
+    /// states what an update does with it, which is resolve it to
+    /// [`AZ_REBALANCING_DISABLED`] ([`az_rebalancing_after_update`]) — so the two sentences
+    /// are both about a record that carries no value of its own, and a value a request DID
+    /// name is carried as named by every call that reports the service.
+    pub availability_zone_rebalancing: Option<String>,
     pub tags: Vec<Tag>,
     /// `Service$createdBy`: "The principal that created the service" — the authenticated
     /// caller of the request that created it, resolved by [`caller_identity_arn`].

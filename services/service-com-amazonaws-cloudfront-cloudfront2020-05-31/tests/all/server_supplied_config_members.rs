@@ -461,9 +461,9 @@ impl FleRow {
     /// The `ForwardWhenQueryArgProfileIsUnknown` the stored configuration carries: the one
     /// this request submitted, since the member is required and the model gives it no
     /// default — or, for a configuration that states no section at all, the flag of the
-    /// mapping the service supplies, which maps nothing.
+    /// mapping the service supplies, which maps nothing and so forwards nothing.
     fn expected_flag(&self) -> bool {
-        self.query_arg_flag.unwrap_or(true)
+        self.query_arg_flag.unwrap_or(false)
     }
 
     /// How many mappings the stored `QueryArgProfiles` wrapper carries, or `None` when the

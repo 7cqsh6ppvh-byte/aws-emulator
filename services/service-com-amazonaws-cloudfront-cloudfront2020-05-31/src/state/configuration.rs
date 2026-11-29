@@ -4899,10 +4899,15 @@ fn empty_query_arg_profiles() -> QueryArgProfiles {
 }
 
 /// The query argument-profile mapping a field-level encryption configuration that states
-/// none carries: a mapping of no query argument to any profile, under which a request naming
-/// a profile CloudFront cannot resolve is still forwarded to the origin — the mapping
-/// designates nothing to encrypt by query argument, so a request naming one is nothing to do
-/// with it.
+/// none carries: a mapping of no query argument to any profile, which forwards no request
+/// whose query-argument profile it cannot resolve.
+///
+/// A mapping the SERVICE supplies designates nothing, so it has designated no request as one
+/// to forward past field-level encryption: both forwarding flags of a supplied mapping are
+/// therefore `false`, as the sibling mapping's is
+/// ([`default_content_type_profile_config`]), and a configuration that wants a request
+/// naming a profile CloudFront cannot resolve forwarded states the block itself with the
+/// flag set.
 ///
 /// `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is REQUIRED by the model, so
 /// the mapping cannot be half-present: a configuration that leaves the whole block out still
@@ -4911,7 +4916,7 @@ fn empty_query_arg_profiles() -> QueryArgProfiles {
 /// a read-modify-write round trip of the configuration stores it again unchanged.
 pub fn default_query_arg_profile_config() -> QueryArgProfileConfig {
     QueryArgProfileConfig {
-        forward_when_query_arg_profile_is_unknown: true,
+        forward_when_query_arg_profile_is_unknown: false,
         query_arg_profiles: Some(empty_query_arg_profiles()),
     }
 }
