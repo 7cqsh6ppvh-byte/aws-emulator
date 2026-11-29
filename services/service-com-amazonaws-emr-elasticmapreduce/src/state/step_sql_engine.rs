@@ -18,10 +18,17 @@
 //!   table's own SerDe says they are laid out, loaded into this workspace's in-process SQL
 //!   engine and the statement is run over them. What the client prints is what that engine
 //!   answered — never a value synthesised from the statement.
+//! * a statement whose effect is ROWS written to a table's own data is PERFORMED against that
+//!   data: the rows it adds are the ones the engine computed for it, written as an object
+//!   under the location the catalog records for the table and laid out the way the objects
+//!   already there are ([`perform_insert`]), so the next read of that table — through this
+//!   module or through the catalog's own API — answers them.
 //!
 //! The two readings a query over a Data Catalog table needs — what the objects at a location
 //! hold, and how a relation is handed to the engine — are the workspace's ONE reading of
-//! each ([`::service_common::catalog_table_rows`]); nothing about either is decided here.
+//! each ([`::service_common::catalog_table_rows`]); nothing about either is decided here, and
+//! the object an insert WRITES is laid out by that same module's inverse of the first, so one
+//! table cannot be written one way and read another.
 //!
 //! Everything else is a statement nothing here performs, and the client answers for nothing
 //! of it ([`SqlFault::NotPerformed`]), so its step reports that its work was not run rather
@@ -33,7 +40,9 @@ use ::std::time::SystemTime;
 use ::service_com_amazonaws_glue_awsglue::state as glue_state;
 use ::service_common::catalog_table_rows as catalog_rows;
 use ::service_common::sql_wire_planes::sql_engine::{Cell, DatabaseEngine, EngineView, ResultSet};
-use sqlparser::ast::{visit_relations_mut, ObjectName, ObjectNamePart, Statement};
+use sqlparser::ast::{
+    visit_relations_mut, Insert, ObjectName, ObjectNamePart, Statement, TableObject,
+};
 
 use super::*;
 
@@ -164,6 +173,9 @@ pub(super) fn run_statement_for(
             Err(failure) => Err(SqlFault::Driver(failure)),
         };
     }
+    if let Some(insert) = relation_insert(statement) {
+        return perform_insert(catalog, &catalog_id, objects, access, insert, database);
+    }
     if !reads_only(statement) {
         return Err(SqlFault::NotPerformed);
     }
@@ -207,6 +219,44 @@ fn answer_query(
     statement: &Statement,
     database: &str,
 ) -> Result<ResultSet, SqlFault> {
+    let engine = DatabaseEngine::open().map_err(|_| SqlFault::NotPerformed)?;
+    let mut view = EngineView::default();
+    let plans = loaded_relations(
+        catalog,
+        catalog_id,
+        objects,
+        statement,
+        database,
+        &engine,
+        &mut view,
+    )?;
+    let rewritten = rewritten_statement(statement, database, &plans);
+    // WHAT THE RUN MAY COST is the engine's own, and none of it is reachable from the
+    // statement: it interrupts a statement that outlives its deadline
+    // (`sql_engine::STATEMENT_DEADLINE`, checked by the engine's progress handler), and refuses
+    // one whose answer would hold more rows than `sql_engine::MAX_RESULT_ROWS` or more bytes
+    // than `sql_engine::MAX_RESULT_BYTES`, charged as each value is read rather than after it
+    // was allocated. A statement past any of them is an error here, not an answer.
+    engine
+        .execute_as(&mut view, &rewritten)
+        .map_err(|error| SqlFault::driver(QUERY_FAILED_REASON, error.message))
+}
+
+/// Describe every relation `statement` names off the catalog, read its rows out of this
+/// emulator's own Amazon S3 and HOLD each in the engine, answering the plans so the statement
+/// can be rewritten to name the tables the engine holds them in.
+///
+/// The relations are described under the catalog's guard and their DATA is read with it
+/// released: the read reaches the object store, which is another service of this emulator.
+fn loaded_relations(
+    catalog: &::engine::ServiceState<glue_state::ComAmazonawsGlueAwsglueState>,
+    catalog_id: &str,
+    objects: Option<&StepObjectCli>,
+    statement: &Statement,
+    database: &str,
+    engine: &DatabaseEngine,
+    view: &mut EngineView,
+) -> Result<Vec<(TableReference, RelationPlan)>, SqlFault> {
     // The relations the statement names, each ONCE: the walk that collects them keeps a name
     // it has already seen out ([`statement_tables`]), so a self-join or a name used in two
     // subqueries is one relation here — read, loaded and counted against the bound once.
@@ -214,8 +264,6 @@ fn answer_query(
     if references.len() > MAX_RELATIONS_PER_STATEMENT {
         return Err(SqlFault::NotPerformed);
     }
-    // The relations are described under the catalog's guard and their DATA is read with it
-    // released: the read reaches the object store, which is another service of this emulator.
     let plans: Vec<(TableReference, RelationPlan)> = {
         let held = catalog.lock();
         references
@@ -232,11 +280,9 @@ fn answer_query(
         // statement.
         return Err(SqlFault::NotPerformed);
     }
-    let engine = DatabaseEngine::open().map_err(|_| SqlFault::NotPerformed)?;
-    let mut view = EngineView::default();
     for (reference, plan) in &plans {
         let rows = relation_rows(objects, plan)?;
-        catalog_rows::load_relation(&engine, &mut view, &plan.engine_name, &plan.columns, &rows)
+        catalog_rows::load_relation(engine, view, &plan.engine_name, &plan.columns, &rows)
             .map_err(|error| {
                 SqlFault::driver(
                     QUERY_FAILED_REASON,
@@ -247,17 +293,250 @@ fn answer_query(
                 )
             })?;
     }
-    let rewritten = rewritten_statement(statement, database, &plans);
-    // WHAT THE RUN MAY COST is the engine's own, and none of it is reachable from the
-    // statement: it interrupts a statement that outlives its deadline
-    // (`sql_engine::STATEMENT_DEADLINE`, checked by the engine's progress handler), and refuses
-    // one whose answer would hold more rows than `sql_engine::MAX_RESULT_ROWS` or more bytes
-    // than `sql_engine::MAX_RESULT_BYTES`, charged as each value is read rather than after it
-    // was allocated. A statement past any of them is an error here, not an answer.
-    let answered = engine
-        .execute_as(&mut view, &rewritten)
+    Ok(plans)
+}
+
+/// The `INSERT` this module performs, or `None` for every other statement and for a form of
+/// one this module performs nothing of.
+///
+/// What is performed is the form whose whole effect is ROWS written to the data of ONE table
+/// of the metastore: the rows its source answers, appended to that table's data or replacing
+/// it. Every other form carries an effect this module does not apply — a conflict clause that
+/// changes a row the table already holds, a partition spec naming where the rows land, a
+/// `RETURNING` the client reads back — so a statement in one of them is performed by nothing
+/// rather than part-performed.
+fn relation_insert(statement: &Statement) -> Option<&Insert> {
+    let Statement::Insert(insert) = statement else {
+        return None;
+    };
+    if !matches!(insert.table, TableObject::TableName(_)) {
+        return None;
+    }
+    (insert.source.is_some()
+        && insert.partitioned.is_none()
+        && insert.on.is_none()
+        && insert.returning.is_none()
+        && insert.or.is_none()
+        && insert.after_columns.is_empty()
+        && insert.table_alias.is_none()
+        && !insert.ignore
+        && !insert.replace_into)
+        .then_some(insert)
+}
+
+/// Whether `statement` WRITES the data of a relation in the form this module performs
+/// ([`relation_insert`]).
+///
+/// What a step's SQL client may be asked for is read off the statement before any of it runs
+/// ([`super::step_sql_cli`]), and the cluster's step runner reads the same class off a command
+/// line that is nothing but that client's invocation ([`read_step_work`]), so both ask here.
+pub(super) fn writes_relation_data(statement: &Statement) -> bool {
+    relation_insert(statement).is_some()
+}
+
+/// WRITE the rows `insert` answers into the data of the table it names.
+///
+/// "A Data Catalog table says where its data lives" (`StorageDescriptor$Location`), so what an
+/// insert into such a table comes to is an object written under that location, laid out as the
+/// table's own SerDe says its objects are ([`catalog_rows::object_text`]) — which is why the
+/// next read of the table through this same catalog answers the rows that were written. An
+/// `INSERT OVERWRITE` replaces the data there rather than adding to it, so the objects the
+/// location held are removed.
+///
+/// The ROWS are the engine's: the table is held in it as an EMPTY copy of itself and the
+/// statement is run against that copy, so what is written is exactly the rows the statement
+/// added — computed by the engine over the relations its source names, with the engine's own
+/// answer to a statement whose values do not fit the table's columns. Nothing is synthesised
+/// from the statement's text.
+///
+/// Reaching the table at all is a metastore call of the role the step runs as, so it is
+/// decided against that role's permissions before anything is read or written, exactly as a
+/// read is.
+fn perform_insert(
+    catalog: &::engine::ServiceState<glue_state::ComAmazonawsGlueAwsglueState>,
+    catalog_id: &str,
+    objects: Option<&StepObjectCli>,
+    access: Option<&StepCatalogAccess>,
+    insert: &Insert,
+    database: &str,
+) -> Result<StatementResult, SqlFault> {
+    let TableObject::TableName(name) = &insert.table else {
+        return Err(SqlFault::NotPerformed);
+    };
+    let target = table_reference(name, database, &[]).ok_or(SqlFault::NotPerformed)?;
+    let source = insert.source.as_deref().ok_or(SqlFault::NotPerformed)?;
+    let read = Statement::Query(Box::new(source.clone()));
+    if let Some(access) = access {
+        // The table written to is resolved first, as the client resolves it, and then every
+        // relation the source reads: the first one the role may not reach is where the client
+        // stops, and nothing is read or written at all.
+        for reference in ::std::iter::once(target.clone()).chain(statement_tables(&read, database))
+        {
+            if let Some(refused) = access.table_refusal(&reference) {
+                return Err(SqlFault::Driver(refused));
+            }
+        }
+    }
+    // The write is made through the ONE program of the command's environment that reaches the
+    // object store, so a command with none reaches it here either.
+    let objects = objects.ok_or(SqlFault::NotPerformed)?;
+    let engine = DatabaseEngine::open().map_err(|_| SqlFault::NotPerformed)?;
+    let mut view = EngineView::default();
+    let plans = loaded_relations(
+        catalog,
+        catalog_id,
+        Some(objects),
+        &read,
+        database,
+        &engine,
+        &mut view,
+    )?;
+    let written = {
+        let held = catalog.lock();
+        planned_relation(&held, catalog_id, &target, plans.len())?
+    };
+    // A table whose rows live under a PARTITION's own location is one an insert carrying no
+    // partition spec places nowhere, so nothing of it is performed.
+    if written.picked.len() != written.columns.len() {
+        return Err(SqlFault::NotPerformed);
+    }
+    let [(location, _)] = written.sources.as_slice() else {
+        return Err(SqlFault::NotPerformed);
+    };
+    let Some((bucket, prefix)) = glue_state::split_s3_location(location) else {
+        return Err(SqlFault::NotPerformed);
+    };
+    catalog_rows::load_relation(
+        &engine,
+        &mut view,
+        &written.engine_name,
+        &written.columns,
+        &[],
+    )
+    .map_err(|error| SqlFault::driver(QUERY_FAILED_REASON, error.message))?;
+    engine
+        .execute_as(
+            &mut view,
+            &engine_insert(&written, insert, &read, database, &plans),
+        )
         .map_err(|error| SqlFault::driver(QUERY_FAILED_REASON, error.message))?;
-    Ok(answered)
+    let held = engine
+        .execute_as(
+            &mut view,
+            &format!(
+                "SELECT * FROM {}",
+                catalog_rows::quote_identifier(&written.engine_name)
+            ),
+        )
+        .map_err(|error| SqlFault::driver(QUERY_FAILED_REASON, error.message))?;
+    if held.rows.len() > MAX_ROWS_ANSWERED {
+        return Err(SqlFault::NotPerformed);
+    }
+    let names: Vec<String> = written
+        .columns
+        .iter()
+        .map(|(column, _)| column.clone())
+        .collect();
+    let text = catalog_rows::object_text(&names, &written_rows(&held.rows), &written.format)
+        .ok_or(SqlFault::NotPerformed)?;
+    // WHAT THE LOCATION ALREADY HOLDS, with one object to spare: a location past that bound is
+    // one this statement could neither name a free object under nor replace the data of.
+    let kept = objects
+        .listed_objects(&bucket, &prefix, MAX_OBJECTS_PER_LOCATION + 1)
+        .map_err(|_unread| SqlFault::NotPerformed)?;
+    if kept.len() > MAX_OBJECTS_PER_LOCATION {
+        return Err(SqlFault::NotPerformed);
+    }
+    if insert.overwrite {
+        for object in kept
+            .iter()
+            .filter(|object| !catalog_rows::is_hidden_key(&object.key))
+        {
+            objects
+                .delete_object(&S3Object {
+                    bucket: bucket.clone(),
+                    key: object.key.clone(),
+                })
+                .map_err(|answered| SqlFault::driver(QUERY_FAILED_REASON, answered))?;
+        }
+    }
+    let key = written_key(&prefix, &kept).ok_or(SqlFault::NotPerformed)?;
+    objects
+        .put_object(
+            &S3Object {
+                bucket: bucket.clone(),
+                key,
+            },
+            &text,
+        )
+        .map_err(|answered| SqlFault::driver(QUERY_FAILED_REASON, answered))?;
+    Ok(StatementResult::Applied)
+}
+
+/// The statement the ENGINE is handed for `insert`: the rows its source answers, written into
+/// the empty copy of the table the engine holds.
+///
+/// The source is rendered with every relation it names rewritten to the table the engine holds
+/// that relation in ([`rewritten_statement`]), and the columns the statement names are carried
+/// over as it named them, so which value lands in which column is the engine's reading of the
+/// statement rather than a mapping made here.
+fn engine_insert(
+    written: &RelationPlan,
+    insert: &Insert,
+    read: &Statement,
+    database: &str,
+    plans: &[(TableReference, RelationPlan)],
+) -> String {
+    let named: Vec<String> = insert
+        .columns
+        .iter()
+        .map(|column| catalog_rows::quote_identifier(&column.value))
+        .collect();
+    let columns = if named.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", named.join(", "))
+    };
+    format!(
+        "INSERT INTO {}{} {}",
+        catalog_rows::quote_identifier(&written.engine_name),
+        columns,
+        rewritten_statement(read, database, plans)
+    )
+}
+
+/// The rows the engine holds, as the fields of the object they are written into: a cell
+/// carrying no value is a field with none, and every other cell is the text the client would
+/// print for it.
+fn written_rows(rows: &[Vec<Cell>]) -> Vec<Vec<Option<String>>> {
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| match cell {
+                    Cell::Null => None,
+                    held => Some(printed_cell(held)),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The key the object an insert writes lands at, and `None` when the location already holds an
+/// object under every name this writer would use.
+///
+/// The name is the one Hive's own writer gives a file of a table's data — the task's number
+/// and its attempt — and the number is the lowest the location does not already hold, so each
+/// insert into a table adds one object beside the ones its data is already in rather than
+/// writing over one.
+fn written_key(prefix: &str, held: &[ListedObject]) -> Option<String> {
+    let directory = if prefix.is_empty() || prefix.ends_with('/') {
+        prefix.to_string()
+    } else {
+        format!("{prefix}/")
+    };
+    (0..=MAX_OBJECTS_PER_LOCATION)
+        .map(|index| format!("{directory}{index:06}_0"))
+        .find(|candidate| !held.iter().any(|object| object.key == *candidate))
 }
 
 /// The rows an answer PRINTS, bounded by what one client invocation writes.

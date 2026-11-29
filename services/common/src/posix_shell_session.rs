@@ -4084,7 +4084,10 @@ impl ShellSession {
     /// The pieces come from `brush-parser`'s word parser, so what is quoted, what is a
     /// parameter expansion and what is literal text is the shell's own reading of the word.
     /// A parameter this session holds nothing for expands to nothing, which is what an unset
-    /// parameter expands to. A command substitution is performed by every session
+    /// parameter expands to. A BACKSLASH "shall preserve the literal value of the following
+    /// character" (POSIX, "Escape Character"), which is what makes a word a maintained quoter
+    /// wrote read back as the word it quoted. A command substitution is performed by every
+    /// session
     /// ([`Self::expand_substitution`]); an arithmetic expansion is resolved only by a session
     /// that runs in a volume ([`Self::expand_arithmetic`]), so for a session with no tree —
     /// and for a tilde prefix whichever session carries it, there is no home directory here —
@@ -4094,7 +4097,7 @@ impl ShellSession {
     fn expand_word(&mut self, word: &str) -> Option<String> {
         let options = ::brush_parser::ParserOptions::default();
         let pieces = ::brush_parser::word::parse(word, &options).ok()?;
-        let expanded = self.expand_pieces(&pieces, self.config.bounds.word_depth)?;
+        let expanded = self.expand_pieces(&pieces, self.config.bounds.word_depth, false)?;
         self.expansion_left = self.expansion_left.checked_sub(expanded.len())?;
         Some(expanded)
     }
@@ -4102,10 +4105,16 @@ impl ShellSession {
     /// [`Self::expand_word`]'s walk over the pieces a word parsed into, with `depth` levels
     /// of quoting left: a word nested past [`Bounds::word_depth`] has no expansion here, so
     /// this walk's own recursion stays in range whatever the word nests.
+    ///
+    /// `quoted` says whether these pieces are the inside of a DOUBLE-quoted sequence, which is
+    /// what decides what an escape preserves: outside double quotes a backslash preserves the
+    /// literal value of the character after it, and inside them it does so only for the
+    /// characters that are still special there ([`escaped`]).
     fn expand_pieces(
         &mut self,
         pieces: &[::brush_parser::word::WordPieceWithSource],
         depth: usize,
+        quoted: bool,
     ) -> Option<String> {
         let depth = depth.checked_sub(1)?;
         let mut expanded = String::new();
@@ -4115,8 +4124,9 @@ impl ShellSession {
                 | ::brush_parser::word::WordPiece::SingleQuotedText(text) => text.clone(),
                 ::brush_parser::word::WordPiece::DoubleQuotedSequence(inner) => {
                     let inner = inner.clone();
-                    self.expand_pieces(&inner, depth)?
+                    self.expand_pieces(&inner, depth, true)?
                 }
+                ::brush_parser::word::WordPiece::EscapeSequence(text) => escaped(text, quoted),
                 ::brush_parser::word::WordPiece::ParameterExpansion(parameter) => {
                     self.expand_parameter(parameter)?
                 }
@@ -4131,7 +4141,6 @@ impl ShellSession {
                 }
                 ::brush_parser::word::WordPiece::AnsiCQuotedText(_)
                 | ::brush_parser::word::WordPiece::GettextDoubleQuotedSequence(_)
-                | ::brush_parser::word::WordPiece::EscapeSequence(_)
                 | ::brush_parser::word::WordPiece::TildeExpansion(_) => return None,
             };
             if expanded.len().saturating_add(addition.len()) > self.config.bounds.expansion_bytes {
@@ -4385,6 +4394,42 @@ impl ArithmeticVariables for ShellSession {
     fn set_arithmetic_value(&mut self, name: &str, value: i64) -> bool {
         self.set_variable(name.to_string(), value.to_string())
     }
+}
+
+/// The characters a backslash still escapes INSIDE double quotes: a backslash "shall retain
+/// its special meaning as an escape character … only when followed by one of" these, or by a
+/// newline (POSIX, "Double-Quotes"). Before any other character it is a character of the word
+/// itself and stays in it.
+pub const DOUBLE_QUOTED_ESCAPES: [&str; 4] = ["$", "`", "\"", "\\"];
+
+/// What a BACKSLASH escape in a word preserves, with `quoted` saying whether the escape stands
+/// inside a double-quoted sequence.
+///
+/// "A backslash that is not quoted shall preserve the literal value of the following
+/// character" (POSIX, "Escape Character"), so the backslash goes and the character stays —
+/// which is what makes a word a maintained quoter wrote (the single quote written as a quoted
+/// escape between two quoted runs, the form every POSIX quoter writes one as) read back as
+/// exactly the word it quoted. The one exception is a backslash before a newline, which is a
+/// line continuation and preserves nothing. Inside double quotes only the characters that are
+/// still special there are escaped ([`DOUBLE_QUOTED_ESCAPES`]).
+///
+/// `pub` because it is the reading of an escape for every service that performs caller-supplied
+/// shell text, not this session's alone: the Amazon ECS container shell
+/// (`service-com-amazonaws-ecs-amazonec2containerservicev20141113`, `state::container_shell`)
+/// still carries its own copy of the same reading, which PREDATES this one and is to be
+/// MIGRATED onto this in the change that owns that service — exactly as
+/// [`crate::catalog_table_rows`] records for the readings it gathered. Nothing NEW should
+/// restate it.
+#[must_use]
+pub fn escaped(text: &str, quoted: bool) -> String {
+    let preserved = text.strip_prefix('\\').unwrap_or(text);
+    if preserved == "\n" {
+        return String::new();
+    }
+    if quoted && !DOUBLE_QUOTED_ESCAPES.contains(&preserved) {
+        return format!("\\{preserved}");
+    }
+    preserved.to_string()
 }
 
 /// What the `test` utility (and its `[ ... ]` spelling) answers for the questions that are

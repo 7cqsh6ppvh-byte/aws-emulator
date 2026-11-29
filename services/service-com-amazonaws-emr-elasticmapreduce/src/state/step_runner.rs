@@ -56,6 +56,8 @@ use sqlparser::parser::Parser;
 
 use super::*;
 
+use super::step_sql_engine;
+
 /// The jar a step names to run a COMMAND on the cluster instead of a jar of its own:
 /// "command-runner.jar … lets you run commands on your cluster" (Amazon EMR
 /// documentation). Its arguments are the command line, which is why the work a step
@@ -127,6 +129,11 @@ pub struct StepWork {
     /// command is performed by the client itself, out of the configuration its session holds,
     /// so a command carrying one submits no work THIS runner resolves ([`read_step_work`]).
     pub settings: usize,
+    /// How many of them WRITE the data of a table the metastore holds
+    /// ([`super::step_sql_engine`]): such a statement is performed
+    /// against that data by the client that runs it, so a command carrying one submits no work
+    /// this runner resolves either, for the reason [`Self::settings`] gives.
+    pub data_writes: usize,
 }
 
 /// What a step's work ANSWERED: the state the step ends in, the failure that answer is when
@@ -211,10 +218,13 @@ pub fn read_step_work(jar: &str, args: &[String]) -> Option<StepWork> {
     // A command carrying the client's OWN session-configuration command is the client's to
     // perform: what `set` reads and writes is the configuration of the session it runs in
     // ([`super::step_session_config`]), not the metastore, and the client prints what it
-    // answered. So no work is read off such a command at all — the step performs its command
-    // line with that client as one of the session's programs ([`super::step_sql_cli`]), which
-    // is where the configuration lives and where what it printed is kept.
-    if work.settings > 0 {
+    // answered. A statement that writes a table's own DATA is the client's to perform for the
+    // same reason: what it comes to is an object under that table's location, written by the
+    // client that runs the statement ([`super::step_sql_engine`]). So no work is read off such
+    // a command at all — the step performs its command line with that client as one of the
+    // session's programs ([`super::step_sql_cli`]), which is where both happen and where what
+    // the client printed is kept.
+    if work.settings > 0 || work.data_writes > 0 {
         return None;
     }
     (work.statements > 0).then_some(work)
@@ -248,6 +258,12 @@ fn collect_statements(
                     }
                     if reads_only(statement) {
                         collect_tables(statement, database, work);
+                        continue;
+                    }
+                    // A statement that writes a table's own data, which the client that runs
+                    // it performs: see [`read_step_work`].
+                    if step_sql_engine::writes_relation_data(statement) {
+                        work.data_writes += 1;
                         continue;
                     }
                     // The other class this runner accounts for: a statement whose whole
@@ -423,11 +439,13 @@ fn unquote(value: &str) -> &str {
 /// Whether this cluster's Hive metastore is the AWS Glue Data Catalog, which is what
 /// makes the tables a step's work names resolvable.
 ///
-/// The cluster's configurations are what select the metastore client, so the whole
-/// configuration tree is searched for [`HIVE_METASTORE_FACTORY_PROPERTY`], whatever
-/// classification carries it.
+/// The configuration IN FORCE on the cluster's nodes is what selects the metastore client —
+/// the launch's own with the reconfiguration of the primary node's instance group applied
+/// over it ([`ClusterRecord::node_configurations`]) — and the whole tree of it is searched
+/// for [`HIVE_METASTORE_FACTORY_PROPERTY`], whatever classification carries it.
 pub fn uses_glue_data_catalog(cluster: &ClusterRecord) -> bool {
-    configuration_property(&cluster.configurations, HIVE_METASTORE_FACTORY_PROPERTY)
+    let configurations = cluster.node_configurations();
+    configuration_property(&configurations, HIVE_METASTORE_FACTORY_PROPERTY)
         .is_some_and(|value| value.trim() == GLUE_METASTORE_FACTORY_CLASS)
 }
 

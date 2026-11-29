@@ -411,6 +411,7 @@ pub use step_records::*;
 /// re-exported the same way.
 mod step_failure_actions;
 mod instance_group_record;
+mod node_configuration;
 
 /// What a cluster that is already running may be given on top of the instance groups it was
 /// launched with ([`added_instance_groups`]), split out of this root as its own concern and

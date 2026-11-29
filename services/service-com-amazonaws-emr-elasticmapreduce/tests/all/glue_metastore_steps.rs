@@ -438,9 +438,10 @@ async fn glue_metastore_steps_settle_on_what_the_catalog_holds() {
                 ),
             ),
             "FAILED",
-            // An insert leaves state behind, which this emulator does not apply, so the
-            // run reports that its work was not run rather than resolving a table.
-            Some("No application was started".to_string()),
+            // The rows an insert writes are the ones its source answers, so the client
+            // resolves that source first: a table the metastore holds nothing under fails the
+            // statement by name, and nothing is written.
+            Some(qualified_unregistered.clone()),
         ),
         (
             "a statement naming no table at all",
@@ -780,22 +781,20 @@ async fn a_step_whose_work_is_not_run_fails_saying_so() {
 }
 
 /// A statement whose effect this emulator does not apply does not report success, and
-/// leaves the catalog exactly as it was: the reviewer's own examples — an insert, a drop
-/// and a create — settle FAILED saying the work was not run, and Glue's own read still
-/// answers what it answered before.
+/// leaves the catalog exactly as it was: a drop, a create and an update of a table's rows
+/// settle FAILED saying the work was not run, and Glue's own read still answers what it
+/// answered before. (The rows an INSERT writes ARE applied — to the table's own data, under
+/// the location the catalog records for it — which `crate::glue_catalog_table_writes`
+/// asserts.)
 #[tokio::test]
 async fn a_statement_that_would_change_the_catalog_changes_nothing_and_reports_no_success() {
     let pairing = Pairing::new();
     pairing.register_catalog().await;
     let cluster_id = pairing.glue_metastore_cluster("writing steps", 25).await;
 
-    // Rows differ along the effect the statement would have: insert rows, drop the table,
-    // define a new one from a query.
+    // Rows differ along the effect the statement would have: drop the table, define a new
+    // one from a query, change the rows one already holds.
     let cases: Vec<(&str, String)> = vec![
-        (
-            "an insert into the registered table",
-            format!("INSERT INTO TABLE {DATABASE}.{REGISTERED_TABLE} VALUES (1)"),
-        ),
         (
             "a drop of the registered table",
             format!("DROP TABLE {DATABASE}.{REGISTERED_TABLE}"),
@@ -806,6 +805,10 @@ async fn a_statement_that_would_change_the_catalog_changes_nothing_and_reports_n
                 "CREATE TABLE {DATABASE}.orders_copy AS SELECT id FROM \
                  {DATABASE}.{REGISTERED_TABLE}"
             ),
+        ),
+        (
+            "an update of the registered table's rows",
+            format!("UPDATE {DATABASE}.{REGISTERED_TABLE} SET id = 9 WHERE id = 1"),
         ),
     ];
 

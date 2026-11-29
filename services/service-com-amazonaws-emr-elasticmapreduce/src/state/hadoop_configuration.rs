@@ -73,7 +73,8 @@ pub struct HadoopConfiguration {
     /// The version of Hadoop the cluster's release installs, and `None` for a cluster whose
     /// release installs none this emulator knows of.
     version: Option<String>,
-    /// The cluster's own configuration tree, which is what overrides a default.
+    /// The configuration in force on the cluster's nodes, which is what overrides a default
+    /// ([`ClusterRecord::node_configurations`]).
     configurations: Vec<Configuration>,
     /// The values Amazon EMR writes for a cluster of this shape.
     defaults: BTreeMap<String, String>,
@@ -106,7 +107,7 @@ pub fn cluster_hadoop_configuration(cluster: &ClusterRecord) -> HadoopConfigurat
             .as_deref()
             .and_then(|label| release_application_version(label, HADOOP_APPLICATION_NAME))
             .map(str::to_string),
-        configurations: cluster.configurations.clone(),
+        configurations: cluster.node_configurations(),
         defaults,
     }
 }

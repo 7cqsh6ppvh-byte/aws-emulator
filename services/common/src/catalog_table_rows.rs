@@ -226,6 +226,65 @@ pub fn object_rows(
     Ok(rows)
 }
 
+/// The TEXT one object at a table's location holds for `rows`: the records a reader of that
+/// table decodes back ([`object_rows`]), laid out as the table's own SerDe says they are.
+///
+/// It is the INVERSE of that reading, stated here beside it so one table cannot be written
+/// one way and read another: the fields are separated by the format's separator, a field
+/// carrying no value is written as the text that format reads as a NULL, and a table that
+/// declares a header line carries `columns` as that line — so the rows the reader skips are
+/// still there to skip.
+///
+/// `None` for a layout this writer cannot lay the rows out in, so that the round trip holds
+/// or nothing is written: a table declaring more than one header line (there is one line of
+/// names to write), and — where the format quotes nothing — a value carrying the separator,
+/// a quote or a line break, which a reader would decode as more fields or more records than
+/// were written.
+#[must_use]
+pub fn object_text(
+    columns: &[String],
+    rows: &[Vec<Option<String>>],
+    format: &TextFormat,
+) -> Option<String> {
+    if format.skip_header_lines > 1 {
+        return None;
+    }
+    let mut writer = ::csv::WriterBuilder::new()
+        .delimiter(format.delimiter)
+        .quote(format.quote.unwrap_or(b'"'))
+        .quote_style(match format.quote {
+            Some(_) => ::csv::QuoteStyle::Necessary,
+            None => ::csv::QuoteStyle::Never,
+        })
+        .terminator(::csv::Terminator::Any(b'\n'))
+        .flexible(true)
+        .from_writer(Vec::new());
+    if format.skip_header_lines == 1 {
+        writer.write_record(columns).ok()?;
+    }
+    for row in rows {
+        let fields: Vec<&str> = row
+            .iter()
+            .map(|value| value.as_deref().unwrap_or(format.null_text.as_str()))
+            .collect();
+        if format.quote.is_none() && fields.iter().any(|field| unquoted_ambiguous(field, format)) {
+            return None;
+        }
+        writer.write_record(&fields).ok()?;
+    }
+    let written = writer.into_inner().ok()?;
+    String::from_utf8(written).ok()
+}
+
+/// Whether `field` written WITHOUT quoting would read back as something other than itself:
+/// it carries the separator, a line break or the quote character, each of which the reader
+/// takes as the end of the field or of the record.
+fn unquoted_ambiguous(field: &str, format: &TextFormat) -> bool {
+    field
+        .bytes()
+        .any(|byte| byte == format.delimiter || byte == b'\n' || byte == b'\r' || byte == b'"')
+}
+
 /// The storage class a column of `data_type` is held in.
 ///
 /// The Data Catalog records a column's type as the Hive type text a client wrote
@@ -452,6 +511,98 @@ mod tests {
             object_rows(b"\xff\xfe,1\n", &quoted, &[0], 10),
             Err(RowsRefusal::Undecodable),
             "bytes that are not the text the declared format is written in are refused"
+        );
+    }
+
+    /// One row of the round-trip table below: the case, the SerDe's parameters, the table's
+    /// parameters and the rows written and read back.
+    type WrittenRow = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static [(&'static str, &'static str)],
+        &'static [&'static [Option<&'static str>]],
+    );
+
+    /// RULE: the text written for a table's rows is the text a reader of that same table
+    /// decodes back — so a write and a read of one table cannot lay a record out differently
+    /// — and a layout that could not be read back is not written at all rather than written
+    /// wrong.
+    ///
+    /// The rows span each part of the layout the writer has to honour: the default separator,
+    /// a comma-separated table, a quoted-CSV table whose values carry its separator and its
+    /// quote, a table whose own NULL text stands for a missing value, and a table that
+    /// declares a header line.
+    #[test]
+    fn the_text_written_for_a_tables_rows_reads_back_as_those_rows() {
+        let cases: &[WrittenRow] = &[
+            (
+                "a table that names nothing",
+                &[],
+                &[],
+                &[&[Some("1"), Some("alpha")], &[Some("2"), None]],
+            ),
+            (
+                "comma-separated data, by classification alone",
+                &[],
+                &[("classification", "csv")],
+                &[&[Some("1"), Some("alpha")], &[Some("3"), Some("gamma")]],
+            ),
+            (
+                "a quoted-CSV table, with the separator and the quote inside a value",
+                &[("separatorChar", ","), ("quoteChar", "\"")],
+                &[],
+                &[&[Some("1"), Some("alpha, \"beta\"")], &[Some("2"), None]],
+            ),
+            (
+                "a table whose own text stands for a missing value",
+                &[("field.delim", "|"), ("serialization.null.format", "NULL")],
+                &[],
+                &[&[Some("1"), None]],
+            ),
+            (
+                "a table that declares a header line",
+                &[("field.delim", ",")],
+                &[("skip.header.line.count", "1")],
+                &[&[Some("1"), Some("alpha")]],
+            ),
+        ];
+        let columns = vec!["id".to_string(), "label".to_string()];
+        for (case, serde_parameters, table_parameters, rows) in cases {
+            let format = text_format(&parameters(serde_parameters), &parameters(table_parameters));
+            let rows: Vec<Vec<Option<String>>> = rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|value| value.map(str::to_string))
+                        .collect::<Vec<Option<String>>>()
+                })
+                .collect();
+            let text = object_text(&columns, &rows, &format)
+                .unwrap_or_else(|| panic!("case {case:?}: expected text, got nothing"));
+            let read = object_rows(text.as_bytes(), &format, &[0, 1], 16)
+                .unwrap_or_else(|refusal| {
+                    panic!("case {case:?}: expected the rows back, got {refusal:?}")
+                });
+            assert_eq!(
+                read, rows,
+                "case {case:?}: expected {rows:?} back, got {read:?} out of {text:?}"
+            );
+        }
+        let unquoted = text_format(&parameters(&[("field.delim", ",")]), &parameters(&[]));
+        let ambiguous = vec![vec![Some("1".to_string()), Some("alpha,beta".to_string())]];
+        assert_eq!(
+            object_text(&columns, &ambiguous, &unquoted),
+            None,
+            "a value carrying the separator of a format that quotes nothing is not written"
+        );
+        let two_headers = text_format(
+            &parameters(&[("field.delim", ",")]),
+            &parameters(&[("skip.header.line.count", "2")]),
+        );
+        assert_eq!(
+            object_text(&columns, &ambiguous, &two_headers),
+            None,
+            "a table declaring more header lines than there are names is not written"
         );
     }
 

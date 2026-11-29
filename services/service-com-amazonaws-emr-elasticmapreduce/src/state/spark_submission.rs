@@ -590,7 +590,7 @@ pub fn submission_refusal(
     let maximum = cluster_max_container_memory_mib(cluster)?;
     refusal_against(
         maximum,
-        &ClusterSparkDefaults::of(&cluster.configurations),
+        &ClusterSparkDefaults::of(&cluster.node_configurations()),
         request,
     )
 }
@@ -691,7 +691,7 @@ pub fn resolve_due_submissions(cluster: &mut ClusterRecord) {
     let Some(maximum) = cluster_max_container_memory_mib(cluster) else {
         return;
     };
-    let defaults = ClusterSparkDefaults::of(&cluster.configurations);
+    let defaults = ClusterSparkDefaults::of(&cluster.node_configurations());
     // What the admission ANSWERED for each of those steps: the end a refused submission puts
     // its step in, and `None` for one the cluster admitted whose end another resolver answers.
     let answered: Vec<(usize, Option<StepOutcome>)> = unanswered

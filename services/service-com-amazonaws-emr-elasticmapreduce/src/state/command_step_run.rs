@@ -133,14 +133,16 @@ pub async fn resolve_due_step_commands<Eng: Send + Sync + 'static>(
     };
     // Whether the cluster's Hive metastore is the one this emulator holds, which is what the
     // SQL client of its command lines runs its statements against ([`step_sql_cli`]), and the
-    // CONFIGURATION that cluster's launch recorded, which is what that client's own `set`
-    // command reads ([`step_session_config`]). Both are read once for this call.
+    // CONFIGURATION in force on its nodes, which is what that client's own `set` command reads
+    // ([`step_session_config`]) — the launch's own with the reconfiguration of the primary
+    // node's instance group applied over it ([`ClusterRecord::node_configurations`]). Both are
+    // read once for this call.
     let (metastore_is_the_catalog, configuration) = {
         let store = state.lock();
         match store.clusters.get(cluster_id) {
             Some(cluster) => (
                 uses_glue_data_catalog(cluster),
-                configuration_properties(&cluster.configurations),
+                configuration_properties(&cluster.node_configurations()),
             ),
             None => return,
         }

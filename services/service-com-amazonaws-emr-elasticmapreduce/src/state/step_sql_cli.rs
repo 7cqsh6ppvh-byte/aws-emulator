@@ -348,12 +348,14 @@ impl EnvironmentPrograms for StepSqlCli {
 }
 
 /// Whether `statement` is of a class this emulator can account for: a statement that moves
-/// the session's database, one whose only effect is reading, or one whose whole effect is a
-/// change to the metastore.
+/// the session's database, one whose only effect is reading, one whose whole effect is a
+/// change to the metastore, or one whose whole effect is rows written to the data of a table
+/// the metastore holds.
 fn accountable(statement: &Statement) -> bool {
     database_used(statement).is_some()
         || reads_only(statement)
         || metastore_change(statement, DEFAULT_DATABASE).is_some()
+        || step_sql_engine::writes_relation_data(statement)
 }
 
 /// ONE command of a client invocation's input.

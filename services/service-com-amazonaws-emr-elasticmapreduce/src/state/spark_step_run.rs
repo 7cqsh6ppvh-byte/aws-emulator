@@ -304,9 +304,10 @@ impl ClusterRecord {
             .as_deref()
             .and_then(|label| release_application_version(label, SPARK_APPLICATION_NAME))
             .map(str::to_string);
-        // The Spark properties this cluster's own configuration sets, which every
-        // application it runs is submitted with.
-        let settings = spark_default_properties(&self.configurations);
+        // The Spark properties the configuration in force on this cluster's nodes sets, which
+        // every application it runs is submitted with
+        // ([`ClusterRecord::node_configurations`]).
+        let settings = spark_default_properties(&self.node_configurations());
         self.steps
             .iter()
             .filter(|step| step.awaits_application() && step.start_date_time.is_some())

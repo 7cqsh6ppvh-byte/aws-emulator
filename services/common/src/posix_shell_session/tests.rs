@@ -2912,3 +2912,53 @@ fn a_shell_invoked_with_no_operand_runs_nothing_and_succeeds() {
         );
     }
 }
+
+/// RULE: a BACKSLASH preserves the literal value of the character after it, so a word a POSIX
+/// quoter wrote reaches the command as exactly the word it quoted — and inside double quotes
+/// the backslash escapes only the characters that are still special there, staying in the word
+/// before any other.
+///
+/// Rows differ along what is escaped and where: a quote inside a quoted run (the form a quoter
+/// writes a single quote as), a separator and an operator character escaped on their own, a
+/// backslash before a newline (a line continuation, which preserves nothing), and the escapes
+/// that do and do not keep their meaning inside double quotes. The word is read back through
+/// `echo`, which writes its operands as the command received them.
+#[test]
+fn a_backslash_preserves_the_character_after_it() {
+    // (case, the line, what the command received)
+    let rows: [(&str, &str, &str); 8] = [
+        (
+            "a quote written as a quoted escape between two quoted runs",
+            r"echo 'INSERT INTO t VALUES (1, '\''alpha'\'')'",
+            "INSERT INTO t VALUES (1, 'alpha')",
+        ),
+        ("an escaped quote on its own", r"echo \'", "'"),
+        ("an escaped space joins the word", r"echo one\ two", "one two"),
+        ("an escaped backslash", r"echo one\\two", r"one\two"),
+        ("an escaped dollar sign expands nothing", r"echo \$HOME", "$HOME"),
+        (
+            "a backslash before a newline preserves nothing",
+            "echo one\\\ntwo",
+            "onetwo",
+        ),
+        (
+            "the escapes that keep their meaning inside double quotes",
+            r#"echo "a \"quoted\" \$word""#,
+            r#"a "quoted" $word"#,
+        ),
+        (
+            "an escape before a character that is not special inside double quotes",
+            r#"echo "one\dtwo""#,
+            r"one\dtwo",
+        ),
+    ];
+    for (case, line, expected) in rows {
+        let mut held = session();
+        held.run(line);
+        let written = held.output().join("\n");
+        assert_eq!(
+            written, expected,
+            "case {case:?}: expected the command to receive {expected:?}, got {written:?}"
+        );
+    }
+}
