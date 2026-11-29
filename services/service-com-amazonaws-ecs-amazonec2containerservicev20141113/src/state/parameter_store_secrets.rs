@@ -113,7 +113,11 @@ const ARN_PREFIX: &str = "arn:";
 
 /// The ARN vendor segment of a Systems Manager parameter, which is what tells a `valueFrom`
 /// naming one from a `valueFrom` naming a secret of another store.
-const PARAMETER_STORE_VENDOR: &str = "ssm";
+///
+/// Also what names the Parameter Store half of the credential stores an FSx for Windows File
+/// Server volume may draw its credentials from
+/// ([`super::fsx_volume_credentials::CREDENTIAL_STORE_VENDORS`]).
+pub(super) const PARAMETER_STORE_VENDOR: &str = "ssm";
 
 /// The resource type a parameter's ARN names
 /// (`arn:aws:ssm:<region>:<account>:parameter/<name>`).

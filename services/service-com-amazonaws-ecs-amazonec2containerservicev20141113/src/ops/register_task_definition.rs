@@ -703,6 +703,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A volume that mounts an FSx for Windows File Server file system joins that file
+        // system's domain with a STORED credential, and the member naming it holds "the
+        // Amazon Resource Name (ARN) of an Secrets Manager secret or SSM Parameter Store
+        // parameter" (`FSxWindowsFileServerAuthorizationConfig$credentialsParameter`) — so a
+        // value that is not an ARN, or an ARN of any other provider, names no credential
+        // Amazon ECS could read ([`crate::state::fsx_credentials_parameter_violation`]).
+        // Weighed here, before any revision is allocated, so a registration Amazon ECS
+        // refuses advances the family's revision counter by nothing.
+        if let Some(message) = crate::state::fsx_credentials_parameter_violation(
+            input.volumes.as_deref().unwrap_or_default(),
+        ) {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let region = crate::state::request_region(ctx);
         let mut guard = state.lock();
 

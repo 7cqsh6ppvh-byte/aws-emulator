@@ -219,6 +219,11 @@ pub use awsvpc_interfaces::*;
 mod managed_ebs_volumes;
 pub use managed_ebs_volumes::*;
 
+/// What a volume's FSx for Windows File Server AUTHORIZATION CREDENTIAL has to name: the ARN
+/// of a credential held by one of the two stores that member documents.
+mod fsx_volume_credentials;
+pub use fsx_volume_credentials::*;
+
 /// Whether a launched task can fetch the images its containers run from where it was
 /// placed — read off the Amazon VPC networking the launch named — and the stop a task that
 /// cannot earns.

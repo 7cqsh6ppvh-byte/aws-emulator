@@ -382,7 +382,11 @@ impl SecretsManagerReference {
 
 /// The ARN vendor segment of a Secrets Manager secret, which is what tells a `valueFrom`
 /// naming one from a `valueFrom` naming a Systems Manager parameter.
-const SECRETS_MANAGER_VENDOR: &str = "secretsmanager";
+///
+/// Also what names the Secrets Manager half of the credential stores an FSx for Windows File
+/// Server volume may draw its credentials from
+/// ([`super::fsx_volume_credentials::CREDENTIAL_STORE_VENDORS`]).
+pub(super) const SECRETS_MANAGER_VENDOR: &str = "secretsmanager";
 
 /// The resource type a secret's ARN names
 /// (`arn:aws:secretsmanager:<region>:<account>:secret:<name>-<six characters>`).
