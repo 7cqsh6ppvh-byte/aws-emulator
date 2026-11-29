@@ -1470,7 +1470,9 @@ impl TaskRecord {
     /// `stoppedReason`.
     ///
     /// The task is on its way out from this instant — `desiredStatus` is `STOPPED`, which
-    /// is what a `ListTasks` narrowed to stopped tasks reports it under — and `STOPPED`
+    /// is what a `ListTasks` narrowed to stopped tasks reports it under, and `lastStatus` is
+    /// the first status of a stop ([`STATUS_DEACTIVATING`]) rather than the coming-up status
+    /// the task had — and `STOPPED`
     /// itself falls due one [`TRANSITION_SPAN`] later, the same two-step stop every other
     /// stop of a task is recorded as. `at` is the instant the ATTEMPT that failed the launch
     /// ended, which for a fetch nothing answered is the end of its timeout
@@ -1487,6 +1489,17 @@ impl TaskRecord {
     /// task as a whole, or a role the launch may not assume — is reported on the task alone.
     pub fn fail_launch(&mut self, reason: &str, at: SystemTime) {
         self.desired_status = STATUS_STOPPED.to_string();
+        // A task Amazon ECS has marked for a stop is on its way OUT from that instant, so
+        // `lastStatus` — "the last known status of the task" — reports the status a stopping
+        // task takes rather than the coming-up status this one had: a task whose resources
+        // are already being released (the interface an `awsvpc` task holds is torn down from
+        // here, [`super::task_interfaces`]) would otherwise go on reporting itself as still
+        // being brought up, and a client reading it could not tell a task on its way out from
+        // one that is coming up with its networking in place. [`STATUS_DEACTIVATING`] is the
+        // first status of that way out, which is what every other stop of a task records —
+        // the one a caller asks for, the one a service's scheduler asks for, and the one a
+        // standalone task's own work earns.
+        self.last_status = STATUS_DEACTIVATING.to_string();
         self.stopped_reason = Some(reason.to_string());
         self.stop_code = Some(STOP_CODE_TASK_FAILED_TO_START.to_string());
         self.stopping_at = Some(reported_instant(at));
