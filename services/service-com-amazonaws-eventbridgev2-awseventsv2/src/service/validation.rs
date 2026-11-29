@@ -34,20 +34,21 @@
 //! so a request breaking an expression the walk applies and one it skips is a single counted
 //! refusal.
 //!
-//! The model's rules are the WHOLE of it: a member the model leaves optional is optional
-//! here too, including an `@idempotencyToken` member, which a request may state or omit —
-//! an SDK fills one in when the caller omits it, and a request that carries none is a
-//! well-formed create that reaches its handler and mints its resource with no replay
-//! record. This door adds no requirement of its own: it restates the model's refusals in
-//! the modelled shape, and refuses nothing the model accepts.
+//! The model's rules are the WHOLE of what this door enforces: a member the model leaves
+//! optional is optional here too, including an `@idempotencyToken` member, which this door
+//! neither requires nor refuses for absence. This door adds no requirement of its own: it
+//! restates the model's refusals in the modelled shape, and refuses nothing the model
+//! accepts. Whether a call needs the token it takes is the OPERATION's rule, decided in its
+//! handler from the request alone ([`crate::state::states_no_idempotency_token`]).
 //!
 //! What it does decide is HOW one of those refusals is worded. A member stated with a value
 //! of zero length states no value for it at all, so it is a request parameter that is
 //! MISSING rather than one carrying a value that is not valid, and the idempotency token is
-//! the member of this service for which the two read differently to a caller: a create that
-//! OMITS it is served, so a create that states it empty has to say which of the two it was
-//! refused for ([`states_no_token`], [`member_required`]). Every other value the model's
-//! constraints exclude keeps the constraint envelope.
+//! the member of this service for which the two read differently to a caller: the model's own
+//! `@length` would otherwise state an empty token in the constraint envelope, where the call
+//! that takes it words it as the missing parameter it is ([`states_no_token`] and
+//! [`crate::state::idempotency_token_required`], the ONE wording of that refusal). Every
+//! other value the model's constraints exclude keeps the constraint envelope.
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{path, Violation};
@@ -75,24 +76,16 @@ pub const INVALID_INPUT_EXCEPTION: &str = "InvalidInputException";
 /// `@httpError(400)`.
 pub const INVALID_INPUT_STATUS: u16 = 400;
 
-/// The member each create of this service models as its idempotency token.
+/// The member each call of this service that is idempotent on a token takes it in.
 ///
 /// Source: `smithy_query(query="operation",
 /// operation="CreateEventBus,CreateEventSource,CreateSubscriber")` — every create's input
 /// declares `ClientToken`, `@idempotencyToken`, with `@length` 1..64 and `@pattern`
 /// `^[\u0021-\u007E]+$`, so a value of zero length is no token the member could carry.
 /// Which operations declare it is read off the operation's own input schema
-/// ([`states_no_token`]); this names the member the model names and nothing else.
-const IDEMPOTENCY_TOKEN_MEMBER: &str = "ClientToken";
-
-/// The whole `Message` of a refusal of a request parameter that is MISSING rather than
-/// carrying a value that is not valid.
-///
-/// FIXED text of that error class, with the member name — which the MODEL supplies — as its
-/// one variable part: nothing of the request and nothing of this service's state reaches it.
-fn member_required(member: &str) -> String {
-    format!("{member} is required")
-}
+/// ([`states_no_token`]); the name is the one the calls that take the token name it by
+/// ([`crate::state::CLIENT_TOKEN_MEMBER`]).
+const IDEMPOTENCY_TOKEN_MEMBER: &str = crate::state::CLIENT_TOKEN_MEMBER;
 
 /// This service's `InvalidInputException` carrying `message`. The shape models
 /// `Message` alone.
@@ -134,11 +127,13 @@ fn stated<Op: Operation>(walked: Vec<Violation>, unapplied: Vec<Violation>) -> V
 ///
 /// A member stated empty states no value for it, so the parameter is MISSING rather than
 /// carrying one that is not valid, and that is the refusal this service words for it
-/// ([`member_required`]). The two neighbouring readings are deliberately left alone: a
-/// request that OMITS the member states nothing about it and is SERVED, because the model
-/// leaves it optional and an SDK fills it in; and a value that DOES carry characters the
-/// member's grammar excludes is a value that is not valid, stated in the constraint envelope
-/// every other bad value is stated in.
+/// ([`crate::state::idempotency_token_required`]) — the same text the call that takes the
+/// token answers a request stating none at all, so the two cannot
+/// drift apart. The neighbouring reading is deliberately left alone: a value that DOES carry
+/// characters the member's grammar excludes is a value that is not valid, stated in the
+/// constraint envelope every other bad value is stated in. A request that OMITS the member
+/// states nothing for this door to re-word; whether the call needs a token is its handler's
+/// rule.
 ///
 /// Read off `Op`'s own input schema, so an operation whose input declares no such member
 /// pays for nothing: the request is not read again for a clause that cannot arise in it.
@@ -225,8 +220,8 @@ impl<Op: Operation> ModelledInputRefusal<Op> {
         // missing parameter it is ([`states_no_token`]) and decided here — from the request
         // alone, before any state this service holds is looked at, so a create refused for
         // it mints nothing.
-        if let Some(member) = states_no_token::<Op>(protocol, req) {
-            return Some(invalid_input(member_required(member)));
+        if states_no_token::<Op>(protocol, req).is_some() {
+            return Some(crate::state::idempotency_token_required());
         }
         // The model's own constraints next, since they answer most refusals on their own.
         let violations = refusing_violations::<Op>(protocol, req);
@@ -372,6 +367,7 @@ pub(super) fn refusal_table<Eng: Send + Sync + 'static>(
         put_raw_events::PutRawEvents,
         put_resource_policy::PutResourcePolicy,
         revoke_resource::RevokeResource,
+        rotate_webhook_credentials::RotateWebhookCredentials,
         tag_resource::TagResource,
         untag_resource::UntagResource,
         update_event_bus::UpdateEventBus,

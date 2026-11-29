@@ -61,7 +61,7 @@ use crate::ops::types::{
     EncryptionConfiguration, IdempotentParameterMismatchException, ResourceNotFoundException,
     StorageConfiguration, StorageConfigurationOutput,
 };
-use crate::service::types_local::AccessDeniedException;
+use crate::service::types_local::{AccessDeniedException, InvalidInputException};
 
 /// Region used when the request carries no SigV4 credential scope to read one
 /// from (an unsigned in-process call), matching the emulator's default region.
@@ -168,6 +168,37 @@ pub const IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE: &str =
 pub fn idempotent_parameter_mismatch() -> IdempotentParameterMismatchException {
     IdempotentParameterMismatchException {
         message: Some(IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE.to_string()),
+    }
+}
+
+/// The member every call of this service that is idempotent on a token takes
+/// that token in: the creates of a bus, an EventSource and a subscriber, and the
+/// rotation of a webhook credential.
+pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
+
+/// Whether `client_token` states no idempotency token for the call to be
+/// idempotent on.
+///
+/// A member stated with a value of zero length states no token either — the
+/// shape's own `@length` starts at one — so the member omitted and the member
+/// stated empty are the same request to this reading: neither carries a token.
+#[must_use]
+pub fn states_no_idempotency_token(client_token: Option<&str>) -> bool {
+    client_token.is_none_or(str::is_empty)
+}
+
+/// The `InvalidInputException` a call that takes an idempotency token answers
+/// when the request states none ([`states_no_idempotency_token`]).
+///
+/// This service requires a value in that member even though the model leaves it
+/// optional for a code-generated client, so the refusal is the MISSING-parameter
+/// wording of that error class: fixed text whose one variable part is the member
+/// name the model declares. Nothing of the request and nothing of the store
+/// reaches it. Named once here because every call that takes the token must word
+/// the refusal the same way.
+pub fn idempotency_token_required() -> InvalidInputException {
+    InvalidInputException {
+        message: Some(format!("{CLIENT_TOKEN_MEMBER} is required")),
     }
 }
 

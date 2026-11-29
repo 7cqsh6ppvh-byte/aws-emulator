@@ -207,6 +207,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
 
+        // A parameter this call requires that the request states no value for is MISSING
+        // rather than carrying a value that is not valid, and the idempotency token this
+        // create is replayed on is such a parameter ([`crate::state`]). Decided from the
+        // REQUEST alone, so it is answered before the store is touched and before the bus
+        // the request names is resolved, and a refused create mints nothing.
+        if crate::state::states_no_idempotency_token(input.client_token.as_deref()) {
+            return Err(CreateEventSourceErrorModeled::InvalidInputException(
+                crate::state::idempotency_token_required(),
+            )
+            .into());
+        }
+
         // A source forwards only with a `Configuration` this service can
         // forward with: the one reading of that rule both the create and the
         // update of an EventSource are held to, so a pattern a later update

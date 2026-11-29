@@ -20,7 +20,7 @@
 //! stating one is served and mints its resource, a repeat
 //! carrying the same token replays the one resource that token minted, and a second create
 //! of a name already taken under a token of its own is the name collision. What a create
-//! stating NO token is answered is `crate::create_without_an_idempotency_token`'s rule.
+//! stating NO token is answered is `crate::an_idempotency_token_is_required`'s rule.
 //!
 //! RULE 3 — `DescribeEventBus` resolves the whole `EventBusArn` it is given, identifier
 //! segment included: an ARN carrying an identifier this service never minted addresses no
@@ -139,8 +139,8 @@ pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Every operation this service's model binds, by the routing key the `rpcv2Cbor`
 /// protocol resolves for it.
-/// Source: `smithy_query(query="digest")` — the 25 operations bound to `AWSEventsV2`.
-const EVERY_OPERATION: [&str; 25] = [
+/// Source: `smithy_query(query="digest")` — the 26 operations bound to `AWSEventsV2`.
+const EVERY_OPERATION: [&str; 26] = [
     "CreateEventBus",
     "CreateEventSource",
     "CreateSubscriber",
@@ -161,6 +161,7 @@ const EVERY_OPERATION: [&str; 25] = [
     "PutRawEvents",
     "PutResourcePolicy",
     "RevokeResource",
+    "RotateWebhookCredentials",
     "TagResource",
     "UntagResource",
     "UpdateEventBus",
@@ -435,8 +436,8 @@ pub(crate) fn unminted_arn(region: &str, name: &str, bus_id: &str) -> String {
 }
 
 /// A `CreateEventBusInput` naming `name`, with `client_token` as the caller supplied it:
-/// `None` is the request that states no token at all, which the model leaves optional
-/// (`crate::create_without_an_idempotency_token`).
+/// `None` is the request that states no token at all, which this service requires
+/// (`crate::an_idempotency_token_is_required`).
 pub(crate) fn create_bus(name: &str, client_token: Option<&str>) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),
@@ -754,8 +755,8 @@ async fn every_modelled_operation_states_its_refusal_in_the_modelled_shape() {
 /// `ClientToken` the model gives it is served and mints the bus — over rows varying the
 /// name grammar and the storage configuration, so neither the answer nor the mint is keyed
 /// to one request shape — and the bus it reports is the bus the store holds. The same row
-/// with no token at all is served too, which
-/// `crate::create_without_an_idempotency_token` drives across every create.
+/// stating no token at all is refused for that member, which
+/// `crate::an_idempotency_token_is_required` drives across every call that takes it.
 #[tokio::test]
 async fn a_bus_create_is_served_when_it_states_the_idempotency_token() {
     let wire = Wire::new();

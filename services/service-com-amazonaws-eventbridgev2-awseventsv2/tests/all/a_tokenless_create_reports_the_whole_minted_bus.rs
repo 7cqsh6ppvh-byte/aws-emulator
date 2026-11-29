@@ -1,31 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a create that states NO idempotency token answers, read where a client reads it:
-//! off the `rpcv2Cbor` wire, member by member.
+//! What a create of an event bus answers, read where a client reads it: off the `rpcv2Cbor`
+//! wire, member by member.
 //!
-//! The rule under test: **a request that omits an optional `@idempotencyToken` member is a
-//! well-formed request, so it is SERVED and answers the operation's WHOLE modelled success
-//! body computed from the resource it minted — the absent token costs the caller the replay
-//! record and nothing else, and no output member is dropped or defaulted differently because
-//! of it.**
-//! `smithy_query(query="operation", operation="CreateEventBus")` marks exactly one input
-//! member `@required` (`Name`); `ClientToken` is `@idempotencyToken` with `@length` 1..64 and
-//! is not required, and its own doc says "The SDK generates one automatically when the field
-//! is omitted". The response shape declares `EventBusArn` (`@pattern`
-//! `…:event-busv2\/<name>\/[a-z0-9]{25}$`), `Name`, `State` (`BusState`, which includes
-//! `CREATING`), `StorageConfiguration` (`StorageConfigurationOutput` =
-//! `RetentionPeriodInDays` + `RetentionWindowStartTime`) and `CreationTime`, and the
-//! operation doc states "the bus is returned in the CREATING state and transitions to ACTIVE
-//! when ready".
+//! The premise this suite was first written on — that a create stating no idempotency token
+//! is served — was the service's recorded wire proving otherwise: a create that states no
+//! `ClientToken` is refused, which `crate::an_idempotency_token_is_required` pins. So every
+//! request below states a token, and what is pinned HERE is unchanged: the whole BODY a
+//! served create answers.
 //!
-//! `create_without_an_idempotency_token.rs` pins that such a create is served at all, over
-//! every create of this service, and what the absence buys a retry. What is pinned HERE is
-//! the BODY it answers with: every member of the success shape, over rows differing along
+//! The rule under test: **a create answers the operation's WHOLE modelled success body,
+//! computed from the resource it minted — no output member is dropped, defaulted differently
+//! or assembled from the request rather than from the stored bus.**
+//! `smithy_query(query="operation", operation="CreateEventBus")`: the response shape declares
+//! `EventBusArn` (`@pattern` `…:event-busv2\/<name>\/[a-z0-9]{25}$`), `Name`, `State`
+//! (`BusState`, which includes `CREATING`), `StorageConfiguration`
+//! (`StorageConfigurationOutput` = `RetentionPeriodInDays` + `RetentionWindowStartTime`) and
+//! `CreationTime`, and the operation doc states "the bus is returned in the CREATING state
+//! and transitions to ACTIVE when ready".
+//!
+//! The rows span what the body is computed from:
 //!
 //! * the retention period the request names — none at all (so the bus's effective period is
 //!   the service default), the published floor, a value inside the range and the published
-//!   ceiling — so the storage configuration a tokenless create reports is computed from the
-//!   request and the bus rather than left out;
+//!   ceiling — so the storage configuration a create reports is computed from the request and
+//!   the bus rather than left out;
 //! * the name grammar, from the shortest name the pattern admits through one carrying every
 //!   punctuation character it allows to one at the published length maximum;
 //! * whether the request also states a `Description`, a member the create response echoes
@@ -34,13 +33,13 @@
 //! Each row is read back through `DescribeEventBus`, so the body is backed by a stored bus
 //! rather than assembled from the request, and every minted bus is then polled until it
 //! REPORTS `ACTIVE` — the transition the operation documents — under a generous deadline,
-//! which is what says the tokenless create minted a real resource with a lifecycle and not
-//! just a response.
+//! which is what says the create minted a real resource with a lifecycle and not just a
+//! response.
 //!
 //! The second suite steps one PAST each published bound of `RetentionPeriodInDays`, so the
-//! model's own constraints are shown still to bound a create that states no token. The third
-//! drives the same request twice, once stating a token and once not, and asserts the two
-//! bodies agree on everything that is not a per-run value.
+//! model's own constraints are shown still to bound a create that is well-formed in every
+//! other respect. The third drives one and the same request under two different tokens and
+//! asserts the two bodies agree on everything that is not a per-run value.
 
 use std::time::{Duration, SystemTime};
 
@@ -52,7 +51,9 @@ use eventsv2::ops::create_event_bus::CreateEventBus;
 use eventsv2::ops::describe_event_bus::DescribeEventBus;
 use eventsv2::ops::types::{CreateEventBusInput, DescribeEventBusInput, StorageConfiguration};
 
-use crate::modelled_input_refusal::{refusal, rendered, Wire, INVALID_INPUT_EXCEPTION, REGION};
+use crate::modelled_input_refusal::{
+    fresh_client_token, refusal, rendered, Wire, INVALID_INPUT_EXCEPTION, REGION,
+};
 
 /// The published bounds of `RetentionPeriodInDays`.
 /// Source: `smithy_query(query="shape", shape="StorageConfiguration")` — `@range` 1..365.
@@ -89,7 +90,7 @@ const BUS_ID_LEN: usize = 25;
 /// host runs, only a check that the timestamp is the clock's and not a fixed value.
 const TIMESTAMP_SLACK: Duration = Duration::from_secs(300);
 
-/// One row of the table: a create that states no `ClientToken`.
+/// One row of the table: a create whose body is read member by member.
 struct Row {
     case: &'static str,
     name: String,
@@ -100,8 +101,9 @@ struct Row {
 }
 
 impl Row {
-    /// The request this row sends: `Name` always, the storage configuration and the
-    /// description only where the row states them, and NO `ClientToken` at all.
+    /// The request this row sends: `Name` and the idempotency token every call of this
+    /// service that takes one requires, the storage configuration and the description only
+    /// where the row states them.
     fn request(&self) -> CreateEventBusInput {
         CreateEventBusInput {
             name: self.name.clone(),
@@ -109,7 +111,7 @@ impl Row {
                 retention_period_in_days: Some(days),
             }),
             description: self.description.map(str::to_string),
-            client_token: None,
+            client_token: Some(fresh_client_token()),
             ..Default::default()
         }
     }
@@ -126,7 +128,7 @@ fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "naming only the modelled-required member",
-            name: "tokenless-plain-bus".to_string(),
+            name: "plain-bus".to_string(),
             retention: None,
             description: None,
         },
@@ -150,19 +152,19 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "the retention floor",
-            name: "tokenless-floor-bus".to_string(),
+            name: "floor-bus".to_string(),
             retention: Some(RETENTION_FLOOR),
             description: None,
         },
         Row {
             case: "a retention period inside the range",
-            name: "tokenless-mid-bus".to_string(),
+            name: "mid-bus".to_string(),
             retention: Some(90),
-            description: Some("ninety days of retention, no token"),
+            description: Some("ninety days of retention"),
         },
         Row {
             case: "the retention ceiling",
-            name: "tokenless-ceiling-bus".to_string(),
+            name: "ceiling-bus".to_string(),
             retention: Some(RETENTION_CEILING),
             description: None,
         },
@@ -213,8 +215,8 @@ fn assert_bus_arn(case: &str, arn: &str, name: &str) {
     );
 }
 
-/// The whole success body of ONE tokenless create, member by member, with the bus it minted
-/// read back through `DescribeEventBus`. Answers the ARN it minted.
+/// The whole success body of ONE create, member by member, with the bus it minted read back
+/// through `DescribeEventBus`. Answers the ARN it minted.
 async fn assert_minted(wire: &Wire, row: &Row) -> String {
     let case = row.case;
     let name = row.name.as_str();
@@ -327,11 +329,11 @@ async fn assert_minted(wire: &Wire, row: &Row) -> String {
     arn
 }
 
-/// A create that states no `ClientToken` answers the WHOLE modelled success body — the ARN,
-/// the name, `CREATING`, the effective storage configuration and the creation time — and
-/// every bus it minted goes on to report `ACTIVE`.
+/// A create answers the WHOLE modelled success body — the ARN, the name, `CREATING`, the
+/// effective storage configuration and the creation time — and every bus it minted goes on to
+/// report `ACTIVE`.
 #[tokio::test]
-async fn a_create_that_states_no_token_reports_the_whole_minted_bus() {
+async fn a_create_reports_the_whole_minted_bus() {
     let wire = Wire::new();
     let rows = rows();
     let mut minted: Vec<(&'static str, String)> = Vec::new();
@@ -341,33 +343,33 @@ async fn a_create_that_states_no_token_reports_the_whole_minted_bus() {
         minted.push((row.case, arn));
     }
 
-    // Each create minted a bus of its own: a request with no token replays nothing, so no
-    // two rows share an ARN.
+    // Each create minted a bus of its own: every row named a bus and a token of its own, so
+    // no create replayed another's.
     for (index, (case, arn)) in minted.iter().enumerate() {
         for (other_case, other) in minted.iter().skip(index + 1) {
             assert_ne!(
                 arn, other,
-                "case {case:?}: each tokenless create must mint its own bus, but it shares \
-                 {arn:?} with case {other_case:?}"
+                "case {case:?}: each create must mint its own bus, but it shares {arn:?} with \
+                 case {other_case:?}"
             );
         }
     }
 
     // Provisioning is asynchronous and the operation documents the transition, so each bus a
-    // tokenless create minted is polled for the CONDITION under a generous deadline.
+    // create minted is polled for the CONDITION under a generous deadline.
     for (case, arn) in &minted {
         wire.await_active(case, arn).await;
     }
 }
 
-/// The model's OWN constraints still bound a create that states no token: a
-/// `RetentionPeriodInDays` one past either published bound is refused `400`
+/// The model's OWN constraints still bound a create that is well-formed in every other
+/// respect: a `RetentionPeriodInDays` one past either published bound is refused `400`
 /// `InvalidInputException` and mints nothing, so the name it asked for is still free.
 ///
 /// The bounds themselves are served, which the table above pins; what is pinned here is the
 /// step past each of them.
 #[tokio::test]
-async fn a_tokenless_create_is_still_bound_by_the_modelled_constraints() {
+async fn a_create_is_still_bound_by_the_modelled_constraints() {
     let wire = Wire::new();
 
     // (case, the RetentionPeriodInDays the request names, the bus name it asks for)
@@ -383,7 +385,7 @@ async fn a_tokenless_create_is_still_bound_by_the_modelled_constraints() {
             storage_configuration: Some(StorageConfiguration {
                 retention_period_in_days: Some(days),
             }),
-            client_token: None,
+            client_token: Some(fresh_client_token()),
             ..Default::default()
         };
         let (status, body) = wire.call::<CreateEventBus<InMemoryEngine>>(&request).await;
@@ -409,6 +411,7 @@ async fn a_tokenless_create_is_still_bound_by_the_modelled_constraints() {
                     storage_configuration: Some(StorageConfiguration {
                         retention_period_in_days: Some(RETENTION_FLOOR),
                     }),
+                    client_token: Some(fresh_client_token()),
                     ..request.clone()
                 },
             )
@@ -422,11 +425,11 @@ async fn a_tokenless_create_is_still_bound_by_the_modelled_constraints() {
     }
 }
 
-/// Stating the token changes nothing about the answer: the same request sent once with a
-/// `ClientToken` and once without answers bodies that agree on every member that is not a
-/// per-run value.
+/// Which token a request carries changes nothing about the answer: one and the same request
+/// sent under two different `ClientToken`s answers bodies that agree on every member that is
+/// not a per-run value.
 #[tokio::test]
-async fn stating_the_token_changes_no_member_of_the_answer() {
+async fn the_token_a_request_carries_changes_no_member_of_the_answer() {
     let wire = Wire::new();
 
     // (case, the RetentionPeriodInDays both requests name)
@@ -439,53 +442,50 @@ async fn stating_the_token_changes_no_member_of_the_answer() {
 
     for (index, (case, retention)) in rows.iter().enumerate() {
         let shared_description = Some(format!("one request, two tokens: {case}"));
-        let request = |name: String, token: Option<String>| CreateEventBusInput {
+        let request = |name: String, token: String| CreateEventBusInput {
             name,
             storage_configuration: retention.map(|days| StorageConfiguration {
                 retention_period_in_days: Some(days),
             }),
             description: shared_description.clone(),
-            client_token: token,
+            client_token: Some(token),
             ..Default::default()
         };
 
-        let tokenless = wire
+        let first = wire
             .ok::<CreateEventBus<InMemoryEngine>>(
                 case,
-                &request(format!("paired-tokenless-{index}"), None),
+                &request(format!("paired-first-{index}"), fresh_client_token()),
             )
             .await;
-        let tokened = wire
+        let second = wire
             .ok::<CreateEventBus<InMemoryEngine>>(
                 case,
-                &request(
-                    format!("paired-tokened-{index}"),
-                    Some(format!("a-stated-token-{index}")),
-                ),
+                &request(format!("paired-second-{index}"), fresh_client_token()),
             )
             .await;
 
         assert_eq!(
-            (tokenless.state.as_deref(), tokenless.description.as_deref()),
-            (tokened.state.as_deref(), tokened.description.as_deref()),
+            (first.state.as_deref(), first.description.as_deref()),
+            (second.state.as_deref(), second.description.as_deref()),
             "case {case:?}: the State and Description must not depend on the token, got \
-             {tokenless:?} against {tokened:?}"
+             {first:?} against {second:?}"
         );
         assert_eq!(
-            tokenless
+            first
                 .storage_configuration
                 .as_ref()
                 .and_then(|storage| storage.retention_period_in_days),
-            tokened
+            second
                 .storage_configuration
                 .as_ref()
                 .and_then(|storage| storage.retention_period_in_days),
             "case {case:?}: the effective retention period must not depend on the token, got \
              {:?} against {:?}",
-            tokenless.storage_configuration,
-            tokened.storage_configuration
+            first.storage_configuration,
+            second.storage_configuration
         );
-        for (label, created) in [("tokenless", &tokenless), ("tokened", &tokened)] {
+        for (label, created) in [("the first token", &first), ("the second token", &second)] {
             assert!(
                 created.creation_time.is_some()
                     && created
@@ -496,5 +496,11 @@ async fn stating_the_token_changes_no_member_of_the_answer() {
                  RetentionWindowStartTime, got {created:?}"
             );
         }
+        assert_ne!(
+            first.event_bus_arn, second.event_bus_arn,
+            "case {case:?}: two creates of different names and different tokens must mint two \
+             buses, got {:?} twice",
+            first.event_bus_arn
+        );
     }
 }

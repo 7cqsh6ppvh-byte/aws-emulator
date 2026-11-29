@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Retired: the rule this suite used to pin — that every create of this service refuses a
-//! request stating no `ClientToken` — is not this service's.
+//! Moved: the rule this suite used to pin — that every create of this service refuses a
+//! request stating no `ClientToken` — is this service's after all, and
+//! `crate::an_idempotency_token_is_required` is where it lives.
 //!
-//! The model marks the member `@idempotencyToken` and not `@required` on each of the three
-//! creates
-//! (`smithy_query(query="operation",operation="CreateEventBus,CreateEventSource,CreateSubscriber")`),
-//! so a create that omits it is SERVED and mints its resource; the token is read only to
-//! replay a retry that states one. `crate::create_without_an_idempotency_token` pins that,
-//! over the same three creates and the fan-out a minted bus exists for, and carries on the
-//! two cases of this suite that were never about the refusal: the operations that model no
-//! token at all served without one, and a tokenless create naming a bus that does not exist
-//! refused for that bus. `crate::modelled_input_refusal` keeps the refusals the model really
-//! does declare.
+//! The member is `@idempotencyToken` and not `@required`
+//! (`smithy_query(query="shape", shape="ClientToken")`), so a code-generated client fills it
+//! in; the recorded wire shows the service requiring a value in it all the same, and
+//! refusing a request that states none for the MISSING parameter it is rather than for the
+//! resource the request goes on to name. The suite that pins it spans every call that takes
+//! the token — the three creates and the rotation of a webhook credential — each way a
+//! request states no value in the member, and the complement that states one.

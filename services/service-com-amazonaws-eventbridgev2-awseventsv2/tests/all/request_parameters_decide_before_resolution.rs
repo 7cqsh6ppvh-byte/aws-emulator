@@ -20,10 +20,10 @@
 //! states a VALUE in it. A request that states the member with a value of zero length
 //! states no token at all, and that parameter is MISSING: the refusal is `400`
 //! `InvalidInputException` whose whole `Message` is the fixed text of that class naming the
-//! member, `ClientToken is required`. Its two neighbours stay as they are: a request that
-//! OMITS the member is SERVED, because the model leaves it optional and the member's own doc
-//! says "The SDK generates one automatically when the field is omitted"; and a value that
-//! does carry characters the member's grammar excludes is a value that is not valid, stated
+//! member, `ClientToken is required` — the same answer a request that OMITS the member gets,
+//! since neither states a token (`crate::an_idempotency_token_is_required` spans that over
+//! every call taking the member). Its other neighbour stays as it is: a value that does carry
+//! characters the member's grammar excludes is a value that is not valid, stated
 //! in AWS's constraint envelope like every other bad value. A create refused under this rule
 //! mints nothing, whichever create it is, and the refusal is reached before the bus the
 //! request names is resolved.
@@ -445,7 +445,8 @@ async fn a_bad_parameter_is_refused_whether_or_not_the_bus_it_names_resolves() {
 
 /// RULE 2 over every create of this service and over each class of value a request can state
 /// for the token: empty (the parameter is missing), outside the member's grammar and past its
-/// length maximum (the value is not valid), usable, and the member omitted altogether.
+/// length maximum (the value is not valid), usable, and the member omitted altogether (the
+/// parameter is missing again).
 #[tokio::test]
 async fn an_idempotency_token_stated_empty_is_refused_as_a_missing_parameter() {
     let wire = Wire::new();
@@ -528,10 +529,12 @@ async fn an_idempotency_token_stated_empty_is_refused_as_a_missing_parameter() {
             String::new(),
         ),
         (
+            // The member omitted states no token either, so it is the same missing
+            // parameter as the member stated empty.
             "a bus create omitting the member altogether",
             CreateEventBus::<InMemoryEngine>::NAME,
             encoded::<CreateEventBus<InMemoryEngine>>(&bus_create("tokenless-bus", None)),
-            String::new(),
+            CLIENT_TOKEN_REQUIRED.to_string(),
         ),
     ];
 
@@ -556,18 +559,18 @@ async fn an_idempotency_token_stated_empty_is_refused_as_a_missing_parameter() {
         "empty-token-bus",
         "spaced-token-bus",
         "long-token-bus",
+        "tokenless-bus",
     ] {
         assert!(
             !buses.contains(&refused.to_string()),
             "case {case:?}: the refused create of {refused:?} must mint no bus, got {buses:?}"
         );
     }
-    for served in ["usable-token-bus", "tokenless-bus"] {
-        assert!(
-            buses.contains(&served.to_string()),
-            "case {case:?}: the served create of {served:?} must mint its bus, got {buses:?}"
-        );
-    }
+    let served = "usable-token-bus";
+    assert!(
+        buses.contains(&served.to_string()),
+        "case {case:?}: the served create of {served:?} must mint its bus, got {buses:?}"
+    );
     let sources = source_names(&wire, case, &bus).await;
     assert!(
         sources.is_empty(),
