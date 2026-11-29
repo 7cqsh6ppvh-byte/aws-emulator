@@ -232,8 +232,11 @@ fn run_table() -> Vec<Run> {
                    }\n",
             event: VIEWER_REQUEST_EVENT,
             output: Some(
+                // The run set no cookie, so the response object it is reported as states the
+                // `cookies` member the event object's structure defines on one as an empty
+                // map.
                 r#"{"response":{"statusCode":302,"statusDescription":"Found",
-                 "headers":{"location":{"value":"/index.html"}}}}"#,
+                 "headers":{"location":{"value":"/index.html"}},"cookies":{}}}"#,
             ),
             logs: Vec::new(),
             error: None,

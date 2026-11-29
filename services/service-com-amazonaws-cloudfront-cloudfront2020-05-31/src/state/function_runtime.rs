@@ -62,7 +62,7 @@ use std::time::{Duration, Instant};
 
 use ::rquickjs::function::Func;
 use ::rquickjs::{CatchResultExt, Context, Ctx, Function, Runtime, Value};
-use ::serde_json::Value as Json;
+use ::serde_json::{Map, Value as Json};
 
 /// The global a CloudFront function's code declares and CloudFront calls: "the function code
 /// ... declares a function named `handler`", which is handed the event object and whose
@@ -82,6 +82,27 @@ pub const OUTPUT_REQUEST_MEMBER: &str = "request";
 /// The member the returned event object is reported under when the function returned a
 /// RESPONSE, the other half of the pair [`OUTPUT_REQUEST_MEMBER`] documents.
 pub const OUTPUT_RESPONSE_MEMBER: &str = "response";
+
+/// The members of a REQUEST object that carry a map of named values: its query string, its
+/// headers and its cookies.
+///
+/// The structure of the event object defines these on EVERY request object ("Event object
+/// structure" in the CloudFront Developer Guide, which `TestResult$FunctionOutput` documents
+/// the returned object by), so a reported request object states each of them — an empty map
+/// for one the run put no value in ([`completed_event_object`]).
+const REQUEST_OBJECT_MAP_MEMBERS: [&str; 3] = ["querystring", "headers", "cookies"];
+
+/// The members of a RESPONSE object that carry a map of named values: its headers and its
+/// cookies — the other half of the pair the same structure defines (a response object carries
+/// `statusCode`, `statusDescription`, `headers` and `cookies`).
+const RESPONSE_OBJECT_MAP_MEMBERS: [&str; 2] = ["headers", "cookies"];
+
+/// The empty map a defined member the run stated no value for is reported as.
+const EMPTY_MAP: &str = "{}";
+
+/// The brace a JSON object document ends in, which the members it does not state are appended
+/// before ([`completed_event_object`]).
+const OBJECT_CLOSE: char = '}';
 
 /// The maximum time CloudFront allows one function to run in, which `ComputeUtilization` is
 /// a percentage OF: "The amount of time that the function took to run as a percentage of the
@@ -859,9 +880,17 @@ fn drain_jobs(runtime: &Runtime, bounds: &Arc<Bounds>) {
 ///
 /// "The event object returned by the function" is a request or a response, and a response
 /// object is the one carrying [`RESPONSE_STATUS_MEMBER`] — so which member the returned
-/// object travels under is decided by the object itself. The text the engine rendered is
-/// reported as it stands rather than re-serialised here, so what a caller reads is what the
-/// function returned.
+/// object travels under is decided by the object itself, and which members that object itself
+/// states is decided by the STRUCTURE of the event object rather than by what one run chose to
+/// put a value in: the reported object carries every map member the structure defines on its
+/// kind ([`REQUEST_OBJECT_MAP_MEMBERS`], [`RESPONSE_OBJECT_MAP_MEMBERS`]), as the empty map
+/// where the run stated none, so a client reading one of them finds it on every result rather
+/// than having to tell a run that set no cookie from an object without the member.
+///
+/// Everything the run DID state is reported as the engine rendered it — the completed document
+/// is that text with the members it does not state appended ([`completed_event_object`]) rather
+/// than a re-rendering of it — so what a caller reads is still the object the function
+/// returned.
 fn event_output(text: &str) -> Result<String, String> {
     let Ok(returned) = ::serde_json::from_str::<Json>(text) else {
         return Err(RETURNED_UNREADABLE.to_string());
@@ -869,12 +898,13 @@ fn event_output(text: &str) -> Result<String, String> {
     let Json::Object(members) = returned else {
         return Err(RETURNED_NO_EVENT_OBJECT.to_string());
     };
-    let member = if members.contains_key(RESPONSE_STATUS_MEMBER) {
-        OUTPUT_RESPONSE_MEMBER
+    let (member, defined) = if members.contains_key(RESPONSE_STATUS_MEMBER) {
+        (OUTPUT_RESPONSE_MEMBER, &RESPONSE_OBJECT_MAP_MEMBERS[..])
     } else {
-        OUTPUT_REQUEST_MEMBER
+        (OUTPUT_REQUEST_MEMBER, &REQUEST_OBJECT_MAP_MEMBERS[..])
     };
-    let output = format!("{{\"{member}\":{text}}}");
+    let object = completed_event_object(text, &members, defined);
+    let output = format!("{{\"{member}\":{object}}}");
     if output.len() > MAX_OUTPUT_BYTES {
         return Err(format!(
             "The function returned an event object of {} bytes, and at most \
@@ -883,6 +913,44 @@ fn event_output(text: &str) -> Result<String, String> {
         ));
     }
     Ok(output)
+}
+
+/// The document `text` (the object a run returned, as the engine rendered it) with every
+/// member `defined` names PRESENT: the ones the run stated as it rendered them, and the empty
+/// map ([`EMPTY_MAP`]) for each one it stated no value for.
+///
+/// The members the run stated are not re-rendered, so a reported event object states exactly
+/// the values the function returned: the ones it did not state are appended before the brace
+/// the document ends in, which is where a JSON object's members end.
+fn completed_event_object(text: &str, stated: &Map<String, Json>, defined: &[&str]) -> String {
+    let rendered = text.trim_end();
+    let missing: Vec<&str> = defined
+        .iter()
+        .copied()
+        .filter(|member| !stated.contains_key(*member))
+        .collect();
+    if missing.is_empty() {
+        return rendered.to_string();
+    }
+    // Its caller admits only a document that parsed as a JSON object, and such a document ends
+    // in the closing brace of that object — but the completed document is built from the text
+    // rather than from the parse, so a document that somehow ends elsewhere is reported as the
+    // run rendered it instead of being spliced into something that is no object at all.
+    let Some(members) = rendered.strip_suffix(OBJECT_CLOSE) else {
+        return rendered.to_string();
+    };
+    let mut completed = String::from(members);
+    for (appended, member) in missing.into_iter().enumerate() {
+        if appended > 0 || !stated.is_empty() {
+            completed.push(',');
+        }
+        completed.push('"');
+        completed.push_str(member);
+        completed.push_str("\":");
+        completed.push_str(EMPTY_MAP);
+    }
+    completed.push(OBJECT_CLOSE);
+    completed
 }
 
 /// The result `ConnectionFunctionTestResult$ConnectionFunctionOutput` carries for a
