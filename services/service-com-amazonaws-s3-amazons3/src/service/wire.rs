@@ -1977,9 +1977,8 @@ pub(crate) fn withheld_canned_acl<'p>(
         .and_then(|value| value.to_str().ok())?;
     let member = header_member(input_schema, crate::state::CANNED_ACL_ARGUMENT)?;
     let withheld = permitted_values(member).is_some_and(|permitted| !permitted.contains(&value));
-    (withheld
-        && accepted_header_value(crate::state::CANNED_ACL_ARGUMENT, member, value))
-    .then_some(value)
+    (withheld && accepted_header_value(crate::state::CANNED_ACL_ARGUMENT, member, value))
+        .then_some(value)
 }
 
 /// The `x-amz-object-ownership` value `parts` carried that is outside the set

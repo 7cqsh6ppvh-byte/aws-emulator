@@ -173,10 +173,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lookup — and a value no issue of this kind ever produced is refused as malformed
         // rather than reported as an AFI that is not there. The ids this service has issued
         // are the long-form values its mint has counted
-        // ([`crate::state::ComAmazonawsEc2Amazonec2State::id_was_issued`]); the ONE reading
-        // `DeleteFpgaImage` takes of the same id, so the two operations that change a named
-        // AFI cannot disagree about which values they can read. The wider check above has
-        // already refused everything outside the printed id form.
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::id_was_issued`]), which is this
+        // operation's own recorded reading: `DeleteFpgaImage`, recorded answering NOT FOUND
+        // for an unassigned SHORT-form id, reads the wider
+        // [`crate::state::fpga_image_id_is_readable`] instead, so which reading applies is a
+        // fact of the operation. The wider check above has already refused everything outside
+        // the printed id form.
         if !store.id_was_issued(FPGA_IMAGE_ID_PREFIX, &input.fpga_image_id) {
             return Err(invalid_fpga_image_id_malformed(&input.fpga_image_id));
         }

@@ -979,29 +979,27 @@ pub fn tagged_resource_type(resource_arn: &str) -> &'static str {
     }
 }
 
-/// The predicate [`slo_arn_sentence`] states about an SLO this service ALREADY HOLDS, which
-/// is why a create naming it is refused.
-const SLO_ALREADY_EXISTS: &str = "already exists";
+/// The ONE sentence this service refuses a create whose identifier is already taken with:
+/// fixed text naming no identifier, with no trailing period.
+///
+/// A taken-identifier conflict states only the CLASS of the collision — that some resource of
+/// this service already carries the identifier the request sent — because the identifier is
+/// the one the caller itself supplied and is therefore already in its hands. Nothing of the
+/// request or of the stored record is interpolated, so every such refusal of this service
+/// reads identically however it was addressed, in whichever Region, and a client matching on
+/// the sentence matches on all of them.
+pub const IDENTIFIER_ALREADY_TAKEN: &str = "A resource with the same identifier already exists";
 
 /// The modelled `ConflictException` a create is refused with when the `Name` it sent already
 /// names a stored SLO.
 ///
-/// A conflict is a refusal ABOUT ONE PARTICULAR objective — the one that HOLDS the name — so
-/// it is worded in the SAME sentence every such refusal of this service is worded in
-/// ([`slo_arn_sentence`], which a read of an id nothing holds also answers): the resource's
-/// capitalised type name, the ARN that addresses it in single quotes, and the predicate
-/// saying what is wrong with it. Only the predicate differs between the two classes — the
-/// objective is already there rather than not there — so a client comparing the one member
-/// `ConflictException` carries learns which objective the collision was on, exactly as a 404
-/// tells it which objective it failed to resolve.
-///
-/// `stored_arn` is the ARN the STORED record carries, read off that record rather than
-/// rendered from the refused request: the sentence is about the objective that is already
-/// there, so nothing of the request that was refused — its credential scope included — reaches
-/// it, and two duplicate creates of one name read one sentence however each was addressed.
-pub fn slo_already_exists(stored_arn: &str) -> ConflictException {
+/// The sentence is [`IDENTIFIER_ALREADY_TAKEN`]: the collision is on an identifier the caller
+/// chose, so the refusal states the class of the collision and interpolates nothing — unlike
+/// a refusal about an objective the service cannot RESOLVE ([`slo_arn_sentence`]), which has
+/// to say which objective it means.
+pub fn slo_already_exists() -> ConflictException {
     ConflictException {
-        message: slo_arn_sentence(stored_arn, SLO_ALREADY_EXISTS),
+        message: IDENTIFIER_ALREADY_TAKEN.to_string(),
     }
 }
 

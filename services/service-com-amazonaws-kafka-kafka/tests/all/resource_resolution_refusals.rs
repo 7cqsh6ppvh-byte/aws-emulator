@@ -17,7 +17,8 @@
 //!    another one too: `CreateVpcConnection` cannot connect to a cluster that is
 //!    not there, which is a missing resource and not a malformed body. Every
 //!    resource family of this service words that one sentence the same way,
-//!    the replicator family included, whether or not this endpoint ever held one.
+//!    whether or not this endpoint ever held one — the REPLICATOR surface carrying
+//!    it under its own `Invalid parameter <member>: ` framing.
 //! 2. A reference is resolved BEFORE the rest of the body is read, so a request
 //!    that both names a resource this endpoint holds none of and carries a member
 //!    the service would not accept is answered about the RESOURCE.

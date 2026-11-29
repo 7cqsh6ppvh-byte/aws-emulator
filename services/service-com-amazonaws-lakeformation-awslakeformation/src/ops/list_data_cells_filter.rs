@@ -4,7 +4,7 @@
 //!
 //! Pages over the data cells filters
 //! [`crate::state::ComAmazonawsLakeformationAwslakeformationState`]'s
-//! `data_cells_filters` holds, narrowed to the table the request names — "lists all the
+//! `data_cells_filters` holds, narrowed as far as the request asks — "lists all the
 //! data cell filters on a table".
 //!
 //! What narrows the listing is the `Table` the request states: a filter belongs to the
@@ -12,12 +12,12 @@
 //! table reports that table's filters and one naming `TableWildcard` reports every filter
 //! of the database.
 //!
-//! A listing is ABOUT a table, so the request has to state one — and with it the Data
-//! Catalog that table belongs to, which this operation applies no default to. A request
-//! that states no `Table`, or a `Table` whose `CatalogId` is null, absent or empty, names
-//! no table whose filters could be listed and is refused with the modelled
-//! `InvalidInputException` before any filter is enumerated, rather than being served
-//! against the caller's own account catalog or against every filter the store holds
+//! `Table` is an OPTIONAL member, so it narrows the listing rather than defining it: a
+//! request that omits it is answered the filters of the caller's own Data Catalog, which is
+//! also the catalog a stated `Table` without a `CatalogId` belongs to — the account-id
+//! default the model documents for that member. Only a `Table` that names neither a table nor
+//! the table wildcard names nothing a filter could be on, and that is refused with the
+//! modelled `InvalidInputException` before any filter is enumerated
 //! ([`crate::state::listed_table_scope`]).
 //!
 //! The filters are reported exactly as they are held, so what a listing answers for one is
@@ -173,13 +173,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into()
         }
 
-        // The table this listing is about, and the triple a filter must carry to be ON it:
-        // the Data Catalog the request states for it — which this operation defaults
-        // nothing for — the database, and the table itself, which `TableWildcard` leaves
-        // open. Decided BEFORE the store is read, so a request that names no such table is
-        // refused rather than answered with a listing.
-        let (catalog_id, database_name, table_name) =
-            crate::state::listed_table_scope(input.table.as_ref()).map_err(invalid)?;
+        // How far this listing is narrowed, and what a filter's own identity must carry to be
+        // inside it: the Data Catalog — the one the request states for its table, else the
+        // caller's own — and, when the request states a table, the database and the table
+        // itself, which `TableWildcard` leaves open. Decided BEFORE the store is read, so a
+        // request naming a table no filter could be on is refused rather than answered.
+        let scope = crate::state::listed_table_scope(input.table.as_ref()).map_err(invalid)?;
 
         // An opaque continuation token is either one this service minted — naming the
         // filter key the previous page stopped on — or not a token at all.
@@ -205,9 +204,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .data_cells_filters
             .iter()
             .filter(|(_, filter)| {
-                filter.table_catalog_id == catalog_id
-                    && filter.database_name == database_name
-                    && table_name
+                filter.table_catalog_id == scope.catalog_id
+                    && scope
+                        .database_name
+                        .as_ref()
+                        .is_none_or(|name| filter.database_name == *name)
+                    && scope
+                        .table_name
                         .as_ref()
                         .is_none_or(|name| filter.table_name == *name)
             })

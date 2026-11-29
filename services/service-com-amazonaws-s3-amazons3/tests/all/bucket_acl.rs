@@ -75,6 +75,11 @@ const BUCKET_CANNED_ACL_VALUES: [&str; 5] = [
     "log-delivery-write",
 ];
 
+/// The canned ACL the User Guide's table documents for a BUCKET that `BucketCannedACL` does
+/// not publish: "the `LogDelivery` group gets `WRITE` and `READ_ACP` permissions on the
+/// bucket".
+const LOG_DELIVERY_WRITE: &str = "log-delivery-write";
+
 /// One grant as `GetBucketAcl` reports it: who, named how, and what they may do.
 ///
 /// `pub(crate)`, like the four helpers below it and the two readers further down: the
@@ -804,7 +809,18 @@ async fn a_refused_acl_changes_nothing() {
             String::from_utf8_lossy(&put.body)
         );
     }
-    let _ = owner;
+    // The last of those rows was the table's own bucket row: the grants it stands for are the
+    // ones that row states.
+    assert_eq!(
+        reported_grants(&get_acl(&router, bucket).await),
+        vec![
+            user_grant(&owner, PERMISSION_FULL_CONTROL),
+            group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE),
+            group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_READ_ACP),
+        ],
+        "case {LOG_DELIVERY_WRITE:?}: expected the owner's FULL_CONTROL and the LogDelivery \
+         group's WRITE and READ_ACP"
+    );
 }
 
 #[tokio::test]

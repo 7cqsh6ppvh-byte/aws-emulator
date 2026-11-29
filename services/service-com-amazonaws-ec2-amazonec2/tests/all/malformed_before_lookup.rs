@@ -36,7 +36,7 @@ use std::time::Instant;
 
 use ec2::ops::cancel_export_task::export_task_id_is_well_formed;
 use ec2::state::{
-    ComAmazonawsEc2Amazonec2State as Ec2State, fpga_image_id_is_well_formed,
+    ComAmazonawsEc2Amazonec2State as Ec2State, fpga_image_id_is_short_form,
     image_usage_report_id_is_well_formed, s3_bucket_name_is_well_formed,
     secondary_network_id_is_well_formed,
 };
@@ -201,7 +201,10 @@ impl Call {
 fn is_well_formed(call: Call, value: &str) -> bool {
     match call {
         Call::CancelExportTask => export_task_id_is_well_formed(value),
-        Call::DeleteFpgaImage => fpga_image_id_is_well_formed(value),
+        // The AFI delete DECODES EC2's obfuscated LONG id form before any lookup, so only the
+        // SHORT form — whose eight hexadecimal digits ARE the identifier — is a value it reads
+        // without resolving it first.
+        Call::DeleteFpgaImage => fpga_image_id_is_short_form(value),
         Call::DeleteImageUsageReport => image_usage_report_id_is_well_formed(value),
         Call::DeleteSecondaryNetwork => secondary_network_id_is_well_formed(value),
         Call::CreateRestoreImageTask => s3_bucket_name_is_well_formed(value),
@@ -233,6 +236,14 @@ fn malformed_rows() -> Vec<(Call, String, String)> {
             Call::DeleteFpgaImage,
             "an upper-case suffix",
             "afi-0123456789ABCDEF0",
+        ),
+        (
+            // The long form is an obfuscated identifier this delete decodes, so a
+            // hand-written one — astronomically above every value the mint has reached — is
+            // not a value it can read at all.
+            Call::DeleteFpgaImage,
+            "a hand-written long-form id the mint never issued",
+            "afi-0123456789abcdef0",
         ),
         (
             Call::DeleteImageUsageReport,
@@ -276,11 +287,6 @@ fn well_formed_rows() -> Vec<(Call, String, String)> {
             Call::CancelExportTask,
             "an instance export task id in the long form",
             "export-i-0123456789abcdef0",
-        ),
-        (
-            Call::DeleteFpgaImage,
-            "an AFI id in the long form",
-            "afi-0123456789abcdef0",
         ),
         (
             Call::DeleteFpgaImage,

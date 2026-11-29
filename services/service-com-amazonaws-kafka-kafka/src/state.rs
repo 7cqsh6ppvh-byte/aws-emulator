@@ -992,8 +992,11 @@ pub const CLUSTER_VERSION_NOT_CURRENT_MESSAGE: &str =
 /// [`CLUSTER_VERSION_NOT_CURRENT_MESSAGE`] — neither the stored version nor the
 /// submitted one appears in it — and worded as MSK words it for this resource:
 /// the Replicator API calls the replication it runs a connector, and the sentence
-/// is prefixed with the member at fault. Shared by every operation of this
-/// service that quotes a replicator's version, so one condition gets one wording.
+/// is prefixed with the member at fault. That prefix is this surface's framing,
+/// which [`parameter_fault_sentence`] owns and which this constant spells by
+/// hand because a `const` cannot call it: change one and change the other.
+/// Shared by every operation of this service that quotes a replicator's version,
+/// so one condition gets one wording.
 pub const REPLICATOR_VERSION_NOT_CURRENT_MESSAGE: &str =
     "Invalid parameter currentVersion: The version of the connector isn\u{2019}t current. \
      Check the current version and try again.";

@@ -3,13 +3,13 @@
 //! The sentence a 409 `ConflictException` states, against the sentence the 404 of the SAME
 //! objective states.
 //!
-//! RULE: a create refused because the identifier it sent is already taken addresses the
-//! objective that HOLDS it by its ARN — the same sentence form a refusal this service words
-//! about ONE PARTICULAR objective takes (a read of an objective nothing holds), under the
-//! predicate that the objective is already there instead of the one saying it is not.
-//! `ConflictException` carries one `Message` member and the model states no text for it, so
-//! the wording IS the contract a client reads; only the ARN of the objective varies, and
-//! nothing of the refused request reaches it.
+//! RULE: a create refused because the identifier it sent is already taken states only the
+//! CLASS of the collision — fixed text naming no identifier, since the identifier is the one
+//! the caller itself supplied — whereas a refusal this service words about ONE PARTICULAR
+//! objective it cannot resolve (a read of an objective nothing holds) addresses that
+//! objective by its ARN. `ConflictException` carries one `Message` member and the model
+//! states no text for it, so the wording IS the contract a client reads; it has no variable
+//! part, so nothing of the refused request and nothing of the stored record reaches it.
 //!
 //! The rows span what the rule generalises over: the form the objective's `Name` takes (the
 //! character classes the modelled `ServiceLevelObjectiveName` pattern
@@ -23,7 +23,7 @@
 
 use serde_json::{json, Value};
 
-use crate::refusal_prose::objective_already_exists;
+use crate::refusal_prose::OBJECTIVE_ALREADY_EXISTS;
 use crate::resource_tags::slo_arn;
 use crate::slo_evaluation_kind::request_based_sli_config;
 use crate::slo_lifecycle::{call, create, name_path_segment, router, sli_config};
@@ -85,10 +85,10 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The 409 a taken `Name` earns states the ARN of the objective that holds that name — and the
-/// 404 a name nothing holds earns states the same ARN under the other predicate.
+/// The 409 a taken `Name` earns names no identifier at all — while the 404 a name nothing
+/// holds earns addresses the objective it failed to resolve by its ARN.
 #[tokio::test]
-async fn a_conflict_and_a_not_found_state_one_arn_under_two_predicates() {
+async fn a_conflict_names_no_identifier_while_a_not_found_states_the_arn() {
     for row in rows() {
         let router = router();
         let mut stored = row.stored.clone();
@@ -126,24 +126,24 @@ async fn a_conflict_and_a_not_found_state_one_arn_under_two_predicates() {
             row.case
         );
         let message = answer["Message"].as_str().unwrap_or_default().to_string();
-        let expected = objective_already_exists(&row.name);
+        let expected = OBJECTIVE_ALREADY_EXISTS;
         assert_eq!(
             message, expected,
             "case {}: expected {expected:?}, got {message:?}",
             row.case
         );
-        // The one variable part is the ARN of the objective the name is held by: nothing of
-        // the refused create's own body reaches the sentence.
+        // The sentence has no variable part: neither the ARN of the objective the name is
+        // held by nor anything of the refused create's own body reaches it.
         assert!(
-            message.contains(&stored_arn) && !message.contains("a second attempt"),
-            "case {}: expected a sentence naming {stored_arn:?} and nothing of the refused \
-             body, got {message:?}",
+            !message.contains(&stored_arn) && !message.contains("a second attempt"),
+            "case {}: expected a sentence naming neither {stored_arn:?} nor anything of the \
+             refused body, got {message:?}",
             row.case
         );
 
-        // The other refusal class, the one saying the objective is NOT there: a read of a
-        // name nothing holds, which states the ARN it addressed under the other predicate.
-        // That predicate is what tells a client which of the two happened.
+        // The OTHER refusal class, the one saying the objective is NOT there: a read of a
+        // name nothing holds, which DOES address the ARN it failed to resolve. That is what
+        // tells a client which of the two happened.
         let (status, missing) = call(
             &router,
             "GET",

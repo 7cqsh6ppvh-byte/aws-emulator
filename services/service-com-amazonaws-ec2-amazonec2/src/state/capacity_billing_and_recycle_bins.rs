@@ -675,6 +675,46 @@ pub fn fpga_image_id_is_well_formed(id: &str) -> bool {
         && id_is_not_the_null_id(FPGA_IMAGE_ID_PREFIX, id)
 }
 
+/// Whether `id` carries EC2's SHORT id form for an Amazon FPGA Image: the `afi-` prefix and
+/// exactly [`SHORT_RESOURCE_ID_DIGITS`] lowercase hexadecimal digits, of which not every digit
+/// is `0` ([`fpga_image_id_is_well_formed`] reads the published forms and the placeholder).
+///
+/// Those digits ARE the identifier in that form, so there is nothing for the service to decode
+/// in such a value: an operation that decodes an AFI id before any lookup still reads this one
+/// ([`fpga_image_id_is_readable`]). The ONE spelling of that question, so the reader and the
+/// suites that drive it cannot drift.
+pub fn fpga_image_id_is_short_form(id: &str) -> bool {
+    fpga_image_id_is_well_formed(id)
+        && id
+            .strip_prefix(FPGA_IMAGE_ID_PREFIX)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|suffix| suffix.len() == SHORT_RESOURCE_ID_DIGITS)
+}
+
+/// Whether `id` is an AFI id an operation that ACTS on one named AFI can DECODE, which is
+/// what such an operation asks before it looks anything up.
+///
+/// EC2's LONG id form is an obfuscated identifier the service decodes ahead of the lookup, so
+/// a long-form value no issue of this kind ever produced cannot be decoded at all and is
+/// refused `InvalidFpgaImageID.Malformed`: the ids this service has issued are the long-form
+/// values its own mint has counted ([`ComAmazonawsEc2Amazonec2State::id_was_issued`]), and a
+/// hand-written long id sits astronomically above that counter. The SHORT form carries no
+/// such obfuscation ([`fpga_image_id_is_short_form`]), so a short-form id of the published
+/// shape is readable whether or not anything is stored under it, and reaches the lookup that
+/// reports [`INVALID_FPGA_IMAGE_ID_NOT_FOUND`].
+///
+/// Both halves are what the recorded refusals of `DeleteFpgaImage` carry: a long-form AFI id
+/// written out by hand is `InvalidFpgaImageID.Malformed`, while an unassigned SHORT-form one
+/// is `InvalidFpgaImageID.NotFound`. Which reading an operation applies is a fact of that
+/// OPERATION, recorded by its caller, exactly as it is for an AFI id read by SHAPE alone
+/// ([`require_fpga_image_by_id_shape`]).
+pub fn fpga_image_id_is_readable(store: &ComAmazonawsEc2Amazonec2State, id: &str) -> bool {
+    if fpga_image_id_is_short_form(id) {
+        return true;
+    }
+    store.id_was_issued(FPGA_IMAGE_ID_PREFIX, id)
+}
+
 /// Refuse a request that named an AFI id the account holds no FPGA image for: HTTP 400
 /// `InvalidFpgaImageID.NotFound`.
 ///

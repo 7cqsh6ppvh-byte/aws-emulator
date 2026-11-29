@@ -3,10 +3,10 @@
 //! ONE sentence for every way a create reaches this service's name-uniqueness guard.
 //!
 //! RULE: a create refused because the identifier it sent already names a resource this
-//! service holds answers 409 `ConflictException` with that error class's own sentence, whose
-//! only variable part is the ARN of the objective that holds the name — so two refusals on
-//! one name read byte-identically however the guard was reached, and nothing of the request
-//! that was refused is in either. `ConflictException` models a single `Message` member, so
+//! service holds answers 409 `ConflictException` with that error class's own sentence, which
+//! has no variable part at all — so two refusals read byte-identically however the guard was
+//! reached, and nothing of the request that was refused, nor of the record it collided with,
+//! is in either. `ConflictException` models a single `Message` member, so
 //! that prose is the whole detail a client branches on.
 //!
 //! Where [`crate::refusal_prose`] owns the WORDING and [`crate::slo_conflict_invariance`] the
@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::refusal_prose::objective_already_exists;
+use crate::refusal_prose::OBJECTIVE_ALREADY_EXISTS;
 use crate::resource_tags::slo_arn;
 use crate::slo_evaluation_kind::request_based_sli_config;
 use crate::slo_lifecycle::{call, create, name_path_segment, router, sli_config};
@@ -44,18 +44,18 @@ fn names() -> Vec<String> {
     ]
 }
 
-/// Assert `message` is the conflict class's sentence about the objective `name` addresses:
-/// the ARN that addresses it, and nothing of the request that was refused.
+/// Assert `message` is the conflict class's sentence: fixed text naming neither the objective
+/// `name` addresses nor anything of the request that was refused.
 fn assert_names_the_objective(case: &str, name: &str, message: &str) {
-    let expected = objective_already_exists(name);
+    let expected = OBJECTIVE_ALREADY_EXISTS;
     assert_eq!(
         message, expected,
         "case {case}: expected {expected:?}, got {message:?}"
     );
     let arn = slo_arn(name);
     assert!(
-        message.contains(&arn),
-        "case {case}: expected a sentence naming {arn:?}, got {message:?}"
+        !message.contains(&arn),
+        "case {case}: expected a sentence naming no ARN, not {arn:?}, got {message:?}"
     );
 }
 
@@ -75,7 +75,7 @@ fn refusal(case: &str, status: u16, answer: &Value) -> String {
 
 /// RULE: every SEQUENTIAL entry into the guard — the same request again, the other service
 /// level indicator under the same name, and a name re-taken after a delete freed it — reads
-/// the one sentence about the objective that holds the name.
+/// the one sentence of the conflict class.
 #[tokio::test]
 async fn every_sequential_conflict_reads_one_sentence_about_the_stored_objective() {
     for name in names() {
@@ -163,7 +163,7 @@ async fn every_sequential_conflict_reads_one_sentence_about_the_stored_objective
         );
 
         // Every entry into the guard on this name read ONE sentence, byte for byte — the
-        // second record it collided with is addressed by the same ARN as the first.
+        // second record it collided with reads the same as the first.
         assert_eq!(
             seen.len(),
             1,
@@ -174,7 +174,7 @@ async fn every_sequential_conflict_reads_one_sentence_about_the_stored_objective
 
 /// RULE, the CONCURRENT entry into the same guard: of N creates arriving together on one
 /// name exactly one is admitted, and each loser reads the SAME sentence a sequential
-/// duplicate reads — the one about the objective that was admitted.
+/// duplicate reads.
 ///
 /// The rows differ along how many callers race (two, and a pool large enough that losers are
 /// refused from several threads) and along the name's form, and each racer sends a DIFFERENT
@@ -245,7 +245,7 @@ async fn every_racing_loser_reads_the_same_sentence_about_the_admitted_objective
         );
         assert_eq!(
             seen.iter().next().map(String::as_str),
-            Some(objective_already_exists(name).as_str()),
+            Some(OBJECTIVE_ALREADY_EXISTS),
             "case {case}: expected the racing losers to read the sentence a sequential \
              duplicate reads, got {seen:?}"
         );

@@ -2025,57 +2025,63 @@ pub fn empty_member_refusal(member: &str) -> String {
     format!("{member} should not be null or empty")
 }
 
-/// The (catalog, database, table) triple a filter listing narrows to — what a filter's own
-/// identity must carry to be ON the table the request names — or why the request names no
-/// such table, as the message of the modelled `InvalidInputException` the reader answers
-/// with.
+/// How far a filter listing is NARROWED — what a filter's own identity must carry to be
+/// inside it — or why the request names no table to list the filters of, as the message of
+/// the modelled `InvalidInputException` the reader answers with.
 ///
 /// Three rules, all about the one `Table` member:
 ///
-/// * the listing is about the filters "on a table"
-///   (`smithy_query(query="operation",operation="ListDataCellsFilter")`), so the request
-///   STATES that table: a request carrying no `Table` at all names no table to list the
-///   filters of, and is refused rather than answered with every filter the store holds;
-/// * the Data Catalog that table belongs to is part of naming it, and this operation
-///   applies NO default to it: a listing whose `CatalogId` is null, absent or empty is
-///   refused with [`empty_member_refusal`] rather than served against the caller's own
-///   account catalog. (`CatalogIdString` documents an account-id default and gives the
-///   member a minimum length of one; the recorded answer to a listing that leaves the
-///   member out is this refusal, so the default documented on the SHAPE is not one this
-///   operation applies. The operations that do apply it keep it — see
-///   [`resolve_catalog_id`].)
-/// * the table itself is named one of the two ways `TableResource` states in prose: "At
+/// * `Table` is an OPTIONAL member ("A table in the Glue Data Catalog.",
+///   `smithy_query(query="doc",shape="ListDataCellsFilterRequest",member="Table")`), so it
+///   NARROWS the listing rather than defining it: a request that omits it is answered the
+///   filters of the caller's own Data Catalog, not refused;
+/// * the Data Catalog a stated table belongs to carries the default the model documents for
+///   it: "The identifier for the Data Catalog. By default, it is the account ID of the
+///   caller." (`smithy_query(query="shape",shape="TableResource")`, member `CatalogId`) — so a
+///   table stated without one, or with an empty one, is the caller's own account catalog
+///   ([`resolve_catalog_id`], the one place this service applies that default), which is the
+///   same catalog an omitted `Table` leaves the listing in;
+/// * a STATED table is named one of the two ways `TableResource` states in prose: "At
 ///   least one of `TableResource$Name` or `TableResource$TableWildcard` is required."
 ///   (`smithy_query(query="doc",shape="TableResource",member="TableWildcard")`), and naming
 ///   both names no table ([`TABLE_NAME_AND_WILDCARD`]) — the same choice
 ///   [`validate_resource`] holds a grant's table to, read here because a listing names its
 ///   table OUTSIDE a `Resource`.
 ///
-/// The table member of the triple is `None` for a `TableWildcard`, which narrows the
-/// listing to the database rather than to one table.
-pub fn listed_table_scope(
-    table: Option<&TableResource>,
-) -> Result<(String, String, Option<String>), String> {
+/// Each narrowing the request did not ask for is `None`: the database is open when no `Table`
+/// is stated, and the table is open for a `TableWildcard` too, which narrows the listing to
+/// the database rather than to one table.
+pub struct ListedFilterScope {
+    /// The Data Catalog every reported filter belongs to.
+    pub catalog_id: String,
+    /// The database every reported filter belongs to, or `None` when the request stated no
+    /// table at all.
+    pub database_name: Option<String>,
+    /// The table every reported filter is on, or `None` for a `TableWildcard` and for a
+    /// request that stated no table.
+    pub table_name: Option<String>,
+}
+
+/// The scope [`ListedFilterScope`] describes, read off a listing's `Table` member.
+pub fn listed_table_scope(table: Option<&TableResource>) -> Result<ListedFilterScope, String> {
     let Some(table) = table else {
-        return Err(empty_member_refusal(TABLE_RESOURCE_CATALOG_ID));
+        return Ok(ListedFilterScope {
+            catalog_id: resolve_catalog_id(None),
+            database_name: None,
+            table_name: None,
+        });
     };
-    let Some(catalog_id) = table
-        .catalog_id
-        .as_deref()
-        .filter(|catalog_id| !catalog_id.is_empty())
-    else {
-        return Err(empty_member_refusal(TABLE_RESOURCE_CATALOG_ID));
-    };
+    let catalog_id = resolve_catalog_id(table.catalog_id.as_deref());
     match (table.name.is_some(), table.table_wildcard.is_some()) {
         (true, true) => return Err(TABLE_NAME_AND_WILDCARD.to_string()),
         (false, false) => return Err("Table must name either Name or TableWildcard".to_string()),
         _ => {}
     }
-    Ok((
-        catalog_id.to_string(),
-        table.database_name.clone(),
-        table.name.clone(),
-    ))
+    Ok(ListedFilterScope {
+        catalog_id,
+        database_name: Some(table.database_name.clone()),
+        table_name: table.name.clone(),
+    })
 }
 
 /// The table permissions Lake Formation records at COLUMN scope.

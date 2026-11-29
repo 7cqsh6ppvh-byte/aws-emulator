@@ -47,7 +47,7 @@ use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, EXPORT_TASK_STATE_ACTIVE,
     EXPORT_TASK_STATE_CANCELLED, EXPORT_TASK_STATE_CANCELLING, EXPORT_TASK_STATE_COMPLETED,
     FPGA_IMAGE_GLOBAL_ID_PREFIX, FPGA_IMAGE_ID_PREFIX, FpgaImageRecord,
-    IMAGE_USAGE_REPORT_ID_PREFIX, ImageSpec, TRANSITION_DELAY, fpga_image_id_is_well_formed,
+    IMAGE_USAGE_REPORT_ID_PREFIX, ImageSpec, TRANSITION_DELAY, fpga_image_id_is_short_form,
     fpga_image_payload_bytes,
     MAX_S3_BUCKET_NAME_CHARS, MIN_S3_BUCKET_NAME_CHARS, RECYCLE_BIN_PAGE_SIZE_RANGE,
     VOLUME_ATTACHMENT_STATE_ATTACHED, VOLUME_ATTACHMENT_STATE_DETACHING, VOLUME_STATE_AVAILABLE,
@@ -412,18 +412,20 @@ async fn an_fpga_image_id_is_resolved_malformed_before_not_found() {
 }
 
 /// The code `action` answers for `fpga_image_id`, given the `decoded` code the operation that
-/// decodes the identifier answers.
+/// decodes the LONG identifier answers.
 ///
-/// The delete RESOLVES the id it read, by the form this kind publishes — `afi-` and one of the
-/// two issued digit counts, the all-zero placeholder excepted — so a value of that form the
-/// account holds no AFI under is a resource that is missing to it, where the reset reads the
-/// identifier itself and cannot read such a value at all.
+/// Both operations decode EC2's obfuscated long id form before any lookup, so a long-form
+/// value no issue of this kind ever produced is unreadable to both. What separates them is the
+/// SHORT form — `afi-` and eight hexadecimal digits, the all-zero placeholder excepted — whose
+/// digits ARE the identifier: the delete reads such a value and reports an AFI the account
+/// does not have, where the reset reads only issued long-form identifiers.
 fn expected_fpga_image_code<'code>(
     action: &str,
     fpga_image_id: &str,
     decoded: &'code str,
 ) -> &'code str {
-    if action == "DeleteFpgaImage" && fpga_image_id_is_well_formed(fpga_image_id) {
+    let short_form = fpga_image_id_is_short_form(fpga_image_id);
+    if action == "DeleteFpgaImage" && short_form {
         return "InvalidFpgaImageID.NotFound";
     }
     decoded

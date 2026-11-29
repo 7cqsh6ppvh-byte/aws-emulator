@@ -491,9 +491,11 @@ async fn an_afi_id_and_an_attribute_are_resolved_in_one_order() {
     // The wording is the ANSWERING OPERATION's own, and it names the id the REQUEST carried:
     // this describe REPORTS on the id it was given, so a hand-written id the account holds no
     // AFI under draws EC2's common missing-id sentence naming the `fpga-image` resource type;
-    // the delete RESOLVES that id and answers the AFI kind's own not-found sentence for it,
-    // while the reset DECODES the identifier, which makes a value the mint never issued
-    // unreadable to it.
+    // the delete reads the SHORT id form, whose eight hexadecimal digits are the identifier
+    // itself, and answers the AFI kind's own not-found sentence for one the account holds no
+    // AFI under, while a hand-written LONG-form value is one neither the delete nor the reset
+    // can decode.
+    let short_unknown = "afi-12345678";
     let resolver_rows: [(&str, Params, String); 3] = [
         (
             "DescribeFpgaImageAttribute",
@@ -513,8 +515,8 @@ async fn an_afi_id_and_an_attribute_are_resolved_in_one_order() {
         ),
         (
             "DeleteFpgaImage",
-            vec![p("FpgaImageId", UNKNOWN_FPGA_IMAGE_ID)],
-            format!("Image ID '{UNKNOWN_FPGA_IMAGE_ID}' not found."),
+            vec![p("FpgaImageId", short_unknown)],
+            format!("Image ID '{short_unknown}' not found."),
         ),
     ];
     for (action, params, expected_message) in resolver_rows {

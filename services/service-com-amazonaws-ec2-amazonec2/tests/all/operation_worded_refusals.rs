@@ -14,10 +14,11 @@
 //! 2. A refusal about a resource named by a PAIR names both sides of it: a duplicate static
 //!    route of a transit gateway names the destination the request sent and the route table it
 //!    addressed.
-//! 3. An id in a FORM its kind publishes that the account holds nothing under is the
-//!    not-found class, and only a value OUTSIDE that form is the malformed one —
-//!    `DeleteFpgaImage` resolves the AFI id it reads rather than asking whether this store's
-//!    own mint handed the value out.
+//! 3. An id a delete can READ that the account holds nothing under is the
+//!    not-found class, and a value it cannot read is the malformed one —
+//!    `DeleteFpgaImage` decodes EC2's obfuscated LONG id form before any lookup, so only a
+//!    long-form value its own mint could have handed out is readable, while the SHORT form,
+//!    whose eight hexadecimal digits ARE the identifier, reaches the lookup.
 //! 4. One code is worded one way: a Capacity Reservation Fleet id that resolves to nothing
 //!    reads the same whichever operation answers it.
 //! 5. WHICH sentence an operation words a code with is that operation's own: the acceptance of
@@ -317,17 +318,21 @@ async fn a_duplicate_transit_gateway_route_names_the_destination_and_its_route_t
 }
 
 // ---------------------------------------------------------------------------
-// RULE 3: the AFI delete resolves the id it reads
+// RULE 3: the AFI delete decodes the id it reads
 // ---------------------------------------------------------------------------
 
-/// RULE 3: `DeleteFpgaImage` answers an AFI id in one of the two published forms that the
+/// RULE 3: `DeleteFpgaImage` answers an AFI id it can READ that the
 /// account holds no image under with the not-found class and that operation's own sentence,
-/// and only a value OUTSIDE the form with the malformed class — so a client that retries a
-/// not-found never loops on input it should have been told is unreadable.
+/// and a value it cannot read with the malformed class — so a client that retries a
+/// not-found never loops on input it should have been told is unreadable. What it can read is
+/// the SHORT published form, whose eight hexadecimal digits are the identifier itself, and a
+/// LONG-form value its own mint could have issued, that form being an obfuscated identifier
+/// the service decodes before any lookup.
 ///
 /// The rows move which published form an unresolved id is written in and which way a value
-/// falls outside the form (the prefix alone, another kind's prefix, a digit count between the
-/// forms, a non-hexadecimal digit, upper case, the all-zero placeholder), and the delete of a
+/// falls outside what the delete can read (the prefix alone, another kind's prefix, a digit
+/// count between the forms, a non-hexadecimal digit, upper case, the all-zero placeholder, a
+/// hand-written long form), and the delete of a
 /// stored AFI at the end shows that the table refused the IDS it named rather than the
 /// operation.
 #[tokio::test]
@@ -339,22 +344,22 @@ async fn an_unassigned_afi_id_of_the_published_form_is_not_found_rather_than_mal
     let long_echo = format!("afi-{}", "a".repeat(MAX_ECHOED_RESOURCE_ID_CHARS * 2));
     let rows: Vec<(&str, String, &str, String)> = vec![
         (
-            "the long id form, which nothing is stored under",
-            "afi-0123456789abcdef0".to_string(),
-            INVALID_FPGA_IMAGE_ID_NOT_FOUND,
-            "Image ID 'afi-0123456789abcdef0' not found.".to_string(),
-        ),
-        (
             "the short id form, which nothing is stored under",
             "afi-12345678".to_string(),
             INVALID_FPGA_IMAGE_ID_NOT_FOUND,
             "Image ID 'afi-12345678' not found.".to_string(),
         ),
         (
+            "a hand-written long-form id the mint never issued",
+            "afi-0123456789abcdef0".to_string(),
+            INVALID_FPGA_IMAGE_ID_MALFORMED,
+            "Image ID 'afi-0123456789abcdef0' is invalid.".to_string(),
+        ),
+        (
             "a long-form id whose leading digit is above zero",
             "afi-1234567890abcdef0".to_string(),
-            INVALID_FPGA_IMAGE_ID_NOT_FOUND,
-            "Image ID 'afi-1234567890abcdef0' not found.".to_string(),
+            INVALID_FPGA_IMAGE_ID_MALFORMED,
+            "Image ID 'afi-1234567890abcdef0' is invalid.".to_string(),
         ),
         (
             "the prefix alone",

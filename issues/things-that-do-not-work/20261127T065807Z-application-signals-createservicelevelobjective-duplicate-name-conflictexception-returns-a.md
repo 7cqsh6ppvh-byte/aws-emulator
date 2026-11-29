@@ -11,6 +11,16 @@ Issue-Commit: a979fccb6b52301cb1b692ed521070b8834453a1
 
 # application-signals CreateServiceLevelObjective duplicate-Name ConflictException returns a generic conflict sentence instead of the recorded Slo-already-exists message
 
+> _SUPERSEDED \u2014 DO NOT RE-APPLY. The wording this report asks for
+> (`Slo with arn '<arn>' already exists.`) has now been implemented TWICE, and each time it
+> regressed the behavioural units `application-signals.slo-duplicate-name-conflict-rejected`
+> and `application-signals.concurrent-create-slo-same-name-exactly-one-wins`, which record AWS
+> answering a duplicate `Name` with the fixed, identifier-free sentence
+> `A resource with the same identifier already exists` (no ARN, no trailing period). Those
+> recorded responses are the authority, so the generic sentence this report calls a defect is
+> the correct one and has been restored; see
+> `issues/things-that-now-work/20261105T081430Z-application-signals-createservicelevelobjective-conflictexception-message-is-generic-instead-of-naming.md`._
+
 > _Note: this issue was identified against the code base at commit `a979fccb6b52301cb1b692ed521070b8834453a1`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

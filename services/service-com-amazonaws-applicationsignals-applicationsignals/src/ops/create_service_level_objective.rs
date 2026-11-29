@@ -263,16 +263,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::region_of(ctx.parts());
         let mut store = state.lock();
 
-        // A second create under a name already stored is a conflict about the objective that
-        // HOLDS that name, worded in the sentence this service words every refusal about one
-        // particular objective in ([`crate::state::slo_already_exists`]): the ARN that
-        // addresses the stored record \u2014 read off that record, so nothing of the refused
-        // request reaches it \u2014 and the predicate that it is already there. The check and the
-        // insert below both run under this one lock, so of N creates racing on one name
-        // exactly one is admitted and every other is refused about the admitted one.
-        if let Some(existing) = store.slos.get(input.name.as_str()) {
+        // A second create under a name already stored is a taken-identifier conflict, worded
+        // in the one sentence this service refuses those with
+        // ([`crate::state::slo_already_exists`]): fixed text that interpolates nothing, so
+        // nothing of the refused request and nothing of the stored record reaches it. The
+        // check and the insert below both run under this one lock, so of N creates racing on
+        // one name exactly one is admitted and every other is refused.
+        if store.slos.contains_key(input.name.as_str()) {
             return Err(CreateServiceLevelObjectiveErrorModeled::ConflictException(
-                crate::state::slo_already_exists(&existing.arn),
+                crate::state::slo_already_exists(),
             )
             .into());
         }

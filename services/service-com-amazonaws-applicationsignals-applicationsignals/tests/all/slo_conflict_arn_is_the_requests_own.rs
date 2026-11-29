@@ -1,34 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH ARN the taken-name conflict of `CreateServiceLevelObjective` states: the one the
-//! request that CREATED the objective minted, and never one re-rendered from the refused
-//! request.
+//! WHAT the taken-identifier conflict of `CreateServiceLevelObjective` states across Regions:
+//! nothing of the request, nothing of the stored record, and no Region at all.
 //!
-//! RULE: the `ConflictException` a create whose `Name` is already stored earns states the ARN
-//! of the objective that HOLDS that name — the ARN the admitted create answered, whose Region
-//! segment is the one THAT create was signed for — followed by the predicate that it is
-//! already there. So the sentence is rendered from the stored record, with no part of it fixed
-//! text beyond the form: `Slo with arn '<arn>' already exists.` reads about a different
-//! objective in every Region, and reads the same however the refused create was addressed.
+//! RULE: the `ConflictException` a create whose `Name` is already stored earns states fixed
+//! text saying a resource already carries the identifier the request sent, with no variable
+//! part — so it reads identically whichever Region the objective was created in, whichever
+//! Region the refused create was signed for, and whatever that create's body carried.
 //!
 //! Where [`crate::refusal_prose`] owns the sentence's WORDING and
 //! [`crate::slo_conflict_invariance`] its invariance over the refused body, this suite pins
-//! its VARIABLE part: the rows differ along the Region the objective was created in (which is
-//! where the ARN's Region segment comes from), along the Region the REFUSED create is signed
-//! in (which reaches the sentence nowhere), and along the name's form — the character classes
-//! the modelled `ServiceLevelObjectiveName` pattern
+//! its invariance over ADDRESSING: the rows differ along the Region the objective was created
+//! in, along the Region the REFUSED create is signed in, and along the name's form — the
+//! character classes the modelled `ServiceLevelObjectiveName` pattern
 //! `^[0-9A-Za-z][-._0-9A-Za-z ]{0,126}[0-9A-Za-z]$` admits
 //! (`smithy_query(query="operation",operation="CreateServiceLevelObjective")`), including the
 //! shortest name it admits and one of the maximum length.
 //!
-//! The admitted side is driven throughout: the first create is served, and the record the
-//! refusal named is read back by the ARN the sentence states, so the value the client is
-//! handed resolves.
+//! The admitted side is driven throughout: the first create is served, and the record it
+//! stored is read back by the ARN THAT create minted — which the refusal left untouched even
+//! though it never names it.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::resource_tags::SLO_RESOURCE_TYPE;
+use crate::refusal_prose::OBJECTIVE_ALREADY_EXISTS;
 use crate::slo_evaluation_kind::request_based_sli_config;
 use crate::slo_lifecycle::{arn_uri_segment, name_path_segment, router, sli_config, ACCOUNT};
 
@@ -143,9 +139,9 @@ fn slo_arn_in(region: &str, name: &str) -> String {
     format!("arn:aws:application-signals:{region}:{ACCOUNT}:slo/{name}")
 }
 
-/// RULE: the conflict states the ARN of the objective holding the name, carrying the Region
-/// that objective was created in whatever Region the refused create was signed in — and that
-/// ARN resolves the stored record.
+/// RULE: the conflict states the conflict class's fixed sentence, naming neither the
+/// objective that holds the identifier nor any Region — and the ARN the admitted create
+/// minted still resolves the stored record.
 #[tokio::test]
 async fn a_taken_name_is_refused_about_the_arn_of_the_objective_holding_it() {
     for row in rows() {
@@ -185,18 +181,25 @@ async fn a_taken_name_is_refused_about_the_arn_of_the_objective_holding_it() {
             row.case
         );
         let message = answer["Message"].as_str().unwrap_or_default().to_string();
-        let expected = format!("{SLO_RESOURCE_TYPE} with arn '{expected_arn}' already exists.");
+        let expected = OBJECTIVE_ALREADY_EXISTS;
         assert_eq!(
             message, expected,
             "case {}: expected {expected:?}, got {message:?}",
             row.case
         );
-        // The one variable part is the stored objective's ARN: nothing of the refused request
-        // reaches the sentence — not its body, and not the Region it was signed in.
+        // The sentence has no variable part: nothing of the refused request reaches it, and
+        // neither does the stored record's own ARN or either Region.
         assert!(
             !message.contains("a second attempt") && !message.contains("team"),
             "case {}: expected a sentence carrying nothing of the refused body, got {message:?}",
             row.case
+        );
+        assert!(
+            !message.contains(&expected_arn) && !message.contains(row.created_in),
+            "case {}: expected a sentence naming neither {expected_arn:?} nor {:?}, got \
+             {message:?}",
+            row.case,
+            row.created_in
         );
         if row.refused_in != row.created_in {
             assert!(
@@ -207,8 +210,8 @@ async fn a_taken_name_is_refused_about_the_arn_of_the_objective_holding_it() {
             );
         }
 
-        // The ARN the sentence states RESOLVES: it addresses the record the admitted create
-        // stored, which the refused create left untouched.
+        // The ARN the ADMITTED create minted RESOLVES, which is how a client recovers the
+        // record it collided with: the refused create left it untouched.
         let (status, fetched) = call_in(
             &router,
             row.created_in,
@@ -219,7 +222,7 @@ async fn a_taken_name_is_refused_about_the_arn_of_the_objective_holding_it() {
         .await;
         assert_eq!(
             status, 200,
-            "case {}: expected the ARN the refusal states to resolve, got {status} with \
+            "case {}: expected the ARN the admitted create minted to resolve, got {status} with \
              {fetched}",
             row.case
         );

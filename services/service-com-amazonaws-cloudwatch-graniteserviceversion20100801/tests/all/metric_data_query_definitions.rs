@@ -847,9 +847,10 @@ async fn the_listing_pages_through_every_definition_in_path_order() {
         );
     }
 
-    // A token this listing did not mint names a position it cannot locate, so the page served is
-    // the END of the listing — the one rule every listing of this service that SERVES such a
-    // token follows.
+    // A token this listing did not mint names no position to resume from, so it is disregarded
+    // and the FIRST page is served — the one rule every listing of this service that SERVES such
+    // a token follows.
+    let baseline = ok(&router, "ListMetricDataQueryDefinitions", &json!({})).await;
     let served = ok(
         &router,
         "ListMetricDataQueryDefinitions",
@@ -858,8 +859,9 @@ async fn the_listing_pages_through_every_definition_in_path_order() {
     .await;
     assert_eq!(
         listed_paths(&served),
-        Vec::<String>::new(),
-        "a token this listing cannot read a cursor out of is answered the end of the listing"
+        listed_paths(&baseline),
+        "a token this listing cannot read a cursor out of is disregarded and the first page \
+         served"
     );
 }
 

@@ -279,8 +279,8 @@ async fn a_next_token_a_listing_cannot_read_is_answered_in_that_listings_own_ter
             );
         }
 
-        // The alarm LISTING refuses no token: a value it cannot read a cursor out of names a
-        // position it cannot locate, so the empty END of that walk is served
+        // The alarm LISTING refuses no token: a value it cannot read a cursor out of names no
+        // position to resume from, so it is disregarded and the first page is served
         // (`tests/all/paginated_read_cursor.rs` holds that rule over every listing of this
         // service that serves such a token).
         let listed = ok(&router, "DescribeAlarms", &json!({"NextToken": token})).await;
@@ -294,14 +294,14 @@ async fn a_next_token_a_listing_cannot_read_is_answered_in_that_listings_own_ter
             .collect();
         assert_eq!(
             named,
-            Vec::<String>::new(),
-            "case {case:?}: a token the alarm listing cannot read must be answered the end of \
-             the listing, got {listed}"
+            vec!["paged-alarm".to_string()],
+            "case {case:?}: a token the alarm listing cannot read must be disregarded and the \
+             first page served, got {listed}"
         );
         assert_eq!(
             listed.get("NextToken"),
             None,
-            "case {case:?}: a page at the end of the listing owes no token, got {listed}"
+            "case {case:?}: the first page holds every alarm, so it owes no token, got {listed}"
         );
         // And the alarm itself is still there to be read without a token.
         let whole = ok(&router, "DescribeAlarms", &json!({})).await;

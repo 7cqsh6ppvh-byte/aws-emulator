@@ -56,7 +56,8 @@ fn never_minted_arn(region: &str, resource_type: &str, name: &str) -> String {
     format!("arn:aws:kafka:{region}:{ACCOUNT}:{resource_type}/{name}/{ISSUED_IDENTIFIER}")
 }
 
-/// One row: the case, the request to make, and the member the refusal must blame.
+/// One row: the case, the request to make, and the member the refusal must blame — which is
+/// also what decides how the sentence is introduced.
 struct Row {
     case: String,
     method: &'static str,
@@ -164,8 +165,8 @@ fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
     }
 }
 
-/// RULE: one sentence for one condition, across the families and the operations that
-/// resolve a reference.
+/// RULE: one sentence for one condition, under each surface's own framing, across the
+/// families and the operations that resolve a reference.
 #[tokio::test]
 async fn every_family_words_an_unresolvable_reference_the_same_way() {
     let emulator = Emulator::new();

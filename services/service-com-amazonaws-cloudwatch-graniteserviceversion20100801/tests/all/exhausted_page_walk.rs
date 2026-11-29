@@ -215,8 +215,8 @@ async fn a_mute_rule_walk_ends_on_the_last_page_carrying_items() {
 /// A cursor of this service's own naming a position past every item of the selection is the END
 /// of that walk on both listings: the page delivers nothing and owes no token, so a client that
 /// walks while a token is present stops there, having seen each item once. A value NO cursor can
-/// be read out of names a position this listing cannot locate, which is answered at that same end
-/// — the only remainder that hands the walk no item it already holds.
+/// be read out of names no position to resume from at all, so it is disregarded and the first
+/// page is served.
 #[tokio::test]
 async fn a_token_past_the_end_of_a_walk_is_answered_the_empty_page() {
     let router = build_router();
@@ -224,30 +224,15 @@ async fn a_token_past_the_end_of_a_walk_is_answered_the_empty_page() {
     let arns = given_rules(&router, 2).await;
 
     // (case, the token the continuation carries) — a token this service never minted, in the two
-    // forms one can take, and one of its OWN tokens whose cursor is past every item: each names a
-    // position at or past the end of the listing, so each is answered the empty page.
+    // forms one can take, which name no position and are disregarded; and one of its OWN tokens
+    // whose cursor is past every item, which is the end of the listing.
     let past_every_alarm = ::hex::encode("exhausted-alarm-zzz");
     let past_every_rule = ::hex::encode("exhausted-rule-zzz");
-    let alarm_tokens: [(&str, &str); 3] = [
+    let unreadable: [(&str, &str); 2] = [
         ("a value that is no cursor at all", "not-a-cursor"),
         (
             "an opaque blob of the form AWS mints a token in",
             "eyJhIjoxfQ==",
-        ),
-        (
-            "a cursor of its own, past every alarm",
-            past_every_alarm.as_str(),
-        ),
-    ];
-    let rule_tokens: [(&str, &str); 3] = [
-        ("a value that is no cursor at all", "not-a-cursor"),
-        (
-            "an opaque blob of the form AWS mints a token in",
-            "eyJhIjoxfQ==",
-        ),
-        (
-            "a cursor of its own, past every rule",
-            past_every_rule.as_str(),
         ),
     ];
 
@@ -265,15 +250,24 @@ async fn a_token_past_the_end_of_a_walk_is_answered_the_empty_page() {
         first.token
     );
 
-    for (case, token) in alarm_tokens {
+    for (case, token) in unreadable {
         let page = alarm_page(&router, 2, Some(token)).await;
-        assert!(
-            page.items.is_empty() && page.token.is_none(),
-            "case {case:?}: expected the empty page with no token, got {:?} with {:?}",
+        assert_eq!(
+            (&page.items, &page.token),
+            (&names, &None),
+            "case {case:?}: expected the first page with no token, got {:?} with {:?}",
             page.items,
             page.token
         );
     }
+    let page = alarm_page(&router, 2, Some(&past_every_alarm)).await;
+    assert!(
+        page.items.is_empty() && page.token.is_none(),
+        "case \"a cursor of its own, past every alarm\": expected the empty page with no token, \
+         got {:?} with {:?}",
+        page.items,
+        page.token
+    );
 
     let first = rule_page(&router, 2, None).await;
     assert_eq!(
@@ -287,15 +281,24 @@ async fn a_token_past_the_end_of_a_walk_is_answered_the_empty_page() {
         first.token
     );
 
-    for (case, token) in rule_tokens {
+    for (case, token) in unreadable {
         let page = rule_page(&router, 2, Some(token)).await;
-        assert!(
-            page.items.is_empty() && page.token.is_none(),
-            "case {case:?}: expected the empty page with no token, got {:?} with {:?}",
+        assert_eq!(
+            (&page.items, &page.token),
+            (&arns, &None),
+            "case {case:?}: expected the first page with no token, got {:?} with {:?}",
             page.items,
             page.token
         );
     }
+    let page = rule_page(&router, 2, Some(&past_every_rule)).await;
+    assert!(
+        page.items.is_empty() && page.token.is_none(),
+        "case \"a cursor of its own, past every rule\": expected the empty page with no token, \
+         got {:?} with {:?}",
+        page.items,
+        page.token
+    );
 
     // None of those readings removed an item: the pages above answered a POSITION, not a store
     // the walk emptied.

@@ -13,9 +13,9 @@
 //! HOW MUCH of the value a delete reads is a fact of the kind, recorded with it: the two
 //! VPC-plane deletes DECODE the identifier — the long EC2 id form is an obfuscated identifier
 //! the service reads rather than free text — so every value the mint never issued is unreadable
-//! to them, while the FPGA-image delete reads the id by the FORM its kind publishes and answers
-//! its `NotFound` for a value of that form the account holds no AFI under
-//! ([`Delete::reads_as_unreadable`]).
+//! to them, while the FPGA-image delete decodes the LONG form the same way and reads the SHORT
+//! one, whose eight hexadecimal digits ARE the identifier, so a short-form value the account
+//! holds no AFI under draws its `NotFound` ([`Delete::reads_as_unreadable`]).
 //!
 //! Driven through three deletes of three different resource kinds — a DHCP options set, an
 //! internet gateway and an Amazon FPGA Image — because the rule is about the delete and not
@@ -29,7 +29,7 @@
 //! Every expected code and sentence is written out here, independently of the service.
 
 use ec2::state::{
-    fpga_image_id_is_well_formed, INVALID_DHCP_OPTIONS_ID_MALFORMED,
+    fpga_image_id_is_short_form, INVALID_DHCP_OPTIONS_ID_MALFORMED,
     INVALID_DHCP_OPTION_ID_NOT_FOUND, INVALID_FPGA_IMAGE_ID_MALFORMED,
     INVALID_FPGA_IMAGE_ID_NOT_FOUND, INVALID_INTERNET_GATEWAY_ID_MALFORMED,
     INVALID_INTERNET_GATEWAY_ID_NOT_FOUND,
@@ -82,12 +82,13 @@ impl Delete {
     /// Does this delete read `id` as a value it cannot decode at all?
     ///
     /// The two VPC-plane deletes decode the identifier, so every value the mint never issued is
-    /// unreadable to them. The FPGA-image delete reads the id by the FORM its kind publishes —
-    /// `afi-` and one of the two issued digit counts, the all-zero placeholder excepted — so a
-    /// value of that form the account holds no AFI under is a resource that is missing to it.
+    /// unreadable to them. The FPGA-image delete decodes EC2's obfuscated LONG form the same
+    /// way and reads the SHORT one — `afi-` and eight hexadecimal digits, the all-zero
+    /// placeholder excepted — so a short-form value the account holds no AFI under is a
+    /// resource that is missing to it.
     fn reads_as_unreadable(&self, id: &str) -> bool {
         match self.action {
-            "DeleteFpgaImage" => !fpga_image_id_is_well_formed(id),
+            "DeleteFpgaImage" => !fpga_image_id_is_short_form(id),
             _ => true,
         }
     }

@@ -36,8 +36,9 @@
 use std::time::Instant;
 
 use ec2::state::{
-    ComAmazonawsEc2Amazonec2State as Ec2State, FPGA_IMAGE_STATE_FAILED, FPGA_IMAGE_STATE_PENDING,
-    MAX_CLIENT_TOKEN_CHARS, regions_in_partition_of,
+    fpga_image_id_is_short_form, ComAmazonawsEc2Amazonec2State as Ec2State,
+    FPGA_IMAGE_STATE_FAILED, FPGA_IMAGE_STATE_PENDING, MAX_CLIENT_TOKEN_CHARS,
+    regions_in_partition_of,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -276,17 +277,21 @@ async fn an_unresolved_source_is_refused_the_same_way_in_every_region() {
     }
 }
 
-/// The reading is the ID's and not one operation's: the operations that resolve an AFI of the
-/// Region they are called in are held to the same id table the copy is above — the delete
-/// RESOLVES the id it read, so it answers exactly what the copy answers, while the reset
-/// decodes the identifier and answers every value the mint never issued as unreadable.
+/// The reading is each operation's: the operations that resolve an AFI of the Region they are
+/// called in DECODE the identifier first, so the reset answers every value the mint never
+/// issued as unreadable, while the delete reads the SHORT id form — which carries no
+/// obfuscation to decode — and so answers an unassigned short-form id exactly what the copy
+/// answers it.
 #[tokio::test]
 async fn resolving_an_afi_of_this_region_still_answers_malformed_before_not_found() {
     let (router, _engine) = emulator();
 
     for (case, fpga_image_id, resolved_code, decoded_code) in unresolvable_source_rows() {
+        // Eight hexadecimal digits ARE the identifier in EC2's short id form, so there is
+        // nothing to decode and such a value reaches the lookup.
+        let short_form = fpga_image_id_is_short_form(fpga_image_id);
         for action in ["DeleteFpgaImage", "ResetFpgaImageAttribute"] {
-            let expected_code = if action == "DeleteFpgaImage" {
+            let expected_code = if action == "DeleteFpgaImage" && short_form {
                 resolved_code
             } else {
                 decoded_code

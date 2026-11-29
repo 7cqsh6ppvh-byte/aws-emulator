@@ -5,10 +5,12 @@
 //! answers whether the delete succeeded. This is the ONLY file to touch for this operation.
 //!
 //! The refusals, in the order the service answers them: a `DryRun` request a caller holds
-//! the permissions for is `DryRunOperation` and deletes nothing; a value that is not an AFI id
-//! this service could have ISSUED is `InvalidFpgaImageID.Malformed`, because this delete
-//! decodes the id before it looks anything up; and an id it did issue that the account holds
-//! no AFI for is `InvalidFpgaImageID.NotFound`. `DryRun` sits BEFORE both of those because the
+//! the permissions for is `DryRunOperation` and deletes nothing; a value this service cannot
+//! DECODE as an AFI id is `InvalidFpgaImageID.Malformed`, because this delete decodes the id
+//! before it looks anything up — which for EC2's obfuscated LONG id form means a value its
+//! own mint could have handed out, and for the SHORT form the published shape; and a readable
+//! id the account holds no AFI for is `InvalidFpgaImageID.NotFound`. `DryRun` sits BEFORE
+//! both of those because the
 //! flag asks whether the CALLER MAY make the request — "checks
 //! whether you have the required permissions for the action, without actually making the
 //! request" (`DeleteFpgaImageRequest$DryRun`) — which is a question about the caller, not
@@ -139,7 +141,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            dry_run_operation, fpga_image_id_is_well_formed, invalid_fpga_image_id_malformed,
+            dry_run_operation, fpga_image_id_is_readable, invalid_fpga_image_id_malformed,
             invalid_fpga_image_id_not_found, require_service_state,
         };
 
@@ -156,23 +158,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
 
-        // This delete READS the AFI id before it resolves anything, so a value that is no AFI
-        // id at all is refused as malformed rather than reported as an AFI that is not there.
-        // What counts as readable is the id FORM this kind publishes — `afi-` and one of the
-        // two issued digit counts, the all-zero placeholder excepted
-        // ([`crate::state::fpga_image_id_is_well_formed`], the one reading the copy and the
-        // describe of an AFI take) — NOT the stricter question of whether this store's own
-        // mint handed the value out: an id of the published form that names no AFI of the
-        // account is an AFI the account does not have, which is the not-found half of the
-        // pair below, and only a value outside the form is answered here.
-        if !fpga_image_id_is_well_formed(&input.fpga_image_id) {
+        // This delete ACTS on one named AFI, so it DECODES the id before it resolves
+        // anything, and a value it cannot decode is refused as malformed rather than reported
+        // as an AFI that is not there ([`crate::state::fpga_image_id_is_readable`]): EC2's
+        // LONG id form is obfuscated, so a long-form value no issue of this kind ever
+        // produced is unreadable, while the SHORT form carries no obfuscation and reaches the
+        // lookup whether or not anything is stored under it.
+        if !fpga_image_id_is_readable(&store, &input.fpga_image_id) {
             return Err(invalid_fpga_image_id_malformed(&input.fpga_image_id));
         }
 
-        // Screening the value above is what keeps THIS half of the pair reachable: an id of
-        // the published form names an AFI the account may never have had or may since have
-        // lost. The delete is what takes the AFI out of the store, so the answer reports a
-        // removal that happened rather than one this handler assumed.
+        // Screening the value above is what keeps THIS half of the pair reachable: a readable
+        // id names an AFI the account may never have had or may since have lost. The delete
+        // is what takes the AFI out of the store, so the answer reports a removal that
+        // happened rather than one this handler assumed.
         if store.remove_fpga_image(&input.fpga_image_id).is_none() {
             return Err(invalid_fpga_image_id_not_found(&input.fpga_image_id));
         }

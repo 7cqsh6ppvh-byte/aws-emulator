@@ -9,9 +9,8 @@
 //!   must be populated, and nothing of the rest of the request;
 //! * an update that would change a stored SLO's evaluation kind states the DIRECTION it
 //!   attempted, read off the stored record's kind and the kind of the supplied config;
-//! * a create whose name is already stored states, like every other refusal this service
-//!   words about one particular objective, the ARN of the objective it is about — the one
-//!   that holds the name — and the predicate that it is already there;
+//! * a create whose name is already stored states only that some resource already carries
+//!   the identifier the request supplied, naming no identifier at all;
 //! * the TAGGING plane, which addresses every kind of resource by `ResourceArn` alone, names
 //!   the resource generically and echoes the ARN the request carried, whichever kind that ARN
 //!   addresses;
@@ -44,19 +43,20 @@ use crate::tag_attachment::tag_resource;
 pub(crate) const MISSING_SLI_CONFIG: &str =
     "Either SliConfig or RequestBasedSliConfig must be populated";
 
-/// The sentence a create whose `Name` is already stored is refused with: the capitalised
-/// resource type name, the ARN of the objective that HOLDS that name in single quotes, and
-/// the predicate that it is already there, closed by a period — the same sentence every
-/// refusal this service words about one particular objective takes
-/// ([`objective_not_held`] is the same form under the other predicate).
-pub(crate) fn objective_already_exists(name: &str) -> String {
-    format!("{SLO_RESOURCE_TYPE} with arn '{}' already exists.", slo_arn(name))
-}
+/// The sentence a create whose `Name` is already stored is refused with: fixed text stating
+/// only that some resource already carries the identifier the request supplied, naming no
+/// identifier and closed by no period.
+///
+/// The identifier is the caller's own, so the refusal interpolates nothing — which is what
+/// distinguishes this class from a refusal about an objective the service cannot RESOLVE
+/// ([`objective_not_held`]), where the ARN it means is the whole point.
+pub(crate) const OBJECTIVE_ALREADY_EXISTS: &str = "A resource with the same identifier already exists";
 
-/// The sentence a refusal about an objective this service does NOT hold states: the same form
-/// as [`objective_already_exists`] under the predicate for a resource that is not there. The
-/// PREDICATE is the whole difference between the two classes, which is what a client reads to
-/// tell them apart.
+/// The sentence a refusal about an objective this service does NOT hold states: the
+/// capitalised resource type name, the ARN of the objective in single quotes and the
+/// predicate that it is not there, closed by a period. Unlike
+/// [`OBJECTIVE_ALREADY_EXISTS`] it names the objective it is about, because a caller that
+/// could not resolve an id has no other way to learn which id failed.
 pub(crate) fn objective_not_held(name: &str) -> String {
     format!("{SLO_RESOURCE_TYPE} with arn '{}' does not exist.", slo_arn(name))
 }
@@ -350,24 +350,24 @@ async fn an_update_that_switches_the_evaluation_kind_states_the_direction() {
     }
 }
 
-/// Assert that `message` is the whole sentence of the taken-name conflict class — the ARN of
-/// the objective `name` addresses and the predicate that it is already there — and neither the
-/// error shape's documentation nor the sentence of the OTHER class about that same objective.
+/// Assert that `message` is the whole sentence of the taken-identifier conflict class — fixed
+/// text that names no identifier — and neither the error shape's documentation nor the
+/// sentence of the OTHER class about the objective `name` addresses.
 ///
 /// `pub(crate)` so the sibling suites that assert the same rule over their own rows check it
 /// through this one spelling rather than a second copy.
 pub(crate) fn assert_name_already_taken(label: &str, name: &str, message: &str) {
-    let expected = objective_already_exists(name);
+    let expected = OBJECTIVE_ALREADY_EXISTS;
     assert_eq!(
         message, expected,
         "case {label}: expected {expected:?}, got {message:?}"
     );
-    // The sentence is about the objective that holds the name, so the ARN that addresses that
-    // objective IS in it — which is how a client learns which objective it collided with.
+    // The sentence interpolates nothing: neither the ARN that addresses the objective holding
+    // the identifier, nor any ARN at all.
     let arn = slo_arn(name);
     assert!(
-        message.contains(&arn),
-        "case {label}: expected a sentence naming {arn:?}, got {message:?}"
+        !message.contains(&arn) && !message.contains("arn:"),
+        "case {label}: expected a sentence naming no ARN (not {arn:?}), got {message:?}"
     );
     // The predicate is what tells this class from a refusal about an objective that is not
     // there: one sentence form, two predicates.
@@ -385,7 +385,7 @@ pub(crate) fn assert_name_already_taken(label: &str, name: &str, message: &str) 
 }
 
 /// A create under a `Name` already stored is refused 409 `ConflictException` with the sentence
-/// of that error class, which states the ARN of the objective that holds the name.
+/// of that error class, which names no identifier.
 ///
 /// The rows differ along the name's form — the character classes the modelled
 /// `ServiceLevelObjectiveName` pattern `^[0-9A-Za-z][-._0-9A-Za-z ]{0,126}[0-9A-Za-z]$` admits
@@ -450,17 +450,17 @@ async fn a_create_whose_identifier_is_taken_is_refused_with_that_classs_sentence
             );
             let message = answer["Message"].as_str().unwrap_or_default();
             assert_name_already_taken(&label, name, message);
-            // The only variable part is the ARN of the objective the name is held by: nothing
-            // of the refused request's own body reaches the sentence.
+            // The sentence has no variable part: nothing of the refused request's own body
+            // reaches it, and nothing of the stored record does either.
             assert!(
                 !message.contains("description"),
                 "case {label}: expected a sentence carrying nothing of the request's body, \
                  got {message:?}"
             );
             assert!(
-                message.contains(&stored_arn),
-                "case {label}: expected a sentence naming the stored objective's ARN \
-                 {stored_arn:?}, got {message:?}"
+                !message.contains(&stored_arn),
+                "case {label}: expected a sentence carrying nothing of the stored record, \
+                 not its ARN {stored_arn:?}, got {message:?}"
             );
         }
 
@@ -564,9 +564,10 @@ async fn every_loser_of_a_create_race_reads_the_same_sentence() {
             let message = loser["Message"].as_str().unwrap_or_default();
             assert_name_already_taken(&label, name, message);
             assert!(
-                !message.contains("racer") && message.contains(&stored_arn),
-                "case {label}: expected the sentence about the admitted objective, naming its \
-                 ARN {stored_arn:?} and nothing of the refused body, got {message:?}"
+                !message.contains("racer") && !message.contains(&stored_arn),
+                "case {label}: expected the conflict class's fixed sentence, carrying neither \
+                 the admitted objective's ARN {stored_arn:?} nor anything of the refused \
+                 body, got {message:?}"
             );
         }
 
@@ -640,7 +641,7 @@ async fn a_conflict_leaves_the_stored_record_readable_by_its_own_arn() {
         assert_name_already_taken(name, name, message);
 
         // The record the conflict was about is still the stored one, read back by the ARN the
-        // admitted create answered — the same ARN the refusal's own sentence states.
+        // admitted create answered.
         let (status, fetched) = call(
             &router,
             "GET",

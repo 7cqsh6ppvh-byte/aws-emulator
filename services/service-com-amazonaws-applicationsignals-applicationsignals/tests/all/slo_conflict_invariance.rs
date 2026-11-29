@@ -3,16 +3,15 @@
 //! The INVARIANCE of the taken-name conflict: one sentence SHAPE for every refused create.
 //!
 //! The rule under test: a create whose `Name` is already stored is refused
-//! `ConflictException` with the sentence of that error class — whose only variable part is
-//! the ARN of the objective that HOLDS the name. So the message a client reads carries
-//! nothing of the REFUSED request: not its description, not its service level indicator, not
-//! the goal or the tags it sent, and nothing of the stored record beyond the ARN that
-//! addresses it.
+//! `ConflictException` with the sentence of that error class — fixed text with no variable
+//! part at all. So the message a client reads carries nothing of the REFUSED request: not its
+//! description, not its service level indicator, not the goal or the tags it sent, and
+//! nothing of the stored record either.
 //!
 //! Where [`super::refusal_prose`] pins the WORDING of that sentence, this suite pins its
 //! invariance: a table of refused creates that differ in everything a conflict could have
-//! been worded from must read the same sentence about the objective they collided with, and
-//! nothing of the refused body may appear in it. The rows differ along the name's form (the
+//! been worded from must read the same sentence, and nothing of the refused body or of the
+//! stored record may appear in it. The rows differ along the name's form (the
 //! character classes
 //! the modelled `ServiceLevelObjectiveName` pattern `^[0-9A-Za-z][-._0-9A-Za-z ]{0,126}[0-9A-Za-z]$`
 //! admits, including its shortest name), along which SLI member the stored record and the
@@ -23,7 +22,7 @@
 
 use serde_json::{json, Value};
 
-use crate::refusal_prose::{assert_name_already_taken, objective_already_exists};
+use crate::refusal_prose::{assert_name_already_taken, OBJECTIVE_ALREADY_EXISTS};
 use crate::slo_evaluation_kind::request_based_sli_config;
 use crate::slo_lifecycle::{call, create, name_path_segment, router, sli_config};
 
@@ -76,8 +75,8 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: every refused create reads the one sentence of the conflict class about the
-/// objective it collided with, and nothing of the refused request reaches it.
+/// RULE: every refused create reads the one fixed sentence of the conflict class, and nothing
+/// of the refused request or of the stored record reaches it.
 #[tokio::test]
 async fn every_taken_identifier_refusal_reads_one_fixed_sentence() {
     let mut messages: Vec<(&str, &str, String)> = Vec::new();
@@ -113,8 +112,8 @@ async fn every_taken_identifier_refusal_reads_one_fixed_sentence() {
         );
         let message = answer["Message"].as_str().unwrap_or_default().to_string();
         assert_name_already_taken(row.case, row.name, &message);
-        // Nothing of the REFUSED request's own body is in the sentence; of the STORED record
-        // only the ARN that addresses it, which is what the sentence is about.
+        // Nothing of the REFUSED request's own body is in the sentence, and nothing of the
+        // STORED record either — not even the ARN that addresses it.
         for withheld in ["a different description", "team"] {
             assert!(
                 !message.contains(withheld),
@@ -123,9 +122,9 @@ async fn every_taken_identifier_refusal_reads_one_fixed_sentence() {
             );
         }
         assert!(
-            message.contains(&stored_arn),
-            "case {}: expected a sentence naming the stored objective's ARN {stored_arn:?}, \
-             got {message:?}",
+            !message.contains(&stored_arn),
+            "case {}: expected a sentence carrying nothing of the stored record, not its ARN \
+             {stored_arn:?}, got {message:?}",
             row.case
         );
         messages.push((row.case, row.name, message));
@@ -163,9 +162,9 @@ async fn every_taken_identifier_refusal_reads_one_fixed_sentence() {
     }
 
     // ONE sentence for every row, byte for byte, whatever the refused create carried: the
-    // conflict class's sentence about the objective the name it sent is held by.
+    // conflict class's own fixed sentence.
     for (case, name, message) in &messages {
-        let expected = objective_already_exists(name);
+        let expected = OBJECTIVE_ALREADY_EXISTS;
         assert_eq!(
             message.as_str(),
             expected,

@@ -7,21 +7,23 @@
 //! by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token returned from a previous call to indicate where
 //! to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a request carrying
-//! one is served the REMAINDER of the listing from that position on, and only an absent (or empty)
+//! one is served the REMAINDER of the listing from that position on, and an absent (or empty)
 //! member asks for the beginning. Two consequences are asserted here: no page of a walk ever
-//! delivers an item an earlier page delivered, and a token whose position the listing cannot place
-//! is at its END, so the page it is served carries no item and no token ("If this field is absent,
-//! there are no more results to retrieve.", `ListAlarmMuteRulesOutput$NextToken`) and the walk
-//! terminates there instead of being handed the items it already holds.
+//! delivers an item an earlier page delivered, and a value whose position the listing cannot read
+//! at all names no position to resume from, so it is DISREGARDED and the request is served the
+//! page it would have been served carrying no token — while a READABLE cursor naming a key past
+//! every item is the position it says, the listing's end, whose page carries no item and no token
+//! ("If this field is absent, there are no more results to retrieve.",
+//! `ListAlarmMuteRulesOutput$NextToken`).
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the alarm listing
 //! narrowed by a name prefix, the alarm mute rule listing and the metric data query definition
 //! listing — the three reads of this service that share one page-cutting rule), how many items the
 //! listing holds, the page size the request asks for (sizes that do and do not divide the
-//! selection, and the member left out), and the FORM of a value whose position cannot be placed (a
+//! selection, and the member left out), and the FORM of a value no position can be read out of (a
 //! word, a hexadecimal cursor whose bytes are no text, a padded base64 blob of the form another
-//! service carries a token in, a cursor this listing minted with text appended, and a readable
-//! cursor naming a key past every item).
+//! service carries a token in, and a cursor this listing minted with text appended) — beside the
+//! readable cursor naming a key past every item.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -241,7 +243,7 @@ async fn a_continuation_delivers_the_remainder_after_the_position_its_token_name
 }
 
 #[tokio::test]
-async fn a_token_whose_position_a_listing_cannot_place_is_served_the_empty_remainder() {
+async fn a_token_no_position_can_be_read_out_of_is_disregarded() {
     for listing in LISTINGS {
         for total in [1_usize, 3] {
             let case = format!("{listing:?}: {total} items");
@@ -253,10 +255,6 @@ async fn a_token_whose_position_a_listing_cannot_place_is_served_the_empty_remai
             let (_, minted) = page(&router, listing, Some(1), None).await;
             let minted = minted.unwrap_or_default();
 
-            // `~` is the last printable ASCII character, so no identity this suite writes sorts at
-            // or after it: a cursor of this service's own form (hexadecimal) naming that key is a
-            // READABLE position past every item.
-            let past_every_item = ::hex::encode("~");
             let mut tokens: Vec<(String, String)> = vec![
                 ("a word no token could be".to_string(), "garbage-token".to_string()),
                 (
@@ -266,10 +264,6 @@ async fn a_token_whose_position_a_listing_cannot_place_is_served_the_empty_remai
                 (
                     "a padded base64 blob of another service's form".to_string(),
                     "eyJuZXh0IjoicCJ9".to_string(),
-                ),
-                (
-                    "a readable cursor naming a key past every item".to_string(),
-                    past_every_item,
                 ),
             ];
             if !minted.is_empty() {
@@ -283,24 +277,39 @@ async fn a_token_whose_position_a_listing_cannot_place_is_served_the_empty_remai
                 let case = format!("{case} continued with {form} ({token:?})");
                 let (items, owed) = page(&router, listing, None, Some(&token)).await;
                 assert_eq!(
-                    items,
-                    Vec::<String>::new(),
-                    "case {case:?}: expected the end of the listing to deliver nothing, got \
-                     {items:?}"
+                    items, identities,
+                    "case {case:?}: expected the first page {identities:?}, got {items:?}"
                 );
                 assert_eq!(
                     owed, None,
-                    "case {case:?}: a page at the end of the listing owes no token, got {owed:?}"
+                    "case {case:?}: the first page holds every item, so it owes no token, got \
+                     {owed:?}"
                 );
-                // Asked for again, and asked for with a page size, it is the same page: a read of
-                // a position consumes nothing and the position does not move.
+                // Asked for again, and asked for with a page size, the position does not move:
+                // a read of a position consumes nothing.
                 let (again, _) = page(&router, listing, Some(1), Some(&token)).await;
                 assert_eq!(
                     again,
-                    Vec::<String>::new(),
-                    "case {case:?}: expected the same empty page again, got {again:?}"
+                    identities.get(..1).unwrap_or_default(),
+                    "case {case:?}: expected the first page of one again, got {again:?}"
                 );
             }
+
+            // `~` is the last printable ASCII character, so no identity this suite writes sorts at
+            // or after it: a cursor of this service's own form (hexadecimal) naming that key is a
+            // READABLE position past every item, which is the listing's end.
+            let past_every_item = ::hex::encode("~");
+            let case = format!("{case} continued past every item ({past_every_item:?})");
+            let (items, owed) = page(&router, listing, None, Some(&past_every_item)).await;
+            assert_eq!(
+                items,
+                Vec::<String>::new(),
+                "case {case:?}: expected the end of the listing to deliver nothing, got {items:?}"
+            );
+            assert_eq!(
+                owed, None,
+                "case {case:?}: a page at the end of the listing owes no token, got {owed:?}"
+            );
 
             // None of those readings removed an item: the listing itself still reports every one
             // of them to a request carrying no token at all.

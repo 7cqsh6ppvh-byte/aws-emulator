@@ -10,11 +10,12 @@
 //! 400 `InvalidFpgaImageID.Malformed` and the FPGA-image kind's own sentence,
 //! `Image ID '<value>' is invalid.`, built from the value the REQUEST sent. What a value
 //! INSIDE that printed form which the account holds no AFI under earns is the answering
-//! OPERATION's own refusal: the delete and the copy RESOLVE the id they read, so each answers
-//! `InvalidFpgaImageID.NotFound` for an id of the printed form nothing is stored under, while
-//! the reset DECODES the identifier — EC2's long id form is an obfuscated identifier the service
-//! decodes — so a value no issue of this kind ever produced earns that same unreadable-id
-//! refusal from it
+//! OPERATION's own refusal: the copy RESOLVES the source id it read, so it answers
+//! `InvalidFpgaImageID.NotFound` for an id of the printed form nothing is stored under; the
+//! delete and the reset DECODE the identifier — EC2's long id form is an obfuscated identifier
+//! the service decodes — so a long-form value no issue of this kind ever produced earns that
+//! unreadable-id refusal from them, while the SHORT form, whose eight hexadecimal digits ARE
+//! the identifier, reaches the delete's lookup
 //! (`super::fpga_image_unresolvable_id_refusals` holds that per-operation table). The null
 //! (all-zero) id is outside the form because the mint counts from one, so no AFI can ever
 //! hold it.
@@ -40,8 +41,9 @@
 //! one a stored id names, and the id that named it is answered as not found once it is gone.
 
 use ec2::state::{
-    ComAmazonawsEc2Amazonec2State as Ec2State, INVALID_FPGA_IMAGE_ID_MALFORMED,
-    INVALID_FPGA_IMAGE_ID_NOT_FOUND, MAX_ECHOED_RESOURCE_ID_CHARS,
+    fpga_image_id_is_short_form, ComAmazonawsEc2Amazonec2State as Ec2State,
+    INVALID_FPGA_IMAGE_ID_MALFORMED, INVALID_FPGA_IMAGE_ID_NOT_FOUND,
+    MAX_ECHOED_RESOURCE_ID_CHARS,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -82,10 +84,12 @@ fn resolver_params(action: &str, fpga_image_id: &str) -> Params {
 /// The operations that resolve ONE named AFI: each judges the id's FORM before looking it up.
 ///
 /// What a value in the printed id form that the account holds no AFI under earns is
-/// [`unresolved_answer`]: the delete and the copy resolve the id they read, so each answers a
-/// not-found refusal in its own sentence; the reset decodes the identifier before it resolves
-/// anything, so it answers the unreadable-id refusal; and the attribute describe REPORTS on the
-/// id it was given, answering the not-found code with EC2's common missing-id sentence. What an
+/// [`unresolved_answer`]: the copy resolves the source id it read, so it answers a not-found
+/// refusal in its own sentence; the delete and the reset decode the identifier before they
+/// resolve anything, so a hand-written LONG-form value earns the unreadable-id refusal from
+/// them, while the delete reaches its lookup for the SHORT form; and the attribute describe
+/// REPORTS on the id it was given, answering the not-found code with EC2's common missing-id
+/// sentence. What an
 /// id the service DID issue that names no stored AFI earns is [`absent_answer`].
 const REGIONAL_RESOLVERS: [&str; 4] = [
     "DeleteFpgaImage",
@@ -98,15 +102,22 @@ const REGIONAL_RESOLVERS: [&str; 4] = [
 /// holds no AFI under. Written out here, independently of the service, so the suite
 /// pins the refusal and not the code that composes it.
 fn unresolved_answer(action: &str, fpga_image_id: &str) -> (&'static str, String) {
+    // Eight hexadecimal digits ARE the identifier in EC2's short id form, so there is nothing
+    // to decode there and such a value reaches the lookup of the operations that decode.
+    let short_form = fpga_image_id_is_short_form(fpga_image_id);
     match action {
         "DescribeFpgaImageAttribute" => (
             INVALID_FPGA_IMAGE_ID_NOT_FOUND,
             format!("The fpga-image ID '{fpga_image_id}' does not exist"),
         ),
-        // The copy and the delete RESOLVE the id they read, so a value of the printed form the
-        // account holds no AFI under names a resource that is missing rather than an id they
-        // cannot read.
-        "CopyFpgaImage" | "DeleteFpgaImage" => (
+        // The copy RESOLVES the id it read, so a value of the printed form the account holds
+        // no AFI under names a resource that is missing rather than an id it cannot read — and
+        // so does the short form to the delete, which has nothing to decode in it.
+        "CopyFpgaImage" => (
+            INVALID_FPGA_IMAGE_ID_NOT_FOUND,
+            format!("Image ID '{fpga_image_id}' not found."),
+        ),
+        "DeleteFpgaImage" if short_form => (
             INVALID_FPGA_IMAGE_ID_NOT_FOUND,
             format!("Image ID '{fpga_image_id}' not found."),
         ),
@@ -282,8 +293,9 @@ async fn an_afi_id_outside_the_issued_form_is_refused_as_malformed() {
 
 /// RULE: a value in the printed AFI id form that the account holds no AFI under is answered by
 /// the OPERATION's own refusal — the unreadable-id refusal from the two operations that decode
-/// the id before they resolve anything (the delete and the reset), the not-found sentence from
-/// the copy, which resolves the source id it read, and EC2's common missing-id sentence from
+/// the long identifier before they resolve anything (the delete and the reset), the not-found
+/// sentence from the copy, which resolves the source id it read, and from the delete for the
+/// short form, which carries nothing to decode, and EC2's common missing-id sentence from
 /// the attribute describe, which reports on the id it was given.
 #[tokio::test]
 async fn an_afi_id_inside_the_issued_form_is_answered_by_each_operations_own_refusal() {
