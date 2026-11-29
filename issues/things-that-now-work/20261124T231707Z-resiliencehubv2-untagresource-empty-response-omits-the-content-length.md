@@ -48,3 +48,27 @@ No per-run value is part of this requirement: the resource ARN, tag keys, reques
 3. Directly: POST /v2/create-policy to create a policy, then POST /v2/tags/{policyArn} with body {"tags": {"k": "v"}} to attach a tag.
 4. Call DELETE /v2/tags/{policyArn}?tagKeys=k and inspect the RAW response headers (use a client that prints framing headers, not an SDK that hides them).
 5. Observe: the status and the empty body match the recording, but no Content-Length header is present. AWS's body-less success for this operation carries Content-Length: 0.
+
+## Resolution
+
+Cause 1 is closed at the one seam this service owns for response framing, which mainline has
+since taken: `src/service.rs` serves the model's own protocol at `Service::override_protocol`
+and hands every serialized answer through the shared reading of this framing in
+`services/common/src/no_content_responses.rs`, so an answer at the no-content status carries
+no body and states the length it has (`content-length: 0`). The rule is the STATUS's, not the
+operation's, so it covers every operation of this model whose success is answered there —
+`UntagResource` and `TagResource`, the only two whose modelled output structure declares no
+member and which both take that status from the same shared constant as their
+`SUCCESS_STATUS` — and leaves every answer that carries content exactly as its renderer wrote
+it.
+
+No handler or serializer change was needed any more; what was missing was the proof for this
+operation's half (only `TagResource`'s framing was pinned, in
+`tests/all/read_projection_fidelity.rs`). `tests/all/empty_response_framing.rs` now pins the
+rule over a table: both tag writes, every taggable resource kind, one key, several keys, as
+many keys as one call may carry, keys the resource never carried (the `@idempotent` repeat),
+URI-reserved and non-ASCII keys, and keys and values at their modelled bounds — each answer
+asserted body-less with `content-length: 0`, each row read back through
+`ListTagsForResource` so the framing asserted is that of a write that really happened. Its
+second suite pins the complement: an answer that carries content (a reader, a create, a 404
+and a 400) keeps its body and states that body's own length, never the empty one.
