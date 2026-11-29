@@ -769,7 +769,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:eks:pod-delete",
-        description: "Deletes a set of Kubernetes pods.",
+        description: "Deletes pods of a given Kubernetes namespace using pod identifying \
+                      information such as label selectors, deployment names or pod names.",
         parameters: &[
             ActionCatalogParameter {
                 name: "gracePeriodSeconds",
@@ -852,7 +853,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:eks:pod-network-blackhole-port",
-        description: "Drops traffic on a port of a set of Kubernetes pods.",
+        description: "Drops incoming or outgoing traffic for a configurable protocol (tcp or \
+                      udp) and port which is useful for simulating dependency failures.",
         parameters: &[
             ActionCatalogParameter {
                 name: "duration",
@@ -888,8 +890,9 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:eks:pod-network-latency",
-        description: "Adds latency and jitter to the network traffic of a set of Kubernetes \
-                      pods.",
+        description: "Adds latency, with jitter, to outgoing or incoming traffic from a \
+                      configurable list of sources (Supported: IPv4, IPv4/CIDR, domain name, \
+                      DYNAMODB|S3).",
         parameters: &[
             ActionCatalogParameter {
                 name: "delayMilliseconds",
@@ -925,7 +928,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:eks:pod-network-packet-loss",
-        description: "Drops a percentage of the network packets of a set of Kubernetes pods.",
+        description: "Adds packet loss to outgoing or incoming traffic from a configurable \
+                      list of sources (Supported: IPv4, IPv4/CIDR, domain name, DYNAMODB|S3).",
         parameters: &[
             ActionCatalogParameter {
                 name: "duration",
@@ -956,8 +960,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:eks:terminate-nodegroup-instances",
-        description: "Terminates a percentage of the instances of a set of Amazon EKS node \
-                      groups.",
+        description: "Terminates a percentage of the underlying EC2 instances in an EKS \
+                      cluster.",
         parameters: &[ActionCatalogParameter {
             name: "instanceTerminationPercentage",
             description: "The percentage of instances to terminate.",
@@ -971,8 +975,7 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:elasticache:replicationgroup-interrupt-az-power",
-        description: "Interrupts power in one Availability Zone of a set of ElastiCache \
-                      replication groups.",
+        description: "Simulate AZ outage in ElastiCache replication group.",
         parameters: &[ActionCatalogParameter {
             name: "duration",
             description: "The duration of the action, in ISO 8601 format.",

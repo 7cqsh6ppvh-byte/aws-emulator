@@ -60,7 +60,21 @@ const OTHER_REGION: &str = "eu-west-1";
 /// * the subject the text names — the process, the traffic, the pods, the cluster, the DB
 ///   instances — which is published per action and not a plural of the action's own id;
 /// * case the reference spells unconventionally and which is published as-is
-///   (`kubernetes`, lower case, for `aws:eks:inject-kubernetes-custom-resource`).
+///   (`kubernetes`, lower case, for `aws:eks:inject-kubernetes-custom-resource`);
+/// * whether the subject the text names is the RESOURCE the action is pointed at or the
+///   resource that resource runs on (`aws:eks:terminate-nodegroup-instances` is pointed at
+///   node groups and its published text names the EC2 instances under the cluster);
+/// * whether the text enumerates the identifying information the fault accepts
+///   (`aws:eks:pod-delete`) or the sources it is configured with
+///   (`aws:eks:pod-network-latency`, `aws:eks:pod-network-packet-loss`);
+/// * number and mood that read as unidiomatic and are published that way all the same —
+///   `aws:elasticache:replicationgroup-interrupt-az-power` publishes an infinitive and a
+///   bare singular noun phrase for an action whose target is a list.
+///
+/// Two ids therefore carry the published text of a FAULT the catalog also publishes for
+/// another resource (`aws:ecs:task-network-latency` and `aws:eks:pod-network-latency`,
+/// likewise `-packet-loss`), which is one string per id and not one string per fault: the
+/// rows differ, so neither can be derived from the other.
 const PUBLISHED_ACTION_TEXT: &[(&str, &str)] = &[
     (
         "aws:ecs:task-kill-process",
@@ -89,10 +103,38 @@ const PUBLISHED_ACTION_TEXT: &[(&str, &str)] = &[
         "aws:eks:pod-cpu-stress",
         "Runs CPU stress on the target pods.",
     ),
+    (
+        "aws:eks:pod-delete",
+        "Deletes pods of a given Kubernetes namespace using pod identifying information such \
+         as label selectors, deployment names or pod names.",
+    ),
     ("aws:eks:pod-io-stress", "Runs IO stress on the target pods."),
     (
         "aws:eks:pod-memory-stress",
         "Runs memory stress on the target pods.",
+    ),
+    (
+        "aws:eks:pod-network-blackhole-port",
+        "Drops incoming or outgoing traffic for a configurable protocol (tcp or udp) and port \
+         which is useful for simulating dependency failures.",
+    ),
+    (
+        "aws:eks:pod-network-latency",
+        "Adds latency, with jitter, to outgoing or incoming traffic from a configurable list \
+         of sources (Supported: IPv4, IPv4/CIDR, domain name, DYNAMODB|S3).",
+    ),
+    (
+        "aws:eks:pod-network-packet-loss",
+        "Adds packet loss to outgoing or incoming traffic from a configurable list of sources \
+         (Supported: IPv4, IPv4/CIDR, domain name, DYNAMODB|S3).",
+    ),
+    (
+        "aws:eks:terminate-nodegroup-instances",
+        "Terminates a percentage of the underlying EC2 instances in an EKS cluster.",
+    ),
+    (
+        "aws:elasticache:replicationgroup-interrupt-az-power",
+        "Simulate AZ outage in ElastiCache replication group.",
     ),
     (
         "aws:rds:reboot-db-instances",
