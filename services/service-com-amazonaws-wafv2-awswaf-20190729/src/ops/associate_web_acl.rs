@@ -15,9 +15,10 @@
 //!
 //! * `ResourceArn` must name a resource kind a web ACL can be put in front of —
 //!   [`crate::state::PROTECTED_RESOURCE_FORMS`], the catalogue of the ARN formats
-//!   this parameter documents. Whether that resource EXISTS is not decided here:
-//!   it belongs to another service and possibly another account, so this
-//!   deployment cannot show it absent.
+//!   this parameter documents — and that resource has to BE there: the service
+//!   that owns it is asked for it ([`crate::service::protected_resources`]), and an
+//!   ARN it holds nothing for is `WAFNonexistentItemException`, the same refusal
+//!   `DisassociateWebACL` and `GetWebACLForResource` make about such an ARN.
 //! * `WebACLArn` must name a web ACL this service holds, which it can show, so an
 //!   ARN naming none is `WAFNonexistentItemException`; and its `Scope` must be the
 //!   one the protected resource's KIND takes — the global namespace for a resource
@@ -224,12 +225,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let resource_type = form.resource_type;
 
-        // "WAF couldn't retrieve a resource that you specified for this operation"
-        // (`WAFUnavailableEntityException`): a protected resource belongs to another
-        // service, so WAF asks THAT service for it before it writes a binding against
-        // it (`crate::service::protected_resources`) — a web ACL cannot be put in
-        // front of a resource nobody holds. Asked with no store guard held, since the
-        // hop awaits.
+        // A protected resource belongs to another service, so WAF asks THAT service
+        // for it before it writes a binding against it
+        // (`crate::service::protected_resources`) — a web ACL cannot be put in front
+        // of a resource nobody holds. An ARN whose owner holds nothing names a
+        // resource that was never created, which is "WAF couldn't perform the
+        // operation because your resource doesn't exist"
+        // (`WAFNonexistentItemException`, recorded behaviour) and not the
+        // unavailable-entity class, which is WAF's answer for an entity that IS
+        // there and cannot be used yet — the same judgement `DisassociateWebACL` and
+        // `GetWebACLForResource` make about such an ARN. Asked with no store guard
+        // held, since the hop awaits.
         if crate::service::protected_resources::retrieved(ctx, &input.resource_arn)
             .await
             .is_absent()
@@ -239,10 +245,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "",
                 "",
                 "",
-                "WAFUnavailableEntityException",
+                "WAFNonexistentItemException",
             );
-            return Err(AssociateWebACLErrorModeled::WAFUnavailableEntityException(
-                crate::state::unavailable_entity_exception(),
+            return Err(AssociateWebACLErrorModeled::WAFNonexistentItemException(
+                crate::state::nonexistent_item_exception(),
             )
             .into());
         }

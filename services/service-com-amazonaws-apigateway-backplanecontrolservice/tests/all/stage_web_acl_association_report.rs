@@ -464,10 +464,10 @@ async fn every_reader_of_a_stage_reports_the_web_acl_waf_has_in_front_of_it() {
         "case {case}: expected every reader to report no web ACL, got {reports:?}"
     );
 
-    // Row 6: a stage's ARN names nothing until the stage exists, so WAF cannot retrieve
-    // the resource and refuses to put a web ACL in front of it; once the stage IS
-    // created, the same binding is made and every reader reports it — the report is read
-    // from WAF's record, not written onto the stage when one is stored.
+    // Row 6: a stage's ARN names nothing until the stage exists, so the resource the
+    // association names doesn't exist and WAF refuses to put a web ACL in front of it;
+    // once the stage IS created, the same binding is made and every reader reports it —
+    // the report is read from WAF's record, not written onto the stage when one is stored.
     let case = "bound before the stage exists";
     let (status, refusal) = edge
         .waf_call(
@@ -483,8 +483,8 @@ async fn every_reader_of_a_stage_reports_the_web_acl_waf_has_in_front_of_it() {
         refusal["__type"]
             .as_str()
             .unwrap_or_default()
-            .ends_with("WAFUnavailableEntityException"),
-        "case {case}: expected the resource WAF could not retrieve, got {refusal}"
+            .ends_with("WAFNonexistentItemException"),
+        "case {case}: expected the resource that doesn't exist, got {refusal}"
     );
     let created = edge
         .api_ok(

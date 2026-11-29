@@ -9,11 +9,13 @@
 //! API Gateway stage, an AppSync GraphQL API, an Amazon Cognito user pool, an App
 //! Runner service, a Verified Access instance, an Amplify application or a Bedrock
 //! AgentCore gateway — the eight forms `AssociateWebACLRequest$ResourceArn` documents.
-//! WAF has to RETRIEVE one before it can act on it, and says so in the error every
-//! association operation models for the case it cannot: "WAF couldn't retrieve a
-//! resource that you specified for this operation"
-//! (`WAFUnavailableEntityException`), with `WAFNonexistentItemException` for the reads
-//! addressed by a resource ARN. So the resource's existence is the OWNING service's
+//! WAF has to RETRIEVE one before it can act on it, and refuses the call when it
+//! cannot: an ARN whose owning service holds nothing names a resource that was never
+//! created, which is "WAF couldn't perform the operation because your resource doesn't
+//! exist" (`WAFNonexistentItemException`) for every operation addressed by a protected
+//! resource's ARN — the association write as much as the reads — while
+//! `WAFUnavailableEntityException` is WAF's class for an entity that IS there and
+//! cannot be used yet. So the resource's existence is the OWNING service's
 //! answer and nothing else: a binding written against an ARN nothing holds would
 //! report a protection that does not exist.
 //!

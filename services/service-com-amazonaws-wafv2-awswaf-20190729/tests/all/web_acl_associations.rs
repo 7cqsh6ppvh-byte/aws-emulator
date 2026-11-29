@@ -137,8 +137,9 @@ pub(crate) async fn web_acl_for_resource(waf: &Waf, resource_arn: &str) -> Optio
 }
 
 /// WAF puts a web ACL in front of a resource it can RETRIEVE: a protected resource
-/// that the service which owns it does not hold is refused, and one it does hold is
-/// bound and read back.
+/// that the service which owns it does not hold is refused as a resource that doesn't
+/// exist — by the association write as much as by the reads addressed by the same ARN —
+/// and one it does hold is bound and read back.
 ///
 /// The rule generalises over which service owns the resource; it is driven here
 /// through an Amazon Cognito user pool, one of the eight forms
@@ -155,11 +156,8 @@ pub(crate) async fn web_acl_for_resource(waf: &Waf, resource_arn: &str) -> Optio
 /// refusal.
 #[tokio::test]
 async fn a_protected_resource_the_owning_service_does_not_hold_is_refused() {
-    /// The sentence `WAFUnavailableEntityException` carries, as recorded. Spelled out
+    /// The sentence `WAFNonexistentItemException` carries, as recorded. Spelled out
     /// here rather than imported, so this suite pins the text and not merely its reuse.
-    const UNAVAILABLE_ENTITY: &str =
-        "AWS WAF couldn’t retrieve the resource that you requested. Retry your request.";
-    /// The sentence `WAFNonexistentItemException` carries, as recorded.
     const NONEXISTENT_ITEM: &str =
         "AWS WAF couldn’t perform the operation because your resource doesn’t exist.";
 
@@ -221,14 +219,15 @@ async fn a_protected_resource_the_owning_service_does_not_hold_is_refused() {
             .refused(
                 "AssociateWebACL",
                 json!({ "ResourceArn": resource_arn, "WebACLArn": &web_acl_arn }),
-                "WAFUnavailableEntityException",
+                "WAFNonexistentItemException",
                 case,
             )
             .await;
         assert_eq!(
             refusal["Message"].as_str(),
-            Some(UNAVAILABLE_ENTITY),
-            "case {case:?}: the refusal must carry WAF's retrieve sentence, got {refusal}"
+            Some(NONEXISTENT_ITEM),
+            "case {case:?}: the refusal must carry the nonexistent-item sentence, got \
+             {refusal}"
         );
         for operation in ["GetWebACLForResource", "DisassociateWebACL"] {
             let refusal = waf
