@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListContracts
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListContracts`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: every answer is computed from
+//! [`crate::state::ComAmazonawsBillingAwsbillingState::private_pricing_contracts`] —
+//! the private pricing contracts the CALLER's account is an eligible payer
+//! account of, which is the contracts whose ARN names that account, ascending
+//! by ARN and paged by `maxResults`/`nextToken`. Each one's term, type and
+//! association state are the record's own, so what this reports changes only
+//! when a contract or its association does. This is a pure read: it writes
+//! nothing, so a later caller sees exactly what it saw.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListContracts::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A contract is negotiated with Amazon Web Services outside this API, so the
+//! store holds none on a fresh emulator and this read then answers the empty
+//! list the required `items` member still carries.
 //!
 //! ## Shape of an operation
 //!
@@ -114,6 +117,82 @@ impl From<ListContractsErrorModeled> for ListContractsError {
     }
 }
 
+/// The smallest and largest page size the model's `maxResults` range allows
+/// (1..100, from the member's own `@range`), used to clamp a size that reached
+/// this handler anyway.
+const MIN_MAX_RESULTS: usize = 1;
+const MAX_MAX_RESULTS: usize = 100;
+
+/// The page size used when the request omits `maxResults`.
+///
+/// The `maxResults` doc ("The maximum number of contracts to return in a single
+/// call. Minimum value of 1, maximum value of 100.") names no default, so an
+/// omitted page size is the largest page this read serves at all —
+/// [`MAX_MAX_RESULTS`] — rather than every contract the account holds, the
+/// reading of an undefaulted page size this service's other paginated reads
+/// already take.
+const DEFAULT_MAX_RESULTS: usize = MAX_MAX_RESULTS;
+
+/// The `nextToken` member name, as the modeled `ValidationExceptionField`
+/// reports it.
+const NEXT_TOKEN_FIELD: &str = "nextToken";
+
+/// The contract ARN a `nextToken` says this walk has already reported, or a
+/// `ValidationException` when the token is not one this service issued for this
+/// read: one it cannot read back under its own key, one a caller assembled, and
+/// one it minted for another of its paginated reads.
+///
+/// The token codec and the unusable-token wording are the ones in
+/// `crate::state`, shared with this service's other paginated reads so a client
+/// sees the same acceptance rule and the same refusal whichever read answered
+/// it. The walk carries no selection members — `maxResults` is how much of one
+/// walk a caller takes, not which contracts the walk is over — so every token
+/// of this read is a cut point of the one sequence it walks and needs no scope
+/// beside the cursor.
+fn resume_key(
+    key: &crate::state::PageTokenKey,
+    read_by: &str,
+    token: &str,
+) -> Result<String, ListContractsError> {
+    match crate::state::decode_page_token(key, read_by, token) {
+        // Every token this read mints carries the ARN its page ended on, so a
+        // cursor naming none is not one it minted.
+        Some(cursor) if !cursor.is_empty() => Ok(cursor),
+        _ => Err(
+            ListContractsErrorModeled::ValidationException(ValidationException {
+                message: crate::state::PAGE_TOKEN_REFUSAL.to_string(),
+                reason: crate::state::VALIDATION_REASON_CANNOT_PARSE.to_string(),
+                field_list: Some(vec![ValidationExceptionField {
+                    name: NEXT_TOKEN_FIELD.to_string(),
+                    message: crate::state::PAGE_TOKEN_FIELD_REFUSAL.to_string(),
+                }]),
+            })
+            .into(),
+        ),
+    }
+}
+
+/// One stored contract as the modeled `ContractSummary` the wire carries.
+///
+/// `associationStatus` and `lastUpdatedAt` are two readings of ONE record: the
+/// first is whether the account holds the association now, the second — "the
+/// time when the contract was last associated with your account" — the instant
+/// it last took it, absent for a contract it never associated.
+fn contract_summary(contract: &crate::state::PrivatePricingContract) -> ContractSummary {
+    ContractSummary {
+        contract_arn: contract.arn.clone(),
+        // "The contract term period of the contract, expressed as an interval
+        // with an inclusive start date and an inclusive end date."
+        contract_term: Interval {
+            start_date_inclusive: crate::state::timestamp(contract.term_start),
+            end_date_inclusive: crate::state::timestamp(contract.term_end),
+        },
+        contract_type: contract.contract_type.clone(),
+        association_status: contract.association_status().to_string(),
+        last_updated_at: contract.last_associated_at.map(crate::state::timestamp),
+    }
+}
+
 /// The `ListContracts` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -150,18 +229,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListContracts` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListContractsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListContracts"))
+        // `ctx` carries request metadata only; this read needs none of it. Every
+        // modeled constraint (the `nextToken` pattern and length, `maxResults`
+        // 1..100) is refused by the request boundary before this runs.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListContractsErrorModeled::InternalServerException(InternalServerException {
+                message: "the private pricing contract store is unavailable".to_string(),
+            })
+        })?;
+        // A reporting operation (`@readonly`): the guard is only read through, so
+        // two callers reading the same contracts see the same answer.
+        let state = state.lock();
+
+        // The key the store's tokens are authenticated under, taken off the
+        // store by value so the walk below can borrow the records it reports.
+        let page_key = state.page_token_key();
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(resume_key(&page_key, Self::NAME, token)?),
+            None => None,
+        };
+        let limit = crate::state::page_limit(
+            input.max_results,
+            DEFAULT_MAX_RESULTS,
+            MIN_MAX_RESULTS,
+            MAX_MAX_RESULTS,
+        );
+
+        // The page resumes strictly after the contract the previous page ended
+        // on, so a contract recorded or removed between pages cannot make the
+        // walk skip or repeat another one. One extra contract is read to learn
+        // whether a further page exists.
+        let mut remaining = state
+            .payer_eligible_contracts(crate::state::caller_account_id())
+            .filter(|(arn, _)| {
+                resume_after
+                    .as_deref()
+                    .is_none_or(|after| arn.as_str() > after)
+            });
+        let page: Vec<&crate::state::PrivatePricingContract> = remaining
+            .by_ref()
+            .take(limit)
+            .map(|(_, held)| held)
+            .collect();
+        let next_token = if remaining.next().is_some() {
+            page.last()
+                .map(|contract| crate::state::encode_page_token(&page_key, Self::NAME, &contract.arn))
+        } else {
+            None
+        };
+
+        Ok(ListContractsOutput {
+            items: page.into_iter().map(contract_summary).collect(),
+            next_token,
+        })
     }
 }

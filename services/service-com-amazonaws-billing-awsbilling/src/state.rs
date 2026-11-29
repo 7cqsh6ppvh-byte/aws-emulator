@@ -126,6 +126,12 @@ mod health;
 
 pub use health::*;
 
+/// The private pricing contracts the account is an eligible payer account of,
+/// which `ListContracts` reports.
+mod private_pricing_contracts;
+
+pub use private_pricing_contracts::*;
+
 /// The page size every paginated read of this service holds its answer to.
 mod page_size;
 
@@ -851,6 +857,16 @@ pub struct ComAmazonawsBillingAwsbillingState {
     /// `billing_preferences`, so a gated feature is refused whether or not a
     /// preference is stored under it, and a gated write stores nothing.
     pub feature_access: BTreeSet<String>,
+    /// Every private pricing contract an account of this emulator is an
+    /// eligible payer account of, keyed and ordered by the contract's ARN, so
+    /// `ListContracts` answers in a deterministic order and its page
+    /// boundaries are stable. Bounded by
+    /// [`PrivatePricingContract::MAX_RESIDENT`].
+    ///
+    /// Empty on a fresh emulator: a private pricing contract is negotiated
+    /// with Amazon Web Services outside this API, so no call of this service
+    /// mints one — see the `private_pricing_contracts` module.
+    pub private_pricing_contracts: BTreeMap<String, PrivatePricingContract>,
     /// The secret this store's `nextToken`s are authenticated under, drawn from
     /// the system's randomness when the store is created: it is what lets a
     /// paginated read tell a token it ISSUED from one a caller assembled (see
@@ -934,6 +950,11 @@ impl Default for ComAmazonawsBillingAwsbillingState {
             // both happen outside this service, so a month's bill is the only
             // evidence of a subscription until one is.
             enterprise_support_linked_accounts: BTreeMap::new(),
+            // A private pricing contract is negotiated with AWS outside this
+            // API, so a fresh account is an eligible payer account of none:
+            // AWS documents no contract every account holds by default, the
+            // way it documents the PRIMARY billing view.
+            private_pricing_contracts: BTreeMap::new(),
             // Every feature except the ones behind the Billing-console access
             // activation this account does not have.
             feature_access: BILLING_FEATURE_VALUES
