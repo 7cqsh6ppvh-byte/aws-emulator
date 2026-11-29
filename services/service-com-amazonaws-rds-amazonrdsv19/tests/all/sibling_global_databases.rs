@@ -20,8 +20,9 @@
 //!   modelled `GlobalClusterAlreadyExistsFault`, the delete answers with the record it
 //!   removed, and only then is the identifier not found;
 //! * such a global database reports only the `GlobalCluster` members its OWN control plane
-//!   publishes: the `Endpoint`, `EngineLifecycleSupport` and `StorageEncryptionType` of
-//!   this model are members no sibling's `GlobalCluster` has.
+//!   publishes: the `EngineLifecycleSupport` and `StorageEncryptionType` of this model are
+//!   members no sibling's `GlobalCluster` has, and so is the `Endpoint` a global database
+//!   with a primary cluster publishes.
 //!
 //! Every call goes over the wire through the harness in `db_instances.rs`, so each
 //! assertion reads the XML this emulator itself answered with.
@@ -261,11 +262,17 @@ async fn a_global_database_is_created_on_every_engine_a_control_plane_here_publi
 }
 
 /// The members of this model's `GlobalCluster` that no sibling control plane's
-/// `GlobalCluster` publishes: neither `com.amazonaws.neptune#GlobalCluster` nor
-/// `com.amazonaws.docdb#GlobalCluster` carries any of them
-/// (`smithy_query(query="shape",shape="GlobalCluster")` on either model).
-const MEMBERS_OF_THIS_MODEL_ALONE: [&str; 3] =
-    ["Endpoint", "EngineLifecycleSupport", "StorageEncryptionType"];
+/// `GlobalCluster` publishes and that a global database carries from its create onwards:
+/// neither `com.amazonaws.neptune#GlobalCluster` nor `com.amazonaws.docdb#GlobalCluster`
+/// carries either of them (`smithy_query(query="shape",shape="GlobalCluster")` on either
+/// model).
+///
+/// This model's third such member, `Endpoint`, is published only once the global database
+/// HAS a primary cluster for its writer endpoint to point at, so an empty global database of
+/// this model carries none either; `global_cluster_writer_endpoint.rs` pins what it carries
+/// when one joins.
+const MEMBERS_OF_THIS_MODEL_ALONE: [&str; 2] =
+    ["EngineLifecycleSupport", "StorageEncryptionType"];
 
 #[tokio::test]
 async fn a_global_database_reports_only_the_members_its_own_control_plane_publishes() {
@@ -295,9 +302,9 @@ async fn a_global_database_reports_only_the_members_its_own_control_plane_publis
             .await,
         );
         // A sibling control plane's global database is a resource of THAT service, so the
-        // three members only this model publishes are absent from it — and present for
-        // this model's own Aurora global databases, so their absence is the engine's doing
-        // and not a projection that dropped them for everyone.
+        // members only this model publishes are absent from it — and present for this
+        // model's own Aurora global databases, so their absence is the engine's doing and
+        // not a projection that dropped them for everyone.
         let a_siblings_engine = *engine == DOCDB_ENGINE || *engine == NEPTUNE_ENGINE;
         for member in MEMBERS_OF_THIS_MODEL_ALONE {
             for (source, body) in [("the create", &created), ("the report", &reported)] {
@@ -309,6 +316,16 @@ async fn a_global_database_reports_only_the_members_its_own_control_plane_publis
                     if a_siblings_engine { "omit" } else { "carry" }
                 );
             }
+        }
+        // The writer endpoint of a global database created EMPTY points at nothing,
+        // whichever control plane owns it: there is no primary cluster to lead a client to.
+        for (source, body) in [("the create", &created), ("the report", &reported)] {
+            assert_eq!(
+                optional_text(body, "Endpoint"),
+                None,
+                "case {engine:?}: {source} of a global database with no member cluster \
+                 publishes no writer endpoint, got {body}"
+            );
         }
     }
 }

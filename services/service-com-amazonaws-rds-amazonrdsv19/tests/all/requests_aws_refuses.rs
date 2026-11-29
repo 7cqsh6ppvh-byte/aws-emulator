@@ -1049,9 +1049,9 @@ async fn a_global_cluster_identifier_outside_the_published_rule_is_refused() {
 }
 
 /// A global database created AROUND an existing DB cluster adopts that cluster as its
-/// primary, and reports the writer endpoint that primary is reached through — read back
-/// unchanged by `DescribeGlobalClusters`, since the endpoint is the global database's own
-/// name and not a value recomputed per response.
+/// primary, and its writer endpoint is the address that primary publishes for its own
+/// writer — "this endpoint always points to the writer DB instance in the current primary
+/// cluster" — read back unchanged by `DescribeGlobalClusters`.
 ///
 /// This is the create path the identifier rule above does not reach: it names a source DB
 /// cluster rather than an engine, so the global database it mints holds a member.
@@ -1059,7 +1059,7 @@ async fn a_global_cluster_identifier_outside_the_published_rule_is_refused() {
 async fn a_global_database_created_around_a_cluster_reports_its_writer_endpoint() {
     let router = emulator();
 
-    expect_ok(
+    let source = expect_ok(
         "the source DB cluster",
         call(
             &router,
@@ -1097,10 +1097,11 @@ async fn a_global_database_created_around_a_cluster_reports_its_writer_endpoint(
         "the cluster it was created around is its primary, got {created}"
     );
     let endpoint = text(&created, "Endpoint");
-    assert!(
-        endpoint.starts_with("emu-endpoint-primary.global-")
-            && endpoint.ends_with(".global.rds.amazonaws.com"),
-        "expected the global database's own writer endpoint, got {endpoint:?} in {created}"
+    assert_eq!(
+        endpoint,
+        text(&source, "Endpoint"),
+        "the global writer endpoint must be the address of the writer in its primary \
+         cluster, got {endpoint:?} in {created}"
     );
     let read_back = expect_ok(
         "the global database with a primary",

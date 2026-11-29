@@ -178,8 +178,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // promotion `FailoverGlobalCluster` performs, reported under this operation's own
         // transient status — a switchover, in which "the new primary continues operations …
         // without losing any data".
-        let promoted = state
-            .lock()
+        let mut store = state.lock();
+        let promoted = store
             .promote_global_cluster_primary(
                 &region,
                 &input.global_cluster_identifier,
@@ -233,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation of this service projects one, so the switchover a caller is told about
         // is the one a following `DescribeGlobalClusters` reports.
         Ok(SwitchoverGlobalClusterOutput {
-            global_cluster: Some(promoted.to_wire()),
+            global_cluster: Some(store.global_cluster_to_wire(&promoted)),
         })
     }
 }

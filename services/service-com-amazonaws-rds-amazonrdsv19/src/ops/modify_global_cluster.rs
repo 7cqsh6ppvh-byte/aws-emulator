@@ -347,7 +347,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let member_arns = record.member_cluster_arns.clone();
         let new_identifier = record.identifier.clone();
-        let global_cluster = record.to_wire();
+        let global_cluster = store.global_cluster_to_wire(&record);
         store
             .global_clusters
             .insert(new_identifier.clone(), record);

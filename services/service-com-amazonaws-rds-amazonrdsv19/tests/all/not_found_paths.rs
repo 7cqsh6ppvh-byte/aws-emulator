@@ -730,7 +730,7 @@ async fn global_clusters_are_reported_out_of_state_and_filtered_by_member_region
                     member_cluster_arns: vec![format!(
                         "arn:aws:rds:{member_region}:{ACCOUNT}:cluster:{identifier}-primary"
                     )],
-                    endpoint_host: format!("host{identifier}"),
+                    served_host: None,
                     pending_status: None,
                     tags: Vec::new(),
                 },

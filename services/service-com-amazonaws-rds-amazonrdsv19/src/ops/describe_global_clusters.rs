@@ -283,7 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let matching: Vec<(String, GlobalCluster)> = candidates
             .into_iter()
             .filter(|record| filters.iter().all(|filter| matches_filter(record, filter)))
-            .map(|record| (record.identifier.clone(), record.to_wire()))
+            .map(|record| (record.identifier.clone(), store.global_cluster_to_wire(record)))
             .collect();
 
         // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a

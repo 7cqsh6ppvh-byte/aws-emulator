@@ -300,11 +300,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .global_clusters
                 .get_mut(&identifier)
                 .expect("the record was found above and the store is locked");
-            global
-                .member_cluster_arns
-                .retain(|member| *member != cluster_arn);
-            global.to_wire()
+            global.member_cluster_arns.retain(|member| *member != cluster_arn);
+            global.clone()
         };
+        let detached_from = store.global_cluster_to_wire(&detached_from);
         let cluster = store
             .db_clusters
             .get_mut(&member_key)

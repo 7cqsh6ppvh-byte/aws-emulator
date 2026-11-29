@@ -218,12 +218,11 @@ fn assert_reported(case: &str, label: &str, xml: &str, row: &GlobalClusterCase) 
         },
         "case {case:?}: expected the encryption type the setting implies, got {xml}"
     );
-    let endpoint = text(xml, "Endpoint");
-    assert!(
-        endpoint.starts_with(&format!("{}.global-", row.stored_identifier))
-            && endpoint.ends_with(".global.rds.amazonaws.com"),
-        "case {case:?}: expected the global database's own writer endpoint, got \
-         {endpoint:?} in {xml}"
+    assert_eq!(
+        optional_text(xml, "Endpoint"),
+        None,
+        "case {case:?}: a global database created empty has no primary cluster to point a \
+         writer endpoint at, got {xml}"
     );
     assert_eq!(
         text(xml, "DeletionProtection"),
@@ -272,12 +271,12 @@ async fn create_persists_every_member_and_describe_reads_it_back() {
         ] {
             assert_reported(row.case, label, xml, row);
         }
-        // The writer endpoint is the global database's own, and the same on every read:
-        // a minted label, not a value recomputed per response.
+        // A global database created empty has no primary cluster to point a writer endpoint
+        // at, and the create and the read agree about that.
         assert_eq!(
-            text(&created, "Endpoint"),
-            text(&described, "Endpoint"),
-            "case {:?}: expected one stable writer endpoint, got {created} and {described}",
+            optional_text(&created, "Endpoint"),
+            optional_text(&described, "Endpoint"),
+            "case {:?}: expected one writer endpoint answer, got {created} and {described}",
             row.case
         );
         // "This parameter isn't case-sensitive": the same record answers a lookup in

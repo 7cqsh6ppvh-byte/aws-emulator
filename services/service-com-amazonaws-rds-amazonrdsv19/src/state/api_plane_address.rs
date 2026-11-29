@@ -45,6 +45,25 @@ pub fn engine_data_plane_is_an_api(engine: &str) -> bool {
     engine.eq_ignore_ascii_case(NEPTUNE_ENGINE)
 }
 
+/// The HOST this request reached this emulator at: the address a resource whose plane this
+/// process serves publishes, rather than a name in a zone AWS serves.
+///
+/// One reading for every such member of this service ([`api_plane_endpoint`] composes the
+/// same address with the port beside it), so no two resources answer a different question
+/// about which address is this emulator's own.
+///
+/// `None` for an emulator served on no port that no request addressed directly — an
+/// in-process call with no socket behind it, and a call addressed to a host AWS itself
+/// publishes — where there is no address of this process to publish at all.
+#[must_use]
+pub fn reached_emulator_host(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Option<String> {
+    ::service_common::data_plane_addressing::reached_emulator_host_and_port(
+        ctx.parts(),
+        ctx.endpoint().as_str(),
+    )
+    .map(|(host, _)| host)
+}
+
 /// The address a cluster or instance running `engine` publishes, for an engine whose data
 /// plane this emulator serves as an API at its own endpoint: the HOST this request reached
 /// this emulator at, which is the host that plane is served on and the one member such a

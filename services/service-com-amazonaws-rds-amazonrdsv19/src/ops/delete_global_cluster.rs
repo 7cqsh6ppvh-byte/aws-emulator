@@ -227,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // phase of it is ever observable, and a status no read of this service could
         // confirm is not a status this answer may invent. Every later lookup of the
         // identifier is the modelled not-found above.
-        let accepted = record.to_wire();
+        let accepted = store.global_cluster_to_wire(record);
         store
             .global_clusters
             .remove(&identifier)

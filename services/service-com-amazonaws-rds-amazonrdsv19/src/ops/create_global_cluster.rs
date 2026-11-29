@@ -449,13 +449,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .map(|source| vec![source.arn.clone()])
                 .unwrap_or_default(),
-            endpoint_host: crate::state::mint_endpoint_host(mint),
+            // A global database with no member cluster has no writer for its endpoint to
+            // lead a client to, so what it publishes is the address this emulator was
+            // reached at — see
+            // [`crate::state::ComAmazonawsRdsAmazonrdsv19State::global_cluster_writer_endpoint`].
+            served_host: crate::state::reached_emulator_host(ctx),
             // Nothing is being applied to a global database this call has just created, so
             // the clock owes it no transition; `ModifyGlobalCluster` is what puts one here.
             pending_status: None,
             tags,
         };
-        let global_cluster = record.to_wire();
+        let global_cluster = store.global_cluster_to_wire(&record);
         // The adopted cluster now BELONGS to this global database, which is what
         // `DBCluster$GlobalClusterIdentifier` reports for it: both records are written
         // under the one lock, so a later describe of either cannot disagree with the

@@ -42,7 +42,9 @@ use service_com_amazonaws_rds_amazonrdsv19::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::db_instances::{call, emulator, expect_error, expect_ok, text, texts, REGION};
+use crate::db_instances::{
+    call, emulator, expect_error, expect_ok, optional_text, text, texts, REGION,
+};
 
 /// The canonical account id every generated emulator presents.
 const ACCOUNT: &str = "000000000000";
@@ -218,11 +220,12 @@ async fn a_metadata_modify_is_in_force_when_it_answers_and_every_later_call_sees
                 row.case
             );
         }
-        assert!(
-            text(&modified, "Endpoint").starts_with(&format!("{}.", row.stored_as)),
-            "case {:?}: the endpoint must follow the identifier the modify left, got {}",
-            row.case,
-            text(&modified, "Endpoint")
+        assert_eq!(
+            optional_text(&modified, "Endpoint"),
+            None,
+            "case {:?}: a global database with no member cluster has no writer to point an \
+             endpoint at, got {modified}",
+            row.case
         );
 
         // 2. The report reads the same record back under the stored identifier, and the

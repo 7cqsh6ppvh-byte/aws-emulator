@@ -209,8 +209,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request, never fixed to this operation's name: this one API serves both.
         let asked =
             crate::state::asked_promotion_kind(input.switchover, input.allow_data_loss);
-        let promoted = state
-            .lock()
+        let mut store = state.lock();
+        let promoted = store
             .promote_global_cluster_primary(
                 &region,
                 &input.global_cluster_identifier,
@@ -261,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation of this service projects one, so the promotion a caller is told about is
         // the one a following `DescribeGlobalClusters` reports.
         Ok(FailoverGlobalClusterOutput {
-            global_cluster: Some(promoted.to_wire()),
+            global_cluster: Some(store.global_cluster_to_wire(&promoted)),
         })
     }
 }
