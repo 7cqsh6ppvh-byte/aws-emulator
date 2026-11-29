@@ -7,6 +7,7 @@ use ::std::net::IpAddr;
 
 use super::super::vpc_network::tests::two_subnet_attachment;
 use super::{addresses_of, resolution_of};
+use ::service_common::authoritative_dns::{AuthoritativeDns, AuthoritativeDnsPlane, DNS_PORT};
 use ::service_common::vpc_dns_firewall::{FirewallDecision, VpcQueryFilter, VpcQueryFilters};
 
 /// The addresses `rendered` spells, as the rows below state what a name must resolve to.
@@ -106,7 +107,7 @@ fn a_name_resolves_to_what_the_zones_this_resolver_holds_name() {
         ("a name of nothing but space", "   ", &[]),
     ];
     for (case, host, expected) in rows {
-        let resolved = addresses_of(Some(&attachment), host);
+        let resolved = addresses_of(Some(&attachment), None, host);
         let expected = parsed(expected);
         assert_eq!(
             resolved, expected,
@@ -134,14 +135,14 @@ fn a_function_attached_to_no_vpc_resolves_no_name_of_a_private_zone() {
         ("a name nothing holds", "nothing-here.invalid", false),
     ];
     for (case, host, attached_resolves) in rows {
-        let inside = addresses_of(Some(&attachment), host);
+        let inside = addresses_of(Some(&attachment), None, host);
         assert_eq!(
             !inside.is_empty(),
             *attached_resolves,
             "case {case:?}: expected the attached function's answer for {host:?} to be \
              {attached_resolves}, got {inside:?}"
         );
-        let outside = addresses_of(None, host);
+        let outside = addresses_of(None, None, host);
         let expected: Vec<IpAddr> = if host.ends_with(".internal") {
             Vec::new()
         } else {
@@ -276,7 +277,7 @@ fn an_alias_resolves_to_the_name_it_stands_for() {
         }
         // The attachment is read AFTER the filter is recorded, as an invocation's seam is.
         let attachment = two_subnet_attachment(&engine);
-        let resolved = resolution_of(Some(&attachment), host);
+        let resolved = resolution_of(Some(&attachment), None, host);
         assert_eq!(
             resolved.canonical, *canonical,
             "case {case:?}: expected {host:?} to resolve to the canonical name {canonical:?}, \
@@ -294,11 +295,104 @@ fn an_alias_resolves_to_the_name_it_stands_for() {
         );
         // The two readings of one answer agree: the addresses a lookup that asks for them alone
         // is given are this resolution's own.
-        let addresses = addresses_of(Some(&attachment), host);
+        let addresses = addresses_of(Some(&attachment), None, host);
         assert_eq!(
             addresses, resolved.addresses,
             "case {case:?}: expected both readings of {host:?} to hold the same addresses, got \
              {addresses:?} and {resolved:?}"
+        );
+    }
+}
+
+/// A plane publishing name servers under the names of `published`, each answering at `address`,
+/// for the rows below: the stand-in for the service that owns hosted zones, which records its
+/// own authoritative DNS in this register when it is mounted on the engine.
+struct PublishedNameServers {
+    /// The names this plane publishes a name server under.
+    published: Vec<&'static str>,
+    /// The address every one of them answers DNS at.
+    address: IpAddr,
+}
+
+impl AuthoritativeDns for PublishedNameServers {
+    fn name_server_addresses(&self, name: &str) -> Vec<IpAddr> {
+        let asked = name.trim().trim_end_matches('.').to_ascii_lowercase();
+        if self.published.iter().any(|published| *published == asked) {
+            return vec![self.address];
+        }
+        Vec::new()
+    }
+
+    fn answers_at(&self, server: IpAddr, port: u16) -> bool {
+        server == self.address && port == DNS_PORT
+    }
+
+    fn reply(&self, _server: IpAddr, _port: u16, _query: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// RULE: a name server a public hosted zone of this account is DELEGATED to resolves to the
+/// address this emulator answers that zone's DNS at — whether or not the function is attached to
+/// a VPC, since the delegation is the account's and not a VPC's — and a name no delegation of
+/// this emulator publishes resolves to nothing at all.
+///
+/// The rows span what the rule generalises over: each of the published hosts (in different
+/// top-level domains, as a delegation set's four are), the spellings of one (the root, upper
+/// case), a host of the same shape that was never published, and a name of another zone.
+#[test]
+fn a_published_name_server_resolves_to_the_address_it_answers_at() {
+    let engine = ::engine::InMemoryEngine::new();
+    let address: IpAddr = "127.0.0.1".parse().expect("a test address");
+    AuthoritativeDnsPlane::of(&engine)
+        .expect("the engine vends the register")
+        .registering(::std::sync::Arc::new(PublishedNameServers {
+            published: vec!["ns-512.awsdns-00.com", "ns-7.awsdns-11.co.uk"],
+            address,
+        }));
+    // The attachment is read AFTER the plane is recorded, as an invocation's seam is.
+    let attachment = two_subnet_attachment(&engine);
+    let served = AuthoritativeDnsPlane::of(&engine).expect("the engine vends the register");
+    // (case, the host, the addresses it resolves to)
+    let rows: &[(&str, &str, &[&str])] = &[
+        ("a published name server", "ns-512.awsdns-00.com", &["127.0.0.1"]),
+        (
+            "another of the same delegation, under another top-level domain",
+            "ns-7.awsdns-11.co.uk",
+            &["127.0.0.1"],
+        ),
+        (
+            "the same host spelled with the root and in capitals",
+            "NS-7.AWSDNS-11.CO.UK.",
+            &["127.0.0.1"],
+        ),
+        (
+            "a host of the same shape no delegation here published",
+            "ns-513.awsdns-00.com",
+            &[],
+        ),
+        ("a name of another zone", "api.example.net", &[]),
+    ];
+    for (case, host, expected) in rows {
+        let expected = parsed(expected);
+        for (vantage, inside) in [
+            ("attached to a VPC", Some(&attachment)),
+            ("attached to no VPC", None),
+        ] {
+            let resolved = addresses_of(inside, Some(&served), host);
+            assert_eq!(
+                resolved, expected,
+                "case {case:?} ({vantage}): expected {host:?} to resolve to {expected:?}, got \
+                 {resolved:?}"
+            );
+        }
+        // With no plane recorded for the engine the seam was built on, nothing of the
+        // delegation resolves: the names are a service's own record, not this resolver's.
+        let unpublished = addresses_of(Some(&attachment), None, host);
+        assert!(
+            unpublished.is_empty(),
+            "case {case:?}: expected {host:?} to resolve to nothing with no plane recorded, got \
+             {unpublished:?}"
         );
     }
 }

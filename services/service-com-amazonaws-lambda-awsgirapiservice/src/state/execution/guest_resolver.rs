@@ -17,6 +17,11 @@
 //! * the private zone of the VPC the function is ATTACHED to, asked of that VPC's own DNS
 //!   server as a client asks it ([`super::vpc_network::VpcAttachment::answered_name`]) — so the
 //!   Amazon-provided hostname of an address in the VPC resolves to that address;
+//! * the NAME SERVERS a public hosted zone of this account is DELEGATED to, which resolve to the
+//!   address this emulator answers that zone's DNS at — read out of the register the service
+//!   that published those names records itself in
+//!   (`service_common::authoritative_dns`), so a name a client was handed to follow a
+//!   delegation to resolves to a server that really answers for the zone;
 //! * the public names whose existence the DNS standards themselves FIX rather than a zone
 //!   owner, answered out of the one reading of them this tree holds
 //!   (`service_common::public_dns_standard`) — so the name service of this environment, the DNS
@@ -55,6 +60,8 @@
 
 use ::std::net::{IpAddr, Ipv4Addr};
 
+use ::service_common::authoritative_dns::AuthoritativeDnsPlane;
+
 use super::vpc_network::VpcAttachment;
 
 /// How many ALIASES deep one lookup follows a name: a resolver chases a chain of them for a
@@ -85,10 +92,15 @@ pub struct Resolution {
 /// Empty for a name no zone this resolver holds names an address under, which is the answer a
 /// caller reports as a name that does not exist. `inside` is the VPC the function is attached
 /// to, and `None` for a function attached to none — which then has no private zone to resolve
-/// a name in.
+/// a name in. `served` is the register of the name servers this emulator answers for, and `None`
+/// where the engine vends none — and then no published delegation resolves anywhere.
 #[must_use]
-pub fn addresses_of(inside: Option<&VpcAttachment>, host: &str) -> Vec<IpAddr> {
-    resolution_of(inside, host).addresses
+pub fn addresses_of(
+    inside: Option<&VpcAttachment>,
+    served: Option<&AuthoritativeDnsPlane>,
+    host: &str,
+) -> Vec<IpAddr> {
+    resolution_of(inside, served, host).addresses
 }
 
 /// The WHOLE answer to `host`: the canonical name, the aliases it stands behind and the
@@ -104,7 +116,11 @@ pub fn addresses_of(inside: Option<&VpcAttachment>, host: &str) -> Vec<IpAddr> {
 /// A name that resolves to nothing reports no canonical name and no aliases either: there is no
 /// chain to report for a lookup nothing answered.
 #[must_use]
-pub fn resolution_of(inside: Option<&VpcAttachment>, host: &str) -> Resolution {
+pub fn resolution_of(
+    inside: Option<&VpcAttachment>,
+    served: Option<&AuthoritativeDnsPlane>,
+    host: &str,
+) -> Resolution {
     let named = normalized(host);
     if named.is_empty() {
         return Resolution::default();
@@ -128,7 +144,7 @@ pub fn resolution_of(inside: Option<&VpcAttachment>, host: &str) -> Resolution {
         // What the VPC's OWN resolver answers for the name, asked of it as a client asks: the
         // private hosted zones associated with the VPC, its internal zone, what its DNS
         // Firewall decides and the public names a standard fixes, all in one reading.
-        let answered = answered_name(inside, &current);
+        let answered = answered_name(inside, served, &current);
         let chained = !answered.chain.is_empty();
         for stands_for in answered.chain {
             aliases.push(current);
@@ -163,17 +179,31 @@ fn itself(named: String, address: IpAddr) -> Resolution {
 /// chained the question on to, and the addresses it carried.
 ///
 /// The VPC's own DNS server answers it where the function is attached to one. A name that
-/// server answered nothing at all for — and every name at all for a function attached to no
-/// VPC, which has no resolver to ask — is left to the names a DNS standard fixes an address
-/// for, out of the one reading of them this tree holds
-/// (`service_common::public_dns_standard`): a function attached to a VPC is answered those by
-/// that VPC's own resolver, which reads the same table.
-fn answered_name(inside: Option<&VpcAttachment>, name: &str) -> super::vpc_network::AnsweredName {
+/// server answered nothing at all for is left to the name servers a public hosted zone of this
+/// account is delegated to, which resolve to the address this emulator answers that zone's DNS
+/// at (`service_common::authoritative_dns`, the record of the service that published the name),
+/// and then to the names a DNS standard fixes an address for, out of the one reading of them
+/// this tree holds (`service_common::public_dns_standard`): a function attached to a VPC is
+/// answered those by that VPC's own resolver, which reads the same table.
+fn answered_name(
+    inside: Option<&VpcAttachment>,
+    served: Option<&AuthoritativeDnsPlane>,
+    name: &str,
+) -> super::vpc_network::AnsweredName {
     let answered = inside
         .map(|inside| inside.answered_name(name))
         .unwrap_or_default();
     if !answered.addresses.is_empty() || !answered.chain.is_empty() {
         return answered;
+    }
+    let published = served
+        .map(|served| served.name_server_addresses(name))
+        .unwrap_or_default();
+    if !published.is_empty() {
+        return super::vpc_network::AnsweredName {
+            chain: Vec::new(),
+            addresses: published,
+        };
     }
     super::vpc_network::AnsweredName {
         chain: Vec::new(),

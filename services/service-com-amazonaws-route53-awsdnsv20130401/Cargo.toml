@@ -47,6 +47,11 @@ quick-xml = "0.41"
 # the framework's constraint walk reports a list ELEMENT at
 # (`service_common::validation::list_of_element`).
 service-common = { path = "../common" }
+# `state::authoritative_dns` answers a DNS query a client of this emulator carries to one of a
+# zone's published name servers: `simple-dns` reads the query and writes the reply, so what
+# travels is a real DNS exchange rather than a shape written out here. Already in this
+# workspace's lock file.
+simple-dns = "0.13"
 # A health check's aggregate assessment is published as CloudWatch metric data in the
 # `AWS/Route53` namespace, which lives in the CloudWatch emulator's own metric store: it is
 # reached through the shared engine and needs the owning service's state TYPE.

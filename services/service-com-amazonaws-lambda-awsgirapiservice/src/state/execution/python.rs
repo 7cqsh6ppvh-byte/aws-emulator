@@ -894,9 +894,18 @@ impl Session {
             .unwrap_or_else(PoisonError::into_inner)
             .aws
             .clone()?;
+        // The three readings one socket call is decided by, held for the whole call: where a
+        // connection may be opened, what a name resolves to, and which address answers a
+        // datagram ([`super::guest_socket::Reachable`]).
+        let dialing = access.dialing();
+        let served = access.authoritative_dns();
+        let inside = access.inside_vpc();
         Some(self.sockets.answered(
-            access.dialing().as_ref(),
-            access.inside_vpc().as_ref(),
+            super::guest_socket::Reachable {
+                dialing: dialing.as_ref(),
+                served: served.as_ref(),
+                inside: inside.as_ref(),
+            },
             &access.runtime(),
             verb,
             document,

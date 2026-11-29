@@ -17,10 +17,13 @@
 //!
 //! * NO SOCKET IS OPENED, on any path. The destination is a data plane this emulator itself
 //!   opened, which the service that opened it recorded under the address it published
-//!   ([`::service_common::dialable_data_planes`]), or the DNS of the VPC the function is
+//!   ([`::service_common::dialable_data_planes`]), the DNS of the VPC the function is
 //!   ATTACHED to, which answers at its port over a connection as well as over a datagram
-//!   ([`VpcAttachment::carry_dns_connection`]) — and a connection to either is a PIPE whose
-//!   other end that plane's own protocol handler, or that resolver, is serving in this process,
+//!   ([`VpcAttachment::carry_dns_connection`]), or a NAME SERVER a public hosted zone of this
+//!   account is delegated to, which the service that published that delegation answers for in
+//!   process ([`::service_common::authoritative_dns`]) — and a connection to any of them is a
+//!   PIPE whose other end that plane's own protocol handler, or that server, is serving in this
+//!   process,
 //!   exactly as a request a handler sends over HTTP is carried by the in-process callback. So
 //!   the whole of what a run can reach is what a service put in that register and the resolver
 //!   of its own VPC, nothing it opens leaves this process, no host port is dialled and no name
@@ -55,6 +58,7 @@ use ::std::time::Duration;
 use ::base64::Engine as _;
 use ::emulator_server::ListenerConn;
 use ::serde_json::{json, Value};
+use ::service_common::authoritative_dns::AuthoritativeDnsPlane;
 use ::service_common::dialable_data_planes::{DialablePlanes, Dialed};
 use ::service_common::vpc_private_dns::{QueryAdmission, PROTOCOL_TCP};
 use ::tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -450,21 +454,51 @@ impl Failure {
     }
 }
 
+/// WHAT a socket call of one invocation can REACH, read off the invocation's own seam: the data
+/// planes this emulator has opened and the addresses they answer at, the name servers it answers
+/// for, and the VPC the function is ATTACHED to.
+///
+/// One value rather than three parameters, because every call of this seam is decided by the same
+/// three readings together: WHERE a connection may be opened, WHAT a name resolves to and WHICH
+/// address a datagram is answered at.
+#[derive(Clone, Copy, Default)]
+pub struct Reachable<'a> {
+    /// The register of the planes this emulator has opened and the addresses they answer at;
+    /// `None` where the engine vends none, and then no address answers at all — the position
+    /// every address was in before a service opened a plane.
+    pub dialing: Option<&'a DialablePlanes>,
+    /// The register of the name servers this emulator answers for — the hosts a public hosted
+    /// zone's delegation set publishes ([`::service_common::authoritative_dns`]); `None` where
+    /// the engine vends none, and then no published delegation resolves or answers anywhere.
+    pub served: Option<&'a AuthoritativeDnsPlane>,
+    /// The VPC this invocation's function is ATTACHED to ([`super::vpc_network`]); `None` for a
+    /// function attached to none, which then has no route to a VPC address at all.
+    pub inside: Option<&'a VpcAttachment>,
+}
+
+/// Written by hand rather than derived: the registers inside carry no useful `Debug`, and what is
+/// diagnosable here is which of the three readings an invocation was given.
+impl ::std::fmt::Debug for Reachable<'_> {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("Reachable")
+            .field("dialing", &self.dialing.is_some())
+            .field("served", &self.served.is_some())
+            .field("inside", &self.inside.is_some())
+            .finish()
+    }
+}
+
 impl Sockets {
     /// Answer ONE call the guest made on this seam: `verb` with `document`, within `within` —
     /// what the run has left of its deadline, which bounds every wait this call makes.
     ///
-    /// `dialing` is the register of the planes this emulator has opened and the addresses they
-    /// answer at; `None` where the engine vends none, and then no address answers at all,
-    /// which is the position every address was in before a service opened a plane. `inside` is
-    /// the VPC this invocation's function is ATTACHED to ([`super::vpc_network`]), and `None`
-    /// for a function attached to none — which then has no route to a VPC address at all.
-    /// `runtime` is the async runtime the plane's own handler runs on, which this blocking call
-    /// drives the connection on.
+    /// `reach` is what this invocation can reach at all ([`Reachable`]), and `runtime` is the
+    /// async runtime the plane's own handler runs on, which this blocking call drives the
+    /// connection on.
     pub fn answered(
         &self,
-        dialing: Option<&DialablePlanes>,
-        inside: Option<&VpcAttachment>,
+        reach: Reachable<'_>,
         runtime: &Handle,
         verb: &str,
         document: &str,
@@ -472,10 +506,10 @@ impl Sockets {
     ) -> String {
         let answered = match ::serde_json::from_str::<Value>(document) {
             Ok(asked) => match verb {
-                "connect" => self.connected(dialing, inside, runtime, &asked, within),
-                "resolve" => resolved_name(inside, &asked),
-                "route" => self.routed(inside, &asked),
-                "datagram" => self.delivered(inside, &asked),
+                "connect" => self.connected(reach, runtime, &asked, within),
+                "resolve" => resolved_name(reach, &asked),
+                "route" => self.routed(reach, &asked),
+                "datagram" => self.delivered(reach, &asked),
                 "send" => self.sent(runtime, &asked, within),
                 "recv" => self.received(runtime, &asked, within),
                 "close" => self.closed(&asked),
@@ -522,8 +556,7 @@ impl Sockets {
     /// Open ONE connection to the address the guest named.
     fn connected(
         &self,
-        dialing: Option<&DialablePlanes>,
-        inside: Option<&VpcAttachment>,
+        reach: Reachable<'_>,
         runtime: &Handle,
         asked: &Value,
         within: Duration,
@@ -555,7 +588,9 @@ impl Sockets {
         // which answers a query carried on a connection to its port as well as one carried in
         // a datagram ([`dns_connection`]). An address neither answers at is answered as a host
         // answers one.
-        let dialed = dialing.and_then(|dialing| dialing.dialable(&host, port));
+        let dialed = reach
+            .dialing
+            .and_then(|dialing| dialing.dialable(&host, port));
         let waiting = clamped(asked, within);
         // Where the connection LEAVES from, read off the same route a datagram's is
         // ([`Self::source_toward`]): the private address of the interface the function's VPC
@@ -563,7 +598,7 @@ impl Sockets {
         // plane served in this process. A destination the attachment has no source for leaves
         // the socket bound to nothing, which is what an unbound socket reports. Read BEFORE
         // the connections are locked, because the route lends a port out of the same state.
-        let source = self.source_toward(inside, &host).ok();
+        let source = self.source_toward(reach, &host).ok();
         // WHO the plane is serving, as the plane's own protocol states its client: a data
         // plane of this emulator is published at an address of THIS MACHINE, so the transport
         // is a pipe inside the process — but the client is the FUNCTION, which reaches the
@@ -582,7 +617,8 @@ impl Sockets {
         // is the address the socket's own `getsockname` reports to the guest. That is what the
         // plane is told then — so every connection this seam opens states where it came from,
         // and no plane that names its client has to invent one.
-        let from = inside
+        let from = reach
+            .inside
             .and_then(VpcAttachment::private_address)
             .map(|address| {
                 ::std::net::SocketAddr::new(
@@ -607,12 +643,12 @@ impl Sockets {
                 })?;
                 (authority, wire, None)
             }
-            None => match dns_connection(inside, &host, port, runtime) {
+            None => match dns_connection(reach, &host, port, runtime) {
                 Some(answered) => {
                     let (authority, wire, answering) = answered?;
                     (authority, wire, Some(answering))
                 }
-                None => return Err(nothing_answers(inside, &host)),
+                None => return Err(nothing_answers(reach, &host)),
             },
         };
         let mut held = self.locked();
@@ -640,13 +676,13 @@ impl Sockets {
 
     /// The address a datagram or a connection toward the address this call names LEAVES from:
     /// the route lookup a host performs before it sends one.
-    fn routed(&self, inside: Option<&VpcAttachment>, asked: &Value) -> Result<Value, Failure> {
+    fn routed(&self, reach: Reachable<'_>, asked: &Value) -> Result<Value, Failure> {
         let host = host_of(asked);
         // A route is looked up toward an address AND a port, as a host's own lookup is: the
         // port decides nothing about which interface answers, but a call that names none is
         // not one this seam makes.
         port_of(asked)?;
-        let (source, source_port) = self.source_toward(inside, &host)?;
+        let (source, source_port) = self.source_toward(reach, &host)?;
         Ok(json!({ "source": source, "sourcePort": source_port }))
     }
 
@@ -661,16 +697,14 @@ impl Sockets {
     /// attachment has no route to is answered the way a host with no route to it answers one,
     /// with nothing sent.
     ///
-    /// An address of THIS MACHINE is the one case a datagram is REFUSED: the only datagram
-    /// service this emulator runs is the in-process X-Ray daemon, which a handler delivers to
-    /// without reaching this seam at all, so every other port of this machine has nothing
-    /// bound to it — and a datagram to an unbound port of a reachable host is refused, which
-    /// is what the sender reads off the port-unreachable the host answers with.
-    fn delivered(
-        &self,
-        inside: Option<&VpcAttachment>,
-        asked: &Value,
-    ) -> Result<Value, Failure> {
+    /// An address of THIS MACHINE is REFUSED unless a datagram service of this emulator answers
+    /// there: the two it runs are the in-process X-Ray daemon, which a handler delivers to
+    /// without reaching this seam at all, and the authoritative DNS of this account's public
+    /// hosted zones, whose name servers answer at an address of this machine in process
+    /// ([`::service_common::authoritative_dns`]). Every other port of this machine has nothing
+    /// bound to it — and a datagram to an unbound port of a reachable host is refused, which is
+    /// what the sender reads off the port-unreachable the host answers with.
+    fn delivered(&self, reach: Reachable<'_>, asked: &Value) -> Result<Value, Failure> {
         let host = host_of(asked);
         let port = port_of(asked)?;
         let payload = payload_of(asked)?;
@@ -680,8 +714,21 @@ impl Sockets {
             )));
         }
         // The route first: a datagram toward an address with no route is never handed over.
-        let (source, source_port) = self.source_toward(inside, &host)?;
-        if this_machine(&host) {
+        let (source, source_port) = self.source_toward(reach, &host)?;
+        // WHICH address the datagram is addressed to, as this environment's own resolver answers
+        // it ([`super::guest_resolver`]) — the same reading the route was looked up through, so
+        // a datagram is delivered to the address a handler resolving the name itself would
+        // address.
+        let destination = super::guest_resolver::addresses_of(reach.inside, reach.served, &host)
+            .into_iter()
+            .next();
+        // WHICH name server of this emulator answers at that address, if one does: a query
+        // carried to it is answered out of the zone's own record sets rather than by the
+        // resolver of any VPC.
+        let name_server = destination
+            .zip(reach.served)
+            .filter(|(server, served)| served.answers_at(*server, port));
+        if name_server.is_none() && this_machine(&host) {
             return Err(Failure::refused());
         }
         {
@@ -693,12 +740,14 @@ impl Sockets {
             }
             held.datagrams += 1;
         }
-        let answered = host
-            .parse::<::std::net::Ipv4Addr>()
-            .ok()
-            .zip(inside)
-            .and_then(|(destination, inside)| inside.dns_reply(destination, port, &payload))
-            .map(|reply| ::base64::engine::general_purpose::STANDARD.encode(reply));
+        let answered = match (name_server, destination) {
+            (Some((server, served)), _addressed) => served.reply(server, port, &payload),
+            (None, Some(::std::net::IpAddr::V4(destination))) => reach
+                .inside
+                .and_then(|inside| inside.dns_reply(destination, port, &payload)),
+            (None, _unreachable) => None,
+        }
+        .map(|reply| ::base64::engine::general_purpose::STANDARD.encode(reply));
         Ok(json!({
             "source": source,
             "sourcePort": source_port,
@@ -716,25 +765,26 @@ impl Sockets {
     /// address is answered by what resolves it, which is nothing but this machine's own names.
     fn source_toward(
         &self,
-        inside: Option<&VpcAttachment>,
+        reach: Reachable<'_>,
         host: &str,
     ) -> Result<(String, u16), Failure> {
         // WHICH address the destination is, as the environment's own resolver answers it
         // ([`super::guest_resolver`]): an address is itself, and a name is what that resolver
         // holds for it — so a route is looked up toward the same address a handler resolving
         // the name itself would then address.
-        let address = *super::guest_resolver::addresses_of(inside, host)
+        let address = *super::guest_resolver::addresses_of(reach.inside, reach.served, host)
             .first()
             .ok_or_else(Failure::unresolved)?;
         if address.is_loopback() || bound_to(address) {
             return Ok((address.to_string(), self.lent_port()));
         }
         let ::std::net::IpAddr::V4(destination) = address else {
-            return Err(nothing_answers(inside, host));
+            return Err(nothing_answers(reach, host));
         };
-        let source = inside
+        let source = reach
+            .inside
             .and_then(|inside| inside.source_toward(destination))
-            .ok_or_else(|| nothing_answers(inside, host))?;
+            .ok_or_else(|| nothing_answers(reach, host))?;
         Ok((source.to_string(), self.lent_port()))
     }
 
@@ -872,31 +922,53 @@ impl Sockets {
     }
 }
 
-/// The connection a query carried to the DNS of the function's OWN VPC runs on: the client end
-/// of a pipe whose other end that VPC's resolver answers on
-/// ([`VpcAttachment::carry_dns_connection`]).
+/// The connection a query carried to a DNS server of this emulator runs on: the client end of a
+/// pipe whose other end that server answers on — the DNS of the function's OWN VPC
+/// ([`VpcAttachment::carry_dns_connection`]), and the name servers a public hosted zone of this
+/// account is delegated to
+/// ([`::service_common::authoritative_dns::AuthoritativeDnsPlane::carry_connection`]).
 ///
-/// `None` when the address this call names is not one the function's VPC answers DNS at, which
-/// leaves the connection to be answered the way a host answers one with nothing there. An `Err`
-/// when it IS such an address but no rule of the interface it sits behind admits a connection to
-/// it from this function: the packet that would open the connection is dropped, so the client
-/// waits for an answer that never comes — the same stop a dropped datagram comes to.
+/// `None` when the address this call names is not one either answers DNS at, which leaves the
+/// connection to be answered the way a host answers one with nothing there. An `Err` when it IS
+/// an address of the function's VPC but no rule of the interface it sits behind admits a
+/// connection to it from this function: the packet that would open the connection is dropped, so
+/// the client waits for an answer that never comes — the same stop a dropped datagram comes to.
 ///
 /// The address is read the way every other destination of this seam is: through the resolver of
 /// this execution environment ([`super::guest_resolver`]), so a connection is opened toward the
 /// same address a handler resolving the name itself would then address.
 fn dns_connection(
-    inside: Option<&VpcAttachment>,
+    reach: Reachable<'_>,
     host: &str,
     port: u16,
     runtime: &Handle,
 ) -> Option<Result<ServedConnection, Failure>> {
-    let inside = inside?;
-    let ::std::net::IpAddr::V4(destination) =
-        super::guest_resolver::addresses_of(Some(inside), host)
-            .into_iter()
-            .next()?
-    else {
+    let address = super::guest_resolver::addresses_of(reach.inside, reach.served, host)
+        .into_iter()
+        .next()?;
+    // A name server of this emulator's own hosted zones answers at its port over a connection
+    // as well as in a datagram, whichever VPC the function is attached to — it stands behind no
+    // interface of the account, so no security group decides the connection.
+    if let Some(served) = reach
+        .served
+        .filter(|served| served.answers_at(address, port))
+    {
+        let (client_end, server_end) = ::tokio::io::duplex(DNS_PIPE_BYTES);
+        let answering = served.clone();
+        let serving = runtime.spawn(async move {
+            let mut server_end = server_end;
+            answering
+                .carry_connection(address, port, &mut server_end)
+                .await;
+        });
+        return Some(Ok((
+            format!("{address}:{port}"),
+            Box::new(client_end),
+            serving,
+        )));
+    }
+    let inside = reach.inside?;
+    let ::std::net::IpAddr::V4(destination) = address else {
         return None;
     };
     match inside.dns_admission(destination, port, PROTOCOL_TCP) {
@@ -933,8 +1005,8 @@ type ServedConnection = (String, ListenerConn, ::tokio::task::JoinHandle<()>);
 /// address is here and nothing is listening on that port — no route for an address of another
 /// host, and a name that resolves to nothing for a name this environment's resolver holds no
 /// address under.
-fn nothing_answers(inside: Option<&VpcAttachment>, host: &str) -> Failure {
-    let Some(address) = super::guest_resolver::addresses_of(inside, host)
+fn nothing_answers(reach: Reachable<'_>, host: &str) -> Failure {
+    let Some(address) = super::guest_resolver::addresses_of(reach.inside, reach.served, host)
         .into_iter()
         .next()
     else {
@@ -954,9 +1026,9 @@ fn nothing_answers(inside: Option<&VpcAttachment>, host: &str) -> Failure {
 ///
 /// A name that resolver holds no address under is answered as a name that does not exist,
 /// which is what the guest raises for one.
-fn resolved_name(inside: Option<&VpcAttachment>, asked: &Value) -> Result<Value, Failure> {
+fn resolved_name(reach: Reachable<'_>, asked: &Value) -> Result<Value, Failure> {
     let host = host_of(asked);
-    let resolved = super::guest_resolver::resolution_of(inside, &host);
+    let resolved = super::guest_resolver::resolution_of(reach.inside, reach.served, &host);
     if resolved.addresses.is_empty() {
         return Err(Failure::unresolved());
     }
@@ -1471,7 +1543,7 @@ mod tests {
             ("a name that resolves", "example.com", "other", Some(ENETUNREACH)),
         ];
         for (case, host, kind, errno) in rows {
-            let failed = nothing_answers(None, host);
+            let failed = nothing_answers(Reachable::default(), host);
             assert_eq!(
                 failed.kind, *kind,
                 "case {case:?}: expected the {kind} failure, got {:?}",
@@ -1548,8 +1620,13 @@ mod tests {
             ("a document that is not one", "connect", "not a document"),
             ("a handle that names no connection", "recv", "{\"handle\":7,\"size\":1}"),
         ] {
-            let answered =
-                sockets.answered(None, None, &runtime, verb, document, Duration::from_secs(1));
+            let answered = sockets.answered(
+                Reachable::default(),
+                &runtime,
+                verb,
+                document,
+                Duration::from_secs(1),
+            );
             assert!(
                 answered.contains("\"error\""),
                 "case {case:?}: expected a reported failure, got {answered}"
@@ -1623,8 +1700,7 @@ mod tests {
         for (case, host, expected, route_errno, datagram_errno) in rows {
             let asked = json!({ "host": host, "port": 53, "data": "" }).to_string();
             let routed = sockets.answered(
-                None,
-                None,
+                Reachable::default(),
                 &runtime,
                 "route",
                 &asked,
@@ -1661,8 +1737,7 @@ mod tests {
             // this emulator answers one at this machine, and every other address has no
             // route.
             let delivered = sockets.answered(
-                None,
-                None,
+                Reachable::default(),
                 &runtime,
                 "datagram",
                 &asked,
@@ -1719,8 +1794,10 @@ mod tests {
         for (case, host, port, errno) in rows {
             let asked = json!({ "host": host, "port": port, "timeout": 1.0 }).to_string();
             let answered = sockets.answered(
-                Some(&planes),
-                None,
+                Reachable {
+                    dialing: Some(&planes),
+                    ..Reachable::default()
+                },
                 &runtime,
                 "connect",
                 &asked,
@@ -1794,8 +1871,10 @@ mod tests {
         // handler calls it: off the runtime's own threads.
         let (opened, received) = ::tokio::task::spawn_blocking(move || {
             let opened = sockets.answered(
-                Some(&planes),
-                None,
+                Reachable {
+                    dialing: Some(&planes),
+                    ..Reachable::default()
+                },
                 &runtime,
                 "connect",
                 &json!({ "host": "127.0.0.1", "port": port, "timeout": 5.0 }).to_string(),
@@ -1806,8 +1885,10 @@ mod tests {
                 .and_then(|answer| answer.get("handle").and_then(Value::as_u64))
                 .unwrap_or_default();
             let received = sockets.answered(
-                Some(&planes),
-                None,
+                Reachable {
+                    dialing: Some(&planes),
+                    ..Reachable::default()
+                },
                 &runtime,
                 "recv",
                 &json!({ "handle": handle, "size": 64, "timeout": 5.0 }).to_string(),
@@ -1850,5 +1931,117 @@ mod tests {
             Some(source.as_str()),
             "the guest's own reading of the socket names the same interface, got {opened}"
         );
+    }
+
+    /// A name server of this emulator that answers at ONE address and echoes back what it was
+    /// asked, for the rows below: the stand-in for the service that owns hosted zones, which
+    /// records its own authoritative DNS in this register when it is mounted on the engine.
+    struct OneNameServer {
+        /// The address it answers DNS at.
+        address: ::std::net::IpAddr,
+    }
+
+    impl ::service_common::authoritative_dns::AuthoritativeDns for OneNameServer {
+        fn name_server_addresses(&self, name: &str) -> Vec<::std::net::IpAddr> {
+            if name.trim_end_matches('.') == "ns-7.awsdns-11.org" {
+                return vec![self.address];
+            }
+            Vec::new()
+        }
+
+        fn answers_at(&self, server: ::std::net::IpAddr, port: u16) -> bool {
+            server == self.address
+                && port == ::service_common::authoritative_dns::DNS_PORT
+        }
+
+        fn reply(
+            &self,
+            server: ::std::net::IpAddr,
+            port: u16,
+            query: &[u8],
+        ) -> Option<Vec<u8>> {
+            self.answers_at(server, port).then(|| query.to_vec())
+        }
+    }
+
+    /// RULE: a query a handler carries to a name server THIS EMULATOR answers for is delivered
+    /// to it and answered, whether or not the function is attached to a VPC — the published
+    /// host resolves to the address that server answers at, and a datagram to it is exchanged
+    /// rather than refused as a port of this machine with nothing bound to it.
+    ///
+    /// The rows differ along what the datagram is addressed to: the published name-server host,
+    /// the address it resolves to, another port of that same address, and an address of this
+    /// machine no name server answers at — which is still refused.
+    #[tokio::test]
+    async fn a_query_to_a_name_server_of_this_emulator_is_answered() {
+        let engine = ::engine::InMemoryEngine::new();
+        let served = ::service_common::authoritative_dns::AuthoritativeDnsPlane::of(&engine)
+            .expect("the engine vends the register");
+        let address = ::std::net::IpAddr::V4(::std::net::Ipv4Addr::LOCALHOST);
+        served.registering(::std::sync::Arc::new(OneNameServer { address }));
+        let sockets = Sockets::default();
+        let runtime = Handle::current();
+        let carried = ::base64::engine::general_purpose::STANDARD.encode(b"a query");
+        // (case, the destination, the port, whether a reply comes back, the errno otherwise)
+        let rows: &[(&str, &str, u16, bool, Option<i64>)] = &[
+            ("the published name-server host", "ns-7.awsdns-11.org", 53, true, None),
+            ("the address it answers at", "127.0.0.1", 53, true, None),
+            (
+                "another port of that address",
+                "127.0.0.1",
+                5353,
+                false,
+                Some(i64::from(ECONNREFUSED)),
+            ),
+            (
+                "a name no delegation of this emulator publishes",
+                "ns-8.awsdns-11.org",
+                53,
+                false,
+                Some(i64::from(EAI_NONAME)),
+            ),
+        ];
+        for (case, host, port, answered, errno) in rows {
+            let asked = json!({ "host": host, "port": port, "data": carried }).to_string();
+            let delivered = sockets.answered(
+                Reachable {
+                    served: Some(&served),
+                    ..Reachable::default()
+                },
+                &runtime,
+                "datagram",
+                &asked,
+                Duration::from_secs(1),
+            );
+            let reported: Value = ::serde_json::from_str(&delivered).expect("an answer document");
+            assert_eq!(
+                reported
+                    .get("error")
+                    .and_then(|error| error.get("errno"))
+                    .and_then(Value::as_i64),
+                *errno,
+                "case {case:?}: expected errno {errno:?}, got {delivered}"
+            );
+            let reply = reported
+                .get("data")
+                .and_then(Value::as_str)
+                .map(|data| {
+                    ::base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .unwrap_or_else(|error| panic!("case {case:?}: the reply ({error})"))
+                });
+            assert_eq!(
+                reply.is_some(),
+                *answered,
+                "case {case:?}: expected a reply to come back: {answered}, got {delivered}"
+            );
+            if *answered {
+                assert_eq!(
+                    reply.as_deref(),
+                    Some(b"a query".as_slice()),
+                    "case {case:?}: the reply is the server's own, got {delivered}"
+                );
+            }
+        }
     }
 }

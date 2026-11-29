@@ -522,6 +522,15 @@ pub mod dialable_data_planes;
 /// owns the rule groups, and read by whatever ANSWERS such a query, so the decision is made
 /// over that service's own live records rather than over a copy of them.
 pub mod vpc_dns_firewall;
+/// The AUTHORITATIVE DNS of this emulator's public hosted zones — which addresses the name
+/// servers a zone is delegated to answer at, and what one of them answers a DNS message with —
+/// recorded by the service that owns hosted zones and read by whatever CARRIES a query to them,
+/// so the answer comes off that service's own live record sets rather than a copy of them.
+pub mod authoritative_dns;
+/// The WIRE form of a hosted zone's record sets: the record a DNS answer carries for one value a
+/// record set holds, for every resolver of this emulator that answers out of such a zone, so two
+/// answers of the same record set cannot carry different bytes.
+pub mod dns_record_wire;
 /// What the ROUTE 53 RESOLVER data plane of a VPC answers a query asked inside it — which
 /// addresses of the VPC answer DNS and whether the security groups on the addressed interface
 /// admit the query, and what the private hosted zones associated with the VPC hold for the name

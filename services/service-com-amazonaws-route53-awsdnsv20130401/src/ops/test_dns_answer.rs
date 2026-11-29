@@ -274,7 +274,7 @@ fn client_subnet_problem(input: &TestDNSAnswerInput) -> Option<String> {
 /// reads them through this one description, so the policies cannot disagree
 /// about the origin of the same query.
 #[derive(Debug, Clone, Copy, Default)]
-struct QueryOrigin {
+pub(crate) struct QueryOrigin {
     /// The Amazon EC2 Region of the resolver the query is simulated from, when
     /// it is one this service knows ([`DEFAULT_RESOLVER_REGION`]).
     resolver_region: Option<&'static str>,
@@ -297,15 +297,28 @@ struct QueryOrigin {
 /// resolver in the … us-east-1 … Region"), which is what a latency group routes
 /// by and is not an address a geolocation group can be resolved against.
 fn query_origin(input: &TestDNSAnswerInput) -> QueryOrigin {
-    let resolver_ip = input.resolver_ip.as_deref().filter(|ip| !ip.is_empty());
-    let client_subnet_ip = input
-        .edns0_client_subnet_ip
-        .as_deref()
-        .filter(|ip| !ip.is_empty());
-    let client_subnet_mask = input
-        .edns0_client_subnet_mask
-        .as_deref()
-        .filter(|mask| !mask.is_empty());
+    origin_of(
+        input.resolver_ip.as_deref(),
+        input.edns0_client_subnet_ip.as_deref(),
+        input.edns0_client_subnet_mask.as_deref(),
+    )
+}
+
+/// The same reading over the three facts themselves, for a query that reaches a
+/// name server of this emulator over the wire rather than through this operation
+/// ([`crate::state::authoritative_dns`]): there the resolver is the client whose
+/// datagram arrived, and it names no client subnet of its own.
+///
+/// One rule in one place, so a query the checking tool simulates and a query a
+/// resolver really asks are placed the same way.
+pub(crate) fn origin_of(
+    resolver_ip: Option<&str>,
+    client_subnet_ip: Option<&str>,
+    client_subnet_mask: Option<&str>,
+) -> QueryOrigin {
+    let resolver_ip = resolver_ip.filter(|ip| !ip.is_empty());
+    let client_subnet_ip = client_subnet_ip.filter(|ip| !ip.is_empty());
+    let client_subnet_mask = client_subnet_mask.filter(|mask| !mask.is_empty());
     QueryOrigin {
         // A resolver the request DOES name sits wherever its address does, which
         // is not a Region this emulator can read off an address.
@@ -640,7 +653,7 @@ fn address_record_data(address: IpAddr, rr_type: &str) -> Vec<String> {
 ///   `NOERROR` with no record data, since the name exists and the type does not;
 /// * a name the zone holds no record at, including a name outside the zone the
 ///   name servers are authoritative for — `NXDOMAIN`.
-fn answer(
+pub(crate) fn answer(
     store: &ComAmazonawsRoute53Awsdnsv20130401State,
     zone: &StoredZone,
     name: &str,

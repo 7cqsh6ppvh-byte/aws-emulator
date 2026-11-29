@@ -991,10 +991,10 @@ fn install_host(
         .set(
             "__hostResolve",
             Func::from(move |host: String| {
-                let inside = resolving
-                    .access()
-                    .and_then(|access| AwsAccess::inside_vpc(&access));
-                super::guest_resolver::addresses_of(inside.as_ref(), &host)
+                let access = resolving.access();
+                let inside = access.as_ref().and_then(AwsAccess::inside_vpc);
+                let served = access.as_ref().and_then(AwsAccess::authoritative_dns);
+                super::guest_resolver::addresses_of(inside.as_ref(), served.as_ref(), &host)
                     .iter()
                     .map(ToString::to_string)
                     .collect::<Vec<String>>()

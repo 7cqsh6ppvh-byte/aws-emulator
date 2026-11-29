@@ -168,6 +168,9 @@ pub fn function_sdk_access<Eng: Send + Sync + 'static>(
             )
             .dialing_opened_planes(
                 ::service_common::dialable_data_planes::DialablePlanes::of(engine),
+            )
+            .asking_the_authoritative_dns(
+                ::service_common::authoritative_dns::AuthoritativeDnsPlane::of(engine),
             ),
     )
 }

@@ -2150,6 +2150,11 @@ pub struct AwsAccess {
     /// STREAM SOCKET the handler opens itself ([`super::guest_socket`]). `None` where this
     /// emulator vends no such records, and then no address answers at all.
     dialable: Option<::service_common::dialable_data_planes::DialablePlanes>,
+    /// The name servers this emulator's public hosted zones are DELEGATED to, for a query the
+    /// handler carries to one of them itself ([`super::guest_socket`]) and for the name service
+    /// that resolves the published host ([`super::guest_resolver`]). `None` where this emulator
+    /// vends no such records, and then no published delegation resolves or answers anywhere.
+    authoritative_dns: Option<::service_common::authoritative_dns::AuthoritativeDnsPlane>,
     /// The VPC the function this invocation runs is ATTACHED to
     /// ([`super::vpc_network`]): the private address its traffic leaves from and the addresses
     /// it reaches there. `None` for a function attached to no VPC, which then has no route to
@@ -2199,6 +2204,7 @@ impl AwsAccess {
             trace_header: None,
             published: None,
             dialable: None,
+            authoritative_dns: None,
             attachment: None,
             endpoint: None,
             client_endpoint: None,
@@ -2346,6 +2352,31 @@ impl AwsAccess {
     #[must_use]
     pub fn dialing(&self) -> Option<::service_common::dialable_data_planes::DialablePlanes> {
         self.dialable.clone()
+    }
+
+    /// The same access, reaching the name servers the public hosted zones of this account are
+    /// delegated to against `served` — the records the service that published that delegation
+    /// wrote ([`::service_common::authoritative_dns`]).
+    ///
+    /// `None` leaves every published name-server host resolving nowhere, which is the position
+    /// every such host was in before a service recorded the DNS it answers for them.
+    #[must_use]
+    pub fn asking_the_authoritative_dns(
+        mut self,
+        served: Option<::service_common::authoritative_dns::AuthoritativeDnsPlane>,
+    ) -> Self {
+        self.authoritative_dns = served;
+        self
+    }
+
+    /// The records a DNS query a handler carries itself is answered out of, and the ones the
+    /// published name-server hosts are resolved against, for the seams that do both
+    /// ([`super::guest_socket`], [`super::guest_resolver`]).
+    #[must_use]
+    pub fn authoritative_dns(
+        &self,
+    ) -> Option<::service_common::authoritative_dns::AuthoritativeDnsPlane> {
+        self.authoritative_dns.clone()
     }
 
     /// The same access, with the function ATTACHED to the VPC `attachment` describes — the

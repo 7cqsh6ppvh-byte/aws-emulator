@@ -77,6 +77,10 @@ pub mod query_logging;
 /// not lie within that zone is refused with.
 pub mod alias_target_zones;
 
+/// The AUTHORITATIVE DNS of this service's public hosted zones: the address the name servers a
+/// zone is delegated to answer at, and the DNS message one of them answers a query with.
+pub mod authoritative_dns;
+
 /// The health check SOURCE a private health check's probes are sent from, and the lifecycle
 /// status one moves through.
 pub mod health_check_source;

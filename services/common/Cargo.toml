@@ -207,6 +207,11 @@ ipnet = "2"
 # `iso8601_span`: the ISO 8601 duration grammar, parsed by the maintained crate rather
 # than by hand, for every service handed a span as a caller-supplied string.
 iso8601-duration = "0.2"
+# `dns_record_wire` and `authoritative_dns`: the DNS messages a zone of this emulator is asked
+# and answers with are read and written by the maintained crate, so what travels between a
+# client and a name server of this emulator is a real DNS exchange rather than a shape written
+# out here. Already in this workspace's lock file.
+simple-dns = "0.13"
 # `json_reference_path`: the maintained RFC 9535 JSONPath engine, which EVALUATES the
 # reference path that module accepts — so a caller-supplied path is not interpreted here.
 # The module bounds the path's length, its segment count and its selectors before the

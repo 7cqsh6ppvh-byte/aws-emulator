@@ -74,6 +74,9 @@ use ::std::net::{IpAddr, Ipv4Addr};
 
 use ::ipnet::Ipv4Net;
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
+use ::service_common::dns_record_wire::{
+    RESPONSE_NAME_ERROR, RESPONSE_NO_ERROR, RESPONSE_SERVER_FAILURE,
+};
 use ::service_common::vpc_dns_firewall::{
     FirewallDecision, VpcQueryFilters, OVERRIDE_DNS_TYPE_CNAME,
 };
@@ -82,7 +85,7 @@ use ::service_common::vpc_private_dns::{
     PrivateZoneAnswer, PrivateZoneCode, PrivateZoneRecord, QueryAdmission, VpcPrivateDnsPlane,
     CLASS_INTERNET, PROTOCOL_UDP, SOURCE_ID_INSTANCE,
 };
-use ::simple_dns::rdata::{RData, A, AAAA, CNAME, MX, NS, PTR, TXT};
+use ::simple_dns::rdata::{RData, A, AAAA, CNAME, MX, NS, PTR};
 use ::simple_dns::{
     Name, Packet, PacketFlag, QCLASS, Question, ResourceRecord, CLASS, QTYPE, RCODE, TYPE,
 };
@@ -136,14 +139,9 @@ const REVERSE_ZONE: &str = "in-addr.arpa";
 /// as one that carries no readable DNS message is. Well above the one question a client asks.
 const MAX_QUESTIONS_PER_MESSAGE: usize = 16;
 
-/// The response codes this resolver answers with, as RFC 1035 §4.1.1 numbers them: no error,
-/// a server failure (what a resolver answers for a question it cannot have answered), and a
-/// name that does not exist.
-const RESPONSE_NO_ERROR: u8 = 0;
-/// See [`RESPONSE_NO_ERROR`].
-const RESPONSE_SERVER_FAILURE: u8 = 2;
-/// See [`RESPONSE_NO_ERROR`].
-const RESPONSE_NAME_ERROR: u8 = 3;
+// The response codes this resolver answers with are the tree's one reading of them
+// (`service_common::dns_record_wire`, imported above): no error, a server failure (what a
+// resolver answers for a question it cannot have answered), and a name that does not exist.
 
 /// What the DNS of a VPC answered one name with ([`VpcAttachment::answered_name`]): the names
 /// the reply chained the question on to, and the addresses it carried.
@@ -449,12 +447,11 @@ impl VpcAttachment {
             answered.push(came_to);
         }
         let mut bytes = reply.build_bytes_vec().ok()?;
-        // The RESPONSE CODE is the low four bits of the second flag byte of the message
-        // header (RFC 1035 §4.1.1). The crate writes every other field of the reply and reads
-        // this one back (`Packet::rcode`), but exposes no setter for it, so it is written here
-        // over the header the crate itself just built.
-        let flags = bytes.get_mut(3)?;
-        *flags = (*flags & 0xF0) | (code & 0x0F);
+        // The RESPONSE CODE is written over the header the crate just built, through the tree's
+        // one write of it (`service_common::dns_record_wire::write_response_code`).
+        if !::service_common::dns_record_wire::write_response_code(&mut bytes, code) {
+            return None;
+        }
         // The queries this VPC's Resolver answered are recorded where the account asked for
         // them, which is the owning service's own write ([`Self::recorded`]).
         self.recorded(&asked.questions, &answered, code);
@@ -1090,17 +1087,12 @@ fn filtered_answer(asked: &Name<'_>, decision: FirewallDecision) -> Option<Filte
 ///
 /// This is the whole set of types a private hosted zone's answer is carried in below
 /// ([`private_zone_record`]): a record set of another type is one no question here asks for.
+///
+/// The tree's ONE reading of which type a question names
+/// (`service_common::dns_record_wire::record_type_keyword`), so this resolver and every other
+/// answer out of a hosted zone of this emulator name the same types.
 fn type_keyword(kind: QTYPE) -> Option<&'static str> {
-    match kind {
-        QTYPE::TYPE(TYPE::A) => Some("A"),
-        QTYPE::TYPE(TYPE::AAAA) => Some("AAAA"),
-        QTYPE::TYPE(TYPE::CNAME) => Some("CNAME"),
-        QTYPE::TYPE(TYPE::NS) => Some("NS"),
-        QTYPE::TYPE(TYPE::PTR) => Some("PTR"),
-        QTYPE::TYPE(TYPE::TXT) => Some("TXT"),
-        QTYPE::TYPE(TYPE::MX) => Some("MX"),
-        _other => None,
-    }
+    ::service_common::dns_record_wire::record_type_keyword(kind)
 }
 
 /// The answer section a private hosted zone's answer comes to, in the order the zone answered:
@@ -1115,41 +1107,17 @@ fn private_zone_records(answered: &PrivateZoneAnswer) -> Vec<ResourceRecord<'sta
 }
 
 /// One record of such an answer, and `None` for a value that is not one of its own type.
+///
+/// The WIRE form of a record set's value is the tree's one reading of it
+/// (`service_common::dns_record_wire::resource_record`), so the records this resolver answers out
+/// of a zone and the ones a zone's own name servers answer carry the same bytes.
 fn private_zone_record(record: &PrivateZoneRecord) -> Option<ResourceRecord<'static>> {
-    let owner = Name::new(&record.name).ok()?.into_owned();
-    // A record set's TTL is held as the model declares it (`ResourceRecordSet$TTL`, 0..172800),
-    // and the header field it is written into is an unsigned 32-bit count of seconds.
-    let ttl = u32::try_from(record.ttl).unwrap_or(0);
-    let value = record.value.trim();
-    let rdata = match record.record_type.to_ascii_uppercase().as_str() {
-        "A" => RData::A(A {
-            address: u32::from(value.parse::<Ipv4Addr>().ok()?),
-        }),
-        "AAAA" => RData::AAAA(AAAA {
-            address: u128::from(value.parse::<::std::net::Ipv6Addr>().ok()?),
-        }),
-        "CNAME" => RData::CNAME(CNAME(Name::new(value).ok()?.into_owned())),
-        "NS" => RData::NS(NS(Name::new(value).ok()?.into_owned())),
-        "PTR" => RData::PTR(PTR(Name::new(value).ok()?.into_owned())),
-        // A `TXT` record set holds its character strings quoted, which is how Route 53 takes
-        // and reports them; what travels on the wire is the string itself.
-        "TXT" => RData::TXT(
-            TXT::new()
-                .with_string(value.trim_matches('"'))
-                .ok()?
-                .into_owned(),
-        ),
-        // "<preference> <exchange>" is the one form an `MX` value takes.
-        "MX" => {
-            let (preference, exchange) = value.split_once(char::is_whitespace)?;
-            RData::MX(MX {
-                preference: preference.trim().parse::<u16>().ok()?,
-                exchange: Name::new(exchange.trim()).ok()?.into_owned(),
-            })
-        }
-        _other => return None,
-    };
-    Some(ResourceRecord::new(owner, CLASS::IN, ttl, rdata))
+    ::service_common::dns_record_wire::resource_record(
+        &record.name,
+        &record.record_type,
+        record.ttl,
+        &record.value,
+    )
 }
 
 /// What one question came to in the resolver's own zone: a record, a name of its own zone with

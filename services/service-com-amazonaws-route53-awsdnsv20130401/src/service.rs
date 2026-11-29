@@ -189,7 +189,15 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
+    ///
+    /// Mounting this service also records it as the AUTHORITATIVE DNS of the engine's public
+    /// hosted zones ([`crate::state::authoritative_dns::register_as_the_authoritative_dns`]):
+    /// the address the name servers a zone is delegated to answer at, and what one of them
+    /// answers a DNS message with, are this service's own, and a component of another crate that
+    /// CARRIES such a query reads them out of that register rather than holding a copy of the
+    /// zones.
     pub fn new(engine: Arc<Eng>) -> Self {
+        crate::state::authoritative_dns::register_as_the_authoritative_dns(&*engine);
         Self {
             entry: envelope::Route53Definition::new(engine),
             envelope: envelope::ErrorEnvelope,
