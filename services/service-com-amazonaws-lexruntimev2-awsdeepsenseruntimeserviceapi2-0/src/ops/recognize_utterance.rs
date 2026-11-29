@@ -172,9 +172,8 @@ use crate::state::headers::{
     encode_text, member_schema, HeaderRejected,
 };
 use crate::state::{
-    response_format, unaccepted_response_content_type, AttributesRefused, ResponseFormat,
-    SessionKey, SessionStoreFull, TurnRefused, AUDIO_PREFIX, MAX_UTTERANCE_CHARS,
-    TEXT_CONTENT_TYPE, TEXT_MEDIA_TYPE,
+    resolve_response_content_type, AttributesRefused, ResponseContentTypeRefused, SessionKey,
+    SessionStoreFull, TurnRefused, AUDIO_PREFIX, MAX_UTTERANCE_CHARS, TEXT_MEDIA_TYPE,
 };
 use std::time::SystemTime;
 
@@ -182,8 +181,8 @@ use std::time::SystemTime;
 /// rather than audio: the model's "Text format — `text/plain; charset=utf-8`"
 /// (`RecognizeUtteranceRequest$requestContentType`, which lists every accepted
 /// prefix) — the same media type the response side names, so the crate spells it
-/// once. The audio prefixes and the response content type are
-/// [`crate::state`]'s, shared with the sibling operation that takes the same
+/// once. The audio prefixes and the whole `responseContentType` rule are
+/// [`crate::state`]'s, shared with the sibling operations that take the same
 /// member.
 const TEXT_REQUEST_PREFIX: &str = TEXT_MEDIA_TYPE;
 
@@ -318,6 +317,17 @@ fn speech_unavailable(message: String) -> RecognizeUtteranceError {
     .into()
 }
 
+/// A `responseContentType` this operation does not answer with, lifted into the
+/// modelled variant its class calls for — the only part of the rule that is this
+/// operation's own, since the error enums are per-operation.
+fn content_type_refused(refused: ResponseContentTypeRefused) -> RecognizeUtteranceError {
+    let message = refused.message();
+    match refused {
+        ResponseContentTypeRefused::SpeechUnavailable(_) => speech_unavailable(message),
+        ResponseContentTypeRefused::NotAccepted(_) => invalid(message),
+    }
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -426,21 +436,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // above has to be one of the prefixes it lists: a value outside them
         // asks for an answer the operation does not serve, which is the
         // caller's to fix.
-        let content_type = input
-            .response_content_type
-            .unwrap_or_else(|| TEXT_CONTENT_TYPE.to_string());
-        match response_format(&content_type) {
-            Some(ResponseFormat::Text) => {}
-            Some(ResponseFormat::Speech) => {
-                return Err(speech_unavailable(format!(
-                    "responseContentType {content_type} requests synthesized speech, which this \
-                     emulator cannot produce; ask for {TEXT_CONTENT_TYPE}"
-                )));
-            }
-            None => {
-                return Err(invalid(unaccepted_response_content_type(&content_type)));
-            }
-        }
+        let content_type = resolve_response_content_type(input.response_content_type)
+            .map_err(content_type_refused)?;
 
         // The utterance itself: `inputStream` holds "user input in … text format
         // as described in the requestContentType parameter", so with a text

@@ -123,12 +123,77 @@ pub fn response_format(response_content_type: &str) -> Option<ResponseFormat> {
 /// How a `responseContentType` that is none of the accepted values is refused,
 /// worded so the member, the values it takes and the one that arrived are all in
 /// the message — the same wording whichever operation took the value.
-pub fn unaccepted_response_content_type(response_content_type: &str) -> String {
+fn unaccepted_response_content_type(response_content_type: &str) -> String {
     format!(
         "responseContentType must be one of the values Amazon Lex V2 accepts \
          ({AUDIO_PREFIX}mpeg, {AUDIO_PREFIX}ogg, {AUDIO_PREFIX}pcm, {AUDIO_PREFIX}* or \
          {TEXT_CONTENT_TYPE}), got {response_content_type}"
     )
+}
+
+/// Why a `responseContentType` is refused instead of reported back, and the one
+/// sentence that refusal is worded with.
+///
+/// The refusal is carried as data rather than as an error, because the error
+/// enums are per-operation: the value arrives through more than one operation,
+/// each of which lifts the sentence into its own modelled variant — the
+/// dependency failure for speech, the validation failure for a value the member
+/// does not take.
+#[derive(Debug, Clone)]
+pub enum ResponseContentTypeRefused {
+    /// The value asks for synthesized speech, which Amazon Lex V2 reaches Amazon
+    /// Polly for — a dependency this emulator does not have, and an empty or
+    /// invented audio stream would be a worse answer than saying so.
+    SpeechUnavailable(String),
+    /// The value is none of the ones the member accepts, so it asks for an
+    /// answer the operation does not serve: the caller's to fix.
+    NotAccepted(String),
+}
+
+impl ResponseContentTypeRefused {
+    /// What to tell the caller: the member, the value that arrived and what to
+    /// ask for instead.
+    pub fn message(&self) -> String {
+        match self {
+            Self::SpeechUnavailable(response_content_type) => format!(
+                "responseContentType {response_content_type} requests synthesized speech, which \
+                 this emulator cannot produce; ask for {TEXT_CONTENT_TYPE}"
+            ),
+            Self::NotAccepted(response_content_type) => {
+                unaccepted_response_content_type(response_content_type)
+            }
+        }
+    }
+}
+
+/// The content type the response is reported with, for the
+/// `responseContentType` a request carried — or carried none of.
+///
+/// The response reports "the same as the type specified in the
+/// responseContentType field in the request" (`PutSessionResponse$contentType`),
+/// so a value one of the operations serves is the value it answers with; an
+/// absent value is the one accepted value that is not speech
+/// ([`TEXT_CONTENT_TYPE`], since "if the value is `text/plain;charset=utf-8`,
+/// Amazon Lex V2 returns text in the response"); and a value the member does not
+/// accept, or one that asks for speech, is refused with the sentence
+/// [`ResponseContentTypeRefused`] words.
+///
+/// Held here rather than in any one operation, for the same reason
+/// [`response_format`] is: the operations that take a `responseContentType` must
+/// answer the same way for the same value — the defaulting and the refusal
+/// included, since each of them re-deciding on its own what an absent or
+/// unaccepted value means is how the three answers drift apart.
+pub fn resolve_response_content_type(
+    response_content_type: Option<String>,
+) -> Result<String, ResponseContentTypeRefused> {
+    let content_type = response_content_type.unwrap_or_else(|| TEXT_CONTENT_TYPE.to_string());
+    match response_format(&content_type) {
+        Some(ResponseFormat::Text) => Ok(content_type),
+        Some(ResponseFormat::Speech) => {
+            Err(ResponseContentTypeRefused::SpeechUnavailable(content_type))
+        }
+        None => Err(ResponseContentTypeRefused::NotAccepted(content_type)),
+    }
 }
 
 /// Per-service state for com-amazonaws-lexruntimev2-awsdeepsenseruntimeserviceapi2-0. A handler reaches it through [`service_state`].

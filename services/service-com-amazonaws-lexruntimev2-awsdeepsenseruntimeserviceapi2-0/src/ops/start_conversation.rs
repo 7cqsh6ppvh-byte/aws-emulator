@@ -113,9 +113,9 @@ use super::types::*;
 use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, BotLocaleModel};
 use crate::state::{
-    check_attribute_bytes, check_request_attributes, merge_attributes, response_format,
-    unaccepted_response_content_type, AttributesRefused, ResponseFormat, SessionKey,
-    SessionStoreFull, Turn, TurnRefused, MAX_UTTERANCE_CHARS, TEXT_CONTENT_TYPE,
+    check_attribute_bytes, check_request_attributes, merge_attributes,
+    resolve_response_content_type, AttributesRefused, ResponseContentTypeRefused, SessionKey,
+    SessionStoreFull, Turn, TurnRefused, MAX_UTTERANCE_CHARS,
 };
 use crate::ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State as SessionStore;
 use aws_smithy_runtime_api::http::{Request, Response};
@@ -546,22 +546,20 @@ impl Conversation<'_> {
         // with audio/, Amazon Lex V2 returns speech in the response", which it
         // synthesizes with Amazon Polly — a dependency this emulator does not
         // have, and an empty or invented audio stream would be a worse answer
-        // than the modelled dependency failure. The same two refusals the
-        // siblings give the same values.
-        match response_format(&configuration.response_content_type) {
-            Some(ResponseFormat::Text) => {}
-            Some(ResponseFormat::Speech) => {
-                return self.dependency_failed(format!(
-                    "responseContentType {} requests synthesized speech, which this emulator \
-                     cannot produce; ask for {TEXT_CONTENT_TYPE}",
-                    configuration.response_content_type
-                ));
-            }
-            None => {
-                return Err(invalid(unaccepted_response_content_type(
-                    &configuration.response_content_type,
-                )));
-            }
+        // than the modelled dependency failure. The rule and both sentences are
+        // `crate::state`'s, so this conversation answers a value exactly as the
+        // siblings that take the same member answer it; only the channel each
+        // refusal travels is this operation's own, and here it is in band.
+        if let Err(refused) =
+            resolve_response_content_type(Some(configuration.response_content_type))
+        {
+            let message = refused.message();
+            return match refused {
+                ResponseContentTypeRefused::SpeechUnavailable(_) => {
+                    self.dependency_failed(message)
+                }
+                ResponseContentTypeRefused::NotAccepted(_) => Err(invalid(message)),
+            };
         }
 
         let welcome = configuration.welcome_messages.unwrap_or_default();

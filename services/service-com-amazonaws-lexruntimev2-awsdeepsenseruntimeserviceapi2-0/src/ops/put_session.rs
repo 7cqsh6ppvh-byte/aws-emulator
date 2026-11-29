@@ -108,13 +108,13 @@ use super::types::*;
 use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, LocaleUnavailable};
 use crate::state::headers::{encode_list_member, encode_map_member, encode_struct_member};
-// `response_format` and `TEXT_CONTENT_TYPE` are `crate::state`'s, because the
-// operations that take a `responseContentType` must answer the same way for
-// the same value.
+// `resolve_response_content_type` is `crate::state`'s, because the operations
+// that take a `responseContentType` must answer the same way for the same
+// value: it defaults an absent value, reports the content type to answer with,
+// and words the one refusal each unserved value gets.
 use crate::state::{
-    check_attribute_bytes, check_request_attributes, response_format,
-    unaccepted_response_content_type, AttributesRefused, ResponseFormat, SessionKey,
-    SessionStoreFull, TEXT_CONTENT_TYPE,
+    check_attribute_bytes, check_request_attributes, resolve_response_content_type,
+    AttributesRefused, ResponseContentTypeRefused, SessionKey, SessionStoreFull,
 };
 use std::time::SystemTime;
 
@@ -149,6 +149,20 @@ fn invalid(message: impl Into<String>) -> PutSessionError {
         message: message.into(),
     })
     .into()
+}
+
+/// A `responseContentType` this operation does not answer with, lifted into the
+/// modelled variant its class calls for — the only part of the rule that is this
+/// operation's own, since the error enums are per-operation.
+fn content_type_refused(refused: ResponseContentTypeRefused) -> PutSessionError {
+    let message = refused.message();
+    match refused {
+        ResponseContentTypeRefused::SpeechUnavailable(_) => {
+            PutSessionErrorModeled::DependencyFailedException(DependencyFailedException { message })
+                .into()
+        }
+        ResponseContentTypeRefused::NotAccepted(_) => invalid(message),
+    }
 }
 
 /// The bot alias and locale this session is addressed to hold no model this
@@ -274,29 +288,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // specified in the responseContentType field in the request" — so it
         // has to be one of the values that member accepts, and a value outside
         // them asks for an answer the operation does not serve.
-        let content_type = input
-            .response_content_type
-            .unwrap_or_else(|| TEXT_CONTENT_TYPE.to_string());
-        match response_format(&content_type) {
-            Some(ResponseFormat::Text) => {}
-            Some(ResponseFormat::Speech) => {
-                // Speech is synthesized by Amazon Polly, a dependency this
-                // emulator does not have, and an empty or invented audio stream
-                // would be a worse answer than the modelled dependency failure.
-                return Err(PutSessionErrorModeled::DependencyFailedException(
-                    DependencyFailedException {
-                        message: format!(
-                            "responseContentType {content_type} requests synthesized speech, \
-                             which this emulator cannot produce; ask for {TEXT_CONTENT_TYPE}"
-                        ),
-                    },
-                )
-                .into());
-            }
-            None => {
-                return Err(invalid(unaccepted_response_content_type(&content_type)));
-            }
-        }
+        let content_type = resolve_response_content_type(input.response_content_type)
+            .map_err(content_type_refused)?;
 
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| internal("the Lex V2 runtime session store is unavailable"))?;
