@@ -160,6 +160,57 @@ pub fn defaulted_container_definitions(
         .collect()
 }
 
+/// Whether `volume` declares a volume configuration of its own — one of the six members
+/// `Volume`'s own doc names: "Each volume defined in the volume configuration may only
+/// specify a `name` and one of either `configuredAtLaunch`, `dockerVolumeConfiguration`,
+/// `efsVolumeConfiguration`, `s3filesVolumeConfiguration`,
+/// `fsxWindowsFileServerVolumeConfiguration`, or `host`."
+///
+/// A nested structure counts as declared whenever it is PRESENT, however many of its own
+/// members were left out: the structure is what names the volume's type. The one member
+/// that is a flag rather than a structure counts only when it is SET —
+/// `configuredAtLaunch` "indicates whether the volume should be configured at launch
+/// time", so `false` configures nothing and leaves the configuration empty, which is the
+/// reading [`Volume::is_configured_at_launch`] already takes of it wherever a launch
+/// decides what it has to configure.
+fn declares_a_volume_configuration(volume: &Volume) -> bool {
+    volume.host.is_some()
+        || volume.docker_volume_configuration.is_some()
+        || volume.efs_volume_configuration.is_some()
+        || volume.s3files_volume_configuration.is_some()
+        || volume.fsx_windows_file_server_volume_configuration.is_some()
+        || volume.is_configured_at_launch()
+}
+
+/// The volumes a registration STORES: the caller's own, with the configuration Amazon ECS
+/// fills in for a volume that declared none filled in, so every later read of the revision
+/// reports the same volume definition.
+///
+/// `Volume`'s own doc: "If an empty volume configuration is specified, by default Amazon
+/// ECS uses a host volume" — so a volume that named none of the configurations
+/// ([`declares_a_volume_configuration`]) is stored as a BIND MOUNT that names no path on
+/// the instance, which is `Volume$host`'s documented empty form ("If the `host` parameter
+/// is empty, then the Docker daemon assigns a host path for your data volume"), and
+/// `HostVolumeProperties`' only member, `sourcePath`, stays absent. A volume that DID
+/// declare a configuration is stored exactly as it was declared, with nothing added to it
+/// and nothing dropped from it — an all-default nested structure included, since the
+/// structure's PRESENCE is what names the volume's type.
+pub fn defaulted_volumes(volumes: &[Volume]) -> Vec<Volume> {
+    volumes
+        .iter()
+        .map(|volume| {
+            if declares_a_volume_configuration(volume) {
+                volume.clone()
+            } else {
+                Volume {
+                    host: Some(HostVolumeProperties::default()),
+                    ..volume.clone()
+                }
+            }
+        })
+        .collect()
+}
+
 impl TaskDefinitionRecord {
     /// The launch types this revision was validated against — `TaskDefinition$
     /// compatibilities`: "Amazon ECS validates the task definition parameters with

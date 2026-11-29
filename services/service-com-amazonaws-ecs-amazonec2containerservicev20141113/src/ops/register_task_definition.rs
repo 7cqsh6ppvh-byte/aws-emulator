@@ -750,7 +750,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // number of units it holds ([`crate::state::stored_task_cpu`]).
             cpu: crate::state::stored_task_cpu(input.cpu.as_deref()),
             memory: crate::state::stored_task_memory(input.memory.as_deref()),
-            volumes: input.volumes.clone().unwrap_or_default(),
+            // "If an empty volume configuration is specified, by default Amazon ECS uses a
+            // host volume": the configuration ECS fills in for a volume that declared none
+            // is rendered ONCE, here ([`crate::state::defaulted_volumes`]), so the stored
+            // revision is what every later read reports.
+            volumes: crate::state::defaulted_volumes(
+                input.volumes.as_deref().unwrap_or_default(),
+            ),
             placement_constraints: input.placement_constraints.clone().unwrap_or_default(),
             requires_compatibilities,
             task_role_arn,
