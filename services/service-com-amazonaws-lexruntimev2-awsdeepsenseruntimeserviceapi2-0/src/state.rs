@@ -48,8 +48,60 @@ pub const TEXT_CONTENT_TYPE: &str = "text/plain;charset=utf-8";
 
 /// The prefix every speech `responseContentType` carries: all of the model's
 /// speech values (`audio/mpeg`, `audio/ogg`, `audio/pcm`, `audio/*`) begin with
-/// it, and so does every audio `requestContentType` it lists.
+/// it, and the model states the RESPONSE rule as that prefix itself — "if the
+/// value begins with `audio/`, Amazon Lex V2 returns speech in the response".
+///
+/// It is NOT the request-side rule: what a request may declare is the closed
+/// list in [`AUDIO_REQUEST_PREFIXES`].
 pub const AUDIO_PREFIX: &str = "audio/";
+
+/// The audio encodings a REQUEST may declare, as the prefixes a value is
+/// matched by.
+///
+/// `RecognizeUtteranceRequest$requestContentType` enumerates what the service
+/// accepts — "the header must start with one of the following prefixes" — and
+/// the audio entries are the three PCM spellings (`audio/l16; rate=16000;
+/// channels=1`, `audio/x-l16; sample-rate=16000; channel-count=1`,
+/// `audio/lpcm; sample-rate=8000; sample-size-bits=16; channel-count=1;
+/// is-big-endian=false`) and the Opus one
+/// (`audio/x-cbr-opus-with-preamble;preamble-size=0;bit-rate=256000;frame-size-milliseconds=4`).
+/// A request declaring anything else declares no format this service reads.
+pub const AUDIO_REQUEST_PREFIXES: [&str; 4] = [
+    "audio/l16",
+    "audio/x-l16",
+    "audio/lpcm",
+    "audio/x-cbr-opus-with-preamble",
+];
+
+/// The one audio encoding a streamed audio chunk may declare: "the encoding
+/// used for the audio chunk … the value of the field should be: `audio/lpcm;
+/// sample-rate=8000; sample-size-bits=16; channel-count=1; is-big-endian=false`"
+/// (`AudioInputEvent$contentType`).
+pub const AUDIO_CHUNK_PREFIX: &str = "audio/lpcm";
+
+/// Does `content_type` start with one of the `accepted` prefixes, which are
+/// written in lower case?
+///
+/// A content type of this service is matched by PREFIX — "the header must start
+/// with one of the following prefixes" — and case-insensitively, as a media
+/// type is compared. Held here rather than in one operation, because the
+/// members that carry a content type belong to three operations and a value one
+/// of them accepts the others must accept too.
+pub fn declares_one_of(content_type: &str, accepted: &[&str]) -> bool {
+    let normalized = content_type.trim_start().to_ascii_lowercase();
+    accepted.iter().any(|prefix| normalized.starts_with(prefix))
+}
+
+/// The `accepted` prefixes as a refusal message names them — comma separated,
+/// with `or` before the last — so the enumeration a message quotes and the one
+/// the check applies cannot drift apart.
+pub fn accepted_prefixes(accepted: &[&str]) -> String {
+    match accepted.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+    }
+}
 
 /// The most characters of utterance ONE turn interprets.
 ///

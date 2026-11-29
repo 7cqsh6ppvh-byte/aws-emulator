@@ -168,9 +168,15 @@ fn dtmf_input(character: &str) -> Vec<u8> {
 /// An audio input event. `audioChunk` is an ordinary blob member, so the chunk
 /// travels base64-encoded inside the JSON payload; `QUFB` is the three bytes `AAA`.
 fn audio_input() -> Vec<u8> {
+    audio_input_declaring(AUDIO_INPUT_CONTENT_TYPE)
+}
+
+/// [`audio_input`] declaring `content_type` as the chunk's encoding, for the rows
+/// whose subject is that member rather than the chunk.
+fn audio_input_declaring(content_type: &str) -> Vec<u8> {
     event_frame(
         AUDIO_INPUT_EVENT,
-        &json!({ "audioChunk": "QUFB", "contentType": AUDIO_INPUT_CONTENT_TYPE }),
+        &json!({ "audioChunk": "QUFB", "contentType": content_type }),
     )
 }
 
@@ -1009,6 +1015,93 @@ async fn what_the_conversation_cannot_serve_travels_as_an_in_band_exception() {
                 .map(|frame| frame.event_type.clone())
                 .collect::<Vec<_>>()
         );
+    }
+}
+
+/// RULE: a content type a caller declares for its INPUT is accepted only when it
+/// starts with a prefix the member enumerates, and a value matching none of them
+/// is the caller's bad request — not a report of a dependency that is missing for
+/// a format the service never accepted. `AudioInputEvent$contentType` is that
+/// enumeration for a streamed chunk: "the encoding used for the audio chunk … the
+/// value of the field should be: audio/lpcm; sample-rate=8000; sample-size-bits=16;
+/// channel-count=1; is-big-endian=false".
+#[tokio::test]
+async fn an_audio_chunk_declaring_an_unlisted_encoding_is_refused_as_a_bad_request() {
+    let (emulator, bot) = Emulator::with_bot().await;
+    // (case, the chunk's contentType, the member owed in band)
+    //
+    // The rows differ along the parameters of the declared type, its letter case,
+    // and how far outside the one listed encoding a refused value falls: an audio
+    // type only the RESPONSE side lists, a wildcard, a truncation of the listed
+    // prefix, and a type that is not audio at all.
+    let rows: [(&str, &str, &str); 8] = [
+        (
+            "the encoding the member documents",
+            AUDIO_INPUT_CONTENT_TYPE,
+            DEPENDENCY_FAILED,
+        ),
+        (
+            "the listed prefix with none of its parameters",
+            "audio/lpcm",
+            DEPENDENCY_FAILED,
+        ),
+        (
+            "the listed prefix in upper case",
+            "AUDIO/LPCM; SAMPLE-RATE=8000",
+            DEPENDENCY_FAILED,
+        ),
+        (
+            "an audio type only the response side lists",
+            "audio/mpeg",
+            VALIDATION_EXCEPTION,
+        ),
+        (
+            "the response side's wildcard",
+            "audio/*",
+            VALIDATION_EXCEPTION,
+        ),
+        ("the bare audio tree", "audio/", VALIDATION_EXCEPTION),
+        (
+            "a truncation of the listed prefix",
+            "audio/lpc",
+            VALIDATION_EXCEPTION,
+        ),
+        (
+            "a type that is not audio at all",
+            "text/plain; charset=utf-8",
+            VALIDATION_EXCEPTION,
+        ),
+    ];
+
+    for (case, content_type, owed) in rows {
+        let body = stream(&[
+            configuration(json!({})),
+            audio_input_declaring(content_type),
+            text_input(ORDERS_A_PIZZA),
+        ]);
+        let reply = converse(
+            &emulator,
+            &conversation_path(&bot, "chunk-encoding"),
+            Some(AUDIO_MODE),
+            body,
+        )
+        .await;
+        let frames = served(case, &reply);
+        let (member, message) = in_band(case, &frames);
+        assert_eq!(
+            member, owed,
+            "case {case:?} ({content_type:?}): expected the in-band {owed}, got {member} \
+             ({message:?})"
+        );
+        if owed == VALIDATION_EXCEPTION {
+            assert!(
+                message.contains("contentType")
+                    && message.contains("audio/lpcm")
+                    && message.contains(content_type),
+                "case {case:?}: the refusal names the member, the encoding it accepts and the \
+                 value given, got {message:?}"
+            );
+        }
     }
 }
 

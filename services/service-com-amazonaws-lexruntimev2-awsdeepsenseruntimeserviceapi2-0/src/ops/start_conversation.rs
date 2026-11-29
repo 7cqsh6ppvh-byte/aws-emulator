@@ -113,9 +113,9 @@ use super::types::*;
 use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, BotLocaleModel};
 use crate::state::{
-    check_attribute_bytes, check_request_attributes, merge_attributes,
+    check_attribute_bytes, check_request_attributes, declares_one_of, merge_attributes,
     resolve_response_content_type, AttributesRefused, ResponseContentTypeRefused, SessionKey,
-    SessionStoreFull, Turn, TurnRefused, MAX_UTTERANCE_CHARS,
+    SessionStoreFull, Turn, TurnRefused, AUDIO_CHUNK_PREFIX, MAX_UTTERANCE_CHARS,
 };
 use crate::ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State as SessionStore;
 use aws_smithy_runtime_api::http::{Request, Response};
@@ -491,6 +491,20 @@ impl Conversation<'_> {
                 // dependency failure.
                 let input: AudioInputEvent =
                     self.payload(&event.payload, &AudioInputEvent::SCHEMA)?;
+                // "The encoding used for the audio chunk … the value of the field
+                // should be: audio/lpcm; …" (`AudioInputEvent$contentType`): a chunk
+                // declaring an encoding the member does not list is the caller's bad
+                // request, and is refused as one BEFORE anything is said about
+                // transcribing it — nothing is missing for a format the service never
+                // accepted.
+                if !declares_one_of(&input.content_type, &[AUDIO_CHUNK_PREFIX]) {
+                    return Err(invalid(format!(
+                        "an {MEMBER_AUDIO_INPUT_EVENT} contentType must start with \
+                         {AUDIO_CHUNK_PREFIX}, the encoding Amazon Lex V2 accepts for an audio \
+                         chunk, got {}",
+                        input.content_type
+                    )));
+                }
                 // Amazon Lex V2 transcribes the audio of a conversation with its own
                 // speech recognition, which is not available here: nothing recognized
                 // the chunk, so no transcript, intent or interpretation of it can be

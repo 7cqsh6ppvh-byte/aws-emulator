@@ -172,8 +172,9 @@ use crate::state::headers::{
     encode_text, member_schema, HeaderRejected,
 };
 use crate::state::{
-    resolve_response_content_type, AttributesRefused, ResponseContentTypeRefused, SessionKey,
-    SessionStoreFull, TurnRefused, AUDIO_PREFIX, MAX_UTTERANCE_CHARS, TEXT_MEDIA_TYPE,
+    accepted_prefixes, declares_one_of, resolve_response_content_type, AttributesRefused,
+    ResponseContentTypeRefused, SessionKey, SessionStoreFull, TurnRefused, AUDIO_REQUEST_PREFIXES,
+    MAX_UTTERANCE_CHARS, TEXT_MEDIA_TYPE,
 };
 use std::time::SystemTime;
 
@@ -207,16 +208,28 @@ enum InputFormat {
 ///
 /// "The header must start with one of the following prefixes"
 /// (`RecognizeUtteranceRequest$requestContentType`), so the value is matched by
-/// prefix, case-insensitively as a media type is compared.
+/// prefix, case-insensitively as a media type is compared — and that list is
+/// EXHAUSTIVE: the audio prefixes are the four
+/// [`AUDIO_REQUEST_PREFIXES`] the member enumerates, not every `audio/…` value.
+/// The looser `audio/` prefix is the RESPONSE side's rule, and a request
+/// declaring a format the member does not list declares no format at all.
 fn input_format(content_type: &str) -> Option<InputFormat> {
-    let normalized = content_type.trim_start().to_ascii_lowercase();
-    if normalized.starts_with(TEXT_REQUEST_PREFIX) {
+    if declares_one_of(content_type, &[TEXT_REQUEST_PREFIX]) {
         Some(InputFormat::Text)
-    } else if normalized.starts_with(AUDIO_PREFIX) {
+    } else if declares_one_of(content_type, &AUDIO_REQUEST_PREFIXES) {
         Some(InputFormat::Speech)
     } else {
         None
     }
+}
+
+/// Every prefix `requestContentType` accepts, as the refusal above names them:
+/// the four audio ones and the text one, read off the catalog the check itself
+/// uses.
+fn accepted_request_prefixes() -> String {
+    let mut accepted: Vec<&str> = AUDIO_REQUEST_PREFIXES.to_vec();
+    accepted.push(TEXT_REQUEST_PREFIX);
+    accepted_prefixes(&accepted)
 }
 
 /// A server fault this operation declares, for a failure that is the emulator's
@@ -422,8 +435,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => {
                 return Err(invalid(format!(
                     "requestContentType must start with one of the prefixes Amazon Lex V2 \
-                     accepts (audio/l16, audio/x-l16, audio/lpcm, \
-                     audio/x-cbr-opus-with-preamble or {TEXT_REQUEST_PREFIX}), got {}",
+                     accepts ({}), got {}",
+                    accepted_request_prefixes(),
                     input.request_content_type
                 )));
             }
