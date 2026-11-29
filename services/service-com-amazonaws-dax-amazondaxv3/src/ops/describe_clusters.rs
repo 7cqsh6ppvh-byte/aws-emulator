@@ -9,7 +9,12 @@
 //!
 //! It reports; the only thing it writes is the cluster status move the CLOCK has
 //! already made due (`crate::state::ComAmazonawsDaxAmazondaxv3State::settle_due`), which
-//! was owed at the same instant whether or not anybody called.
+//! was owed at the same instant whether or not anybody called. A read that lands INSIDE
+//! the span a cluster is still owed its move into service over answers once that move has
+//! fallen due — never later than one `crate::state::STATUS_SETTLE_DELAY`, and never by
+//! settling anything early — so the client polling this operation after a create or a
+//! scaling call observes the end state instead of waiting out its whole polling interval
+//! (`crate::state::ComAmazonawsDaxAmazondaxv3State::in_service_owed`).
 //!
 //! ## Shape of an operation
 //!
@@ -162,7 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::store(&*self.engine, Self::NAME)?;
-        let now = ::std::time::SystemTime::now();
+        let mut now = ::std::time::SystemTime::now();
 
         // "The value for MaxResults must be between 20 and 100" (`MaxResults`).
         if let Some(max_results) = input.max_results {
@@ -191,23 +196,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // The clusters this read is about, as the store keys them: a cluster name "is
+        // stored as a lowercase string" (`CreateCluster$ClusterName`).
+        let requested: Vec<String> = input
+            .cluster_names
+            .unwrap_or_default()
+            .iter()
+            .map(|name| name.to_lowercase())
+            .collect();
+
+        // How much of its move INTO SERVICE a cluster this read reports is still owed when
+        // this poll lands (`crate::state::ComAmazonawsDaxAmazondaxv3State::in_service_owed`).
+        // The store guard is dropped with the block, so nothing is held while this request
+        // waits below.
+        let owed = {
+            let mut store = state.lock();
+            store.settle_due(now);
+            store.in_service_owed(&requested, now)
+        };
+        if let Some(left) = owed {
+            ::tokio::time::sleep(left.min(crate::state::STATUS_SETTLE_DELAY)).await;
+            now = ::std::time::SystemTime::now();
+        }
+
         let mut store = state.lock();
         store.settle_due(now);
 
-        let requested = input.cluster_names.unwrap_or_default();
         let names: Vec<String> = if requested.is_empty() {
             store.clusters.keys().cloned().collect()
         } else {
             let mut named: Vec<String> = Vec::with_capacity(requested.len());
             for name in &requested {
-                let name = name.to_lowercase();
-                if !store.clusters.contains_key(&name) {
+                if !store.clusters.contains_key(name) {
                     return Err(DescribeClustersErrorModeled::ClusterNotFoundFault(
-                        crate::state::cluster_not_found_named(&name),
+                        crate::state::cluster_not_found_named(name),
                     )
                     .into());
                 }
-                named.push(name);
+                named.push(name.clone());
             }
             named.sort_unstable();
             named.dedup();

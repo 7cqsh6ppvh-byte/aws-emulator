@@ -196,19 +196,27 @@ async fn the_cluster_lifecycle_round_trips_through_persisted_state() {
         "node ids must be distinct, got {created_nodes:?}"
     );
 
-    // 3. While creating, DescribeClusters reports cluster-level detail only.
+    // 3. The first DescribeClusters after the create answers once the move into service
+    //    the emulator owes the cluster has fallen due, so the read reports the settled
+    //    cluster rather than charging the caller a polling interval for it (the rule
+    //    `crate::dax_replication_factor_round_trip` spans).
     let (status, described) = call(&router, "DescribeClusters", json!({})).await;
     assert_eq!(status, 200, "DescribeClusters: got {described:?}");
-    let creating = &described["Clusters"][0];
+    let settled = &described["Clusters"][0];
     assert_eq!(
-        creating["TotalNodes"],
+        settled["TotalNodes"],
         json!(3),
-        "TotalNodes is cluster-level and stays reported, got {creating:?}"
+        "TotalNodes is cluster-level and stays reported, got {settled:?}"
     );
     assert_eq!(
-        node_ids(creating),
-        Vec::<String>::new(),
-        "a creating cluster shows only cluster level information, got {creating:?}"
+        settled["Status"],
+        json!(state::CLUSTER_AVAILABLE),
+        "the first read after the create reports the settled cluster, got {settled:?}"
+    );
+    assert_eq!(
+        node_ids(settled),
+        created_nodes,
+        "the settled cluster reports the stored nodes, got {settled:?}"
     );
 
     // 4. The clock settles it: available, with every node and its endpoint.
@@ -341,6 +349,12 @@ async fn the_cluster_lifecycle_round_trips_through_persisted_state() {
         described["Clusters"][0]["Status"],
         json!(state::CLUSTER_DELETING),
         "the cluster is still reported until the clock removes it, got {described:?}"
+    );
+    assert_eq!(
+        node_ids(&described["Clusters"][0]),
+        Vec::<String>::new(),
+        "a cluster in the deleting state shows only cluster level information, \
+         got {described:?}"
     );
     settle(&router).await;
     let (status, gone) = call(
