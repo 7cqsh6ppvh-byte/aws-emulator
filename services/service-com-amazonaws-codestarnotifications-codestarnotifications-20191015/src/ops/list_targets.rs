@@ -4,10 +4,14 @@
 //!
 //! Lists the notification rule targets [`crate::state`]'s account-wide target registry
 //! holds for the request's region — a target exists for the account while at least one
-//! rule subscribes to its address, and carries that address, its type and its
-//! `TargetStatus` — honouring `Filters` (OR within one filter name, AND across names, as
-//! the member documents), `MaxResults` and the opaque `NextToken` the previous page ended
-//! with.
+//! rule subscribes to its address, and is reported with that address, the type the
+//! region's rules subscribe it with and its `TargetStatus` — honouring `Filters` (OR
+//! within one filter name, AND across names, as the member documents), `MaxResults` and
+//! the opaque `NextToken` the previous page ended with.
+//!
+//! Every type reported is one a rule of the region holds the address under, and the
+//! registry keeps the subscriptions apart by type, so a listing reports the same type for
+//! an address as the describe of each rule that subscribed it.
 //!
 //! ---
 //!
@@ -82,19 +86,14 @@ impl From<ListTargetsErrorModeled> for ListTargetsError {
     }
 }
 
-/// Does the registry entry for `address` satisfy one filter? The filter names are
+/// Does one registered target satisfy one filter? The filter names are
 /// `ListTargetsFilterName`'s own values, and each one matches the member of the target
 /// summary it names, exactly.
-fn target_satisfies(
-    address: &str,
-    entry: &crate::state::TargetRegistryEntry,
-    name: &str,
-    value: &str,
-) -> bool {
+fn target_satisfies(target: &crate::state::RegisteredTarget<'_>, name: &str, value: &str) -> bool {
     match name {
-        "TARGET_ADDRESS" => address == value,
-        "TARGET_TYPE" => entry.target_type == value,
-        "TARGET_STATUS" => entry.status == value,
+        "TARGET_ADDRESS" => target.address == value,
+        "TARGET_TYPE" => target.target_type == value,
+        "TARGET_STATUS" => target.status == value,
         // Unreachable: an unknown name is refused before this runs.
         _ => false,
     }
@@ -185,21 +184,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let matching: Vec<(u64, TargetSummary)> = store
             .targets_in_region_order(&region)
             .into_iter()
-            .filter(|(_, entry)| entry.sequence >= start)
-            .filter(|(address, entry)| {
+            .filter(|target| target.sequence >= start)
+            .filter(|target| {
                 grouped.iter().all(|(name, values)| {
                     values
                         .iter()
-                        .any(|value| target_satisfies(address, entry, name, value))
+                        .any(|value| target_satisfies(target, name, value))
                 })
             })
-            .map(|(address, entry)| {
+            .map(|target| {
                 (
-                    entry.sequence,
+                    target.sequence,
                     TargetSummary {
-                        target_address: Some(address.to_string()),
-                        target_type: Some(entry.target_type.clone()),
-                        target_status: Some(entry.status.clone()),
+                        target_address: Some(target.address.to_string()),
+                        target_type: Some(target.target_type.to_string()),
+                        target_status: Some(target.status.to_string()),
                     },
                 )
             })

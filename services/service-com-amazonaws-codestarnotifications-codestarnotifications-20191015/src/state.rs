@@ -67,20 +67,49 @@ pub struct RuleTarget {
     pub target_type: String,
 }
 
-/// One target of the account, and the rules subscribed to it. An entry exists exactly
-/// while at least one rule subscribes to the address, which is what bounds the registry
-/// at [`MAX_RULES_TOTAL`] x [`MAX_TARGETS_PER_RULE`] however many subscribe / delete
-/// cycles a caller drives.
+/// One target of the account, and the subscriptions rules hold on it. An entry exists
+/// exactly while at least one rule subscribes to the address, which is what bounds the
+/// registry at [`MAX_RULES_TOTAL`] x [`MAX_TARGETS_PER_RULE`] however many subscribe /
+/// delete cycles a caller drives.
+///
+/// The `TargetType` an address is subscribed with is NOT a second, account-wide copy of
+/// [`RuleTarget::target_type`]: the registry groups the subscribed rules BY the type each
+/// of them subscribed the address with, so a rule subscribing one address with another
+/// type adds a subscription instead of restating another rule's. That is what keeps the
+/// two readers of a type in agreement — a listing can report no type no rule subscribes,
+/// and dropping one rule's subscription cannot change what another rule's reports.
 #[derive(Debug, Clone)]
 pub struct TargetRegistryEntry {
-    pub target_type: String,
     /// The target's `TargetStatus`. A subscription this service creates is reported
-    /// [`TARGET_STATUS_ACTIVE`] from the moment it exists — see that constant.
+    /// [`TARGET_STATUS_ACTIVE`] from the moment it exists — see that constant. It is held
+    /// per ADDRESS, so a rule and `ListTargets` cannot report two different statuses for
+    /// one address.
     pub status: String,
-    pub subscribed_rules: HashSet<String>,
+    /// `TargetType` -> the rules that subscribe this address with that type. Ordered by
+    /// type so the registry reports one address's types the same way however the
+    /// subscriptions arrived.
+    pub subscriptions: BTreeMap<String, TargetSubscription>,
+}
+
+/// The rules that subscribe ONE address with ONE `TargetType` — the unit a target listing
+/// reports, since a `TargetSummary` carries exactly one type for the address it names.
+#[derive(Debug, Clone)]
+pub struct TargetSubscription {
     /// Position in the account-wide registration order; the key a target listing orders
-    /// and pages over, taken the first time the address is seen and kept for as long as
-    /// the entry lives.
+    /// and pages over, taken the first time this address is subscribed with this type and
+    /// kept for as long as the subscription lives.
+    pub sequence: u64,
+    pub rules: HashSet<String>,
+}
+
+/// One target of a region as a listing reports it: the address, the `TargetType` a rule of
+/// the region subscribes it with, and the address's account-wide status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegisteredTarget<'a> {
+    pub address: &'a str,
+    pub target_type: &'a str,
+    pub status: &'a str,
+    /// The subscription's position in the account-wide registration order.
     pub sequence: u64,
 }
 
@@ -151,26 +180,50 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
     }
 
     /// Subscribe `rule_arn` to `target`, creating the account-wide registry entry the
-    /// first time this address is seen.
+    /// first time this address is seen and the subscription the first time this address is
+    /// subscribed with this type.
+    ///
+    /// A rule holds at most ONE subscription per address (see [`rule_targets_from`]), so a
+    /// rule restating an address with another type MOVES between that address's
+    /// subscriptions rather than holding two of them; the subscription it leaves behind
+    /// lives on exactly as long as another rule still holds it.
     pub fn register_target(&mut self, rule_arn: &str, target: &RuleTarget) {
-        // An address the registry already holds keeps the position it entered the
-        // registration order at, so a second rule subscribing to it does not move it in
-        // a listing; a new address takes the next position.
-        let sequence = match self.targets.get(&target.target_address) {
-            Some(existing) => existing.sequence,
+        // A subscription the registry already holds keeps the position it entered the
+        // registration order at, so a second rule subscribing to it does not move it in a
+        // listing; a newly subscribed (address, type) pair takes the next position.
+        let held = self
+            .targets
+            .get(&target.target_address)
+            .and_then(|entry| entry.subscriptions.get(&target.target_type))
+            .map(|existing| existing.sequence);
+        let sequence = match held {
+            Some(sequence) => sequence,
             None => self.take_sequence(),
         };
         let entry = self
             .targets
             .entry(target.target_address.clone())
             .or_insert_with(|| TargetRegistryEntry {
-                target_type: target.target_type.clone(),
                 status: TARGET_STATUS_ACTIVE.to_string(),
-                subscribed_rules: HashSet::new(),
-                sequence,
+                subscriptions: BTreeMap::new(),
             });
-        entry.target_type = target.target_type.clone();
-        entry.subscribed_rules.insert(rule_arn.to_string());
+        for (target_type, subscription) in entry.subscriptions.iter_mut() {
+            if target_type != &target.target_type {
+                subscription.rules.remove(rule_arn);
+            }
+        }
+        entry
+            .subscriptions
+            .retain(|_, subscription| !subscription.rules.is_empty());
+        entry
+            .subscriptions
+            .entry(target.target_type.clone())
+            .or_insert_with(|| TargetSubscription {
+                sequence,
+                rules: HashSet::new(),
+            })
+            .rules
+            .insert(rule_arn.to_string());
     }
 
     /// Drop `rule_arn`'s subscription to `address`, with everything that existed only
@@ -193,8 +246,13 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
     /// entry leaves with the last of them.
     pub fn unregister_target(&mut self, rule_arn: &str, address: &str) {
         if let Some(entry) = self.targets.get_mut(address) {
-            entry.subscribed_rules.remove(rule_arn);
-            if entry.subscribed_rules.is_empty() {
+            for subscription in entry.subscriptions.values_mut() {
+                subscription.rules.remove(rule_arn);
+            }
+            entry
+                .subscriptions
+                .retain(|_, subscription| !subscription.rules.is_empty());
+            if entry.subscriptions.is_empty() {
                 self.targets.remove(address);
             }
         }
@@ -338,26 +396,46 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
         ordered
     }
 
-    /// Every target a rule of THIS REGION subscribes to, with its address, in the stable
-    /// registration order page tokens resume in.
+    /// Every target subscription a rule of THIS REGION holds — the address, the
+    /// `TargetType` that rule subscribed it with and the address's account-wide status —
+    /// in the stable registration order page tokens resume in.
+    ///
+    /// One per subscribed (address, type) pair, because that pair is what a
+    /// `TargetSummary` reports: an address several rules of the region subscribe with the
+    /// same type is ONE target of the listing, and one they subscribe with different types
+    /// is one target per type, each reported with the type a rule of this region actually
+    /// holds it under.
     ///
     /// A target listing is served by a regional endpoint, like every other listing this
-    /// service answers, so an address only a rule of another region subscribes to is not
-    /// among them.
-    pub fn targets_in_region_order(&self, region: &str) -> Vec<(&str, &TargetRegistryEntry)> {
-        let mut ordered: Vec<(&str, &TargetRegistryEntry)> = self
+    /// service answers, so a subscription only rules of another region hold is not among
+    /// them.
+    pub fn targets_in_region_order(&self, region: &str) -> Vec<RegisteredTarget<'_>> {
+        let mut ordered: Vec<RegisteredTarget<'_>> = self
             .targets
             .iter()
-            .filter(|(_, entry)| {
-                entry.subscribed_rules.iter().any(|arn| {
+            .flat_map(|(address, entry)| {
+                entry
+                    .subscriptions
+                    .iter()
+                    .map(move |(target_type, subscription)| {
+                        (address, entry, target_type, subscription)
+                    })
+            })
+            .filter(|(_, _, _, subscription)| {
+                subscription.rules.iter().any(|arn| {
                     self.rules
                         .get(arn)
                         .is_some_and(|rule| rule.region == region)
                 })
             })
-            .map(|(address, entry)| (address.as_str(), entry))
+            .map(|(address, entry, target_type, subscription)| RegisteredTarget {
+                address: address.as_str(),
+                target_type: target_type.as_str(),
+                status: entry.status.as_str(),
+                sequence: subscription.sequence,
+            })
             .collect();
-        ordered.sort_by_key(|(_, entry)| entry.sequence);
+        ordered.sort_by_key(|target| target.sequence);
         ordered
     }
 }
@@ -1121,6 +1199,60 @@ mod tests {
             "the last unsubscribe releases the entry, got {:?}",
             state.targets
         );
+    }
+
+    #[test]
+    fn a_registered_subscription_keeps_the_type_its_own_rule_gave() {
+        // The rows differ in the type the second rule subscribes the SHARED address with,
+        // and so in how many subscriptions the one entry then holds.
+        let address = "arn:aws:sns:us-east-1:123456789012:shared";
+        for (case, second_type, expected) in [
+            ("the same type is one subscription", "SNS", vec!["SNS"]),
+            (
+                "another type is a second subscription",
+                "AWSChatbotSlack",
+                vec!["AWSChatbotSlack", "SNS"],
+            ),
+        ] {
+            let mut state =
+                ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::default();
+            state.register_target(
+                "rule-a",
+                &RuleTarget {
+                    target_address: address.to_string(),
+                    target_type: "SNS".to_string(),
+                },
+            );
+            state.register_target(
+                "rule-b",
+                &RuleTarget {
+                    target_address: address.to_string(),
+                    target_type: second_type.to_string(),
+                },
+            );
+            let entry = state
+                .targets
+                .get(address)
+                .expect("the address is registered");
+            let types: Vec<&str> = entry.subscriptions.keys().map(String::as_str).collect();
+            assert_eq!(
+                types, expected,
+                "case {case:?}: expected {expected:?}, got {entry:?}"
+            );
+
+            // Dropping the second rule leaves the first rule's own type standing.
+            state.unregister_target("rule-b", address);
+            let entry = state
+                .targets
+                .get(address)
+                .expect("the first rule still subscribes");
+            let types: Vec<&str> = entry.subscriptions.keys().map(String::as_str).collect();
+            assert_eq!(
+                types,
+                vec!["SNS"],
+                "case {case:?}: the remaining rule's type must survive, got {entry:?}"
+            );
+        }
     }
 
     #[test]
