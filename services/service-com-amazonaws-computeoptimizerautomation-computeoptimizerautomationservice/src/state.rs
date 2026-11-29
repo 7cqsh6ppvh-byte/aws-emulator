@@ -1268,20 +1268,30 @@ impl StoredRule {
 /// `insert` and `remove` are the only writers.
 #[derive(Debug, Default)]
 pub struct RuleStore {
-    /// `ruleArn`s in creation order, so `ListAutomationRules` pages over a
-    /// stable sequence.
-    order: Vec<String>,
+    /// `ruleArn`s in creation order, each with the POSITION the store gave it,
+    /// so `ListAutomationRules` pages over a sequence whose items keep their
+    /// positions: a rule's position is minted once, when the rule is stored,
+    /// and removing another rule leaves it exactly where it was. A position is
+    /// therefore what a page token can name — the rule a page stopped before is
+    /// still at that position on the next call — which a count of the rules
+    /// currently in front of it is not.
+    order: Vec<(usize, String)>,
+    /// The position the next rule stored gets. Monotonic and never reused, so a
+    /// removed rule's position names no other rule.
+    next_position: usize,
     by_arn: HashMap<String, StoredRule>,
     /// Secondary index: `ruleId` -> `ruleArn`.
     by_id: HashMap<String, String>,
 }
 
 impl RuleStore {
-    /// Store a newly created rule, appending it to the insertion order.
+    /// Store a newly created rule, appending it to the insertion order at the
+    /// next position.
     pub fn insert(&mut self, rule: StoredRule) {
         self.by_id
             .insert(rule.rule_id.clone(), rule.rule_arn.clone());
-        self.order.push(rule.rule_arn.clone());
+        self.order.push((self.next_position, rule.rule_arn.clone()));
+        self.next_position = self.next_position.saturating_add(1);
         self.by_arn.insert(rule.rule_arn.clone(), rule);
     }
 
@@ -1309,13 +1319,23 @@ impl RuleStore {
     pub fn remove(&mut self, rule_arn: &str) -> Option<StoredRule> {
         let rule = self.by_arn.remove(rule_arn)?;
         self.by_id.remove(&rule.rule_id);
-        self.order.retain(|arn| arn != rule_arn);
+        self.order.retain(|(_, arn)| arn != rule_arn);
         Some(rule)
     }
 
     /// Every stored rule, in creation order.
     pub fn iter_in_order(&self) -> impl Iterator<Item = &StoredRule> {
-        self.order.iter().filter_map(|arn| self.by_arn.get(arn))
+        self.iter_in_order_positioned().map(|(_, rule)| rule)
+    }
+
+    /// Every stored rule, in creation order, each with its position in that
+    /// order — which is what a paginated listing pages over
+    /// ([`resume_positioned_page`]), because a rule keeps its position when
+    /// another rule is deleted.
+    pub fn iter_in_order_positioned(&self) -> impl Iterator<Item = (usize, &StoredRule)> {
+        self.order
+            .iter()
+            .filter_map(|(position, arn)| self.by_arn.get(arn).map(|rule| (*position, rule)))
     }
 
     /// How many rules `account_id` owns, for the [`MAX_RULES_PER_ACCOUNT`] quota.
@@ -1368,7 +1388,19 @@ impl RecommendedActionStore {
 
     /// Every recorded action, in record order.
     pub fn iter_in_order(&self) -> impl Iterator<Item = &RecommendedAction> {
-        self.order.iter().filter_map(|id| self.by_id.get(id))
+        self.iter_in_order_positioned().map(|(_, action)| action)
+    }
+
+    /// Every recorded action, in record order, each with its position in that
+    /// order — which is what a paginated listing pages over
+    /// ([`resume_positioned_page`]). Nothing removes a recorded action, so its
+    /// place in the record order IS its position, and an action the caller's
+    /// scope no longer selects leaves the actions after it where they were.
+    pub fn iter_in_order_positioned(&self) -> impl Iterator<Item = (usize, &RecommendedAction)> {
+        self.order
+            .iter()
+            .enumerate()
+            .filter_map(|(position, id)| self.by_id.get(id).map(|action| (position, action)))
     }
 
     /// How many actions are recorded.
@@ -1749,21 +1781,36 @@ pub fn previewed_actions<'store>(
     recommended_action_types: &'store [String],
     criteria: &'store Criteria,
 ) -> impl Iterator<Item = &'store RecommendedAction> + 'store {
+    previewed_actions_positioned(state, hierarchy, scope, recommended_action_types, criteria)
+        .map(|(_, action)| action)
+}
+
+/// As [`previewed_actions`], each action with its position in the store's record
+/// order, for the preview that PAGES this selection: an action that leaves the
+/// selection between two pages of one walk leaves the actions after it where the
+/// walk's token already names them ([`resume_positioned_page`]).
+pub fn previewed_actions_positioned<'store>(
+    state: &'store ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState,
+    hierarchy: &'store OrganizationHierarchy,
+    scope: &'store AccountScope,
+    recommended_action_types: &'store [String],
+    criteria: &'store Criteria,
+) -> impl Iterator<Item = (usize, &'store RecommendedAction)> + 'store {
     state
-        .retrievable_actions(hierarchy)
-        .filter(move |action| {
+        .retrievable_actions_positioned(hierarchy)
+        .filter(move |(_, action)| {
             action
                 .account_id
                 .as_deref()
                 .is_some_and(|account_id| scope.covers(hierarchy, account_id))
         })
-        .filter(move |action| {
+        .filter(move |(_, action)| {
             action
                 .recommended_action_type
                 .as_ref()
                 .is_some_and(|action_type| recommended_action_types.contains(action_type))
         })
-        .filter(move |action| action_matches_criteria(action, criteria))
+        .filter(move |(_, action)| action_matches_criteria(action, criteria))
 }
 
 /// Why this preview request's selection cannot be evaluated, if it cannot, as
@@ -2449,23 +2496,29 @@ impl StoredEvent {
 /// writer, and it is what keeps the store bounded by [`MAX_STORED_EVENTS`].
 #[derive(Debug, Default)]
 pub struct EventStore {
-    /// `eventId`s in creation order, oldest first, so the store can evict.
-    order: VecDeque<String>,
+    /// `eventId`s in creation order, oldest first, so the store can evict, each
+    /// with the POSITION the store gave it: an event keeps its position while it
+    /// is stored, so a page token can name the event a page stopped before and
+    /// an eviction cannot shift a later event into a walk's consumed prefix.
+    order: VecDeque<(usize, String)>,
+    /// The position the next event stored gets. Monotonic and never reused.
+    next_position: usize,
     by_id: HashMap<String, StoredEvent>,
 }
 
 impl EventStore {
     /// Store an event, appending it to the creation order the first time its id
-    /// is seen so a re-stored event keeps its place in the sequence. Evicts the
-    /// oldest events once the store is full: an evicted event is the one no
-    /// query can still reach first.
+    /// is seen so a re-stored event keeps its place — and its position — in the
+    /// sequence. Evicts the oldest events once the store is full: an evicted
+    /// event is the one no query can still reach first.
     pub fn insert(&mut self, event: StoredEvent) {
         let event_id = event.event_id.clone();
         if self.by_id.insert(event_id.clone(), event).is_none() {
-            self.order.push_back(event_id);
+            self.order.push_back((self.next_position, event_id));
+            self.next_position = self.next_position.saturating_add(1);
         }
         while self.order.len() > MAX_STORED_EVENTS {
-            if let Some(oldest) = self.order.pop_front() {
+            if let Some((_, oldest)) = self.order.pop_front() {
                 self.by_id.remove(&oldest);
             }
         }
@@ -2473,7 +2526,17 @@ impl EventStore {
 
     /// Every stored event, in creation order.
     pub fn iter_in_order(&self) -> impl Iterator<Item = &StoredEvent> {
-        self.order.iter().filter_map(|id| self.by_id.get(id))
+        self.iter_in_order_positioned().map(|(_, event)| event)
+    }
+
+    /// Every stored event, in creation order, each with its position in that
+    /// order — which is what a paginated listing pages over
+    /// ([`resume_positioned_page`]), because an event keeps its position when
+    /// another event leaves the store or the selection.
+    pub fn iter_in_order_positioned(&self) -> impl Iterator<Item = (usize, &StoredEvent)> {
+        self.order
+            .iter()
+            .filter_map(|(position, id)| self.by_id.get(id).map(|event| (*position, event)))
     }
 
     /// The event an `eventId` names, which is how every event-scoped operation
@@ -3838,12 +3901,27 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
         &'store self,
         hierarchy: &'store OrganizationHierarchy,
     ) -> impl Iterator<Item = &'store RecommendedAction> + 'store {
-        self.recommended_actions.iter_in_order().filter(|action| {
-            action
-                .account_id
-                .as_deref()
-                .is_none_or(|account_id| self.may_initiate_in(hierarchy, account_id))
-        })
+        self.retrievable_actions_positioned(hierarchy)
+            .map(|(_, action)| action)
+    }
+
+    /// As [`Self::retrievable_actions`], each action with its position in the
+    /// record order, for the listing that PAGES this selection: an action the
+    /// caller's scope no longer reaches drops out of the sequence without moving
+    /// the actions after it, so a walk in flight over it skips none of them
+    /// ([`resume_positioned_page`]).
+    pub fn retrievable_actions_positioned<'store>(
+        &'store self,
+        hierarchy: &'store OrganizationHierarchy,
+    ) -> impl Iterator<Item = (usize, &'store RecommendedAction)> + 'store {
+        self.recommended_actions
+            .iter_in_order_positioned()
+            .filter(|(_, action)| {
+                action
+                    .account_id
+                    .as_deref()
+                    .is_none_or(|account_id| self.may_initiate_in(hierarchy, account_id))
+            })
     }
 
     /// The stored automation events the caller may RETRIEVE right now, in the
@@ -3872,9 +3950,23 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
         &'store self,
         hierarchy: &'store OrganizationHierarchy,
     ) -> impl Iterator<Item = &'store StoredEvent> + 'store {
+        self.retrievable_events_positioned(hierarchy)
+            .map(|(_, event)| event)
+    }
+
+    /// As [`Self::retrievable_events`], each event with its position in the
+    /// store's creation order, for the listing that PAGES this selection: an
+    /// event that leaves the sequence — evicted, outside the retrieval window,
+    /// or in an account the caller no longer reaches — drops out without moving
+    /// the events after it, so a walk in flight over it skips none of them
+    /// ([`resume_positioned_page`]).
+    pub fn retrievable_events_positioned<'store>(
+        &'store self,
+        hierarchy: &'store OrganizationHierarchy,
+    ) -> impl Iterator<Item = (usize, &'store StoredEvent)> + 'store {
         self.events
-            .iter_in_order()
-            .filter(|event| self.may_initiate_in(hierarchy, &event.account_id))
+            .iter_in_order_positioned()
+            .filter(|(_, event)| self.may_initiate_in(hierarchy, &event.account_id))
     }
 
     /// How many of `account_ids` the enrollment store does not hold an entry for
@@ -4521,15 +4613,18 @@ where
 /// The walk of [`serve_page`], plus the one thing that separates a resumed page
 /// from a first one: a cursor resumes a suffix of the sequence it was taken over,
 /// so that sequence has to REACH the position the cursor names. A page token is
-/// minted only while the walk still had an item to resume at
-/// ([`serve_page`] mints `offset + page.len()` with a further item present), so a
-/// sequence that ENDS BEFORE `offset` is one no page of this listing ever stopped
-/// that far into: `None` is answered and the caller refuses the token it did not
-/// issue, instead of reporting an empty page and no `nextToken`, which a client
-/// reads as the authoritative end of the sequence. The end itself is reachable —
-/// `offset` equal to the sequence's length serves its empty remainder — because
-/// that is where a walk whose tail was removed after the token was minted
-/// resumes.
+/// minted only while the walk still had an item to resume at, so a sequence that
+/// ENDS BEFORE `offset` is one no page of this listing ever stopped that far
+/// into: `None` is answered and the caller refuses the token it did not issue,
+/// instead of reporting an empty page and no `nextToken`, which a client reads as
+/// the authoritative end of the sequence. The end itself is reachable — `offset`
+/// equal to the sequence's length serves its empty remainder — because that is
+/// where a walk whose tail was removed after the token was minted resumes.
+///
+/// This is the entry point for a sequence whose order is not a key of its items
+/// and that no walk can see shrink from the middle. A sequence ordered by a key
+/// its items carry pages through [`resume_keyed_page`], which names the item the
+/// previous page stopped after rather than a count off the front.
 pub fn resume_page<T, I>(
     selected: I,
     offset: usize,
@@ -4586,6 +4681,55 @@ where
     );
     reached.then_some((page, next_token))
 }
+
+/// Serve the page a cursor asks for over a sequence a store holds in the order
+/// it received its items, each paired with the POSITION that store gave it.
+///
+/// The walk of [`resume_keyed_page`], keyed by the position itself
+/// ([`position_key`]), answering the items alone: such a sequence is ordered by
+/// no member of its items, so what names where a page stopped is the position
+/// the store minted for the item it stopped after — a position that item keeps
+/// while the store holds it, and that still names the suffix after it once the
+/// item is gone. An item removed from the sequence between two pages of one walk
+/// therefore leaves the items after it exactly where the walk's token already
+/// names them, instead of moving one of them into the prefix the walk has served
+/// and so into no page of it at all. An item the query's filters drop leaves its
+/// position unused for the same reason.
+pub fn resume_positioned_page<T, I>(
+    selected: I,
+    cursor: Option<&PageCursor>,
+    page_size: usize,
+    filter_fingerprint: String,
+) -> Option<(Vec<T>, Option<String>)>
+where
+    I: IntoIterator<Item = (usize, T)>,
+{
+    let (page, next_token) = resume_keyed_page(
+        selected,
+        cursor,
+        page_size,
+        filter_fingerprint,
+        |(position, _)| position_key(*position),
+    )?;
+    Some((page.into_iter().map(|(_, item)| item).collect(), next_token))
+}
+
+/// A store position as the ascending key [`resume_keyed_page`] orders by: the
+/// position in a fixed-width decimal, so comparing two of them as text orders
+/// them the way the sequence does.
+///
+/// The width is [`POSITION_KEY_WIDTH`], the digits `usize::MAX` takes, so every
+/// position this service can mint renders in it and no position's key sorts
+/// before a smaller one's.
+pub fn position_key(position: usize) -> String {
+    format!("{position:0POSITION_KEY_WIDTH$}")
+}
+
+/// How many decimal digits a store position renders in ([`position_key`]): the
+/// digits the largest one takes, read off `usize` itself rather than written
+/// out, so the text order of two keys is the order of the positions whatever
+/// width `usize` has here.
+const POSITION_KEY_WIDTH: usize = usize::MAX.ilog10() as usize + 1;
 
 /// The walk every entry point above performs, answering additionally whether the
 /// sequence reached the position it was asked to resume at — which is what tells

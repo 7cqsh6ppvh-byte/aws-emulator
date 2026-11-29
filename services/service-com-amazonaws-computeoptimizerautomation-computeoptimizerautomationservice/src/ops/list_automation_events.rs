@@ -224,11 +224,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         );
         // Where this call resumes, by the one rule every paginated operation of
-        // this service enters its walk under: `crate::state::page_entry_offset`.
+        // this service enters its walk under: `crate::state::page_entry_cursor`.
         // Only the WORDING of each refusal is this operation's own, because it
         // names what the token had to have been taken for.
-        let offset =
-            crate::state::page_entry_offset(input.next_token.as_deref(), &query_fingerprint)
+        let cursor =
+            crate::state::page_entry_cursor(input.next_token.as_deref(), &query_fingerprint)
                 .map_err(|refusal| match refusal {
                     crate::state::PageEntryRefusal::Unissued => unissued_token(),
                     crate::state::PageEntryRefusal::OtherQuery => {
@@ -276,40 +276,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The events inside the window that match the filters are what gets
         // paged, out of the events this caller may RETRIEVE — its own account's,
         // and each currently reachable member account's, judged per call:
-        // `crate::state::…::retrievable_events`. The page walk is the one every
-        // paginated listing of this service performs, entered the way a cursor
-        // enters it:
-        // `crate::state::resume_page` answers nothing for a cursor naming a
-        // position this sequence does not reach, which is a token this listing
-        // never minted and so the same refusal as one that does not decode at
-        // all.
-        let served: Option<(Vec<AutomationEvent>, Option<String>)> = crate::state::resume_page(
-            guard
-                .retrievable_events(&hierarchy)
-                .filter(|event| {
-                    crate::state::within_window(
-                        event.created_timestamp,
-                        Some(window_start),
-                        input.end_time_exclusive,
-                    )
-                })
-                .filter(|event| crate::state::event_matches_filters(event, &filters))
-                .filter(|event| {
-                    // "The response includes events for accounts in the
-                    // specified OUs and their child OUs": the restriction is
-                    // resolved through the organization, the one place this
-                    // service resolves an OU to the accounts beneath it.
-                    crate::state::row_is_in_organizational_units(
-                        &hierarchy,
-                        Some(event.account_id.as_str()),
-                        organizational_unit_ids.as_deref(),
-                    )
-                })
-                .map(crate::state::StoredEvent::to_automation_event),
-            offset,
-            page_size,
-            query_fingerprint,
-        );
+        // `crate::state::…::retrievable_events_positioned`. The page walk is the
+        // one every paginated listing of this service performs, entered the way a
+        // cursor over a sequence a store holds in CREATION order enters it:
+        // `crate::state::resume_positioned_page`.
+        //
+        // The sequence is paged at the POSITIONS the store gives its events: an
+        // event that leaves it between two pages of one walk — evicted, out of
+        // the window, in an account the caller no longer reaches, or dropped by
+        // a filter — leaves the events after it where the walk's token already
+        // names them, so none of them is skipped.
+        let served: Option<(Vec<AutomationEvent>, Option<String>)> =
+            crate::state::resume_positioned_page(
+                guard
+                    .retrievable_events_positioned(&hierarchy)
+                    .filter(|(_, event)| {
+                        crate::state::within_window(
+                            event.created_timestamp,
+                            Some(window_start),
+                            input.end_time_exclusive,
+                        )
+                    })
+                    .filter(|(_, event)| crate::state::event_matches_filters(event, &filters))
+                    .filter(|(_, event)| {
+                        // "The response includes events for accounts in the
+                        // specified OUs and their child OUs": the restriction is
+                        // resolved through the organization, the one place this
+                        // service resolves an OU to the accounts beneath it.
+                        crate::state::row_is_in_organizational_units(
+                            &hierarchy,
+                            Some(event.account_id.as_str()),
+                            organizational_unit_ids.as_deref(),
+                        )
+                    })
+                    .map(|(position, event)| (position, event.to_automation_event())),
+                cursor.as_ref(),
+                page_size,
+                query_fingerprint,
+            );
         let Some((page, next_token)) = served else {
             return Err(unissued_token());
         };

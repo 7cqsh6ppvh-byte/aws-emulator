@@ -220,11 +220,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this service enters its walk under — no token starts at the
         // beginning, a token that is no cursor of this service is refused, and
         // one taken for another walk cannot resume this one:
-        // `crate::state::page_entry_offset`. Only the WORDING of each refusal is
+        // `crate::state::page_entry_cursor`. Only the WORDING of each refusal is
         // this operation's own, because it names what the token had to have been
         // taken for.
-        let offset =
-            crate::state::page_entry_offset(input.next_token.as_deref(), &filter_fingerprint)
+        let cursor =
+            crate::state::page_entry_cursor(input.next_token.as_deref(), &filter_fingerprint)
                 .map_err(|refusal| match refusal {
                     crate::state::PageEntryRefusal::Unissued => unissued_token(),
                     crate::state::PageEntryRefusal::OtherQuery => {
@@ -262,32 +262,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The matching actions are what gets paged, out of the actions this
         // caller may RETRIEVE — its own account's, and each currently
         // associated member account's, judged per call:
-        // `crate::state::…::retrievable_actions`. The page walk is the one
-        // every paginated listing of this service performs, entered the way a
-        // cursor enters it: `crate::state::resume_page` answers nothing for a
-        // cursor naming a position this sequence does not reach, which is a token
-        // this listing never minted and so the same refusal as one that does not
-        // decode at all.
-        let served: Option<(Vec<RecommendedAction>, Option<String>)> = crate::state::resume_page(
-            guard
-                .retrievable_actions(&hierarchy)
-                .filter(|action| {
-                    // "The response includes recommended actions for accounts in
-                    // the specified OUs and their child OUs": the restriction is
-                    // resolved through the organization, the one place this
-                    // service resolves an OU to the accounts beneath it.
-                    crate::state::row_is_in_organizational_units(
-                        &hierarchy,
-                        action.account_id.as_deref(),
-                        organizational_unit_ids.as_deref(),
-                    )
-                })
-                .filter(|action| crate::state::recommended_action_matches_filters(action, &filters))
-                .cloned(),
-            offset,
-            page_size,
-            filter_fingerprint,
-        );
+        // `crate::state::…::retrievable_actions_positioned`. The page walk is the
+        // one every paginated listing of this service performs, entered the way a
+        // cursor over a sequence a store holds in RECORD order enters it:
+        // `crate::state::resume_positioned_page`.
+        //
+        // The sequence is paged at the POSITIONS the store gives its actions: an
+        // action that leaves it between two pages of one walk — in an account the
+        // caller no longer reaches, or dropped by a filter — leaves the actions
+        // after it where the walk's token already names them, so none of them is
+        // skipped.
+        let served: Option<(Vec<RecommendedAction>, Option<String>)> =
+            crate::state::resume_positioned_page(
+                guard
+                    .retrievable_actions_positioned(&hierarchy)
+                    .filter(|(_, action)| {
+                        // "The response includes recommended actions for accounts
+                        // in the specified OUs and their child OUs": the
+                        // restriction is resolved through the organization, the
+                        // one place this service resolves an OU to the accounts
+                        // beneath it.
+                        crate::state::row_is_in_organizational_units(
+                            &hierarchy,
+                            action.account_id.as_deref(),
+                            organizational_unit_ids.as_deref(),
+                        )
+                    })
+                    .filter(|(_, action)| {
+                        crate::state::recommended_action_matches_filters(action, &filters)
+                    })
+                    .map(|(position, action)| (position, action.clone())),
+                cursor.as_ref(),
+                page_size,
+                filter_fingerprint,
+            );
         let Some((page, next_token)) = served else {
             return Err(unissued_token());
         };

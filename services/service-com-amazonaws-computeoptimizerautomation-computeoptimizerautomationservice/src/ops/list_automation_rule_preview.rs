@@ -230,11 +230,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &criteria,
         );
         // Where this call resumes, by the one rule every paginated operation of
-        // this service enters its walk under: `crate::state::page_entry_offset`.
+        // this service enters its walk under: `crate::state::page_entry_cursor`.
         // Only the WORDING of each refusal is this operation's own, because it
         // names what the token had to have been taken for.
-        let offset =
-            crate::state::page_entry_offset(input.next_token.as_deref(), &selection_fingerprint)
+        let cursor =
+            crate::state::page_entry_cursor(input.next_token.as_deref(), &selection_fingerprint)
                 .map_err(|refusal| match refusal {
                     crate::state::PageEntryRefusal::Unissued => unissued_token(),
                     crate::state::PageEntryRefusal::OtherQuery => {
@@ -270,27 +270,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         // The selection itself — scope, requested action types, criteria — is
-        // `crate::state::previewed_actions`, so this operation and
+        // `crate::state::previewed_actions_positioned`, so this operation and
         // `ListAutomationRulePreviewSummaries` report over exactly the same set
         // of actions for the same request. Paging it is the one page walk every
         // paginated listing of this service performs, entered the way a cursor
-        // enters it: `crate::state::resume_page` answers nothing for a cursor
-        // naming a position this selection does not reach, which is a token this
-        // listing never minted and so the same refusal as one that does not
-        // decode at all.
-        let served: Option<(Vec<PreviewResult>, Option<String>)> = crate::state::resume_page(
-            crate::state::previewed_actions(
-                &guard,
-                &hierarchy,
-                &scope,
-                &input.recommended_action_types,
-                &criteria,
-            )
-            .map(crate::state::preview_result_for),
-            offset,
-            page_size,
-            selection_fingerprint,
-        );
+        // over a sequence a store holds in RECORD order enters it:
+        // `crate::state::resume_positioned_page`.
+        //
+        // The selection is paged at the POSITIONS the store gives the actions it
+        // previews: an action that leaves the selection between two pages of one
+        // walk leaves the actions after it where the walk's token already names
+        // them, so none of them is skipped.
+        let served: Option<(Vec<PreviewResult>, Option<String>)> =
+            crate::state::resume_positioned_page(
+                crate::state::previewed_actions_positioned(
+                    &guard,
+                    &hierarchy,
+                    &scope,
+                    &input.recommended_action_types,
+                    &criteria,
+                )
+                .map(|(position, action)| (position, crate::state::preview_result_for(action))),
+                cursor.as_ref(),
+                page_size,
+                selection_fingerprint,
+            );
         let Some((page, next_token)) = served else {
             return Err(unissued_token());
         };

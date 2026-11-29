@@ -189,11 +189,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let filter_fingerprint =
             crate::state::page_fingerprint(Self::NAME, &crate::state::canonical_filters(&filters));
         // Where this call resumes, by the one rule every paginated operation of
-        // this service enters its walk under: `crate::state::page_entry_offset`.
+        // this service enters its walk under: `crate::state::page_entry_cursor`.
         // Only the WORDING of each refusal is this operation's own, because it
         // names what the token had to have been taken for.
-        let offset =
-            crate::state::page_entry_offset(input.next_token.as_deref(), &filter_fingerprint)
+        let cursor =
+            crate::state::page_entry_cursor(input.next_token.as_deref(), &filter_fingerprint)
                 .map_err(|refusal| match refusal {
                     crate::state::PageEntryRefusal::Unissued => unissued_token(),
                     crate::state::PageEntryRefusal::OtherQuery => {
@@ -220,20 +220,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The matching rules are what gets paged, and the page walk is the one
         // every paginated listing of this service performs, entered the way a
-        // cursor enters it: `crate::state::resume_page` answers nothing for a
-        // cursor naming a position this sequence does not reach, which is a token
-        // this listing never minted and so the same refusal as one that does not
-        // decode at all.
-        let served: Option<(Vec<AutomationRule>, Option<String>)> = crate::state::resume_page(
-            guard
-                .rules
-                .iter_in_order()
-                .filter(|rule| crate::state::rule_matches_filters(rule, &filters))
-                .map(crate::state::StoredRule::to_automation_rule),
-            offset,
-            page_size,
-            filter_fingerprint,
-        );
+        // cursor over a sequence a store holds in CREATION order enters it:
+        // `crate::state::resume_positioned_page`.
+        //
+        // The sequence is paged at the POSITIONS the store gives its rules, not
+        // at a count of the rules in front of each: a rule deleted between two
+        // pages of one walk leaves the rules after it at the position the walk's
+        // token already names, so each of them is still reported by a later page
+        // instead of sliding into the prefix this walk has served and so into no
+        // page of it. Only the rules the filters select are reported, and a rule
+        // the filters drop leaves its position unused for the same reason.
+        let served: Option<(Vec<AutomationRule>, Option<String>)> =
+            crate::state::resume_positioned_page(
+                guard
+                    .rules
+                    .iter_in_order_positioned()
+                    .filter(|(_, rule)| crate::state::rule_matches_filters(rule, &filters))
+                    .map(|(position, rule)| (position, rule.to_automation_rule())),
+                cursor.as_ref(),
+                page_size,
+                filter_fingerprint,
+            );
         let Some((page, next_token)) = served else {
             return Err(unissued_token());
         };
