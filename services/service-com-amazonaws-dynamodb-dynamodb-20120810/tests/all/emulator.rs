@@ -324,6 +324,47 @@ pub async fn ok_cloudwatch(router: &MultiServiceRouter, operation: &str, body: V
     parsed
 }
 
+/// The `Sum` CloudWatch reports for one `AWS/DynamoDB` series of `dimensions`, over a window
+/// wide enough to hold everything a suite published into it.
+///
+/// Stated once here because several suites assert what a request charged into the series this
+/// service publishes: a suite that wrote its own would be free to read a different window
+/// from the others.
+pub async fn dynamodb_series_sum(
+    router: &MultiServiceRouter,
+    metric_name: &str,
+    dimensions: Value,
+) -> f64 {
+    /// How far either side of now the window reaches: generous, so nothing a suite published
+    /// falls outside it whatever the host's clock was doing.
+    const WINDOW_SECS: f64 = 3600.0;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .expect("an instant after the epoch")
+        .as_secs_f64();
+    let answered = ok_cloudwatch(
+        router,
+        "GetMetricStatistics",
+        serde_json::json!({
+            "Namespace": "AWS/DynamoDB",
+            "MetricName": metric_name,
+            "Dimensions": dimensions,
+            "StartTime": now - WINDOW_SECS,
+            "EndTime": now + WINDOW_SECS,
+            "Period": 60,
+            "Statistics": ["Sum"],
+        }),
+    )
+    .await;
+    answered["Datapoints"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|point| point["Sum"].as_f64())
+        .sum()
+}
+
 /// Send one KMS operation in `region`, signed for that service. KMS names its operations
 /// under its own `X-Amz-Target` prefix, which is what tells it apart here.
 pub async fn call_kms_in(

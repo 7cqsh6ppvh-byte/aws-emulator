@@ -942,9 +942,10 @@ async fn a_throttled_access_contributes_to_the_table_s_throttled_keys_rule() {
         "case {case:?}: that rule is the throttled-keys one, got {throttled_rule:?}"
     );
 
-    // The reads run until the first one the table has no credit for: what it had banked is
-    // the capacity that went unused since it was created, so how many are served is not a
-    // fixed number — but the run always serves some and ends in a refusal.
+    // The reads run until the first one the table has no credit for: what it has banked is
+    // the capacity that went unused, which is at most the documented window's worth of its
+    // rate, so how many are served is not a fixed number — but the run always serves some
+    // and ends in a refusal.
     let mut throttled = 0.0_f64;
     let mut served = 0usize;
     for _ in 0..MOST_READS {

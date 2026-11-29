@@ -35,27 +35,26 @@ pub struct CapacityBudget {
 }
 
 impl CapacityBudget {
-    /// The budget a resource created at `now` starts life with: NOTHING banked, filling
-    /// from that instant at the rate in force.
+    /// The budget of something nothing has consumed from: it holds the WHOLE allowance its
+    /// rate accumulates, whatever rate is in force by the time it is first spent from.
     ///
     /// What a burst draws on is capacity that WENT UNUSED — "DynamoDB currently retains up
     /// to 300 seconds (5 minutes) of unused read and write capacity" (DynamoDB Developer
-    /// Guide, "Using burst capacity effectively") — and a resource that has only just been
-    /// created has had no capacity to leave unused yet. So the credit behind the first
-    /// request is the rate over the time the resource has existed, which reaches the whole
-    /// [`BURST_CAPACITY_WINDOW`] ceiling only after a resource has sat unused that long.
-    pub fn new(now: SystemTime) -> Self {
-        Self {
-            remaining: Some(0.0),
-            measured_at: now,
-        }
-    }
-
-    /// The budget of something that has been IDLE for at least a whole burst window, so it
-    /// holds the ceiling: what a per-key budget minted on the first request that addresses
-    /// that key starts from, since the key consumed nothing over the window behind it
+    /// Guide, "Using burst capacity effectively") — and something nothing has read or
+    /// written has left every unit of that window unused, so the whole
+    /// [`BURST_CAPACITY_WINDOW`] worth of it stands behind its first request. Which is what
+    /// makes a BURST a burst: a resource funded only by the rate over the time it has existed
+    /// could never serve more than that rate, so the capacity it is observed to consume over
+    /// any period could never exceed the rate over that period either — and a utilisation
+    /// alarm, and the auto scaling built on one, measure exactly that consumption.
+    ///
+    /// It is also what a per-key budget minted on the first request that addresses that key
+    /// starts from, since the key consumed nothing over the window behind it
     /// ([`KeyWriteBudgets`]).
-    pub fn idle(now: SystemTime) -> Self {
+    ///
+    /// `now` is when that figure stands; it is what the refill below is counted from once
+    /// something has been spent.
+    pub fn new(now: SystemTime) -> Self {
         Self {
             remaining: None,
             measured_at: now,
@@ -255,7 +254,7 @@ impl KeyWriteBudgets {
         self.make_room_for(partition, now);
         self.budgets
             .entry(partition.clone())
-            .or_insert_with(|| CapacityBudget::idle(now))
+            .or_insert_with(|| CapacityBudget::new(now))
             .take_within(
                 PARTITION_WRITE_UNITS_PER_SECOND,
                 PARTITION_BURST_WINDOW,
@@ -295,7 +294,7 @@ impl KeyWriteBudgets {
         self.make_room_for(partition, now);
         self.budgets
             .entry(partition.clone())
-            .or_insert_with(|| CapacityBudget::idle(now))
+            .or_insert_with(|| CapacityBudget::new(now))
             .take_borrowing(
                 PARTITION_WRITE_UNITS_PER_SECOND,
                 PARTITION_BURST_WINDOW,

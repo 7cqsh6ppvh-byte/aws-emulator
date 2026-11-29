@@ -191,7 +191,7 @@ struct Row {
 ///
 /// A write costs one unit per 1 KB of the item and a budget holds at most
 /// [`BURST_SECONDS`] of its rate — credit that is capacity which WENT UNUSED, so a table
-/// just created holds only what went unused since — which is why 320 batches of 25 ~1 KB
+/// holds that window's worth minus what it has spent — which is why 320 batches of 25 ~1 KB
 /// writes are far past what a one-unit table can absorb, while one such batch against a
 /// table provisioned for fifty units is well inside it. A batch of 399 KB writes against a
 /// one-unit table lands exactly the one request the table had capacity in hand for and

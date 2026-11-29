@@ -6,8 +6,8 @@
 //! consume from a table or index" per second (DynamoDB Developer Guide, "Read/write
 //! capacity mode"), in reads as in writes, with up to 300 seconds of UNUSED capacity kept
 //! for a burst ("Using burst capacity effectively") — so what a table has behind it at any
-//! instant is the capacity that went unused since it was created, held at that ceiling. A
-//! read past what that credit can cover is refused with
+//! instant is that window's worth of its rate minus what it has spent, refilling at the
+//! rate. A read past what that credit can cover is refused with
 //! `ProvisionedThroughputExceededException` (HTTP 400, a modelled error of every data-plane
 //! read) carrying the `ThrottlingReason` of the ceiling that bound, instead of being served;
 //! a table on-demand (`PAY_PER_REQUEST`) is provisioned for no capacity to exceed, so no
@@ -29,7 +29,7 @@ use crate::emulator::{
 };
 
 /// The read capacity the provisioned table under test is given: the smallest capacity a
-/// table can carry, so what little credit it has accumulated is spent in a handful of reads.
+/// table can carry, so the whole credit it can ever hold is spent in a handful of reads.
 const PROVISIONED_READ_UNITS: i64 = 1;
 
 /// The bytes one read capacity unit covers for a STRONGLY consistent read: "one read

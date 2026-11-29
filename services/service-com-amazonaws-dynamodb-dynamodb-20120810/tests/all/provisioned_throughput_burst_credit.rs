@@ -4,9 +4,10 @@
 //!
 //! RULE: the credit behind a provisioned table is the capacity that went UNUSED — "DynamoDB
 //! currently retains up to 300 seconds (5 minutes) of unused read and write capacity"
-//! (DynamoDB Developer Guide, "Using burst capacity effectively") — so a table accumulates
-//! it at the rate it is provisioned for, from the moment it exists, and holds at most that
-//! window's worth. A table therefore cannot absorb a run of requests asking for more units
+//! (DynamoDB Developer Guide, "Using burst capacity effectively") — so a table holds at most
+//! that window's worth of its rate, and what it has at any instant is that window's worth
+//! minus what it has spent, refilling at the rate. A table therefore cannot absorb a run of
+//! requests asking for more units
 //! than its whole window could ever hold: the ones the credit does not cover are refused
 //! with `ProvisionedThroughputExceededException` (HTTP 400) carrying the fixed sentence the
 //! Developer Guide states for that quota and the `ThrottlingReason` of the ceiling that
@@ -24,7 +25,7 @@
 //! units the table is provisioned for, the bytes of each item — and so the units one request
 //! costs — and how many requests the run makes. Each run asks for more units than the
 //! documented window could hold at the row's rate, which is what makes the answer the same
-//! however long the table happened to exist before it arrived.
+//! whatever the table had spent before it arrived.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -80,9 +81,10 @@ struct Row {
     /// How many requests the run makes.
     requests: usize,
     /// Whether the rule guarantees part of the run is SERVED: one request of this row costs
-    /// the one-unit minimum, which the credit a table has accumulated by the time it is
-    /// `ACTIVE` covers. A row whose single request costs more than that may meet a table
-    /// whose credit covers none of them, so only the turning-down is asserted for it.
+    /// the one-unit minimum, which the credit behind a table that has consumed nothing
+    /// covers. A row whose single request costs more than the whole window could ever hold
+    /// may meet a table whose credit covers none of them, so only the turning-down is
+    /// asserted for it.
     partly_served: bool,
 }
 
@@ -365,8 +367,8 @@ async fn a_run_past_the_credit_a_provisioned_table_can_hold_is_throttled_and_cou
              window can hold must be turned down in part, all {served} of its requests were \
              served"
         );
-        // And a run whose single request costs the one-unit minimum is served in part: a
-        // table that has existed long enough to be ACTIVE has accumulated that much.
+        // And a run whose single request costs the one-unit minimum is served in part: the
+        // credit behind a table that has consumed nothing covers that much.
         assert!(
             served > 0 || !row.partly_served,
             "case {case:?}: a request costing the one-unit minimum is covered by the credit \

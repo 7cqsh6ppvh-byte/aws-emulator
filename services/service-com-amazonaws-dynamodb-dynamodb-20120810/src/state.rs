@@ -618,10 +618,10 @@ pub const DEFAULT_TABLE_MAX_WRITE_CAPACITY_UNITS: i64 = 40_000;
 /// How much unused capacity a provisioned table keeps for a burst: "DynamoDB currently
 /// retains up to 300 seconds (5 minutes) of unused read and write capacity" (DynamoDB
 /// Developer Guide, "Using burst capacity effectively"). It is the CEILING on what the
-/// budget in [`CapacityBudget`] can hold, so a table that has been idle this long admits
-/// a burst of this many seconds' worth of writes at once and no more — while a table that
-/// has been idle for less holds only what went unused over the time it has existed
-/// ([`CapacityBudget::new`]).
+/// budget in [`CapacityBudget`] can hold, so a table that has consumed none of its
+/// capacity admits a burst of this many seconds' worth of requests at once and no more
+/// ([`CapacityBudget::new`]), and one that has spent part of it admits what has refilled
+/// since.
 pub const BURST_CAPACITY_WINDOW: Duration = Duration::from_secs(300);
 
 /// The write capacity ONE partition key value can consume per second: "a single
@@ -3648,9 +3648,7 @@ pub mod streams_seam;
 /// creates a table. Re-exported below, so every caller still names it `crate::state::…`.
 pub mod table_minting;
 
-pub use table_minting::{
-    mint_table, unused_capacity_since, MintedTable, BILLING_MODE_PAY_PER_REQUEST,
-};
+pub use table_minting::{mint_table, MintedTable, BILLING_MODE_PAY_PER_REQUEST};
 
 pub use streams_seam::{
     disable_stream_in, disable_table_stream, hand_back_table_stream, publish_item_changes,
