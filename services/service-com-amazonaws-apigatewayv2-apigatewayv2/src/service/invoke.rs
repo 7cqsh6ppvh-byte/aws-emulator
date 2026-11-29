@@ -907,6 +907,15 @@ async fn served<Eng: Send + Sync + 'static>(
 /// to the integration is the same, and the integration is performed over the transport this
 /// service REMEMBERED instead ([`crate::state::invoke_transport`]).
 ///
+/// The steps BEFORE the integration are taken over that same remembered transport
+/// ([`serving_over_the_remembered_transport`]), because one of them is about the emulator
+/// serving the request rather than about the api: the credential an `AWS_IAM` route's caller
+/// presented is AUTHENTICATED against this emulator's own authenticator, which reads the
+/// credentials this emulator accepts off a handle onto it. Without one, a correctly signed
+/// invoke of such a route could not be told from a forged one and both were refused — so the
+/// route admitted a caller the api's records admit only when the request reached the OTHER
+/// seam, which is a browser-set header deciding an authorization question it is no input of.
+///
 /// `crate::service`'s module docs state which requests are served here and why. The one that
 /// is — an invoke whose browser-set headers read as cross-site — is exactly the request an
 /// api's `CorsConfiguration` exists for, so it is served like any other: the route's
@@ -925,18 +934,28 @@ pub fn serve_without_transport<Eng: Send + Sync + 'static>(
 ) -> RtResponse {
     let request_id = proxy_event::mint_request_id();
     let started = ::std::time::Instant::now();
-    let (answered, integration_latency) = match resolved(&**engine, req, &request_id, None) {
-        Err(answered) => (*answered, None),
-        Ok((decoration, Answer::Now(response))) => (decorated(*response, &decoration), None),
-        Ok((decoration, Answer::Dispatch(dispatch))) => {
-            let performed =
-                performed_over_the_remembered_transport(engine, identity, req, *dispatch);
-            (
-                decorated(performed.response, &decoration),
-                performed.integration_latency,
-            )
-        }
-    };
+    // The context the steps BEFORE the integration are taken under, built from the same
+    // remembered transport the integration itself is performed over
+    // ([`serving_over_the_remembered_transport`]): what a route's `AuthorizationType` requires
+    // of a caller is decided from the request and from the emulator serving it, so an invoke
+    // that presents a credential is held to the same signature here as a named invoke is.
+    let head = request_head(req);
+    let serving = head
+        .as_ref()
+        .and_then(|head| serving_over_the_remembered_transport(&**engine, identity, head));
+    let (answered, integration_latency) =
+        match resolved(&**engine, req, &request_id, serving.as_ref()) {
+            Err(answered) => (*answered, None),
+            Ok((decoration, Answer::Now(response))) => (decorated(*response, &decoration), None),
+            Ok((decoration, Answer::Dispatch(dispatch))) => {
+                let performed =
+                    performed_over_the_remembered_transport(engine, identity, req, *dispatch);
+                (
+                    decorated(performed.response, &decoration),
+                    performed.integration_latency,
+                )
+            }
+        };
     // No access-log record is delivered from here: the delivery is a CALL into the
     // CloudWatch Logs this emulator mounts, and this seam has no request of its own to
     // measure or to carry one over. The response still names the request it answered.
@@ -985,6 +1004,41 @@ fn naming_the_request(answered: RtResponse, request_id: &str) -> RtResponse {
     response
 }
 
+/// The transport this service REMEMBERED ([`crate::state::invoke_transport`]), or `None`
+/// before this service has ever been handed one.
+///
+/// ONE reading of it, because both of the things a seam carrying no request of its own needs
+/// it for are the same handle: the emulator a caller's credential is verified against
+/// ([`serving_over_the_remembered_transport`]) and the transport the route's integration is
+/// performed over ([`performed_over_the_remembered_transport`]).
+fn remembered_transport<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> Option<::smithy_server_runtime::EmbeddedEmulator> {
+    crate::state::service_state(engine).and_then(|state| state.lock().invoke_transport.held())
+}
+
+/// The context the seam that carries no request of its own serves an invoke under, or `None`
+/// before this service has ever been handed a transport.
+///
+/// It names this service's own vended identity, the request's own head, and the emulator this
+/// service remembered a handle onto — which is the emulator the request is being served BY, so
+/// the credentials it accepts and the store it resolves them in are the ones every other
+/// request of this process is held to. That is what a step this seam takes before the
+/// integration needs it for: the credential an `AWS_IAM` route's caller presented is
+/// AUTHENTICATED against this emulator's own authenticator ([`sigv4_authentication`]), as it is
+/// for an invoke the router named an operation for, so a route's `AuthorizationType` decides
+/// the same thing about the same request whichever seam answered it. A request's own
+/// browser-set headers decide only which seam that is, and the api's `CorsConfiguration`
+/// decorates whatever the route then earned.
+fn serving_over_the_remembered_transport<'h, Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    identity: &'h ::smithy_server_runtime::ServiceIdentity,
+    head: &'h http::request::Parts,
+) -> Option<OperationContext<'h>> {
+    let remembered = remembered_transport(engine)?;
+    Some(OperationContext::new(head, identity, remembered))
+}
+
 /// Perform `dispatch` over the transport this service remembered, and answer what the route's
 /// backend produced.
 ///
@@ -992,8 +1046,9 @@ fn naming_the_request(answered: RtResponse, request_id: &str) -> RtResponse {
 /// remembered transport, and the request's own head — rebuilt from the request being served
 /// ([`request_head`]), so every step reads the method, the URI and the headers the client
 /// sent. It carries no request EXTENSION, which is where the front door would have put an
-/// authenticated caller: the requests served from this seam present no credential this
-/// emulator verified, so there is none to carry.
+/// authenticated caller: the front door named no operation for these requests, so whatever
+/// credential one presented was verified by the route's own authorization
+/// ([`sigv4_authentication`]) and not by the framework, which leaves nothing to carry here.
 ///
 /// Every such integration holds one [`IntegrationPermit`] for as long as it is in flight,
 /// which is what bounds this seam: how many of these waits exist at once, and how many times
@@ -1005,8 +1060,7 @@ fn performed_over_the_remembered_transport<Eng: Send + Sync + 'static>(
     req: &RtRequest,
     dispatch: dispatch::Dispatch,
 ) -> dispatch::Performed {
-    let remembered = crate::state::service_state(&**engine)
-        .and_then(|state| state.lock().invoke_transport.held());
+    let remembered = remembered_transport(&**engine);
     let (Some(callback), Some(head)) = (remembered, request_head(req)) else {
         ::tracing::warn!(
             api_id = %dispatch.request.api_id,

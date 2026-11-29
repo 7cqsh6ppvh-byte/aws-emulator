@@ -24,6 +24,14 @@
 //! state, signed with the credentials the framework already handed this service. Which of
 //! them is remembered therefore cannot change what a call over it reaches.
 //!
+//! It is also what a step taken BEFORE the integration reads the serving emulator off:
+//! whether this emulator accepts access keys at all, and the store its credentials are
+//! resolved in, which is what AUTHENTICATES the credential an `AWS_IAM` route's caller
+//! presented (`crate::service::invoke::sigv4_authentication`). Without a handle that seam can
+//! verify no signature at all, so an invoke a route admits only on one is refused there
+//! whatever it presented — which would leave a browser-set header deciding an authorization
+//! question it is no input of.
+//!
 //! ONE thing a handle does carry that is the handing-over call's rather than the served
 //! request's: the re-entrancy count the framework stamps on every request sent over it, which
 //! is how the router bounds a chain of in-process calls that comes back round on itself. A

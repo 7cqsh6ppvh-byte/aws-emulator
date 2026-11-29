@@ -37,6 +37,12 @@
 //! not be the one surface that does, or a client signing with a key that emulator never published
 //! would be refused by this plane alone.
 //!
+//! The handle is there for EVERY invoke of a stage this plane serves: the seam the router hands
+//! no request context carries the one this service remembered
+//! (`super::serving_over_the_remembered_transport`), which reaches this same emulator. So the
+//! credential a request presents decides the same thing whichever seam answered it, and the
+//! browser-set headers that decide which seam that is are no input of this question.
+//!
 //! Nothing here reads or writes this service's records, and nothing it reads reaches a response:
 //! what a refusal tells the caller is the gateway's own sentence for a credential that did not
 //! admit the call ([`super::forbidden`]), and the CLASS is written only to this emulator's log.
@@ -79,11 +85,14 @@ const SIGNATURE_MISMATCH: &str = "a signature that does not match";
 
 /// The verdict on the credential `req` presents.
 ///
-/// `serving` is the context the request is being served under, and `None` for the one seam that
-/// carries none ([`super::serve_without_transport`]): neither the credentials that emulator vends
-/// nor its credential store is reachable there, so a credential that cannot be verified is
-/// REFUSED rather than admitted — unless this process verifies no signature at all, where every
-/// credential is accepted as presented.
+/// `serving` is the context the request is being served under, and `None` only where this
+/// emulator has handed this service no handle onto itself at all: the seam that carries no
+/// request of its own builds one from the transport this service remembered
+/// (`super::serving_over_the_remembered_transport`), so a credential presented to it is
+/// verified against the same credentials and the same store as one presented to a named
+/// invoke. With no handle at all a credential cannot be verified and is REFUSED rather than
+/// admitted — unless this process verifies no signature at all, where every credential is
+/// accepted as presented.
 pub(super) fn credential(req: &RtRequest, serving: Option<&OperationContext<'_>>) -> Credential {
     if !super::carries_sigv4_credential(req) {
         return Credential::Absent;
