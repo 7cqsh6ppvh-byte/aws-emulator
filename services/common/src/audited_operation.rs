@@ -893,6 +893,46 @@ impl<S: AuditedService> AuditedTable<S> {
         self
     }
 
+    /// Serve `operation` as a DATA event exactly as [`serves_data_event`](Self::serves_data_event)
+    /// does, with the delivering operation itself served behind ONE more wrapper — `wrap` is
+    /// handed it, together with the envelope its pre-dispatch failures render in, and hands
+    /// back what the table serves.
+    ///
+    /// The data-event counterpart of [`serve_behind`](Self::serve_behind), and it exists for the
+    /// same reason: a service whose refusals are reworded by a layer that has to hold the REQUEST
+    /// words them that way on every operation it serves, and an operation of its data plane is one
+    /// of those. Without this, such a layer could be wrapped around a management row and not
+    /// around a data row, so one operation of the service would word a refusal differently from
+    /// the rest.
+    ///
+    /// The delivery stays INSIDE, for the reason [`serve_behind`](Self::serve_behind) states: the
+    /// record is built from the operation's own input and outcome, so a wrapper that changes how a
+    /// response is rendered on the wire cannot change the document a trail receives. `wrap`'s own
+    /// `run` is under the same rule — it must not await anything after the framework sequence it
+    /// drives.
+    pub fn serves_data_event_behind<O, D, W>(
+        &mut self,
+        operation: O,
+        kind: CallKind,
+        delivery: &Arc<D>,
+        wrap: impl FnOnce(
+            crate::data_events::DeliveringDataEvents<AuditedOperation<O, S>, D>,
+            PreDispatchProtocol<'static>,
+        ) -> W,
+    ) -> &mut Self
+    where
+        O: Operation + ErasedOperation,
+        D: crate::data_events::DataEventDelivery,
+        W: ErasedOperation + 'static,
+    {
+        let audited = self.audited(operation, kind, RecordedAs::Data);
+        let delivering =
+            crate::data_events::DeliveringDataEvents::new(audited, Arc::clone(delivery));
+        self.table
+            .add_operation(O::NAME, Box::new(wrap(delivering, self.pre_dispatch)));
+        self
+    }
+
     /// The table, for the service to hold and route from.
     #[must_use]
     pub fn finish(self) -> OperationRoutingTable {

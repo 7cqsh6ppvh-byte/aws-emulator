@@ -247,35 +247,20 @@ const JSON_ENVELOPE: PreDispatchProtocol<'static> = PreDispatchProtocol::Json {
 /// for an operation that only REPORTS state, `mutates` for one that CHANGES the account's
 /// resources — which is the event's `readOnly`, and what a lookup can filter on.
 ///
-/// The kind per row names the shared table's own method for it
-/// ([`AuditedTable::reports`] / [`AuditedTable::mutates`]), so nothing about what a kind
-/// means is restated here.
-macro_rules! audited {
-    (
-        $table:expr, $engine:expr,
-        $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
-    ) => {{
-        $(
-            $table.$kind(
-                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
-            );
-        )*
-    }};
-}
-
-/// Serve one operation audited exactly as [`audited!`] does, behind ONE more wrapper,
-/// OUTSIDE the audited call: a refusal whose clause is about a COLLECTION member states
-/// the collection the request carried, which only a layer holding the request can
-/// ([`super::submitted_collections::QuotingSubmittedCollections`]).
-///
-/// For the operations whose MODEL declares a bounded collection member, which are the only
-/// ones such a clause can arise for: the wrapper reads the request a second time, so an
-/// operation that could never produce the clause is served without it.
+/// Each row is served behind ONE more wrapper, OUTSIDE the audited call, so that a
+/// constraint clause of its refusals quotes the value the request carried rather than the
+/// framework's own rendering of it — a long value whole, and a collection member's clause
+/// as the elements that member held — which only a layer holding the request can
+/// ([`super::submitted_values::QuotingSubmittedValues`]). EVERY operation is served that
+/// way, because every one declares at least one length-bounded member and so can earn such
+/// a clause: the wording of a refusal is a property of this service and not of one row.
 ///
 /// The wrapper changes how a REFUSAL is worded and nothing a handler does, and a refusal
 /// reaches no handler, so the record the audited call writes still reports the operation's
-/// own input and output.
-macro_rules! audited_quoting_collections {
+/// own input and output. The kind per row names the shared table's own kinds
+/// ([`CallKind::Reporting`] / [`CallKind::Mutating`]) through [`reports`] and [`mutates`],
+/// so nothing about what a kind means is restated here.
+macro_rules! audited {
     (
         $table:expr, $engine:expr,
         $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
@@ -285,16 +270,20 @@ macro_rules! audited_quoting_collections {
                 crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
                 $kind(),
                 |audited, _pre_dispatch| {
-                    super::submitted_collections::QuotingSubmittedCollections::new(audited)
+                    super::submitted_values::QuotingSubmittedValues::new(audited)
                 },
             );
         )*
     }};
 }
 
-/// A call that CHANGES the account's resources, as the rows of
-/// [`audited_quoting_collections!`] name that kind — the one kind those rows take, since
-/// the member they are served for is carried by two creates.
+/// A call that only REPORTS state, as the rows of [`audited!`] name that kind.
+const fn reports() -> CallKind {
+    CallKind::Reporting
+}
+
+/// A call that CHANGES the account's resources, as the rows of [`audited!`] name that
+/// kind.
 const fn mutates() -> CallKind {
     CallKind::Mutating
 }
@@ -304,9 +293,9 @@ const fn mutates() -> CallKind {
 ///
 /// EVERY one is here — the 37 operations `smithy_query(query="digest")` lists — so an
 /// operation is auditable because this service serves it and not because someone
-/// remembered to add it. The two whose model declares a bounded collection member are
-/// served through [`audited_quoting_collections!`] and the rest through [`audited!`];
-/// what differs is only how a REFUSAL of theirs is worded, never the record.
+/// remembered to add it. Every one is also served so that a refusal of its own quotes the
+/// value the request carried (see [`audited!`]), so the wording of a refusal cannot differ
+/// from one row to the next.
 ///
 /// The kind per row is the operation's own documented semantics: `reports` for the
 /// `Describe*` / `List*` readers and for `GetExecutionHistory`, which "returns the history
@@ -329,6 +318,7 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         table, engine,
         create_activity::CreateActivity => mutates,
         create_state_machine::CreateStateMachine => mutates,
+        create_state_machine_alias::CreateStateMachineAlias => mutates,
         delete_activity::DeleteActivity => mutates,
         delete_state_machine::DeleteStateMachine => mutates,
         delete_state_machine_alias::DeleteStateMachineAlias => mutates,
@@ -360,31 +350,28 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         untag_resource::UntagResource => mutates,
         update_map_run::UpdateMapRun => mutates,
         update_state_machine::UpdateStateMachine => mutates,
-        validate_state_machine_definition::ValidateStateMachineDefinition => reports,
-    );
-    // The two operations whose model declares a BOUNDED collection member
-    // (`routingConfiguration`, `@length` 1..2 —
-    // `smithy_query(query="shape", shape="RoutingConfigurationList")`, the one such member
-    // of this model), served so that a clause about it states the collection the request
-    // carried (see [`super::submitted_collections`]). Audited exactly as the rows above
-    // are, and of the same kind.
-    audited_quoting_collections!(
-        table, engine,
-        create_state_machine_alias::CreateStateMachineAlias => mutates,
         update_state_machine_alias::UpdateStateMachineAlias => mutates,
+        validate_state_machine_definition::ValidateStateMachineDefinition => reports,
     );
     // This service's synchronous DATA plane: the call that runs a state machine and answers
     // the run's own data, which CloudTrail records as a data event of that machine rather
     // than as a management event of the account. It is a WRITE, so its record carries
     // `readOnly` false exactly as the asynchronous start's does; what differs is where the
-    // record goes (see [`super::data_events`]).
+    // record goes (see [`super::data_events`]). Its refusals quote the submitted value
+    // exactly as every management row's do, through the same wrapper — a data call is still
+    // a call of this service, so nothing about how it words a refusal is its own.
     let data_events = Arc::new(super::data_events::StateMachineDataEvents::new(Arc::clone(
         engine,
     )));
-    table.serves_data_event(
+    table.serves_data_event_behind(
         crate::ops::start_sync_execution::StartSyncExecution::new(Arc::clone(engine)),
         CallKind::Mutating,
         &data_events,
+        |delivering, _pre_dispatch| {
+            super::submitted_values::QuotingSubmittedValues::over::<
+                crate::ops::start_sync_execution::StartSyncExecution<Eng>,
+            >(delivering)
+        },
     );
     table.finish()
 }

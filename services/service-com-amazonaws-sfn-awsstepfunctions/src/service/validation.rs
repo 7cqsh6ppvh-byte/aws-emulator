@@ -203,6 +203,18 @@ const MOCK_RESPONSE_VALIDATION_MODES: (&[&str], &[&str]) = (
 const STATE_MACHINE_TYPES: (&[&str], &[&str]) =
     (&["STANDARD", "EXPRESS"], &["EXPRESS", "STANDARD"]);
 
+/// The order this service states the `LogLevel` value set in, paired with the values the
+/// model declares.
+///
+/// RECORDED text: the model declares the enum's members in another order
+/// (`smithy_query(query="shape",shape="LogLevel")` -> `ALL | ERROR | FATAL | OFF`), and
+/// the order a refusal ADVERTISES is the service's own rather than the model's declaration
+/// order — which is the order the value set reaches this seam in.
+const LOG_LEVELS: (&[&str], &[&str]) = (
+    &["ALL", "ERROR", "FATAL", "OFF"],
+    &["ALL", "FATAL", "ERROR", "OFF"],
+);
+
 /// Every enum value set this service states in an order of its own, as the shared
 /// wording reads such a table
 /// ([`::service_common::validation_message::StatedEnumValueSets`]).
@@ -218,6 +230,7 @@ const STATED_ENUM_VALUE_SETS: &::service_common::validation_message::StatedEnumV
         EXECUTION_STATUSES,
         MOCK_RESPONSE_VALIDATION_MODES,
         STATE_MACHINE_TYPES,
+        LOG_LEVELS,
     ];
 
 /// The `@pattern` expressions this service PUBLISHES exactly as its model declares

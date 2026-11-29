@@ -145,9 +145,14 @@ pub mod request_conditions;
 pub(crate) mod validation;
 
 /// How this service words a boundary refusal whose clause is about a COLLECTION member:
-/// the per-operation layer that can re-read the request and so state the collection it
-/// carried, which [`Service::override_refusal`] is never handed.
+/// the model fact that decides what such a clause can quote, applied by the layer below.
 pub(crate) mod submitted_collections;
+
+/// How this service words a boundary refusal that QUOTES a value: the per-operation layer
+/// that can re-read the request and so state the value the caller sent — whole, however
+/// long, and as the elements a collection member held — which
+/// [`Service::override_refusal`] is never handed.
+pub(crate) mod submitted_values;
 
 /// How this service serializes a response body's NESTED structures — the SWF
 /// type discriminator every awsJson recording of this API shows on them.
