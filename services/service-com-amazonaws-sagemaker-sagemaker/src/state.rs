@@ -104,6 +104,11 @@ pub use pipeline_run::*;
 pub mod pipeline_condition;
 pub use pipeline_condition::*;
 
+/// The PARAMETER slice of a pipeline run: the parameters a started execution ran with, as
+/// the control plane reports them back. See `state/pipeline_execution_parameters.rs`.
+pub mod pipeline_execution_parameters;
+pub use pipeline_execution_parameters::*;
+
 use crate::ops::types::{
     AdditionalInferenceSpecificationDefinition, AppSpecification, ArtifactSource,
     AsyncInferenceConfig, AutoMLComputeConfig, AutoMLDataSplitConfig, AutoMLJobChannel,
@@ -874,11 +879,13 @@ pub fn decode_page_token(token: &str) -> Option<String> {
 }
 
 /// What a listing refuses a pagination token it cannot resolve against the current
-/// result set with. Stated once, beside the token vocabulary above, so every paginated
-/// listing of this service refuses alike.
-pub const STALE_PAGE_TOKEN: &str =
-    "NextToken does not name a page boundary of this result set; restart the listing \
-     without it.";
+/// result set with — one this service never issued, and one it issued for a boundary the
+/// set no longer holds, are the same refusal and carry the same wording.
+///
+/// Stated once, beside the token vocabulary above, so every paginated listing of this
+/// service refuses in the words SageMaker itself refuses an unusable `NextToken` with,
+/// rather than each one describing the token in its own terms.
+pub const STALE_PAGE_TOKEN: &str = "Invalid or expired next token";
 
 /// `MlflowAppStatus`'s members this emulator moves an MLflow app through (the modelled
 /// enum also carries the update, delete and failure states, which creating one does not

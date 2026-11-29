@@ -271,8 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .and_then(|name| matching.iter().position(|endpoint| endpoint.name == name))
                     .ok_or_else(|| {
                         crate::scaffolded::Scaffolded::validation(
-                            "NextToken does not name a page boundary of this result set; \
-                             restart the listing without it.",
+                            crate::state::STALE_PAGE_TOKEN,
                         )
                     })?;
                 resumed_after + 1

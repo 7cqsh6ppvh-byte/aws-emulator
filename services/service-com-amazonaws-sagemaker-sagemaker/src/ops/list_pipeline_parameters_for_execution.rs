@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListPipelineParametersForExecution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListPipelineParametersForExecution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListPipelineParametersForExecution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the parameters one pipeline execution ran with: the parameters its pipeline
+//! definition declares, each resolved to the value the start call assigned it and
+//! otherwise to the default that declaration carried
+//! (`crate::state::pipeline_execution_parameters`). A pure REPORT — it writes nothing, so
+//! two callers reading the same run see the same values.
 //!
 //! ## Shape of an operation
 //!
@@ -143,20 +140,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListPipelineParametersForExecution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListPipelineParametersForExecutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListPipelineParametersForExecution"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // Nothing is written on this path: a run's parameters were fixed when it started,
+        // so no transition the clock owes could change what this reports — unlike the step
+        // listing, whose records carry the run's own status.
+        let store = state.lock();
+        let Some(execution) = store.pipeline_executions.get(&input.pipeline_execution_arn) else {
+            // Never a 200 with an empty list for an execution nothing holds: a caller
+            // cannot tell that from a run whose pipeline declares no parameter. A deleted
+            // pipeline's executions went with it, so they are exactly as unresolvable as
+            // one nobody started.
+            return Err(ListPipelineParametersForExecutionErrorModeled::ResourceNotFound(
+                ResourceNotFound {
+                    message: Some(crate::state::does_not_exist(
+                        crate::state::PIPELINE_EXECUTION_ENTITY,
+                        &input.pipeline_execution_arn,
+                    )),
+                },
+            )
+            .into());
+        };
+        // The parameters a run carries are the ones its pipeline DECLARES, resolved
+        // against what the start call assigned — so the definition is read from the store
+        // rather than taken from the request. A pipeline here carries exactly one version,
+        // the one creating it minted, so the stored definition IS the one the run was
+        // started from; a service that versioned definitions would have to keep the run's
+        // own. An execution whose pipeline record is gone is unreachable while
+        // `remove_pipeline` takes a pipeline's executions with it.
+        let assigned = execution.parameters.clone();
+        let definition = store
+            .pipelines
+            .get(&execution.pipeline_name)
+            .map(|pipeline| pipeline.definition.clone())
+            .unwrap_or_default();
+        drop(store);
+
+        let parameters = crate::state::pipeline_execution_parameters(&definition, &assigned);
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| {
+                        parameters
+                            .iter()
+                            .position(|parameter| parameter.name == name)
+                    })
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // `MaxResults` caps the page — "the maximum number of parameters to return in the
+        // response" — and so does the service's own ceiling: an absent or larger
+        // `MaxResults` still cannot make one call serialise every parameter of a
+        // definition. The token below is emitted whenever anything is left, so a
+        // paginating client walks the full result set exactly once either way.
+        let start = start.min(parameters.len());
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(parameters.len());
+        let page = &parameters[start..end];
+
+        let next_token = match page.last() {
+            // A token only where a further page exists, so a paginating client stops.
+            Some(last) if end < parameters.len() => {
+                Some(crate::state::encode_page_token(&last.name))
+            }
+            _ => None,
+        };
+
+        Ok(ListPipelineParametersForExecutionOutput {
+            // The member is always present, the empty list included: "this list can be
+            // empty" — a run of a pipeline that declares no parameter answers an empty
+            // list rather than omitting the member.
+            pipeline_parameters: Some(page.to_vec()),
+            next_token,
+        })
     }
 }
