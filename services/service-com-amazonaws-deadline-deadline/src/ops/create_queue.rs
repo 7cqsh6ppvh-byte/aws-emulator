@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateQueue
-//! Creates a queue under a farm and persists it there under the `queueId` it mints.
+//! Creates a queue under a farm and persists it there under the `queueId` it mints, and
+//! opens the CloudWatch Logs log group that queue's sessions write their logs to.
 //!
 //! ## Shape of an operation
 //!
@@ -216,6 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let queue_id = store.mint_id("queue");
+        let created_at = ::std::time::SystemTime::now();
         let queue = crate::state::Queue {
             queue_id: queue_id.clone(),
             farm_id: input.farm_id.clone(),
@@ -232,7 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             allowed_storage_profile_ids: input.allowed_storage_profile_ids,
             scheduling_configuration: input.scheduling_configuration,
             tags: input.tags.unwrap_or_default(),
-            created_at: ::std::time::SystemTime::now(),
+            created_at,
             created_by: crate::state::caller_principal(&*self.engine, ctx),
             updated_at: None,
             updated_by: None,
@@ -251,6 +253,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         farm.queues.insert(queue_id.clone(), queue);
         if let Some(key) = token {
             store.remember_resource(key, &queue_id);
+        }
+
+        // The queue's sessions write their logs to a log group of this service's naming,
+        // which it reports as a job's `logGroupName` and as a session's
+        // `logConfiguration`, so the group is opened where CloudWatch Logs holds every log
+        // group the moment the queue exists — a destination this service advertises and
+        // that service does not hold would fail a reader at the first step of the path.
+        // Decided under this store's guard, beside the queue itself; the destination's
+        // store is the only other one taken ([`crate::state::open_queue_log_group`]).
+        if !crate::state::open_queue_log_group(
+            &*self.engine,
+            &crate::state::request_region(ctx.parts()),
+            &input.farm_id,
+            &queue_id,
+            created_at,
+        ) {
+            ::tracing::warn!(
+                farm_id = %input.farm_id,
+                queue_id = %queue_id,
+                "the log group this queue's sessions write to could not be opened in this \
+                 emulator's CloudWatch Logs"
+            );
         }
 
         Ok(CreateQueueOutput { queue_id })

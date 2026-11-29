@@ -39,6 +39,11 @@ pub use job_template::*;
 mod sessions;
 pub use sessions::*;
 
+/// The CloudWatch Logs log group a queue's sessions write their logs to, which this
+/// service creates with the queue.
+mod session_log_groups;
+pub use session_log_groups::*;
+
 /// Giving a worker its next task, and recording what it reports back.
 mod scheduling;
 pub use scheduling::*;

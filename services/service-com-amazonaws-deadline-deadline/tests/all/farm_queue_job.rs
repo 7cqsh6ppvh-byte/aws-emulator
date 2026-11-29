@@ -54,6 +54,22 @@ impl Emulator {
         Self { router, engine }
     }
 
+    /// [`Emulator::new`] with CloudWatch Logs mounted BESIDE this service on the same
+    /// engine.
+    ///
+    /// A queue's session logs live in log groups CloudWatch Logs owns, so a suite about
+    /// them is only meaningful with that service reachable through the same engine — which
+    /// is how the router mounts every service in production.
+    pub(crate) fn with_cloud_watch_logs() -> Self {
+        let mut emulator = Self::new();
+        emulator.router.register_service(
+            service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(
+                emulator.engine.clone(),
+            ),
+        );
+        emulator
+    }
+
     /// This service's store inside the emulator's engine — the very store the handlers
     /// read and write.
     ///
@@ -126,6 +142,17 @@ impl Emulator {
             None => Bytes::new(),
         };
         let request = builder.body(payload).expect("valid request");
+        self.send(request).await
+    }
+
+    /// Dispatch an already-built request and return its status and parsed JSON body
+    /// (`Value::Null` for an empty body).
+    ///
+    /// The ONE dispatch of this test target: [`Emulator::call_as`] builds this service's
+    /// own requests and ends here, and a suite that drives ANOTHER service mounted beside
+    /// it ([`Emulator::with_cloud_watch_logs`]) builds that service's request — a different
+    /// protocol, so a different envelope — and sends it through the same router.
+    pub(crate) async fn send(&self, request: http::Request<Bytes>) -> (u16, Value) {
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
         let bytes = response.into_body();

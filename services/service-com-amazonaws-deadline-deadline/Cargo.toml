@@ -15,6 +15,11 @@ service-common = { path = "../common" }
 # resolution of WHICH PRINCIPAL an access key id speaks for, which is what this service's
 # `createdBy`/`updatedBy` members report (`crate::state::caller_principal`).
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# A queue's sessions write their logs to a CloudWatch Logs log group this service names in
+# its own answers, so creating the queue opens that group where CloudWatch Logs holds every
+# log group: it is reached through the shared engine, which needs the owning service's state
+# TYPE and its own log-group record (`state::session_log_groups`).
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
