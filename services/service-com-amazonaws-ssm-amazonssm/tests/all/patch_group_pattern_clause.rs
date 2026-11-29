@@ -218,12 +218,14 @@ async fn an_expression_published_without_the_pair_keeps_being_quoted_without_it(
             "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}",
         ),
         (
-            "an activation id that is not a UUID",
-            "DeleteActivation",
-            "ActivationId",
-            "activationId",
-            "not-an-activation",
-            "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+            // `GetOpsMetadata$OpsMetadataArn`, another shape this service publishes without
+            // the pair: the rendering belongs to the shape rather than to one operation.
+            "an OpsMetadata ARN that is not an ARN at all",
+            "GetOpsMetadata",
+            "OpsMetadataArn",
+            "opsMetadataArn",
+            "not-an-arn",
+            r"arn:(aws[a-zA-Z-]*)?:ssm:[a-z0-9-\.]{0,63}:[a-z0-9-\.]{0,63}:opsmetadata\/([a-zA-Z0-9-_\.\/]*)",
         ),
     ];
 

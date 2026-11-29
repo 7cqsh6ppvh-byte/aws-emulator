@@ -160,15 +160,17 @@ async fn a_pattern_clause_quotes_the_published_expression() {
         (
             // `DeleteActivation$ActivationId`
             // (`smithy_query(query="operation",operation="DeleteActivation")`), a member no
-            // recorded refusal of this service covers: the rendering belongs to the shape,
-            // so it holds here too.
+            // recorded refusal of this service covers: it declares the SAME expression as a
+            // cloud connector's id, whose publication a recorded refusal does pin
+            // (`ssm-delete-cloud-connector-id-length-bounds`), and what a service publishes
+            // belongs to the expression — so the clause quotes it with the pair here too.
             "an activation id that is not a UUID",
             "DeleteActivation",
             json!({ "ActivationId": "not-an-activation" }),
             clause(
                 "not-an-activation",
                 "activationId",
-                &pattern("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+                &pattern("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
             ),
         ),
         (

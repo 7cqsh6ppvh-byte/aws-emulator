@@ -13,7 +13,9 @@
 //!
 //! `Filters` narrows the listing to the connectors meeting EVERY filter the request
 //! carries, each held against the connector's own configuration
-//! ([`crate::state::cloud_connectors::CloudConnectorRecord::matches_filter`]), and
+//! ([`crate::state::cloud_connectors::CloudConnectorRecord::matches_filter`]) once its value
+//! is one the filter's own key admits
+//! ([`crate::state::cloud_connectors::cloud_connector_filter_value_refusal`]), and
 //! `MaxResults` bounds the page
 //! ([`crate::state::cloud_connectors::cloud_connector_page_size`]); a connector left over
 //! past the page is reported through `NextToken`, the id the next page resumes at.
@@ -150,10 +152,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::cloud_connectors::{
-            cloud_connector_filter_value_missing, cloud_connector_page_size,
-            filter_keys_are_not_combinable, is_cloud_connector_filter_key, is_cloud_connector_id,
-            CloudConnectorRecord, CLOUD_CONNECTOR_FILTER_KEYS_NOT_COMBINABLE,
-            CLOUD_CONNECTOR_FILTER_KEY_MISSING,
+            cloud_connector_filter_value_missing, cloud_connector_filter_value_refusal,
+            cloud_connector_page_size, filter_keys_are_not_combinable,
+            is_cloud_connector_filter_key, is_cloud_connector_id, CloudConnectorRecord,
+            CLOUD_CONNECTOR_FILTER_KEYS_NOT_COMBINABLE, CLOUD_CONNECTOR_FILTER_KEY_MISSING,
         };
         use crate::state::{invalid_filter_key_message, request_region, INVALID_NEXT_TOKEN};
 
@@ -194,6 +196,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(crate::scaffolded::Scaffolded::validation(
                     cloud_connector_filter_value_missing(key),
                 ));
+            }
+            // A filter searches for one property of a connector's configuration, so a value
+            // outside the grammar the KEY it was submitted under publishes names nothing that
+            // property could hold: the listing refuses it rather than narrowing by it, and
+            // the refusal names that key, the value submitted and the key's own expression
+            // ([`crate::state::cloud_connectors::cloud_connector_filter_value_refusal`]).
+            // Each filter is held to this where it is read, so the first filter carrying such
+            // a value is the one a caller is told about.
+            for value in values {
+                if let Some(refusal) = cloud_connector_filter_value_refusal(key, value) {
+                    return Err(crate::scaffolded::Scaffolded::validation(refusal));
+                }
             }
             filters.push((key, values));
         }

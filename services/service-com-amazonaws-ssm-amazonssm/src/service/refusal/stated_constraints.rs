@@ -192,6 +192,22 @@ const CONFIG_CONNECTOR_ARN_PATTERN: &str =
 const CLOUD_CONNECTOR_IAM_ROLE_ARN_PATTERN: &str =
     r"^arn:aws[a-z0-9-]*:iam::\d{12}:role\/[\w-\/.@+=,]{1,1017}$";
 
+/// The hyphenated lowercase-hex identifier `com.amazonaws.ssm#CloudConnectorId` is, which
+/// this service publishes as the model declares it
+/// (`smithy_query(query="shape",shape="CloudConnectorId")`).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-delete-cloud-connector-id-length-bounds` step `task#2`): a `DeleteCloudConnector`
+/// whose `cloudConnectorId` is one character short of the fixed length is refused with this
+/// expression quoted, the pair included.
+///
+/// `ActivationId` declares the same text and no length at all
+/// (`smithy_query(query="shape",shape="ActivationId")`). What a service publishes belongs to
+/// the expression rather than to one member ([`PUBLISHED_AS_DECLARED`]), so a clause about an
+/// activation id quotes it the same way.
+const CLOUD_CONNECTOR_ID_PATTERN: &str =
+    "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+
 /// The run of characters a NAME a caller chooses is held to, as the model declares it
 /// (`smithy_query(query="shape",shape="PatchGroup")`; `ActivationDefaultInstanceName`
 /// carries the same text), and as this service publishes it: a refusal of a patch group
@@ -278,6 +294,7 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     PREVIEW_DOCUMENT_NAME_PATTERN,
     CONFIG_CONNECTOR_ARN_PATTERN,
     CLOUD_CONNECTOR_IAM_ROLE_ARN_PATTERN,
+    CLOUD_CONNECTOR_ID_PATTERN,
     CHOSEN_NAME_PATTERN,
     SESSION_TARGET_PATTERN,
     COMMAND_PLUGIN_NAME_PATTERN,
@@ -627,6 +644,21 @@ const MAINTENANCE_WINDOW_UUID: &[Constraint] = &[
     Constraint::MinLength(36),
 ];
 
+/// The id of a CLOUD CONNECTOR: the fixed length the model declares, longest bound first, and
+/// then the expression the service publishes for it ([`CLOUD_CONNECTOR_ID_PATTERN`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-delete-cloud-connector-id-length-bounds` step `task#2`): a `DeleteCloudConnector`
+/// whose `cloudConnectorId` is one character short states the LENGTH clause first and the
+/// expression second — the other way round from the maintenance-window ids above, which is
+/// why this shape carries a set of its own. The model declares both halves, so the row only
+/// fixes the order they are stated in.
+const CLOUD_CONNECTOR_ID: &[Constraint] = &[
+    Constraint::MaxLength(36),
+    Constraint::MinLength(36),
+    Constraint::Pattern(CLOUD_CONNECTOR_ID_PATTERN),
+];
+
 /// The name a maintenance window, one of its targets or one of its tasks carries: the
 /// expression the service publishes for it, then the band the model declares, in the order
 /// [`MAINTENANCE_WINDOW_ID`] states its own two clauses in (recorded behaviour — fixture
@@ -785,6 +817,19 @@ const STATED_SHAPES: &[StatedShape] = &[
         constraints: MAINTENANCE_WINDOW_UUID,
     },
     StatedShape {
+        shapes: &["com.amazonaws.ssm#CloudConnectorId"],
+        declared: Declared {
+            pattern: Some(CLOUD_CONNECTOR_ID_PATTERN),
+            min_length: Some(36),
+            max_length: Some(36),
+            min_value: None,
+            max_value: None,
+        },
+        members: &[],
+        operations: &[],
+        constraints: CLOUD_CONNECTOR_ID,
+    },
+    StatedShape {
         // `BaselineName` declares the same signature without being the same shape, so the
         // row names the member and the operations whose parameter the recorded order
         // belongs to: every maintenance-window operation that takes a `Name`.
@@ -909,6 +954,15 @@ const STATED_ELEMENTS: &[StatedElements] = &[
         shape: "com.amazonaws.ssm#MaintenanceWindowFilterValue",
         constraints: MAINTENANCE_WINDOW_FILTER_VALUE,
     },
+    StatedElements {
+        // `CloudConnectorFilter$FilterValues`, a list nested inside a structure element too:
+        // no schema here can read the set its elements have to satisfy. Named for the one
+        // read whose `Filters` carry them — this path is spelled nowhere else in the model.
+        operations: &["ListCloudConnectors"],
+        collection: "filters.member.filterValues",
+        shape: "com.amazonaws.ssm#CloudConnectorFilterValue",
+        constraints: CLOUD_CONNECTOR_FILTER_VALUE,
+    },
 ];
 
 /// `com.amazonaws.ssm#MaintenanceWindowFilterValue`: the band the model declares for the
@@ -923,6 +977,20 @@ const STATED_ELEMENTS: &[StatedElements] = &[
 /// character past the band is refused with ONE clause, stated at
 /// `filters.1.member.values` with the element shape's whole band nested inside it.
 const MAINTENANCE_WINDOW_FILTER_VALUE: &[Constraint] =
+    &[Constraint::MaxLength(256), Constraint::MinLength(1)];
+
+/// `com.amazonaws.ssm#CloudConnectorFilterValue`: the band the model declares for the
+/// elements of a cloud connector filter's values
+/// (`smithy_query(query="shape",shape="CloudConnectorFilterValues")`: the member targets
+/// `CloudConnectorFilterValue`, `length 1..256`), stated at the VALUES member that holds them
+/// rather than at the element that broke the band.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-cloud-connector-filter-value-length-bounds` step `task#4`): a `ListCloudConnectors`
+/// whose filter carries a value one character past the band is refused with ONE clause,
+/// stated at `filters.1.member.filterValues` with the list quoted and the element shape's
+/// whole band nested inside it.
+const CLOUD_CONNECTOR_FILTER_VALUE: &[Constraint] =
     &[Constraint::MaxLength(256), Constraint::MinLength(1)];
 
 /// `com.amazonaws.ssm#NotificationEvent`: the values the model declares for the events a
@@ -1142,6 +1210,28 @@ fn shape_of_violation(
     })
 }
 
+/// The shape row that holds for the member `violation` is about, by whichever side can
+/// recognise it: the operation's own input schema where that schema answers for the member,
+/// and the violation itself where it cannot.
+///
+/// The SCHEMA is the better witness and takes precedence: it carries what the model declares
+/// for the member's target shape, which is the whole signature a row is keyed by
+/// ([`shape_for`]). A violation carries only the ONE constraint it broke, so recognising a
+/// member from it alone would let a length bound another shape happens to declare pull in
+/// that other shape's set — stating an expression the member is never checked against. Where
+/// the schema answers for the member, a signature matching no row therefore means this
+/// service states no set of its own for it and the framework's own clauses stand.
+fn row_of_violation(
+    operation: Option<&str>,
+    input: Option<&'static Schema>,
+    violation: &Violation,
+) -> Option<&'static StatedShape> {
+    if input.is_some_and(|input| declared_of(input, &violation.path).is_some()) {
+        return shape_for(operation, input, &violation.path);
+    }
+    shape_of_violation(operation, violation)
+}
+
 /// `violations` with the clauses about a member whose set this service states replaced by
 /// that whole set — one clause per constraint of it the submitted value broke, in the order
 /// the row states them.
@@ -1152,9 +1242,10 @@ fn shape_of_violation(
 /// carries no violation at all, and the service refuses it all the same. `input` is the
 /// operation's own input schema, which a TOP-LEVEL member's shape is recognised by
 /// ([`Declared`]); a NESTED member is recognised by its path instead ([`StatedPath`]).
-/// Where neither the request nor the schema is available — the refusal path with no modelled
-/// operation — a member is recognised from the violation itself ([`shape_of_violation`]) and
-/// its set is stated over the value that violation carries.
+/// Where neither the request nor the schema answers for a member — the refusal path with no
+/// modelled operation, and a member no schema here can read — it is recognised from the
+/// violation itself ([`row_of_violation`]) and its set is stated over the value that
+/// violation carries.
 ///
 /// A member the framework also reported keeps the value half of the clause the framework
 /// wrote for it, so a long value is quoted back under exactly the ceiling every other clause
@@ -1176,13 +1267,14 @@ pub(super) fn restating_the_stated_sets(
             (!broken.is_empty()).then_some((path.clone(), broken))
         })
         .collect();
-    // The members the request's own values did not answer for, recognised from the violation
-    // the walk reported about them.
+    // The members the request's own values did not answer for, recognised from the schema
+    // where it answers for them and from the violation the walk reported where it does not
+    // ([`row_of_violation`]).
     for violation in &violations {
         if stated.iter().any(|(path, _)| *path == violation.path) {
             continue;
         }
-        let Some(row) = shape_of_violation(operation, violation) else {
+        let Some(row) = row_of_violation(operation, input, violation) else {
             continue;
         };
         let Some(value) = violation.value.as_deref() else {

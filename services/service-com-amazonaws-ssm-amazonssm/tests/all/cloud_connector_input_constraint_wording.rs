@@ -6,8 +6,7 @@
 //! The rule under test: a `@pattern` clause states the expression the service PUBLISHES for
 //! the member's shape, which belongs to the SHAPE and not to one operation or one request —
 //! the model's text verbatim, whole-value anchors included, for the two ARNs a cloud connector
-//! is created from, and the model's text without the pair a model writes around a published
-//! expression for the shapes published that way. The CHECK is the model's own expression
+//! is created from and for the id it is addressed by. The CHECK is the model's own expression
 //! either way — including the one the front door's engine does not compile as the model
 //! spelled it — so the rows below also drive the values each expression admits through the
 //! boundary and on to the handler.
@@ -33,11 +32,13 @@ const CONFIG_CONNECTOR_ARN: &str = r"^arn:aws(-cn|-us-gov)?:config:([^:]+):\d{12
 /// (`smithy_query(query="shape",shape="ConfigConnectorArn")`: `length 1..512`).
 const CONFIG_CONNECTOR_ARN_MAX: usize = 512;
 
-/// The expression a clause about a `cloudConnectorId` quotes: `CloudConnectorId`'s text
-/// (`smithy_query(query="shape",shape="CloudConnectorId")` is
-/// `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`) without the whole-value
-/// pair the model wrote around it, which is how this service publishes that shape.
-const CLOUD_CONNECTOR_ID: &str = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+/// The expression a clause about a `cloudConnectorId` quotes: `CloudConnectorId`'s text as
+/// the model declares it (`smithy_query(query="shape",shape="CloudConnectorId")`), the
+/// whole-value pair included, which is how this service publishes that shape — recorded
+/// behaviour, fixture `ssm-delete-cloud-connector-id-length-bounds` step `task#2`, where a
+/// `cloudConnectorId` shorter than the shape's fixed length is refused with the pair quoted.
+const CLOUD_CONNECTOR_ID: &str =
+    "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
 /// A 36-character id that is not hexadecimal: it satisfies the exact length
 /// `CloudConnectorId` declares and breaks only its expression, so the clause it draws is
@@ -145,8 +146,8 @@ async fn a_pattern_clause_quotes_the_expression_the_service_publishes() {
             ),
         ),
         (
-            // The OTHER rendering, on a shape of the same slice: the pair the model wrote
-            // around a published expression is dropped.
+            // A third shape of the same slice, published the same way: the whole-value pair
+            // the model wrote around the expression is quoted here too.
             "a connector id of the modelled length that is not hexadecimal",
             "GetCloudConnector",
             json!({ "CloudConnectorId": UNHEXED_ID }),

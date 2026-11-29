@@ -22,8 +22,11 @@
 //! the Region, `CreatedAt` is when the create ran and `UpdatedAt` is when the last write
 //! to that connector ran.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::LazyLock;
 use std::time::SystemTime;
+
+use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 
 use crate::ops::types::{
     CloudConnectorConfiguration, CloudConnectorSummary, ConfigurationTargets,
@@ -149,16 +152,139 @@ pub const PROVIDER_AZURE: &str = "Azure";
 /// other value of the same enum.
 pub const PROVIDER_GCP: &str = "GCP";
 
-/// The `SubscriptionId` filter value that asks for the connectors targeting NO subscription
-/// at all: "To return only tenant-level connectors, specify `NONE`"
-/// (`CloudConnectorFilter$FilterValues`). It is a keyword of the filter rather than a
-/// subscription id, which the modelled `AzureSubscriptionId` pattern could not take.
+/// The filter value that asks for the connectors holding NO target of the kind its key
+/// searches: "To return only tenant-level connectors, specify `NONE`"
+/// (`CloudConnectorFilter$FilterValues`). It is a KEYWORD of the filter rather than an
+/// identifier, which the shape of the targeted resource could not take, and it belongs to
+/// the two keys that search a connector's targets — the Azure subscription the sentence above
+/// is written about, and the GCP project, whose `NONE` asks for the connectors that target no
+/// project at all ([`PROJECT_ID_FILTER_VALUE_PATTERN`]).
 pub const TENANT_LEVEL_SUBSCRIPTION_FILTER_VALUE: &str = "NONE";
 
 /// Whether `key` is a key a cloud connector listing filters on — a value of the modelled
 /// `CloudConnectorFilterKey` enum.
 pub fn is_cloud_connector_filter_key(key: &str) -> bool {
     crate::ops::types::CLOUD_CONNECTOR_FILTER_KEY_VALUES.contains(&key)
+}
+
+// ---------------------------------------------------------------------------
+// The grammar a filter's VALUE is held to
+// ---------------------------------------------------------------------------
+//
+// A filter searches for ONE property of a connector's configuration, so the values its key
+// admits are the values that property can take: the identifier form the configuration member
+// the key names is bounded by, plus — for the two keys that search a connector's TARGETS —
+// the keyword that asks for the connectors holding none of them. The whole-value expression
+// below is what the service PUBLISHES for that key, which is what a refusal of a value
+// outside it quotes; the four are reference data about the KEY, so one row serves every
+// request carrying it.
+
+/// The expression the value of a `TenantId` filter satisfies: the hyphenated lowercase-hex
+/// form of the Azure tenant a connector's configuration names (`AzureConfiguration$TenantId`,
+/// `smithy_query(query="shape",shape="AzureTenantId")`), which is all that key searches —
+/// "Filters the results to connectors that target the specified tenant"
+/// (`CloudConnectorFilter$FilterValues`). The configuration member admits either case of each
+/// hexadecimal digit; the filter the service publishes admits the lower one.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-cloud-connector-filter-value-length-bounds` step `task#2`): a `ListCloudConnectors`
+/// whose `TenantId` filter carries a value outside this expression is refused with it quoted,
+/// the whole-value pair included, and the filter key named as the member path.
+const TENANT_ID_FILTER_VALUE_PATTERN: &str =
+    "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+
+/// The expression the value of a `SubscriptionId` filter satisfies: the same identifier form,
+/// for a subscription the configuration TARGETS (`AzureSubscription$Id`,
+/// `smithy_query(query="shape",shape="AzureSubscriptionId")`), beside the keyword that asks
+/// for the connectors targeting none of them — "To return only tenant-level connectors,
+/// specify `NONE`" ([`TENANT_LEVEL_SUBSCRIPTION_FILTER_VALUE`]).
+const SUBSCRIPTION_ID_FILTER_VALUE_PATTERN: &str =
+    "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|NONE)$";
+
+/// The expression the value of a `ProjectId` filter satisfies: the form of a GCP project the
+/// configuration targets (`GcpProject$ProjectId`,
+/// `smithy_query(query="shape",shape="GcpProjectId")`), beside the same keyword — the GCP
+/// half of what `NONE` asks of the subscription filter, which is the connectors that target
+/// no project at all.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-cloud-connector-filter-value-length-bounds` step `task#3`): a `ListCloudConnectors`
+/// whose `ProjectId` filter carries a value outside this expression is refused with it
+/// quoted, keyword alternative included.
+const PROJECT_ID_FILTER_VALUE_PATTERN: &str = "^([a-z][a-z0-9-]{4,28}[a-z0-9]|NONE)$";
+
+/// The expression the value of an `OrganizationId` filter satisfies: the digits a GCP
+/// organization id is (`GcpConfiguration$OrganizationId`,
+/// `smithy_query(query="shape",shape="GcpOrganizationId")`). It carries no keyword, as the
+/// tenant filter carries none: both name the environment a connector federates INTO rather
+/// than a target it holds, so there is no connector that holds none to ask for.
+const ORGANIZATION_ID_FILTER_VALUE_PATTERN: &str = "^[1-9][0-9]{0,18}$";
+
+/// The expression the service publishes for the values of `key`, or `None` for a key outside
+/// the modelled `CloudConnectorFilterKey` enum: such a key names no property of a connector,
+/// so its values have no grammar to be held to and the key itself is what a listing refuses
+/// ([`is_cloud_connector_filter_key`]).
+pub fn cloud_connector_filter_value_pattern(key: &str) -> Option<&'static str> {
+    match key {
+        CLOUD_CONNECTOR_FILTER_KEY_TENANT_ID => Some(TENANT_ID_FILTER_VALUE_PATTERN),
+        CLOUD_CONNECTOR_FILTER_KEY_SUBSCRIPTION_ID => Some(SUBSCRIPTION_ID_FILTER_VALUE_PATTERN),
+        CLOUD_CONNECTOR_FILTER_KEY_PROJECT_ID => Some(PROJECT_ID_FILTER_VALUE_PATTERN),
+        CLOUD_CONNECTOR_FILTER_KEY_ORGANIZATION_ID => Some(ORGANIZATION_ID_FILTER_VALUE_PATTERN),
+        _ => None,
+    }
+}
+
+/// Every filter-value expression, compiled once.
+///
+/// They are SERVICE constants, never built from a request, so one compile serves every
+/// request. An expression this engine cannot compile is absent, which leaves a value
+/// SATISFIED — the framework's own treatment of one
+/// (`vendor/smithy-schema-server/src/constraints.rs`), so no value is refused for an
+/// expression nothing evaluated.
+static COMPILED_FILTER_VALUE_PATTERNS: LazyLock<HashMap<&'static str, ::regex::Regex>> =
+    LazyLock::new(|| {
+        [
+            TENANT_ID_FILTER_VALUE_PATTERN,
+            SUBSCRIPTION_ID_FILTER_VALUE_PATTERN,
+            PROJECT_ID_FILTER_VALUE_PATTERN,
+            ORGANIZATION_ID_FILTER_VALUE_PATTERN,
+        ]
+        .into_iter()
+        .filter_map(|pattern| {
+            ::regex::Regex::new(pattern)
+                .ok()
+                .map(|compiled| (pattern, compiled))
+        })
+        .collect()
+    });
+
+/// How a listing refuses `value` under the filter key `key`, or `None` when that value is one
+/// the key's own grammar admits ([`cloud_connector_filter_value_pattern`]).
+///
+/// The clause is the framework's own sentence for a value outside an expression
+/// (`aws_smithy_schema_server::constraints::Violation::message`), so a value a handler refuses
+/// reads like one the boundary walk reported: the member path is the FILTER KEY the value was
+/// submitted under — which is the parameter a caller has to correct — and the clause quotes
+/// the submitted value and that key's own expression. The value is quoted whole, which is
+/// bounded by the ceiling the boundary already held it to (`CloudConnectorFilterValue` is
+/// `length 1..256`).
+pub fn cloud_connector_filter_value_refusal(key: &str, value: &str) -> Option<String> {
+    let pattern = cloud_connector_filter_value_pattern(key)?;
+    let admitted = COMPILED_FILTER_VALUE_PATTERNS
+        .get(pattern)
+        .is_none_or(|compiled| compiled.is_match(value));
+    if admitted {
+        return None;
+    }
+    Some(
+        Violation {
+            path: key.to_string(),
+            kind: ViolationKind::Pattern(pattern.to_string()),
+            value: Some(value.to_string()),
+            sensitive: false,
+        }
+        .message(),
+    )
 }
 
 /// What a `Filters` entry naming no filter key at all is refused with. Both members of
@@ -384,7 +510,8 @@ impl CloudConnectorRecord {
     /// `TenantId` holds the value against the tenant the connector's configuration targets;
     /// `SubscriptionId` holds it against the subscriptions it targets, with `NONE` asking
     /// for the connectors that target none of them; `OrganizationId` and `ProjectId` hold it
-    /// the same way against a GCP configuration's organization and its targeted projects. A
+    /// the same way against a GCP configuration's organization and its targeted projects,
+    /// `ProjectId`'s own `NONE` asking for the GCP connectors that target no project. A
     /// key of one provider's family names no property of a connector of ANOTHER provider, so
     /// no such connector meets it. A key outside the four the model declares names no
     /// property of a connector at all, so nothing meets it — the boundary refuses such a key
@@ -407,7 +534,17 @@ impl CloudConnectorRecord {
             CLOUD_CONNECTOR_FILTER_KEY_ORGANIZATION_ID => self
                 .organization_id()
                 .is_some_and(|organization_id| organization_id == value.as_str()),
-            CLOUD_CONNECTOR_FILTER_KEY_PROJECT_ID => self.project_ids().contains(&value.as_str()),
+            CLOUD_CONNECTOR_FILTER_KEY_PROJECT_ID => {
+                let targeted = self.project_ids();
+                if value == TENANT_LEVEL_SUBSCRIPTION_FILTER_VALUE {
+                    // The GCP half of the same keyword, read the same way: a connector of
+                    // another provider targets no GCP project at all, so it is not one of
+                    // the connectors that target none.
+                    self.provider() == PROVIDER_GCP && targeted.is_empty()
+                } else {
+                    targeted.contains(&value.as_str())
+                }
+            }
             _ => false,
         })
     }
