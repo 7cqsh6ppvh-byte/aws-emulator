@@ -41,12 +41,14 @@
 //!   ([`::service_common::validation_message::quoting_an_empty_submitted_collection`], where
 //!   the rendering lives); a summary of any other size needs the request's own elements,
 //!   which this seam is not handed, and keeps the framework's valueless clause;
-//! * a member outside either end of its `@range` is stated with no value either: the clause
-//!   names the member and the numeric bound it broke — `Value at '<member path>'
-//!   failed to satisfy constraint: Member must have value less than or equal to <bound>` —
-//!   and the number that fell outside the bound is not reflected back, which is what this
-//!   service's recorded refusal of a role alias's credential duration past its maximum
-//!   shows;
+//! * a member outside either end of its `@range` splits the way the `@pattern` class does,
+//!   and along the same kind of reference datum: the PAGE SIZE of a paginated reader is
+//!   stated WITH the number that fell outside the bound
+//!   ([`NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`]) — `Value '<value>' at
+//!   '<member path>' failed to satisfy constraint: Member must have value less than or
+//!   equal to <bound>` — while every OTHER numeric member names the bound alone, which is
+//!   what this service's recorded refusal of a role alias's credential duration past its
+//!   maximum shows against its recorded refusal of a listing's page size past 250;
 //! * every other class keeps the value the request submitted — a value outside an
 //!   enumerated set is quoted beside the set it had to be in — which is what the framework
 //!   already states.
@@ -71,11 +73,12 @@
 //! enumerated TYPE: every enum of this model is listed that way and a type the model gains
 //! needs nothing here.
 //!
-//! Nothing here is keyed to an operation, to a member path or to a submitted value, so one
-//! rule covers every `@required` member, every `@length` and `@range` bound, every
-//! `@pattern` and every enum of every operation alike — and the one split the classes make,
-//! the expressions published with the rejected value against every other member, is read off
-//! the `@pattern` of the SHAPE the model gives the member rather than off the request.
+//! Nothing here is keyed to an operation or to a submitted value, so one rule covers every
+//! `@required` member, every `@length` and `@range` bound, every `@pattern` and every enum
+//! of every operation alike — and the two splits the classes make are read off the SHAPE the
+//! model gives the member rather than off the request: the expressions published with the
+//! rejected value against every other expression, and the page size every paginated reader
+//! of this service carries against every other numeric member.
 //!
 //! The error-shape NAME this chooses is the bare one, because naming it on the wire is not
 //! this seam's: the shape name a chosen refusal carries is reduced by the framework to the
@@ -222,20 +225,47 @@ const DAY_OF_MONTH_EXPRESSION: &str = "^([1-9]|[12][0-9]|3[01])$|^LAST$";
 const PATTERNS_STATED_WITH_THE_REJECTED_VALUE: &[&str] =
     &[REGISTRY_NAME_EXPRESSION, DAY_OF_MONTH_EXPRESSION];
 
+/// The NUMERIC members whose `@range` clause this service states the rejected number beside:
+/// the page size of a paginated reader, under each of the two names this model gives it.
+///
+/// Like [`PATTERNS_STATED_WITH_THE_REJECTED_VALUE`], which half of such a clause is stated is
+/// reference data about the member rather than something readable off the request: this
+/// service's recorded refusal of a listing asked for more rows than its maximum quotes the
+/// number that was asked for, and its recorded refusal of a role alias's credential duration
+/// past its own maximum names the bound alone. A page size is the one numeric member class
+/// every paginated reader of this model carries, as `maxResults` or as `pageSize`
+/// (`smithy_query(query="shape",shape="RegistryMaxResults,PageSize,MaxResults,TopicRuleDestinationMaxResults")`
+/// are the types those members target, each a `@range`-bound integer), so a row here holds
+/// for every listing operation of every resource family and for either end of whatever bound
+/// its own page-size type declares — and a numeric member no row names keeps the valueless
+/// clause.
+const NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] = &["maxResults", "pageSize"];
+
+/// The member a violation's path names, with any enclosing structures dropped: the page size
+/// of a reader is bound to the query string and so arrives at the top level, while the walk
+/// states a nested member as `<parent>.<member>`, and it is the MEMBER that carries the
+/// reference datum above.
+fn member_of(path: &str) -> &str {
+    path.rsplit('.').next().unwrap_or(path)
+}
+
 /// Whether the clause for `violation` states no value: the member was ABSENT, so there is
 /// no value to quote; it fell outside a `@pattern` this service does not publish with the
 /// value that missed it, whose clause names the expression alone; it fell outside its
-/// `@length` or its `@range`, whose clause names the bound rather than the value that broke
-/// it; or it is one this service never discloses.
+/// `@length`, or outside the `@range` of a member this service does not publish with the
+/// number that broke it, whose clause names the bound; or it is one this service never
+/// discloses.
 ///
 /// What those classes have in common is that the clause already states the REQUIREMENT the
 /// value broke — an expression, a length bound, a numeric bound — so quoting the value says
 /// the same thing twice. The classes stated WITH a value are the one whose requirement is a
-/// SET of admissible values, which the framework already writes that way, and a value outside
+/// SET of admissible values, which the framework already writes that way, a value outside
 /// one of the expressions this service publishes with it
-/// ([`PATTERNS_STATED_WITH_THE_REJECTED_VALUE`]). That last one is why this is asked about
-/// the violation rather than about its member path: the same member path states its value for
-/// this requirement and withholds it for the `@length` bound of the very same type.
+/// ([`PATTERNS_STATED_WITH_THE_REJECTED_VALUE`]) and a number outside the bound of one of the
+/// members it publishes with it ([`NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`]). The
+/// first of those is why this is asked about the violation rather than about its member path
+/// alone: the same member path states its value for this requirement and withholds it for the
+/// `@length` bound of the very same type.
 ///
 /// A `@length` broken by a COLLECTION is the one length clause stated WITH a value: the clause
 /// states the collection itself, because the walk's own rendering of one is a size no caller
@@ -249,10 +279,13 @@ fn states_no_value(violation: &Violation, quoting_a_collection: &HashSet<String>
             !PATTERNS_STATED_WITH_THE_REJECTED_VALUE.contains(&expression.as_str())
         }
         ViolationKind::MissingRequiredMember => true,
-        // A numeric bound already states the interval the value had to lie in, so the
-        // number that fell outside it says the same thing twice, exactly as the text that
-        // broke a length bound does.
-        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => true,
+        // A numeric bound already states the interval the value had to lie in, so for most
+        // members the number that fell outside it says the same thing twice, exactly as the
+        // text that broke a length bound does. A page size is the member class this
+        // service's recordings state the asked-for number beside.
+        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => {
+            !NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE.contains(&member_of(&violation.path))
+        }
         // The text that broke a length bound says the bound twice; the COLLECTION that
         // broke one is the value the clause states.
         ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) => {
@@ -285,19 +318,21 @@ mod tests {
 
     /// RULE: a member the request did not carry, a member outside a `@pattern` this service
     /// does not publish with the value that missed it, a member whose own TEXT is outside
-    /// its `@length` and a member outside its `@range` are each stated with NO value; a
-    /// value outside one of the expressions this service DOES publish with it, a COLLECTION
-    /// outside its `@length` (stated with the collection itself where the walk's summary
-    /// determines it) and every other constraint class state the value the request
-    /// submitted; and a `@pattern` is quoted without the whole-value anchors a model wraps
-    /// it in, unless what they enclose carries an anchor of its own, in which case the
-    /// model's own text is quoted.
+    /// its `@length` and a member outside the `@range` of a member this service does not
+    /// publish with the rejected number are each stated with NO value; a value outside one
+    /// of the expressions this service DOES publish with it, a page size outside its own
+    /// bound, a COLLECTION outside its `@length` (stated with the collection itself where
+    /// the walk's summary determines it) and every other constraint class state the value
+    /// the request submitted; and a `@pattern` is quoted without the whole-value anchors a
+    /// model wraps it in, unless what they enclose carries an anchor of its own, in which
+    /// case the model's own text is quoted.
     #[test]
     fn an_absent_member_states_no_value_and_every_other_class_states_one() {
         // The rows span the classes the framework reports: an absent member, a value
         // outside a pattern (one whose expression this service publishes with the value and
         // one it does not, and an expression that anchors its own branches), one past each
-        // end of a length bound, one past each end of a range bound and one outside an
+        // end of a length bound, one past each end of a range bound of a member stated
+        // without its value and one of a member stated with it, and one outside an
         // enumerated set.
         let rows = [
             (
@@ -379,6 +414,24 @@ mod tests {
                 "1 validation error detected: Value at 'credentialDurationSeconds' \
                  failed to satisfy constraint: Member must have value greater than or equal \
                  to 900",
+            ),
+            (
+                // The page size of a paginated reader is the numeric member class stated
+                // WITH the number that was asked for, under either name the model gives it.
+                "a page size past its range maximum",
+                violation(
+                    "maxResults",
+                    ViolationKind::MaxValue("250".to_owned()),
+                    Some("251"),
+                ),
+                "1 validation error detected: Value '251' at 'maxResults' failed to satisfy \
+                 constraint: Member must have value less than or equal to 250",
+            ),
+            (
+                "a page size short of its range minimum",
+                violation("pageSize", ViolationKind::MinValue("1".to_owned()), Some("0")),
+                "1 validation error detected: Value '0' at 'pageSize' failed to satisfy \
+                 constraint: Member must have value greater than or equal to 1",
             ),
             (
                 "a member outside its value set",

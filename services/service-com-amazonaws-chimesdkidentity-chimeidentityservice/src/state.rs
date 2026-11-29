@@ -57,6 +57,10 @@ use crate::ops::types::{
 /// generic tagging handlers resolve through rather than each stating it again.
 pub mod tagging_arn;
 
+/// Whether the Amazon Pinpoint application an endpoint's `ResourceArn` names EXISTS, asked
+/// of the service that owns applications rather than answered from this store.
+pub mod pinpoint_application;
+
 pub use tagging_arn::{
     tagging_arn_refusal, too_many_tags_message, withdrawal_for, TaggingArnRefusal,
     RESOURCE_LIMIT_EXCEEDED_CODE,
@@ -132,6 +136,15 @@ pub const MAX_DELETED_APP_INSTANCES: usize = MAX_APP_INSTANCES;
 /// particular request was refused stays in the comment at the refusal rather than being
 /// disclosed to a caller that may not read the resource.
 pub const FORBIDDEN_REQUEST_MESSAGE: &str = "You are not allowed to make this request.";
+
+/// The `Message` a refusal of a call whose authorization could not be established carries:
+/// the recorded sentence Chime answers a register whose `ResourceArn` names no Amazon
+/// Pinpoint application this caller may use.
+///
+/// Entirely FIXED text — nothing of the request is interpolated into it, so no refusal
+/// discloses which half of the decision failed: whether the application exists is exactly
+/// what a caller that may not read it does not learn.
+pub const UNAUTHORIZED_ACTION_MESSAGE: &str = "You are not authorized to perform this action.";
 
 /// The `Message` the modelled conflict carries when a create's `ClientRequestToken`
 /// already named a resource and the request it is presented with is not the one that
@@ -964,14 +977,21 @@ const PINPOINT_APPLICATION: ::service_common::arn::Requirement =
 /// hexadecimal characters, which is the `apps/<application-id>` segment of its ARN.
 const PINPOINT_APPLICATION_ID_LENGTH: usize = 32;
 
-/// The `EndpointState` the `ResourceArn` of a register implies.
+/// The `EndpointState` the `ResourceArn` of a register implies, for a `ResourceArn` the
+/// register has already resolved.
 ///
-/// `EndpointState` is read-only: the service computes it from the Pinpoint application
-/// the `ResourceArn` names, which is what delivers the push notification for every
-/// endpoint type. An ARN that names an application Pinpoint could have minted carries
-/// an endpoint that can deliver, so it is `ACTIVE` and reports no reason; any other
-/// `ResourceArn` is an invalid Pinpoint ARN, which leaves the endpoint registered and
-/// `INACTIVE` carrying the reason the model declares for exactly that input.
+/// `EndpointState` is read-only: the service computes it from the Pinpoint application the
+/// `ResourceArn` names, which is what delivers the push notification for every endpoint
+/// type. An ARN that names an application carries an endpoint that can deliver, so it is
+/// `ACTIVE` and reports no reason; a `ResourceArn` that names no Pinpoint application AT ALL
+/// is an invalid Pinpoint ARN, which leaves the endpoint registered and `INACTIVE` carrying
+/// the reason the model declares for exactly that input.
+///
+/// This is the LEXICAL half of the decision, and it is the whole of it only for the values
+/// that name no application ARN: whether an ARN that does name one resolves to an
+/// application this caller may use is Pinpoint's answer, which the register asks for before
+/// it registers anything ([`pinpoint_application::application_is_absent`]) and refuses the
+/// call on rather than downgrading the endpoint it mints.
 pub fn endpoint_state_of(resource_arn: &str) -> EndpointState {
     if names_pinpoint_application(resource_arn) {
         EndpointState {
@@ -996,17 +1016,40 @@ const ENDPOINT_INACTIVE: &str = "INACTIVE";
 /// not a Pinpoint ARN that names an application.
 const INVALID_PINPOINT_ARN: &str = "INVALID_PINPOINT_ARN";
 
-/// Whether `resource_arn` names an Amazon Pinpoint application, read against the one ARN
-/// parse in [`::service_common::arn`].
+/// Whether `resource_arn` names an Amazon Pinpoint application in the FORM Pinpoint mints
+/// one, read against the one ARN parse in [`::service_common::arn`].
 ///
 /// A value that is not an ARN, one of another vendor, one of another Pinpoint resource
 /// type, one in the `apps` space whose id is not an id Pinpoint mints
 /// ([`names_pinpoint_application_id`]) and `apps` with no id at all name no Pinpoint
-/// application.
+/// application. This is the reading [`endpoint_state_of`] computes a state from, and it is a
+/// statement about the VALUE; whether an application EXISTS is Pinpoint's to answer
+/// ([`pinpoint_application::application_is_absent`]), which is asked for every id in that
+/// ARN space whatever its form.
 fn names_pinpoint_application(resource_arn: &str) -> bool {
     PINPOINT_APPLICATION.admits(resource_arn)
         && ::service_common::arn::resource_id_of_type(resource_arn, "apps")
             .is_some_and(names_pinpoint_application_id)
+}
+
+/// The APPLICATION ID `resource_arn` ADDRESSES, when it addresses one at all: the
+/// `apps/<application-id>` segment, which is what Pinpoint's own application reader is
+/// addressed by.
+///
+/// The id's FORM is deliberately not tested here, and that is why this is a separate reading
+/// from [`names_pinpoint_application`]: which ids Pinpoint has minted is Pinpoint's own state
+/// rather than a grammar this service can decide, so every id a caller puts in that ARN space
+/// is an application this register asks about, and an id Pinpoint answers it holds no
+/// application for is refused whether or not that id looks like one Pinpoint would mint.
+///
+/// `None` for every value that addresses no application in the first place: not an ARN,
+/// another vendor, another Pinpoint resource type, or `apps` with no id, where there is
+/// nothing for Pinpoint to be asked about.
+pub(crate) fn pinpoint_application_id(resource_arn: &str) -> Option<&str> {
+    if !PINPOINT_APPLICATION.admits(resource_arn) {
+        return None;
+    }
+    ::service_common::arn::resource_id_of_type(resource_arn, "apps").filter(|id| !id.is_empty())
 }
 
 /// Whether `application_id` is an id Pinpoint mints for an application: exactly

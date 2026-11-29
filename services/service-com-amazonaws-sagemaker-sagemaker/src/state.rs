@@ -3990,21 +3990,20 @@ pub fn tuning_job_not_found(name: &str) -> String {
     format!("Amazon SageMaker can't find a tuning job called {name}. Type another name.")
 }
 
-/// How SageMaker words a HyperPod cluster this account does not hold, for the operations
-/// whose SUBJECT is something other than the cluster itself — a node of it, or a policy
-/// hanging off it.
+/// How SageMaker words a HyperPod cluster this account does not hold, as the CONDITION
+/// alone: the sentence every refusal of this fact is built from.
 ///
-/// A FIXED sentence carrying NOTHING from the request: the recorded refusals of those
-/// operations state the condition and no identifier, so no refusal leaks an ARN the caller
+/// A FIXED sentence carrying NOTHING from the request, so no refusal leaks an ARN the caller
 /// never supplied or a name it can only match against its own input. Stated once here so
-/// every one of them words the same fact the same way. The operations whose subject IS the
-/// cluster name it instead ([`cluster_not_found`]).
+/// every refusal of this fact words it the same way.
 ///
-/// A control-plane operation whose subject hangs off the cluster — the node-volume
-/// attachment, a policy — answers this sentence as the WHOLE message, since the class of the
-/// failure travels in the error code. A READER handed the cluster's ARN resolves it inside
-/// the cluster's orchestration component and relays that component's own refusal, which
-/// carries the raising class in front of the same sentence
+/// It is the WHOLE message where the cluster is a request PARAMETER of an operation whose
+/// subject hangs off the cluster and that models no not-found of its own — a scheduling
+/// policy's create, refused 400 `ValidationException` — since there the class of the failure
+/// travels in that code. An operation that resolves a cluster IDENTIFIER and answers the
+/// modelled not-found words it from the form that identifier arrived in
+/// ([`cluster_not_found`]): a name states the name, and an ARN relays the cluster
+/// orchestration component's own refusal, the raising class in front of this sentence
 /// ([`orchestrated_cluster_not_found`]).
 pub const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 
@@ -4022,10 +4021,11 @@ const CLUSTER_NOT_EXISTS_CLASS: &str = "ClusterNotExistsException";
 ///
 /// Which operations those are is decided by the FORM the identifier arrived in rather than by
 /// what the operation does: a `ClusterArn` carries the cluster id that component knows the
-/// cluster by, so a reader handed one resolves it there and relays what it raised
-/// ([`cluster_not_found`]). An operation whose subject is something hanging off the cluster
-/// states the sentence alone ([`CLUSTER_NOT_FOUND`]), which is the recorded refusal of the
-/// node-volume attachment for a `ClusterArn` naming no cluster.
+/// cluster by, so an operation handed one resolves it there and relays what it raised
+/// ([`cluster_not_found`]) — the cluster readers and the node-volume attachment alike, which
+/// is the recorded refusal of both for a well-formed `ClusterArn` naming no cluster. An
+/// operation handed a cluster NAME resolves it in the control plane's own directory, which
+/// states the name instead.
 pub fn orchestrated_cluster_not_found() -> String {
     format!("{CLUSTER_NOT_EXISTS_CLASS}: {CLUSTER_NOT_FOUND}")
 }
@@ -4053,8 +4053,8 @@ pub fn orchestrated_cluster_not_found() -> String {
 /// relayed sentence for, read back through the cluster's own reader. The two are told apart
 /// by the FORM alone, which is why one function decides both.
 ///
-/// Stated once here so the cluster readers, the delete and the node-inventory and
-/// node-batch operations cannot word the same fact differently.
+/// Stated once here so the cluster readers, the delete, the node-inventory, the node-batch
+/// and the node-volume operations cannot word the same fact differently.
 pub fn cluster_not_found(identifier: &str) -> String {
     if identifier.starts_with(ARN_PREFIX) {
         return orchestrated_cluster_not_found();

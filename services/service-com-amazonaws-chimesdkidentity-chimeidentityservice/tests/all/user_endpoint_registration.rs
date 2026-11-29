@@ -10,7 +10,13 @@
 //! * a register's `ResourceArn` decides the state the endpoint is registered in and
 //!   never whether it is registered at all: an ARN naming an Amazon Pinpoint application
 //!   registers an `ACTIVE` endpoint with no reason, and every other `ResourceArn` leaves
-//!   the endpoint registered but `INACTIVE` with `StatusReason` `INVALID_PINPOINT_ARN`;
+//!   the endpoint registered but `INACTIVE` with `StatusReason` `INVALID_PINPOINT_ARN`.
+//!   That is the LEXICAL half of the decision, which is the whole of it here: whether an
+//!   ARN that does name an application resolves to one is Pinpoint's answer, and Pinpoint
+//!   is not mounted beside this service in this suite, so nothing is refused on it (the
+//!   register refuses only what the owning service ANSWERED). The existence half is pinned
+//!   where both services are mounted, in
+//!   `core/router/tests/all/chime_identity_endpoint_resolves_its_pinpoint_application.rs`;
 //! * one `ClientRequestToken` registers one endpoint: a repeat replays that endpoint's
 //!   id, concurrent repeats all answer with that one id, and the same token presented
 //!   with different parameters — the `AppInstanceUser` the register is addressed to

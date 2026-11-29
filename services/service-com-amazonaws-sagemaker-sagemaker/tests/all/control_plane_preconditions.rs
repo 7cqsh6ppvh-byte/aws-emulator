@@ -1369,7 +1369,7 @@ async fn batch_add_cluster_nodes_adds_what_it_can_and_reports_what_it_cannot() {
 /// DIFFERENT one for a node reference that resolves to no node — under the modelled
 /// not-found CODE either way, and neither sentence carries anything from the request, so a
 /// caller tells the two conditions apart by the text alone and no refusal reports an
-/// identifier it was never sent. A cluster READER handed the cluster's own ARN relays its
+/// identifier it was never sent. An operation handed the cluster's own ARN relays its
 /// orchestration component's refusal instead, which carries the class that component raised
 /// in front of the same cluster sentence.
 #[tokio::test]
@@ -1407,8 +1407,8 @@ async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals()
     // `^i-[a-f0-9]{8}(?:[a-f0-9]{9})?$`, so both the 8- and the 17-digit forms are tested.
     // The node READER resolves the whole node reference, so a reference that resolves to no
     // node carries the node sentence whichever half of it is wrong, under the modelled
-    // not-found either way. The ATTACH addresses a node's volume rather than the cluster, so
-    // an unknown cluster there is the fixed cluster sentence, under that same code.
+    // not-found either way. The ATTACH is handed the cluster's ARN, so an unknown cluster
+    // there is that lookup's relayed refusal, under that same code.
     let rows: Vec<(&str, &str, Value, &str, String)> = vec![
         (
             "attach: a short node id the cluster does not own",
@@ -1433,7 +1433,7 @@ async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals()
             "AttachClusterNodeVolume",
             json!({"ClusterArn": absent_arn, "NodeId": node, "VolumeId": volume}),
             "ResourceNotFound",
-            sm::CLUSTER_NOT_FOUND.to_string(),
+            sm::orchestrated_cluster_not_found(),
         ),
         (
             "describe: an unknown node of a cluster addressed by name",

@@ -166,7 +166,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RegisterAppInstanceUserEndpointErrorModeled::ServiceFailureException(
@@ -176,6 +176,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+
+        // The Amazon Pinpoint application the `ResourceArn` names is resolved FIRST, before
+        // this request touches the store at all: whether the caller may register against
+        // that application is an authorization decision, and an AWS service takes one
+        // before it resolves the resource a request addresses. It is resolved where the
+        // applications live — Pinpoint's own reader, asked over the in-process transport
+        // ([`crate::state::pinpoint_application`]) — because an application is not this
+        // service's resource and nothing here could hold one. An application that service
+        // ANSWERED it does not hold is the modelled `ForbiddenException`, carrying the
+        // fixed sentence and nothing of the request, and nothing is written for it. The hop
+        // is made before the store is locked, because it awaits; Pinpoint not answering
+        // establishes nothing and refuses nothing.
+        let region = crate::state::request_region(ctx.parts());
+        if crate::state::pinpoint_application::application_is_absent(
+            ctx,
+            &region,
+            &input.resource_arn,
+        )
+        .await
+        {
+            return Err(
+                RegisterAppInstanceUserEndpointErrorModeled::ForbiddenException(
+                    ForbiddenException {
+                        code: Some("Forbidden".to_string()),
+                        message: Some(crate::state::UNAUTHORIZED_ACTION_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The whole register runs under ONE lock — the token lookup, the state the
         // `ResourceArn` implies, and the insert — so two registers carrying the same
         // token cannot each find no endpoint and then each mint one.
@@ -219,13 +250,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `EndpointState` is a read-only field: the service computes it, the caller never
         // sends it. Every endpoint type delivers its push notification through the Amazon
-        // Pinpoint application the register's `ResourceArn` names, so the `ResourceArn`
-        // decides the state the endpoint is registered in, and never whether it is
-        // registered at all: an ARN naming an application Pinpoint could have minted
-        // registers an ACTIVE endpoint with no reason to report, and any other
-        // `ResourceArn` is an invalid Pinpoint ARN, which the model answers with a
-        // registered endpoint reporting INACTIVE and the reason it declares for exactly
-        // that input.
+        // Pinpoint application the register's `ResourceArn` names, and the register is past
+        // that application's resolution by here: a `ResourceArn` that names an application
+        // registers an ACTIVE endpoint with no reason to report, while a `ResourceArn` that
+        // names no Pinpoint application AT ALL is an invalid Pinpoint ARN, which the model
+        // answers with a registered endpoint reporting INACTIVE and the reason it declares
+        // for exactly that input.
         let endpoint_state = crate::state::endpoint_state_of(&input.resource_arn);
 
         let now = ::std::time::SystemTime::now();

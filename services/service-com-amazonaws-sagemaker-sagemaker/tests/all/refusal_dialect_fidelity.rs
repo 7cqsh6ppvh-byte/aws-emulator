@@ -30,12 +30,10 @@ use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emul
 /// built here.
 const REGION: &str = "us-east-1";
 
-/// The sentence the volume-attachment path states for a cluster this account does not
-/// hold: the fixed one an operation whose subject hangs off the cluster words it with.
-const ATTACH_CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
-
-/// The sentence a cluster READER handed an ARN relays for a cluster this account does not
-/// hold: the class the cluster's orchestration component raised, then its own sentence.
+/// The sentence an operation handed a cluster ARN states for a cluster this account does not
+/// hold: the class the cluster's orchestration component raised, then its own sentence. The
+/// ARN is resolved in that component whatever the operation's subject is, so the cluster
+/// readers and the volume-attachment path word it alike.
 const RELAYED_CLUSTER_NOT_FOUND: &str = "ClusterNotExistsException: Specified cluster not found";
 
 /// The sentence the node lookup states for a `NodeId` naming no node of the cluster.
@@ -291,14 +289,14 @@ async fn an_event_time_feature_of_an_unusable_type_is_refused_with_the_stores_se
     }
 }
 
-/// RULE: the volume-attachment path addresses a node's volume rather than the cluster, so a
-/// cluster this account does not hold is the operation's modelled `ResourceNotFound` carrying
-/// the fixed sentence such an operation words that condition with, while a cluster READER
-/// handed an ARN relays its orchestration component's own refusal — the class it raised in
-/// front of that same sentence. A node REFERENCE that resolves to no node is answered the node
-/// lookup's own sentence instead, by the attach and by the node reader alike, under that same
-/// modelled not-found code: a reference that resolves to no node is a resource the operation
-/// could not find, whichever half of it — the cluster or the node — is the missing one.
+/// RULE: an operation handed a cluster ARN resolves it in the cluster's orchestration
+/// component, so a cluster this account does not hold is the operation's modelled
+/// `ResourceNotFound` relaying that component's own refusal — the class it raised in front of
+/// the condition's sentence — for the volume-attachment path and the cluster READER alike. A
+/// node REFERENCE that resolves to no node is answered the node lookup's own sentence
+/// instead, by the attach and by the node reader alike, under that same modelled not-found
+/// code: a reference that resolves to no node is a resource the operation could not find,
+/// whichever half of it — the cluster or the node — is the missing one.
 #[tokio::test]
 async fn the_cluster_node_operations_relay_their_cluster_class_and_validate_their_node() {
     let emulator = Emulator::new();
@@ -320,7 +318,7 @@ async fn the_cluster_node_operations_relay_their_cluster_class_and_validate_thei
                 "VolumeId": volume,
             }),
             "ResourceNotFound",
-            ATTACH_CLUSTER_NOT_FOUND,
+            RELAYED_CLUSTER_NOT_FOUND,
         ),
         (
             "a cluster of another Region",
@@ -330,7 +328,7 @@ async fn the_cluster_node_operations_relay_their_cluster_class_and_validate_thei
                 "VolumeId": volume,
             }),
             "ResourceNotFound",
-            ATTACH_CLUSTER_NOT_FOUND,
+            RELAYED_CLUSTER_NOT_FOUND,
         ),
         (
             "a short node id the cluster does not own",

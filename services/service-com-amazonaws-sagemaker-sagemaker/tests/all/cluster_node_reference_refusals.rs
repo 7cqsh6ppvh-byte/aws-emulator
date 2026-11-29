@@ -44,9 +44,10 @@ const REGION: &str = "us-east-1";
 /// here rather than read off the crate under test, so the rows assert the wording AWS uses.
 const NODE_NOT_FOUND: &str = "Specified cluster node not found";
 
-/// The sentence the volume-attachment path states for a cluster this account does not hold:
-/// the fixed one an operation whose subject hangs off the cluster words that condition with.
-const ATTACH_CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
+/// The sentence an operation handed a cluster ARN states for a cluster this account does not
+/// hold: the cluster orchestration component resolves the ARN, so its own refusal is relayed
+/// verbatim — the class it raised in front of the condition's sentence.
+const RELAYED_CLUSTER_NOT_FOUND: &str = "ClusterNotExistsException: Specified cluster not found";
 
 /// A well-formed `ClusterArn` (pattern
 /// `^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:cluster/[a-z0-9]{12}$`) this account holds
@@ -138,7 +139,7 @@ async fn an_unresolvable_node_reference_is_refused_the_modelled_not_found() {
                 "NodeId": &node.instance_id,
                 "VolumeId": VOLUME,
             }),
-            ATTACH_CLUSTER_NOT_FOUND,
+            RELAYED_CLUSTER_NOT_FOUND,
         ),
     ];
 

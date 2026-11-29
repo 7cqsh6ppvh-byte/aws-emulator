@@ -9,12 +9,13 @@
 //! client would see, not an internal function's return value.
 //!
 //! The rule under test: a clause about a member's `@range` names the member and the bound it
-//! broke and states NO value — `Value at '<member>' failed to satisfy constraint: Member must
-//! have value {less,greater} than or equal to <bound>` — because the bound already states the
-//! interval the value had to lie in, so the number that fell outside it would say the same
-//! thing twice. It is the same decision the `@length` and `@pattern` classes take, and the
-//! opposite of the enumerated class, whose requirement is a SET the rejected value is stated
-//! beside.
+//! broke, and whether it states the number that broke it is reference data about the MEMBER —
+//! the PAGE SIZE of a paginated reader is stated with it, `Value '<value>' at '<member>'
+//! failed to satisfy constraint: Member must have value {less,greater} than or equal to
+//! <bound>`, and every other numeric member names the bound alone, `Value at '<member>'
+//! failed to satisfy constraint: …`. It is the same split the `@pattern` class makes, read
+//! off the member rather than off the request, so it holds at either end of whatever bound
+//! the member's own type declares and on every operation that carries such a member.
 //!
 //! The envelope itself is the parent suite's: 400, `InvalidRequestException` qualified with
 //! the service's API doc namespace in `x-amzn-errortype`, `N validation error(s) detected: `
@@ -164,6 +165,23 @@ fn short_of_the_minimum(member: &str, minimum: i64) -> String {
     )
 }
 
+/// The same clause for a member stated WITH the number that broke the bound — a page size —
+/// past its maximum.
+fn page_size_past_the_maximum(member: &str, asked_for: i64, maximum: i64) -> String {
+    format!(
+        "Value '{asked_for}' at '{member}' failed to satisfy constraint: Member must have \
+         value less than or equal to {maximum}"
+    )
+}
+
+/// The same clause for a page size short of its minimum.
+fn page_size_short_of_the_minimum(member: &str, asked_for: i64, minimum: i64) -> String {
+    format!(
+        "Value '{asked_for}' at '{member}' failed to satisfy constraint: Member must have \
+         value greater than or equal to {minimum}"
+    )
+}
+
 /// One request this service's validation layer will not accept, and the clauses the refusal
 /// must state for it, in the order it states them.
 struct RefusedRequest {
@@ -174,9 +192,11 @@ struct RefusedRequest {
     /// A body for the rows that carry one.
     body: Option<Value>,
     clauses: Vec<String>,
-    /// What the request sent for the member the range clause is about: no clause may quote
-    /// it.
+    /// What the request sent for the member the range clause is about.
     rejected: i64,
+    /// Whether the clause about that member states the rejected number: a page size does,
+    /// every other numeric member does not.
+    quotes_the_rejected_value: bool,
 }
 
 /// A `CreateRoleAlias` / `UpdateRoleAlias` body asking for `credential_duration_seconds`,
@@ -227,6 +247,7 @@ fn refused_requests() -> Vec<RefusedRequest> {
                 body: Some(role_alias_body(value)),
                 clauses: vec![clause],
                 rejected: value,
+                quotes_the_rejected_value: false,
             });
         }
     }
@@ -243,12 +264,12 @@ fn refused_requests() -> Vec<RefusedRequest> {
             (
                 "one page past the maximum",
                 MAX_PAGE_SIZE + 1,
-                past_the_maximum(member, MAX_PAGE_SIZE),
+                page_size_past_the_maximum(member, MAX_PAGE_SIZE + 1, MAX_PAGE_SIZE),
             ),
             (
                 "a page of none",
                 MIN_PAGE_SIZE - 1,
-                short_of_the_minimum(member, MIN_PAGE_SIZE),
+                page_size_short_of_the_minimum(member, MIN_PAGE_SIZE - 1, MIN_PAGE_SIZE),
             ),
         ] {
             rows.push(RefusedRequest {
@@ -258,6 +279,7 @@ fn refused_requests() -> Vec<RefusedRequest> {
                 body: None,
                 clauses: vec![clause],
                 rejected: value,
+                quotes_the_rejected_value: true,
             });
         }
     }
@@ -269,12 +291,20 @@ fn refused_requests() -> Vec<RefusedRequest> {
         (
             "one page past the maximum",
             MAX_DESTINATION_PAGE_SIZE + 1,
-            past_the_maximum("maxResults", MAX_DESTINATION_PAGE_SIZE),
+            page_size_past_the_maximum(
+                "maxResults",
+                MAX_DESTINATION_PAGE_SIZE + 1,
+                MAX_DESTINATION_PAGE_SIZE,
+            ),
         ),
         (
             "a page of none",
             MIN_DESTINATION_PAGE_SIZE - 1,
-            short_of_the_minimum("maxResults", MIN_DESTINATION_PAGE_SIZE),
+            page_size_short_of_the_minimum(
+                "maxResults",
+                MIN_DESTINATION_PAGE_SIZE - 1,
+                MIN_DESTINATION_PAGE_SIZE,
+            ),
         ),
     ] {
         rows.push(RefusedRequest {
@@ -284,17 +314,19 @@ fn refused_requests() -> Vec<RefusedRequest> {
             body: None,
             clauses: vec![clause],
             rejected: value,
+            quotes_the_rejected_value: true,
         });
     }
 
     rows
 }
 
-/// RULE: a clause about a `@range` bound names the member and the bound and states NO value,
-/// at either end of the bound, for a member bound anywhere in the request, on every
+/// RULE: a clause about a `@range` bound names the member and the bound, and states the
+/// number that broke it for the page size of a paginated reader and for no other numeric
+/// member — at either end of the bound, for a member bound anywhere in the request, on every
 /// operation — and the envelope counts the clauses as it does for any other class.
 #[tokio::test]
-async fn a_range_clause_states_the_bound_and_withholds_the_value_that_broke_it() {
+async fn a_range_clause_states_the_bound_and_quotes_only_a_page_size() {
     for case in refused_requests() {
         // A fresh emulator per row: a validation refusal is decided by the REQUEST, so it
         // must not depend on what another row left behind.
@@ -327,19 +359,20 @@ async fn a_range_clause_states_the_bound_and_withholds_the_value_that_broke_it()
             reply.message()
         );
         let quoted = format!("Value '{}'", case.rejected);
-        assert!(
-            !reply.message().contains(&quoted),
-            "case {:?}: expected the clause NOT to quote {quoted:?}, got {:?}",
+        assert_eq!(
+            reply.message().contains(&quoted),
+            case.quotes_the_rejected_value,
+            "case {:?}: expected the clause to quote {quoted:?} = {}, got {:?}",
             case.case,
+            case.quotes_the_rejected_value,
             reply.message()
         );
     }
 }
 
-/// RULE: the class that states a SET of admissible values quotes the value it rejected,
-/// where the range class states none — the envelope states one clause per broken constraint
-/// and each clause its own value half — including in a message that states a range clause
-/// beside it.
+/// RULE: the class that states a SET of admissible values quotes the value it rejected —
+/// the envelope states one clause per broken constraint and each clause its own value half —
+/// including in a message that states a page size's range clause beside it.
 #[tokio::test]
 async fn a_class_that_quotes_the_submitted_value_still_quotes_it() {
     // `ListAuditTasks` binds both `maxResults` (`range 1..250`) and `taskStatus` (the
@@ -352,7 +385,11 @@ async fn a_class_that_quotes_the_submitted_value_still_quotes_it() {
         ("an unmodelled task status alone", None, 1),
         (
             "an unmodelled task status beside a page size past its maximum",
-            Some(past_the_maximum("maxResults", MAX_PAGE_SIZE)),
+            Some(page_size_past_the_maximum(
+                "maxResults",
+                rejected_max_results,
+                MAX_PAGE_SIZE,
+            )),
             2,
         ),
     ];

@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! Chime SDK Identity resolves the Amazon PINPOINT APPLICATION an endpoint's `ResourceArn`
+//! addresses against the service that owns applications.
+//!
+//! RULE: a Pinpoint application is Pinpoint's resource and not Chime's, so a register whose
+//! `ResourceArn` addresses an application id is resolved against Pinpoint BEFORE anything is
+//! minted — a register Pinpoint answers it holds no such application for is refused the
+//! modelled `ForbiddenException` (HTTP 403, `Code` `Forbidden`) carrying the fixed sentence
+//! "You are not authorized to perform this action.", and nothing is registered for it;
+//! a register addressing an application Pinpoint DOES hold is served, and the endpoint it
+//! mints reports `EndpointState.Status` `ACTIVE`. Whether the id LOOKS like one Pinpoint
+//! mints decides nothing here: which ids exist is Pinpoint's state and not a grammar. A
+//! `ResourceArn` that addresses no application at all is a different input, which this rule
+//! does not reach: it is registered with the `INACTIVE` state and the `INVALID_PINPOINT_ARN`
+//! reason the model declares for exactly that value, because there is no application for
+//! Pinpoint to be asked about.
+//!
+//! This suite lives beside the router because the applications are Pinpoint's: every
+//! application id in a served register below is one Pinpoint's own `CreateApp` minted on the
+//! SAME engine that serves Chime SDK Identity, rather than one this suite made up, and every
+//! refusal is grounded in what Pinpoint actually answered.
+//!
+//! The rows differ along what the rule generalises over: whether the application the ARN
+//! addresses was never created, was created, or was created and then DELETED through
+//! Pinpoint's own `DeleteApp`; the endpoint `Type` the register carries (every value of
+//! `AppInstanceUserEndpointType`); the form of the application id — the 32-hexadecimal
+//! character form Pinpoint mints and two forms it never would — and, for the input this rule
+//! does not reach, the ARN around the id: the application space with no id, another Pinpoint
+//! resource type, and another vendor altogether.
+//!
+//! Error source: `smithy_query(query="operation",operation="RegisterAppInstanceUserEndpoint")`
+//! — `ForbiddenException`, `errorKind` client, `httpError` 403; success `code: 201`. The
+//! application reader is `smithy_query(query="operation",operation="GetApp")` on the Pinpoint
+//! model, `GET /v1/apps/{ApplicationId}` with `NotFoundException` at 404.
+
+use std::sync::Arc;
+
+use bytes::Bytes;
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state::UNAUTHORIZED_ACTION_MESSAGE;
+
+type Identity = service_com_amazonaws_chimesdkidentity_chimeidentityservice::EmulatedService<
+    engine::InMemoryEngine,
+>;
+type Pinpoint =
+    service_com_amazonaws_pinpoint_pinpoint::EmulatedService<engine::InMemoryEngine>;
+
+/// The Region every request below is signed for.
+const REGION: &str = "us-east-1";
+
+/// Every value of `AppInstanceUserEndpointType`
+/// (`smithy_query(query="shape",shape="AppInstanceUserEndpointType")`).
+const ENDPOINT_TYPES: [&str; 3] = ["APNS", "APNS_SANDBOX", "GCM"];
+
+/// The SigV4 signing name every Chime SDK service shares (`chime`).
+const CHIME: &str = "chime";
+
+/// Pinpoint's own signing name (`sigv4Name` `mobiletargeting`).
+const MOBILETARGETING: &str = "mobiletargeting";
+
+/// The endpoint Chime SDK Identity publishes, which is what makes it the claimant of a
+/// request signed for the shared `chime` name.
+fn identity_host() -> String {
+    format!("identity-chime.{REGION}.amazonaws.com")
+}
+
+/// The endpoint Pinpoint publishes (`awsService.endpointPrefix` `pinpoint`).
+fn pinpoint_host() -> String {
+    format!("pinpoint.{REGION}.amazonaws.com")
+}
+
+/// Chime SDK Identity and Amazon Pinpoint, mounted on ONE engine exactly as `build_router`
+/// mounts them, so the applications Pinpoint holds are the ones Chime's register resolves.
+fn router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(Identity::new(Arc::clone(&engine)));
+    router.register_service(Pinpoint::new(engine));
+    router
+}
+
+/// A SigV4 `Authorization` header whose credential scope names `signing_name`, which is what
+/// routes a request to one of the two services; the signature itself is never checked.
+fn authorization(signing_name: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}/aws4_request, \
+         SignedHeaders=host, Signature=0000"
+    )
+}
+
+/// One answer: its HTTP status and its body as JSON (`Value::Null` when it carries none).
+struct Reply {
+    status: u16,
+    /// The `x-amzn-errortype` header, verbatim, when the answer carried one.
+    error_type: Option<String>,
+    body: Value,
+}
+
+impl Reply {
+    /// The error code a restJson1 failure names, from the header a REST client resolves the
+    /// shape from, else the body's own discriminator.
+    fn error_code(&self) -> String {
+        if let Some(named) = &self.error_type {
+            return named.split(':').next().unwrap_or(named).to_string();
+        }
+        self.body
+            .get("__type")
+            .and_then(Value::as_str)
+            .map(|wire| wire.rsplit('#').next().unwrap_or(wire).to_string())
+            .unwrap_or_default()
+    }
+
+    /// The error envelope's `Message`, or `""` when there is none. This family states its
+    /// refusal text under `Message`.
+    fn message(&self) -> &str {
+        self.body
+            .get("Message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
+    /// The string at `member`, or `""`.
+    fn string(&self, member: &str) -> &str {
+        self.body
+            .get(member)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+}
+
+/// Dispatch one request to the service `signing_name` names.
+///
+/// The endpoint HOST is the one that service publishes rather than its signing name: the six
+/// Chime SDK services share the `chime` signing name, so Chime SDK Identity claims a request
+/// by the endpoint it addresses ([`identity_host`]) and Pinpoint by the prefix it publishes
+/// ([`pinpoint_host`]).
+async fn call(
+    router: &MultiServiceRouter,
+    signing_name: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Reply {
+    let host = if signing_name == CHIME {
+        identity_host()
+    } else {
+        pinpoint_host()
+    };
+    let payload = body.map_or_else(Vec::new, |value| {
+        serde_json::to_vec(value).expect("a request body serializes")
+    });
+    let request = http::Request::builder()
+        .method(method)
+        .uri(format!("https://{host}{path}"))
+        .header("host", &host)
+        .header("authorization", authorization(signing_name))
+        .header("content-type", "application/json")
+        .body(Bytes::from(payload))
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let error_type = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let bytes = response.into_body();
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    Reply {
+        status,
+        error_type,
+        body,
+    }
+}
+
+/// Percent-encode a value for one path segment: an ARN carries `:` and `/`, and a non-greedy
+/// `@httpLabel` is one segment, so every byte outside the unreserved set is escaped exactly
+/// as an AWS SDK escapes it.
+fn uri_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(byte));
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// Create a Pinpoint application through Pinpoint's own `CreateApp` (`POST /v1/apps`) and
+/// answer the id it minted.
+async fn create_application(router: &MultiServiceRouter, name: &str) -> String {
+    let created = call(
+        router,
+        MOBILETARGETING,
+        "POST",
+        "/v1/apps",
+        Some(&json!({ "Name": name })),
+    )
+    .await;
+    assert_eq!(
+        created.status, 201,
+        "case {name:?}: CreateApp must answer 201, got {} {:?}",
+        created.status, created.body
+    );
+    let id = created.string("Id").to_string();
+    assert!(
+        !id.is_empty(),
+        "case {name:?}: CreateApp answers with the minted Id, got {:?}",
+        created.body
+    );
+    id
+}
+
+/// The ARN of the Pinpoint application `application_id`, as Pinpoint writes one:
+/// `mobiletargeting` is the vendor it publishes and an application is `apps/<id>`
+/// (`smithy_query(query="service_info")` on the Pinpoint model).
+fn pinpoint_arn(application_id: &str) -> String {
+    format!("arn:aws:mobiletargeting:{REGION}:000000000000:apps/{application_id}")
+}
+
+/// An `AppInstanceUser` to register endpoints under, answered as its ARN.
+async fn app_instance_user(router: &MultiServiceRouter, label: &str) -> String {
+    let instance = call(
+        router,
+        CHIME,
+        "POST",
+        "/app-instances",
+        Some(&json!({ "Name": label, "ClientRequestToken": format!("{label}-instance") })),
+    )
+    .await;
+    assert_eq!(
+        instance.status, 201,
+        "CreateAppInstance must answer 201, got {} {:?}",
+        instance.status, instance.body
+    );
+    let user = call(
+        router,
+        CHIME,
+        "POST",
+        "/app-instance-users",
+        Some(&json!({
+            "AppInstanceArn": instance.string("AppInstanceArn"),
+            "AppInstanceUserId": label,
+            "Name": label,
+            "ClientRequestToken": format!("{label}-user"),
+        })),
+    )
+    .await;
+    assert_eq!(
+        user.status, 201,
+        "CreateAppInstanceUser must answer 201, got {} {:?}",
+        user.status, user.body
+    );
+    user.string("AppInstanceUserArn").to_string()
+}
+
+/// `POST /app-instance-users/{AppInstanceUserArn}/endpoints`.
+async fn register(
+    router: &MultiServiceRouter,
+    user_arn: &str,
+    token: &str,
+    endpoint_type: &str,
+    resource_arn: &str,
+) -> Reply {
+    call(
+        router,
+        CHIME,
+        "POST",
+        &format!("/app-instance-users/{}/endpoints", uri_encode(user_arn)),
+        Some(&json!({
+            "ClientRequestToken": token,
+            "Type": endpoint_type,
+            "ResourceArn": resource_arn,
+            "EndpointAttributes": { "DeviceToken": "d" },
+        })),
+    )
+    .await
+}
+
+/// The `EndpointId`s `ListAppInstanceUserEndpoints` reports for one user.
+async fn registered_endpoint_ids(router: &MultiServiceRouter, user_arn: &str) -> Vec<String> {
+    let listed = call(
+        router,
+        CHIME,
+        "GET",
+        &format!(
+            "/app-instance-users/{}/endpoints?max-results=50",
+            uri_encode(user_arn)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(
+        listed.status, 200,
+        "ListAppInstanceUserEndpoints must answer 200, got {} {:?}",
+        listed.status, listed.body
+    );
+    listed
+        .body
+        .get("AppInstanceUserEndpoints")
+        .and_then(Value::as_array)
+        .map(|summaries| {
+            summaries
+                .iter()
+                .filter_map(|summary| summary.get("EndpointId").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `EndpointState` a registered endpoint reports, as `(Status, StatusReason)`.
+async fn endpoint_state(
+    router: &MultiServiceRouter,
+    user_arn: &str,
+    endpoint_id: &str,
+) -> (String, Option<String>) {
+    let described = call(
+        router,
+        CHIME,
+        "GET",
+        &format!(
+            "/app-instance-users/{}/endpoints/{}",
+            uri_encode(user_arn),
+            uri_encode(endpoint_id)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(
+        described.status, 200,
+        "DescribeAppInstanceUserEndpoint must answer 200, got {} {:?}",
+        described.status, described.body
+    );
+    let state = described
+        .body
+        .get("AppInstanceUserEndpoint")
+        .and_then(|endpoint| endpoint.get("EndpointState"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    (
+        state
+            .get("Status")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        state
+            .get("StatusReason")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    )
+}
+
+/// RULE: a register whose `ResourceArn` names a Pinpoint application Pinpoint answers it does
+/// not hold is refused 403 `ForbiddenException` with the fixed sentence and registers nothing,
+/// while the same call shape against an application Pinpoint DOES hold registers an `ACTIVE`
+/// endpoint — the only thing that differs between the two being whether the application
+/// resolves.
+#[tokio::test]
+async fn a_register_resolves_its_pinpoint_application_before_it_mints_an_endpoint() {
+    let router = router();
+    let user = app_instance_user(&router, "endpoint-owner").await;
+
+    // An application Pinpoint minted, and one it minted and has since deleted: the second is
+    // the id of a real application that no longer resolves, so what decides the answer is the
+    // application's existence rather than the id's form.
+    let held = create_application(&router, "held").await;
+    let withdrawn = create_application(&router, "withdrawn").await;
+    let deleted = call(
+        &router,
+        MOBILETARGETING,
+        "DELETE",
+        &format!("/v1/apps/{withdrawn}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted.status, 200,
+        "DeleteApp must answer 200, got {} {:?}",
+        deleted.status, deleted.body
+    );
+
+    // Rows: the application the `ResourceArn` addresses, against the answer the register must
+    // give — one Pinpoint holds, one of the form Pinpoint mints that it never created, one it
+    // created and has deleted, and two ids outside the form it mints that it holds no
+    // application under either. Each is driven under every endpoint type, so the answer is
+    // about the application and not about the kind of device.
+    let never_minted = format!("{:032x}", 0x5151u128);
+    let rows: Vec<(&str, String, bool)> = vec![
+        ("an application Pinpoint holds", held.clone(), true),
+        (
+            "an application of the minted form that was never created",
+            never_minted.clone(),
+            false,
+        ),
+        (
+            "an application Pinpoint held and has deleted",
+            withdrawn.clone(),
+            false,
+        ),
+        (
+            "an id shorter than the minted form that names no application",
+            "abc123".to_string(),
+            false,
+        ),
+        (
+            "an id outside the minted alphabet that names no application",
+            "not-an-app-id".to_string(),
+            false,
+        ),
+    ];
+
+    let mut served = Vec::new();
+    for (case, application_id, resolves) in &rows {
+        for endpoint_type in ENDPOINT_TYPES {
+            let case = format!("{case} ({endpoint_type})");
+            let resource_arn = pinpoint_arn(application_id);
+            let token = format!("{application_id}-{endpoint_type}");
+            let answer = register(&router, &user, &token, endpoint_type, &resource_arn).await;
+            if *resolves {
+                assert_eq!(
+                    answer.status, 201,
+                    "case {case:?}: expected the register to be served 201, got {} {:?}",
+                    answer.status, answer.body
+                );
+                let endpoint_id = answer.string("EndpointId").to_string();
+                assert!(
+                    !endpoint_id.is_empty(),
+                    "case {case:?}: a served register answers with an EndpointId, got {:?}",
+                    answer.body
+                );
+                let state = endpoint_state(&router, &user, &endpoint_id).await;
+                assert_eq!(
+                    (state.0.as_str(), state.1.as_deref()),
+                    ("ACTIVE", None),
+                    "case {case:?}: an endpoint whose application resolves is ACTIVE with no \
+                     reason, got {state:?}"
+                );
+                served.push(endpoint_id);
+            } else {
+                assert_eq!(
+                    (answer.status, answer.error_code().as_str()),
+                    (403, "ForbiddenException"),
+                    "case {case:?}: expected the modelled 403 refusal, got {} {:?}",
+                    answer.status,
+                    answer.body
+                );
+                assert_eq!(
+                    answer.message(),
+                    UNAUTHORIZED_ACTION_MESSAGE,
+                    "case {case:?}: expected the fixed refusal sentence, got {:?}",
+                    answer.body
+                );
+                assert!(
+                    !answer.message().contains(application_id.as_str()),
+                    "case {case:?}: the refusal carries nothing from the request, got {:?}",
+                    answer.message()
+                );
+            }
+        }
+    }
+
+    // Every refused register materialized nothing: the user holds exactly the endpoints the
+    // served registers minted.
+    let listed = registered_endpoint_ids(&router, &user).await;
+    assert_eq!(
+        listed.len(),
+        served.len(),
+        "expected only the served registers to leave an endpoint, got {listed:?} against \
+         {served:?}"
+    );
+    for endpoint_id in &served {
+        assert!(
+            listed.contains(endpoint_id),
+            "expected the listing to report the served endpoint {endpoint_id}, got {listed:?}"
+        );
+    }
+}
+
+/// RULE: a `ResourceArn` that ADDRESSES no Pinpoint application at all is the OTHER input,
+/// and the existence lookup does not reach it — there is no application for Pinpoint to be
+/// asked about — so the register is served and the endpoint it mints reports `INACTIVE` with
+/// the `INVALID_PINPOINT_ARN` reason the model declares for exactly that value, with Pinpoint
+/// mounted beside this service and holding applications of its own.
+#[tokio::test]
+async fn a_resource_arn_that_addresses_no_application_keeps_its_declared_inactive_state() {
+    let router = router();
+    let user = app_instance_user(&router, "lexical-owner").await;
+    // Pinpoint holds an application here, so no row below is INACTIVE merely because nothing
+    // was ever created.
+    let held = create_application(&router, "held").await;
+
+    // Rows: every way a `ResourceArn` inside the modelled `ChimeArn` grammar can address no
+    // application — the `apps` space with no id at all, another Pinpoint resource type under
+    // an id that IS an application's, and another vendor's resource altogether.
+    let rows: Vec<(&str, String)> = vec![
+        ("the apps space with no id", pinpoint_arn("")),
+        (
+            "another Pinpoint resource type",
+            format!("arn:aws:mobiletargeting:{REGION}:000000000000:campaigns/{held}"),
+        ),
+        (
+            "another Pinpoint resource type under a held application's id",
+            format!("arn:aws:mobiletargeting:{REGION}:000000000000:templates/{held}"),
+        ),
+        (
+            "another vendor's resource",
+            format!("arn:aws:sns:{REGION}:000000000000:topic/alerts"),
+        ),
+    ];
+
+    for (row, (case, resource_arn)) in rows.into_iter().enumerate() {
+        // `ClientRequestToken` is `^[-_a-zA-Z0-9]*$`, so the row's index names the token.
+        let token = format!("lexical-{row}");
+        let answer = register(&router, &user, &token, "GCM", &resource_arn).await;
+        assert_eq!(
+            answer.status, 201,
+            "case {case:?}: expected the register to be served 201, got {} {:?}",
+            answer.status, answer.body
+        );
+        let endpoint_id = answer.string("EndpointId").to_string();
+        let state = endpoint_state(&router, &user, &endpoint_id).await;
+        assert_eq!(
+            (state.0.as_str(), state.1.as_deref()),
+            ("INACTIVE", Some("INVALID_PINPOINT_ARN")),
+            "case {case:?}: expected the declared state for a value addressing no \
+             application, got {state:?}"
+        );
+    }
+}
