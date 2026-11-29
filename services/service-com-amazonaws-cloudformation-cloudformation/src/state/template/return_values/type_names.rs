@@ -2407,6 +2407,20 @@ pub const APPCONFIG_ENVIRONMENT: &str = "AWS::AppConfig::Environment";
 pub const APPCONFIG_CONFIGURATION_PROFILE: &str = "AWS::AppConfig::ConfigurationProfile";
 pub const APPCONFIG_DEPLOYMENT_STRATEGY: &str = "AWS::AppConfig::DeploymentStrategy";
 
+/// The `AWS::<cloudFormationName>::<Resource>` type of the AWS AppConfig EXPERIMENT a stack
+/// declares over that estate: the definition of one experiment on one feature flag of one
+/// environment ([`crate::state::provisioning::appconfig_resources`] is what creates it).
+///
+/// Its identity is in exactly the position the four above are in: `CreateExperimentDefinition`
+/// takes the definition's `Name` and no identifier for it, and answers the `Id` AppConfig
+/// minted — the same `Id` shape, `^[a-z0-9]{4,7}$` — which is the
+/// `ExperimentDefinitionIdentifier` every later call on the definition takes
+/// (`GetExperimentDefinition`, `StartExperimentRun`, `StopExperimentRun`,
+/// `UpdateExperimentDefinition`, `DeleteExperimentDefinition`). That is what
+/// [`identity_is_service_assigned`] names it for, so a `Ref` and a `Fn::GetAtt Id` both
+/// resolve to that id rather than to the name the declaration asked for.
+pub const APPCONFIG_EXPERIMENT_DEFINITION: &str = "AWS::AppConfig::ExperimentDefinition";
+
 /// The `AWS::<cloudFormationName>::<Resource>` types of the two AWS AppConfig resources a
 /// ROLLOUT is declared with: the configuration content hosted for a profile, and the deployment
 /// of one version of it into an environment

@@ -216,6 +216,11 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // `@length(min: 1, max: 128)` (that same model), the one of the four that takes the
         // longer name.
         APPCONFIG_CONFIGURATION_PROFILE => rules(128, Characters::AsGenerated),
+        // The same service's `CreateExperimentDefinition.Name`:
+        // `NameWithReservedAwsPrefix`, pattern `^(?!AWS\.).{1,64}$` (that same model) — any
+        // character, at most 64 of them, as long as the name does not open with the prefix
+        // AppConfig reserves for its own definitions, which a generated name never does.
+        APPCONFIG_EXPERIMENT_DEFINITION => rules(64, Characters::AsGenerated),
         // Amazon SQS `CreateQueue.QueueName`: "A queue name can have up to 80 characters"
         // (Amazon SQS API reference) — SQS's model carries no `@length` for it.
         SQS_QUEUE => rules(80, Characters::AsGenerated),

@@ -44,7 +44,9 @@ const ID_MAX_CHARACTERS: usize = 7;
 
 /// Whether `value` is an identifier of the form AppConfig mints, which is the whole of that
 /// modelled pattern.
-fn is_appconfig_id(value: &str) -> bool {
+///
+/// Shared with the sibling AppConfig suites, so one reading of that pattern serves them all.
+pub(crate) fn is_appconfig_id(value: &str) -> bool {
     (ID_MIN_CHARACTERS..=ID_MAX_CHARACTERS).contains(&value.len())
         && value
             .chars()
@@ -154,7 +156,14 @@ pub(crate) fn id_of(case: &str, reported: &[(String, String)], logical_id: &str)
 }
 
 /// The stack's outputs, keyed by `OutputKey`.
-async fn outputs(router: &MultiServiceRouter, case: &str, stack: &str) -> Vec<(String, String)> {
+///
+/// Shared with the sibling AppConfig suites, so one reading of a stack's published values
+/// serves them all.
+pub(crate) async fn outputs(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack: &str,
+) -> Vec<(String, String)> {
     let (status, body) = describe_stack(router, stack).await;
     assert_eq!(
         status, 200,

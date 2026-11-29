@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! `AWS::AppConfig::Application`, `AWS::AppConfig::Environment`,
-//! `AWS::AppConfig::ConfigurationProfile` and `AWS::AppConfig::DeploymentStrategy`: the
-//! AppConfig estate a stack declares, created in AWS AppConfig itself.
+//! `AWS::AppConfig::ConfigurationProfile`, `AWS::AppConfig::DeploymentStrategy` and
+//! `AWS::AppConfig::ExperimentDefinition`: the AppConfig estate a stack declares, created in
+//! AWS AppConfig itself.
 //!
-//! This is the per-type half of provisioning for four resource types, the half
+//! This is the per-type half of provisioning for five resource types, the half
 //! [`super::super::provisioner`] holds for every other type this emulator creates; it lives
 //! in its own module beside [`super::logs_resources`] for the reason that module records —
 //! the catalogue file is far past the length a change to this repository may touch — and is
@@ -12,35 +13,43 @@
 //!
 //! ## Why the resources are really created
 //!
-//! AppConfig identifies an application, an environment, a configuration profile and a
-//! deployment strategy by an id IT mints, modelled `Id` with pattern `^[a-z0-9]{4,7}$`
+//! AppConfig identifies an application, an environment, a configuration profile, a
+//! deployment strategy and an experiment definition by an id IT mints, modelled `Id` with
+//! pattern `^[a-z0-9]{4,7}$`
 //! (`smithy_query(query="operation",operation="CreateApplication")` on that service's model).
 //! Every later call addresses the resource by that id: `CreateHostedConfigurationVersion` and
 //! `StartDeployment` take an `ApplicationId`, a `ConfigurationProfileId`, an `EnvironmentId`
-//! and a `DeploymentStrategyId`, and each answers `ResourceNotFoundException` for an
+//! and a `DeploymentStrategyId`, `GetExperimentDefinition` and `StartExperimentRun` take an
+//! `ExperimentDefinitionIdentifier`, and each answers `ResourceNotFoundException` for an
 //! identifier that service holds nothing under. So a stack that reported an AppConfig
 //! application created while nothing created it publishes, through `Ref` and its outputs, a
 //! value no AppConfig call resolves — and every follow-on call a client makes with it is
-//! refused even though the stack reported success. All four types are therefore provisioned
+//! refused even though the stack reported success. All five types are therefore provisioned
 //! here rather than left declared-only, and the id each create answers with becomes the
 //! resource's physical id ([`crate::state::template::identity_is_service_assigned`] names the
-//! four), which is what `Ref` returns and what `Fn::GetAtt ApplicationId` /
+//! five), which is what `Ref` returns and what `Fn::GetAtt ApplicationId` /
 //! `EnvironmentId` / `ConfigurationProfileId` / `Id` report.
 //!
 //! ## The properties
 //!
-//! Every property these four types publish is a member of the owning create under the SAME
+//! Every property these five types publish is a member of the owning create under the SAME
 //! name: AppConfig's model spells its members in upper camel exactly as the resource types
 //! spell their properties (`CreateConfigurationProfileRequest$LocationUri` against
 //! `AWS::AppConfig::ConfigurationProfile`'s `LocationUri`, `CreateDeploymentStrategyRequest$
-//! GrowthFactor` against that type's `GrowthFactor`), so a declared property travels
+//! GrowthFactor` against that type's `GrowthFactor`,
+//! `CreateExperimentDefinitionRequest$FlagKey` against
+//! `AWS::AppConfig::ExperimentDefinition`'s `FlagKey`), so a declared property travels
 //! verbatim. Three are not carried that way:
 //!
 //! * `Name` is the name CloudFormation decided for the resource — the one the declaration
 //!   asked for, or the one the naming rules generated — so the create is made under it
 //!   rather than under whatever the property document happens to hold;
-//! * `ApplicationId` ADDRESSES the call rather than travelling in it: it is the
-//!   `@httpLabel` of `CreateEnvironment` and `CreateConfigurationProfile`;
+//! * the identifier of the APPLICATION the resource lives in ADDRESSES the call rather than
+//!   travelling in it: it is the `@httpLabel` of `CreateEnvironment`,
+//!   `CreateConfigurationProfile` and `CreateExperimentDefinition`;
+//! * a declared TREATMENT may state the flag value it serves INLINE — the members of that
+//!   value stand beside the treatment's own `Weight` — while the create takes them nested
+//!   under `TreatmentInput$FlagValue`, so they are carried there ([`treatment_as_taken`]);
 //! * `Tags` is the `[{Key, Value}]` list a template writes against the `TagMap` AppConfig's
 //!   creates take, so it is rendered as that map ([`appconfig_tags`]).
 //!
@@ -56,7 +65,7 @@ use super::{applicable_tags, call_rest_json, percent_encoded, Created, Readiness
 use crate::state::provisioner::{attribute_text, tags_as_map, tags_of};
 use crate::state::template::{
     APPCONFIG_APPLICATION, APPCONFIG_CONFIGURATION_PROFILE, APPCONFIG_DEPLOYMENT_STRATEGY,
-    APPCONFIG_ENVIRONMENT,
+    APPCONFIG_ENVIRONMENT, APPCONFIG_EXPERIMENT_DEFINITION,
 };
 use crate::state::StoredResource;
 
@@ -95,6 +104,8 @@ pub(in crate::state) enum Kind {
     Environment,
     /// `AWS::AppConfig::ConfigurationProfile`.
     ConfigurationProfile,
+    /// `AWS::AppConfig::ExperimentDefinition`.
+    ExperimentDefinition,
     /// `AWS::AppConfig::DeploymentStrategy`.
     DeploymentStrategy,
 }
@@ -106,6 +117,7 @@ pub(super) fn kind_of(resource_type: &str) -> Option<Kind> {
         APPCONFIG_ENVIRONMENT => Some(Kind::Environment),
         APPCONFIG_CONFIGURATION_PROFILE => Some(Kind::ConfigurationProfile),
         APPCONFIG_DEPLOYMENT_STRATEGY => Some(Kind::DeploymentStrategy),
+        APPCONFIG_EXPERIMENT_DEFINITION => Some(Kind::ExperimentDefinition),
         _ => None,
     }
 }
@@ -163,6 +175,84 @@ const DEPLOYMENT_STRATEGY_NUMBERS: &[&str] = &[
     "GrowthFactor",
 ];
 
+/// The property naming the application an experiment definition belongs to, which addresses
+/// the call rather than travelling in its body: `CreateExperimentDefinition` spells that
+/// member `ApplicationIdentifier`, as every call on a definition does, rather than
+/// `ApplicationId`.
+const APPLICATION_IDENTIFIER: &str = "ApplicationIdentifier";
+
+/// Every property `AWS::AppConfig::ExperimentDefinition` publishes, each a member of
+/// `CreateExperimentDefinition` under the same name
+/// (`smithy_query(query="operation",operation="CreateExperimentDefinition")`). Two of them —
+/// the control treatment and the treatments compared against it — state the flag value a
+/// treatment serves in a shape of their own, which [`treatments_as_taken`] carries into the
+/// one that member takes.
+const EXPERIMENT_DEFINITION_PROPERTIES: &[&str] = &[
+    APPLICATION_IDENTIFIER,
+    "AudienceDescription",
+    "AudienceRule",
+    "ConfigurationProfileIdentifier",
+    CONTROL,
+    "EnvironmentIdentifier",
+    "FlagKey",
+    "Hypothesis",
+    "LaunchCriteria",
+    NAME,
+    TAGS,
+    TREATMENTS,
+];
+
+/// The members `CreateExperimentDefinition` declares required that a declaration states as
+/// TEXT, so a declaration stating none of one describes no definition that could be made.
+/// (The definition's own `Name` is the name CloudFormation decided, and the application is
+/// what addresses the call.)
+const EXPERIMENT_DEFINITION_REQUIRED_TEXT: &[&str] = &[
+    "ConfigurationProfileIdentifier",
+    "EnvironmentIdentifier",
+    "FlagKey",
+    "AudienceRule",
+];
+
+/// The members `CreateExperimentDefinition` declares required that a declaration states as a
+/// STRUCTURE: the control treatment and the treatments compared against it, each carried as
+/// the member of the same name ([`treatments_as_taken`] is the shape that member takes them
+/// in).
+const CONTROL: &str = "Control";
+const TREATMENTS: &str = "Treatments";
+const EXPERIMENT_DEFINITION_REQUIRED_STRUCTURES: &[&str] = &[CONTROL, TREATMENTS];
+
+/// The members of an experiment definition `UpdateExperimentDefinition` takes, which are the
+/// ones that CAN change on the definition that exists
+/// (`smithy_query(query="operation",operation="UpdateExperimentDefinition")`).
+const EXPERIMENT_DEFINITION_CHANGEABLE: &[&str] = &[
+    "AudienceDescription",
+    "AudienceRule",
+    CONTROL,
+    "Hypothesis",
+    "LaunchCriteria",
+    TREATMENTS,
+];
+
+/// The member each of those two properties carries the treatment's flag VALUE in:
+/// `TreatmentInput$FlagValue`, "the feature flag value to serve to users assigned to this
+/// treatment".
+const FLAG_VALUE: &str = "FlagValue";
+
+/// The members of a declared treatment that belong to that flag value rather than to the
+/// treatment itself: `FlagValue`'s own members, `Enabled` (required, "whether the feature flag
+/// is enabled for this treatment") and the `AttributeValues` beside it
+/// (`smithy_query(query="shape",shape="FlagValue")`).
+const FLAG_VALUE_MEMBERS: &[&str] = &["AttributeValues", "Enabled"];
+
+/// The members of a declared treatment that `TreatmentInput` takes as its OWN, under the same
+/// names: the traffic allocation weight and the treatment's description.
+const TREATMENT_OWN_MEMBERS: &[&str] = &["Description", "Weight"];
+
+/// The member of a treatment AppConfig models as a NUMBER rather than as text:
+/// `TreatmentInput$Weight` is a float (`Weight`), so a declaration that writes it as the text a
+/// parameter reference resolves to is sent as the number it spells.
+const TREATMENT_NUMBERS: &[&str] = &["Weight"];
+
 /// Create the resource one of these types declares, in AWS AppConfig itself — so a client
 /// that deployed the stack can pass the stack's own `ApplicationId` output straight to
 /// `CreateHostedConfigurationVersion` and read every resource back with that service's own
@@ -182,6 +272,9 @@ pub(super) async fn create(
         }
         Kind::DeploymentStrategy => {
             create_deployment_strategy(ctx, region, resource, propagated).await
+        }
+        Kind::ExperimentDefinition => {
+            create_experiment_definition(ctx, region, resource, propagated).await
         }
     }
 }
@@ -344,13 +437,73 @@ async fn create_deployment_strategy(
     minted(&answered, "CreateDeploymentStrategy")
 }
 
+/// Create the experiment definition an `AWS::AppConfig::ExperimentDefinition` declares, under
+/// the application its `ApplicationIdentifier` names — so a client that deployed the stack can
+/// read the definition back with `GetExperimentDefinition` and start a run on it.
+///
+/// `CreateExperimentDefinition` takes no identifier for the definition — only its name, the
+/// environment and configuration profile it runs over, the feature flag it varies and the
+/// treatments it compares — and answers the `Id` AppConfig minted, so that id is this
+/// resource's physical id and what `Ref` and `Fn::GetAtt Id` resolve to.
+async fn create_experiment_definition(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    propagated: &[(String, String)],
+) -> Result<Created, Refusal> {
+    refuse_unapplied_properties(
+        &resource.properties,
+        resource,
+        EXPERIMENT_DEFINITION_PROPERTIES,
+    )?;
+    let mut request = Map::new();
+    named(&mut request, resource);
+    // Each is a required member of the create, so a declaration stating none of one describes
+    // no definition that could be made: it is refused here, naming the property, rather than
+    // sent as a request the owning service would reject.
+    for property in EXPERIMENT_DEFINITION_REQUIRED_TEXT {
+        request.insert(
+            (*property).to_string(),
+            Value::String(required(resource, &resource.properties, property)?),
+        );
+    }
+    for property in EXPERIMENT_DEFINITION_REQUIRED_STRUCTURES {
+        match resource.properties.get(*property) {
+            Some(value) if !value.is_null() => {
+                request.insert((*property).to_string(), value.clone());
+            }
+            _ => return Err(missing(resource, property)),
+        }
+    }
+    treatments_as_taken(&mut request, resource)?;
+    carry(
+        &mut request,
+        &resource.properties,
+        &["AudienceDescription", "Hypothesis", "LaunchCriteria"],
+    );
+    tagged(&mut request, &resource.properties, propagated);
+    let uri = format!(
+        "{}/experimentdefinitions",
+        application_uri(&required(
+            resource,
+            &resource.properties,
+            APPLICATION_IDENTIFIER
+        )?)
+    );
+    let answered =
+        call_appconfig(ctx, region, "POST", &uri, Some(&Value::Object(request))).await?;
+    minted(&answered, "CreateExperimentDefinition")
+}
+
 /// Whether the owning service reports the created resource ready.
 ///
 /// Nothing is asked, and nothing waits: each of these resources EXISTS from the moment its
 /// create answers — an application can be given environments and profiles, a profile can take
-/// a hosted configuration version, a strategy can be deployed with — and a brand-new
-/// environment is answered in the only state AppConfig reports one ready for deployment in.
-/// None of the four creates reports a non-terminal state for the resource to settle out of.
+/// a hosted configuration version, a strategy can be deployed with, an experiment definition
+/// can be run — and a brand-new environment is answered in the only state AppConfig reports
+/// one ready for deployment in. None of the five creates reports a non-terminal state for the
+/// resource to settle out of: a definition nothing has run yet is answered `IDLE`, which is
+/// the state `StartExperimentRun` acts on rather than one it waits out.
 pub(super) fn ready() -> Readiness {
     Readiness::Ready
 }
@@ -358,8 +511,9 @@ pub(super) fn ready() -> Readiness {
 /// Whether the owning service has finished removing a deleted resource.
 ///
 /// Nothing is asked: each of `DeleteApplication`, `DeleteEnvironment`,
-/// `DeleteConfigurationProfile` and `DeleteDeploymentStrategy` takes the resource away as it
-/// answers, and AppConfig reports no state a removed one is still being deleted in.
+/// `DeleteConfigurationProfile`, `DeleteDeploymentStrategy` and `DeleteExperimentDefinition`
+/// takes the resource away as it answers, and AppConfig reports no state a removed one is
+/// still being deleted in.
 pub(super) fn removal() -> Removal {
     Removal::Gone
 }
@@ -411,6 +565,7 @@ pub(super) async fn update(
             &["Description", "GrowthType"][..],
             DEPLOYMENT_STRATEGY_NUMBERS,
         ),
+        Kind::ExperimentDefinition => (EXPERIMENT_DEFINITION_CHANGEABLE, &[][..]),
     };
     let mut request = Map::new();
     for property in changeable {
@@ -433,6 +588,12 @@ pub(super) async fn update(
         }
     }
     carry_numbers(&mut request, declared, resource, numbers)?;
+    // A treatment the update carries is taken in the same shape the create takes one
+    // ([`treatments_as_taken`]), so a definition is changed into the state a declaration
+    // describes rather than into one the call cannot carry.
+    if kind == Kind::ExperimentDefinition {
+        treatments_as_taken(&mut request, resource)?;
+    }
     if request.is_empty() {
         // Nothing this call carries is stated differently, so the resource is already as the
         // declaration asks: it keeps its identity and no call is made about it.
@@ -523,12 +684,22 @@ fn deployment_strategy_uri(strategy_id: &str) -> String {
 /// in AppConfig's own model, so a delete written on the collection above addresses nothing.
 const DELETE_DEPLOYMENT_STRATEGY_URI: &str = "/deployementstrategies";
 
+/// The `DeleteType` a deleted experiment definition is removed under: `DeleteExperimentDefinition`
+/// offers `ARCHIVE | DESTROY` and takes it as the `delete_type` query parameter
+/// (`smithy_query(query="operation",operation="DeleteExperimentDefinition")`), and only the
+/// second one removes the definition. A stack's deletion has to remove what its creation
+/// made: an archived definition is still a definition AppConfig holds — its read answers it,
+/// its name is still taken, and the delete of the application it lives in is still refused
+/// for it — so a resource deleted that way is one the stack did not take away.
+const DESTROY_DELETE_TYPE: &str = "delete_type=DESTROY";
+
 /// The URI that addresses ONE resource of `kind`, for the calls that read, change or delete
 /// it — the one place each type's addressing is written, so a delete and a drift read cannot
 /// come to address different resources.
 ///
 /// `for_delete` is the one difference between them: `DeleteDeploymentStrategy` binds a URI of
-/// its own ([`DELETE_DEPLOYMENT_STRATEGY_URI`]).
+/// its own ([`DELETE_DEPLOYMENT_STRATEGY_URI`]), and a definition's delete asks for the
+/// deletion that REMOVES it ([`DESTROY_DELETE_TYPE`]).
 fn addressed(kind: Kind, resource: &StoredResource, for_delete: bool) -> Result<String, Refusal> {
     let id = &resource.physical_resource_id;
     let uri = match kind {
@@ -550,6 +721,24 @@ fn addressed(kind: Kind, resource: &StoredResource, for_delete: bool) -> Result<
             )
         }
         Kind::DeploymentStrategy => deployment_strategy_uri(id),
+        // `GetExperimentDefinition`, `UpdateExperimentDefinition` and
+        // `DeleteExperimentDefinition` are all bound to
+        // `/applications/{ApplicationIdentifier}/experimentdefinitions/{ExperimentDefinitionIdentifier}`,
+        // so one URI addresses the definition for every call made on it.
+        Kind::ExperimentDefinition => format!(
+            "{}/experimentdefinitions/{}{}",
+            application_uri(&required(
+                resource,
+                &resource.properties,
+                APPLICATION_IDENTIFIER
+            )?),
+            percent_encoded(id),
+            if for_delete {
+                format!("?{DESTROY_DELETE_TYPE}")
+            } else {
+                String::new()
+            }
+        ),
     };
     Ok(uri)
 }
@@ -562,6 +751,7 @@ fn properties_of(kind: Kind) -> &'static [&'static str] {
         Kind::Environment => ENVIRONMENT_PROPERTIES,
         Kind::ConfigurationProfile => CONFIGURATION_PROFILE_PROPERTIES,
         Kind::DeploymentStrategy => DEPLOYMENT_STRATEGY_PROPERTIES,
+        Kind::ExperimentDefinition => EXPERIMENT_DEFINITION_PROPERTIES,
     }
 }
 
@@ -582,6 +772,17 @@ fn create_only(kind: Kind) -> &'static [&'static str] {
         Kind::Environment => &[APPLICATION_ID, NAME],
         Kind::ConfigurationProfile => &[APPLICATION_ID, "LocationUri", NAME, "Type"],
         Kind::DeploymentStrategy => &[NAME, "ReplicateTo"],
+        // An experiment definition is scoped to the application, the environment and the
+        // profile its identifiers name and varies the one flag its `FlagKey` names: each is a
+        // member of `CreateExperimentDefinition` and of no member of
+        // `UpdateExperimentDefinition`.
+        Kind::ExperimentDefinition => &[
+            APPLICATION_IDENTIFIER,
+            "ConfigurationProfileIdentifier",
+            "EnvironmentIdentifier",
+            "FlagKey",
+            NAME,
+        ],
     }
 }
 
@@ -610,6 +811,18 @@ fn reported_properties(kind: Kind) -> &'static [&'static str] {
             "GrowthType",
             "ReplicateTo",
         ],
+        // An experiment definition's `Treatments` and `Control` are left out: the read
+        // answers each as a `Treatment`, which carries the `Key` AppConfig minted for it,
+        // while a declaration states a `TreatmentInput`, which has no key at all — so the two
+        // are not the same document and comparing them would report drift on every definition.
+        Kind::ExperimentDefinition => &[
+            NAME,
+            "FlagKey",
+            "AudienceRule",
+            "AudienceDescription",
+            "Hypothesis",
+            "LaunchCriteria",
+        ],
     }
 }
 
@@ -619,11 +832,13 @@ fn reported_properties(kind: Kind) -> &'static [&'static str] {
 /// A description and a KMS key identifier are cleared with the empty string — `Description` is
 /// `@length(min: 0, …)` and `UpdateConfigurationProfile$KmsKeyIdentifier` targets
 /// `KmsKeyIdentifierOrEmpty`, which that minimum is there for — and a monitor or validator
-/// list with the empty list. A member with no such value is left out rather than sent, since
-/// omitting it is what leaves the resource as it is.
+/// list with the empty list. An experiment definition's three free-text members target that
+/// same `Description`, so each is cleared the same way. A member with no such value is left
+/// out rather than sent, since omitting it is what leaves the resource as it is.
 fn cleared_member(property: &str) -> Option<Value> {
     match property {
-        "Description" | "KmsKeyIdentifier" => Some(Value::String(String::new())),
+        "Description" | "KmsKeyIdentifier" | "AudienceDescription" | "Hypothesis"
+        | "LaunchCriteria" => Some(Value::String(String::new())),
         "Monitors" | "Validators" => Some(Value::Array(Vec::new())),
         _ => None,
     }
@@ -699,6 +914,114 @@ fn declared_number(value: &Value) -> Option<Value> {
                 .map(Value::Number)
         }
         _ => None,
+    }
+}
+
+/// Each declared TREATMENT of the request, as `CreateExperimentDefinition` and
+/// `UpdateExperimentDefinition` take one.
+///
+/// A declaration states a treatment's flag VALUE inline — the members of that value stand
+/// beside the treatment's own `Weight` — while `TreatmentInput` takes them nested under
+/// [`FLAG_VALUE`], so each one is carried there and the treatment's own members are carried as
+/// they stand. `Weight` travels as the number it spells in either spelling a template gives
+/// one ([`carry_numbers`]).
+///
+/// A member of a declared treatment neither position carries is REFUSED rather than dropped,
+/// for the reason [`refuse_unapplied_properties`] refuses a property: a definition reported
+/// created with less than its declaration asked for is a shallow success. `Treatments` that is
+/// no list, and a treatment that is no object, describe no treatment at all and are refused
+/// the same way.
+fn treatments_as_taken(
+    request: &mut Map<String, Value>,
+    resource: &StoredResource,
+) -> Result<(), Refusal> {
+    if let Some(control) = request.get(CONTROL).cloned() {
+        let taken = treatment_as_taken(&control, resource, CONTROL)?;
+        request.insert(CONTROL.to_string(), taken);
+    }
+    if let Some(declared) = request.get(TREATMENTS).cloned() {
+        let Value::Array(declared) = declared else {
+            return Err(malformed(resource, TREATMENTS));
+        };
+        let mut taken = Vec::with_capacity(declared.len());
+        for treatment in &declared {
+            taken.push(treatment_as_taken(treatment, resource, TREATMENTS)?);
+        }
+        request.insert(TREATMENTS.to_string(), Value::Array(taken));
+    }
+    Ok(())
+}
+
+/// One declared treatment as `TreatmentInput` takes it ([`treatments_as_taken`]).
+///
+/// A declaration that states the flag value as the member it travels in — the spelling
+/// `TreatmentInput` itself has — states those members in the position they are carried in
+/// already, so such a document is carried through rather than refused: both spellings describe
+/// the same treatment.
+fn treatment_as_taken(
+    declared: &Value,
+    resource: &StoredResource,
+    property: &str,
+) -> Result<Value, Refusal> {
+    let Value::Object(declared_members) = declared else {
+        return Err(malformed(resource, property));
+    };
+    let mut taken = Map::new();
+    let mut flag_value = Map::new();
+    for (member, value) in declared_members {
+        if value.is_null() {
+            continue;
+        }
+        if member == FLAG_VALUE {
+            let Value::Object(stated) = value else {
+                return Err(malformed(resource, property));
+            };
+            for (inner, value) in stated {
+                if !FLAG_VALUE_MEMBERS.contains(&inner.as_str()) {
+                    return Err(unapplied_treatment_member(resource, property, inner));
+                }
+                flag_value.insert(inner.clone(), value.clone());
+            }
+        } else if FLAG_VALUE_MEMBERS.contains(&member.as_str()) {
+            flag_value.insert(member.clone(), value.clone());
+        } else if TREATMENT_OWN_MEMBERS.contains(&member.as_str()) {
+            taken.insert(member.clone(), value.clone());
+        } else {
+            return Err(unapplied_treatment_member(resource, property, member));
+        }
+    }
+    carry_numbers(&mut taken, declared, resource, TREATMENT_NUMBERS)?;
+    if !flag_value.is_empty() {
+        taken.insert(FLAG_VALUE.to_string(), Value::Object(flag_value));
+    }
+    Ok(Value::Object(taken))
+}
+
+/// The refusal for a member of a declared treatment neither position carries, naming it — the
+/// one-level-down reading of [`refuse_unapplied_properties`]'s rule.
+fn unapplied_treatment_member(
+    resource: &StoredResource,
+    property: &str,
+    member: &str,
+) -> Refusal {
+    Refusal {
+        code: NOT_IMPLEMENTED.to_string(),
+        message: format!(
+            "this emulator does not apply the {member} member of the {property} property of {}",
+            resource.resource_type
+        ),
+    }
+}
+
+/// The refusal for a declared property whose VALUE is not the shape the type states for it, so
+/// nothing could be built from it.
+fn malformed(resource: &StoredResource, property: &str) -> Refusal {
+    Refusal {
+        code: MISSING_PROPERTY.to_string(),
+        message: format!(
+            "the {property} property of {} does not describe a treatment",
+            resource.resource_type
+        ),
     }
 }
 
@@ -827,10 +1150,10 @@ mod tests {
         }
     }
 
-    /// The four type names this module owns are exactly the ones it claims, and nothing else:
+    /// The five type names this module owns are exactly the ones it claims, and nothing else:
     /// a near miss of one is another type's, which this module must not answer for.
     #[test]
-    fn the_owned_types_are_the_four_appconfig_types() {
+    fn the_owned_types_are_the_five_appconfig_types() {
         let cases: &[(&str, Option<Kind>)] = &[
             (APPCONFIG_APPLICATION, Some(Kind::Application)),
             (APPCONFIG_ENVIRONMENT, Some(Kind::Environment)),
@@ -842,9 +1165,14 @@ mod tests {
                 APPCONFIG_DEPLOYMENT_STRATEGY,
                 Some(Kind::DeploymentStrategy),
             ),
+            (
+                APPCONFIG_EXPERIMENT_DEFINITION,
+                Some(Kind::ExperimentDefinition),
+            ),
             ("AWS::AppConfig::HostedConfigurationVersion", None),
             ("AWS::AppConfig::Deployment", None),
             ("AWS::AppConfig::Extension", None),
+            ("AWS::AppConfig::ExperimentDefinitions", None),
             ("AWS::SQS::Queue", None),
             ("", None),
         ];
@@ -898,6 +1226,20 @@ mod tests {
                 true,
                 "/deployementstrategies/a-name",
             ),
+            (
+                "an experiment definition",
+                Kind::ExperimentDefinition,
+                serde_json::json!({ "ApplicationIdentifier": "abc1234" }),
+                false,
+                "/applications/abc1234/experimentdefinitions/a-name",
+            ),
+            (
+                "an experiment definition delete",
+                Kind::ExperimentDefinition,
+                serde_json::json!({ "ApplicationIdentifier": "abc1234" }),
+                true,
+                "/applications/abc1234/experimentdefinitions/a-name?delete_type=DESTROY",
+            ),
         ];
         for (case, kind, properties, for_delete, expected) in cases {
             let resource = declared(APPCONFIG_APPLICATION, properties.clone());
@@ -915,20 +1257,31 @@ mod tests {
     /// owning service would reject.
     #[test]
     fn a_child_without_an_application_is_refused() {
-        for (case, kind, resource_type) in [
-            ("an environment", Kind::Environment, APPCONFIG_ENVIRONMENT),
+        for (case, kind, resource_type, property) in [
+            (
+                "an environment",
+                Kind::Environment,
+                APPCONFIG_ENVIRONMENT,
+                APPLICATION_ID,
+            ),
             (
                 "a configuration profile",
                 Kind::ConfigurationProfile,
                 APPCONFIG_CONFIGURATION_PROFILE,
+                APPLICATION_ID,
+            ),
+            (
+                "an experiment definition",
+                Kind::ExperimentDefinition,
+                APPCONFIG_EXPERIMENT_DEFINITION,
+                APPLICATION_IDENTIFIER,
             ),
         ] {
             let resource = declared(resource_type, serde_json::json!({ "Name": "a-name" }));
             let refusal = addressed(kind, &resource, false)
                 .expect_err(&format!("case {case:?}: expected a refusal"));
             assert!(
-                refusal.message.contains(APPLICATION_ID)
-                    && refusal.message.contains(resource_type),
+                refusal.message.contains(property) && refusal.message.contains(resource_type),
                 "case {case:?}: expected the refusal to name the property and the type, got \
                  {:?}",
                 refusal.message
@@ -1002,6 +1355,133 @@ mod tests {
         assert!(
             refusal.message.contains("DeletionProtectionCheck"),
             "case \"a property no call carries\": expected the refusal to name it, got {:?}",
+            refusal.message
+        );
+    }
+
+    /// Every property an experiment definition publishes is a member
+    /// `CreateExperimentDefinition` carries, so a declaration stating all of them is applied
+    /// whole — and one stating a property no call of this module carries is refused naming it.
+    #[test]
+    fn an_experiment_definitions_published_properties_are_applied() {
+        let resource = declared(APPCONFIG_EXPERIMENT_DEFINITION, Value::Null);
+        let published = serde_json::json!({
+            "ApplicationIdentifier": "abc1234",
+            "Name": "an-experiment",
+            "ConfigurationProfileIdentifier": "def5678",
+            "EnvironmentIdentifier": "ghi9012",
+            "FlagKey": "checkoutflag",
+            "AudienceRule": "true",
+            "AudienceDescription": "everyone",
+            "Hypothesis": "the flag lifts checkout",
+            "LaunchCriteria": "a lift of one point",
+            "Control": { "Weight": 50, "FlagValue": { "Enabled": false } },
+            "Treatments": [{ "Weight": 50, "FlagValue": { "Enabled": true } }],
+            "Tags": []
+        });
+        assert!(
+            refuse_unapplied_properties(&published, &resource, EXPERIMENT_DEFINITION_PROPERTIES)
+                .is_ok(),
+            "case \"every published property\": expected it to be applied, got a refusal"
+        );
+        let unknown = serde_json::json!({ "Name": "an-experiment", "RunLimit": 3 });
+        let refusal =
+            refuse_unapplied_properties(&unknown, &resource, EXPERIMENT_DEFINITION_PROPERTIES)
+                .expect_err("case \"a property no call carries\": expected a refusal");
+        assert!(
+            refusal.message.contains("RunLimit"),
+            "case \"a property no call carries\": expected the refusal to name it, got {:?}",
+            refusal.message
+        );
+    }
+
+    /// A declared treatment is carried as `TreatmentInput` takes one: the treatment's own
+    /// members as its own, the members of the flag value it serves nested under `FlagValue`
+    /// whether the declaration states them inline or in that member already, and the weight as
+    /// the number it spells in either spelling a template gives one. A member no position
+    /// carries is refused naming it, and a value that describes no treatment at all is refused
+    /// naming the property.
+    #[test]
+    fn a_declared_treatment_is_carried_as_the_create_takes_one() {
+        let resource = declared(APPCONFIG_EXPERIMENT_DEFINITION, Value::Null);
+        let cases: &[(&str, Value, Value)] = &[
+            (
+                "a weight and the flag value stated inline",
+                serde_json::json!({ "Weight": 50, "Enabled": true }),
+                serde_json::json!({ "Weight": 50, "FlagValue": { "Enabled": true } }),
+            ),
+            (
+                "the weight as the text a parameter resolves to",
+                serde_json::json!({ "Weight": "12.5", "Enabled": false }),
+                serde_json::json!({ "Weight": 12.5, "FlagValue": { "Enabled": false } }),
+            ),
+            (
+                "a description beside the flag value's attribute values",
+                serde_json::json!({
+                    "Weight": 0,
+                    "Description": "the control",
+                    "Enabled": false,
+                    "AttributeValues": { "tier": { "StringValue": "gold" } }
+                }),
+                serde_json::json!({
+                    "Weight": 0,
+                    "Description": "the control",
+                    "FlagValue": {
+                        "Enabled": false,
+                        "AttributeValues": { "tier": { "StringValue": "gold" } }
+                    }
+                }),
+            ),
+            (
+                "the flag value stated as the member it travels in",
+                serde_json::json!({ "Weight": 50, "FlagValue": { "Enabled": true } }),
+                serde_json::json!({ "Weight": 50, "FlagValue": { "Enabled": true } }),
+            ),
+        ];
+        for (case, declaration, expected) in cases {
+            let mut request = Map::new();
+            request.insert(CONTROL.to_string(), declaration.clone());
+            request.insert(
+                TREATMENTS.to_string(),
+                Value::Array(vec![declaration.clone()]),
+            );
+            treatments_as_taken(&mut request, &resource)
+                .unwrap_or_else(|refusal| panic!("case {case:?}: expected it taken, got {refusal}"));
+            assert_eq!(
+                request.get(CONTROL),
+                Some(expected),
+                "case {case:?}: expected the control {expected}, got {:?}",
+                request.get(CONTROL)
+            );
+            assert_eq!(
+                request.get(TREATMENTS),
+                Some(&Value::Array(vec![expected.clone()])),
+                "case {case:?}: expected one treatment {expected}, got {:?}",
+                request.get(TREATMENTS)
+            );
+        }
+
+        let mut unapplied = Map::new();
+        unapplied.insert(
+            TREATMENTS.to_string(),
+            serde_json::json!([{ "Weight": 50, "Enabled": true, "Variant": "b" }]),
+        );
+        let refusal = treatments_as_taken(&mut unapplied, &resource)
+            .expect_err("case \"a member no call carries\": expected a refusal");
+        assert!(
+            refusal.message.contains("Variant") && refusal.message.contains(TREATMENTS),
+            "case \"a member no call carries\": expected the refusal to name the member and \
+             the property, got {:?}",
+            refusal.message
+        );
+
+        let mut malformed = Map::new();
+        malformed.insert(TREATMENTS.to_string(), serde_json::json!("a-treatment"));
+        let refusal = treatments_as_taken(&mut malformed, &resource)
+            .expect_err("case \"no treatment at all\": expected a refusal");
+        assert!(
+            refusal.message.contains(TREATMENTS),
+            "case \"no treatment at all\": expected the refusal to name the property, got {:?}",
             refusal.message
         );
     }

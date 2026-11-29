@@ -1739,6 +1739,12 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type == APPCONFIG_ENVIRONMENT
         || resource_type == APPCONFIG_CONFIGURATION_PROFILE
         || resource_type == APPCONFIG_DEPLOYMENT_STRATEGY
+        // The experiment DEFINITION declared over that estate is one more, and for exactly the
+        // same reason ([`APPCONFIG_EXPERIMENT_DEFINITION`]): `CreateExperimentDefinition` takes
+        // the definition's name and no identifier, answers the `Id` AppConfig minted in that
+        // same `^[a-z0-9]{4,7}$` shape, and that id is the `ExperimentDefinitionIdentifier`
+        // every later call on the definition takes.
+        || resource_type == APPCONFIG_EXPERIMENT_DEFINITION
         // The two AppConfig ROLLOUT types are two more, for the reason their own constants
         // record ([`APPCONFIG_HOSTED_CONFIGURATION_VERSION`] and its sibling):
         // `CreateHostedConfigurationVersion` takes the content and answers the `VersionNumber`

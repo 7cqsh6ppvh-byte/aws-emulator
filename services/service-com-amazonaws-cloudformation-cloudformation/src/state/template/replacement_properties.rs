@@ -738,6 +738,18 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         APPCONFIG_ENVIRONMENT => &["ApplicationId"],
         APPCONFIG_CONFIGURATION_PROFILE => &["ApplicationId", "LocationUri", "Type"],
         APPCONFIG_DEPLOYMENT_STRATEGY => &["ReplicateTo"],
+        // An experiment DEFINITION is scoped to the application, the environment and the
+        // configuration profile its identifiers name, and runs the one feature flag its
+        // `FlagKey` names: each is a member of `CreateExperimentDefinition` and of no member of
+        // `UpdateExperimentDefinition`, so a declaration restating one asks for a different
+        // definition. (Its NAME is in that position through [`name_is_create_only`], that
+        // update taking no name either.)
+        APPCONFIG_EXPERIMENT_DEFINITION => &[
+            "ApplicationIdentifier",
+            "ConfigurationProfileIdentifier",
+            "EnvironmentIdentifier",
+            "FlagKey",
+        ],
         // A hosted configuration VERSION is its content under the number AppConfig minted, and a
         // DEPLOYMENT is one rollout of one version into one environment: that service publishes
         // no call that edits either — `CreateHostedConfigurationVersion` and `StartDeployment`

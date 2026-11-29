@@ -29,7 +29,7 @@
 //! plural, a wrong case, an invented resource and the service model's own name as the
 //! namespace — so admitting the published set is not admitting `AWS::AppConfig::<anything>`.
 //!
-//! The four types whose resources a stack really creates in AWS AppConfig
+//! The five types whose resources a stack really creates in AWS AppConfig
 //! (`state::provisioning::appconfig_resources`) carry the identifier that service minted as
 //! their physical resource id, which is what a `Ref` to one resolves to;
 //! `appconfig_estate_provisioning.rs` is the suite for that half of the rule. The two ROLLOUT
@@ -38,10 +38,7 @@
 //! `appconfig_rollout_provisioning.rs` is the suite for them. Every OTHER
 //! published type of the namespace is declared-only (`unprovisioned_resources.rs` pins that:
 //! nothing is called in the owning service and the stack completes) and carries the physical
-//! resource id CloudFormation's own naming rules give it. What `Fn::GetAtt` reads off the
-//! declared-only types (an experiment definition's `Id`) is their published RETURN VALUES, a
-//! separate question this suite asserts nothing about: it belongs to the open stack-outputs issue
-//! (`20261023T032202Z-appconfig-getconfiguration-and-getexperimentdefinition-answer-501-and-cloudformation.md`).
+//! resource id CloudFormation's own naming rules give it.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_cloudformation_cloudformation::state::resource_types::{
@@ -99,7 +96,7 @@ fn stack_name_for(resource_type: &str) -> String {
     format!("appconfig-{resource}")
 }
 
-/// The four types of this namespace whose resources a stack really CREATES in AWS AppConfig
+/// The five types of this namespace whose resources a stack really CREATES in AWS AppConfig
 /// under the identifier that service MINTS
 /// (`state::provisioning::appconfig_resources`): each one's physical resource id is the `Id`
 /// that service minted — modelled `^[a-z0-9]{4,7}$` — rather than a name CloudFormation
@@ -109,6 +106,7 @@ const PROVISIONED: &[&str] = &[
     "AWS::AppConfig::ConfigurationProfile",
     "AWS::AppConfig::DeploymentStrategy",
     "AWS::AppConfig::Environment",
+    "AWS::AppConfig::ExperimentDefinition",
 ];
 
 /// The two types of this namespace whose resources a stack creates under the TRIPLE their own
@@ -205,6 +203,27 @@ fn one_resource_template(resource_type: &str) -> String {
                 }
             })
         }
+        // `CreateExperimentDefinition` requires the environment the experiment runs in and the
+        // feature-flag profile that stores the flag it varies, beside the flag key, the
+        // audience rule and the treatments it compares — so the application, that profile and
+        // the environment are declared with it.
+        "AWS::AppConfig::ExperimentDefinition" => {
+            resources.insert(PARENT.to_string(), parent_application());
+            resources.insert(PARENT_PROFILE.to_string(), parent_feature_flag_profile());
+            resources.insert(PARENT_ENVIRONMENT.to_string(), parent_environment());
+            json!({
+                "Type": resource_type,
+                "Properties": {
+                    "ApplicationIdentifier": { "Ref": PARENT },
+                    "ConfigurationProfileIdentifier": { "Ref": PARENT_PROFILE },
+                    "EnvironmentIdentifier": { "Ref": PARENT_ENVIRONMENT },
+                    "FlagKey": "checkoutflag",
+                    "AudienceRule": "true",
+                    "Control": treatment(false),
+                    "Treatments": [treatment(true)]
+                }
+            })
+        }
         _ => json!({ "Type": resource_type }),
     };
     resources.insert("Subject".to_string(), subject);
@@ -230,6 +249,28 @@ fn parent_environment() -> Value {
         "Type": "AWS::AppConfig::Environment",
         "Properties": { "ApplicationId": { "Ref": PARENT } }
     })
+}
+
+/// The configuration profile an EXPERIMENT is declared against: an experiment varies one
+/// feature flag, and only a profile whose `Type` stores feature flags holds one at all
+/// (`CreateExperimentDefinition$ConfigurationProfileIdentifier` is "the configuration profile
+/// ID or name that stores the feature flag").
+fn parent_feature_flag_profile() -> Value {
+    json!({
+        "Type": "AWS::AppConfig::ConfigurationProfile",
+        "Properties": {
+            "ApplicationId": { "Ref": PARENT },
+            "LocationUri": "hosted",
+            "Type": "AWS.AppConfig.FeatureFlags"
+        }
+    })
+}
+
+/// The control treatment and the one treatment compared against it, as
+/// `AWS::AppConfig::ExperimentDefinition` declares them: the traffic `Weight` with the feature
+/// flag value served to the treatment's users stated inline beside it.
+fn treatment(enabled: bool) -> Value {
+    json!({ "Weight": 50, "Enabled": enabled })
 }
 
 /// The strategy a deployment is paced by: the one that reaches every target at once and bakes
@@ -507,7 +548,8 @@ fn experiment_estate_template() -> String {
                 "Properties": {
                     "ApplicationId": { "Ref": "Application" },
                     "Name": "a-profile",
-                    "LocationUri": "hosted"
+                    "LocationUri": "hosted",
+                    "Type": "AWS.AppConfig.FeatureFlags"
                 }
             },
             "HostedConfigurationVersion": {
@@ -516,16 +558,21 @@ fn experiment_estate_template() -> String {
                     "ApplicationId": { "Ref": "Application" },
                     "ConfigurationProfileId": { "Ref": "ConfigurationProfile" },
                     "ContentType": "application/json",
-                    "Content": "{\"enabled\": true}"
+                    "Content": "{\"version\":\"1\",\"flags\":{\"checkoutflag\":{\"name\":\"checkoutflag\"}},\"values\":{\"checkoutflag\":{\"enabled\":true}}}"
                 }
             },
             "ExperimentDefinition": {
                 "Type": "AWS::AppConfig::ExperimentDefinition",
                 "Properties": {
-                    "ApplicationId": { "Ref": "Application" },
-                    "EnvironmentId": { "Ref": "Environment" },
+                    "ApplicationIdentifier": { "Ref": "Application" },
+                    "ConfigurationProfileIdentifier": { "Ref": "ConfigurationProfile" },
+                    "EnvironmentIdentifier": { "Ref": "Environment" },
                     "Name": "an-experiment",
-                    "Description": "the reported experiment"
+                    "FlagKey": "checkoutflag",
+                    "AudienceRule": "true",
+                    "Hypothesis": "the reported experiment",
+                    "Control": treatment(false),
+                    "Treatments": [treatment(true)]
                 }
             }
         },
