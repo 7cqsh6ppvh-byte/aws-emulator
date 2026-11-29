@@ -1913,17 +1913,24 @@ pub fn data_node_count_refusal(cluster: Option<&ClusterConfig>) -> Option<Valida
 }
 
 /// The numbers of Availability Zones a zone-aware cluster's data nodes are spread across,
-/// as words, for the sentence the refusal below states:
+/// as words, for the sentences the refusal below states:
 /// `ZoneAwarenessConfig$AvailabilityZoneCount` publishes "valid values are `2` and `3`", and
 /// the service names the count in words rather than in digits where it says how many nodes
 /// such a deployment takes.
 ///
 /// Each entry carries the count, that count as a word, and the MULTIPLE the node count of a
-/// deployment in that many zones has to be — the ONE requirement a count that does not
-/// divide by the zone count breaks ([`zone_awareness_refusal`]), whether that count is
-/// below the zone count or above it.
+/// deployment in that many zones has to be — the requirement a count at or above the zone
+/// count breaks when it does not divide by it ([`zone_awareness_refusal`]).
 const ZONE_COUNT_WORDS: [(i32, &str, &str); 2] =
     [(2, "two", "an even number of"), (3, "three", "a multiple of three")];
+
+/// The requirement a data-node count BELOW the zone count breaks, for `zones_word` zones:
+/// one node per zone is the fewest a deployment spread over that many zones runs, so such a
+/// count is short of the FLOOR rather than short of a multiple, and the service states the
+/// floor it is held to ([`zone_awareness_refusal`]).
+fn minimum_nodes_requirement(zones_word: &str) -> String {
+    format!("a minimum of {zones_word}")
+}
 
 /// How many Availability Zones a cluster asking for zone awareness is placed in, for the
 /// rules below: the count it names, and the SMALLEST supported count where it names none —
@@ -1992,14 +1999,15 @@ pub fn zone_count_refusal(cluster: Option<&ClusterConfig>) -> Option<ValidationE
 ///
 /// `ClusterConfig$ZoneAwarenessEnabled` "indicates whether multiple Availability Zones are
 /// enabled", and the service spreads the cluster's data nodes EVENLY across those zones
-/// ([`super::nodes_per_zone`]) — so a zone-aware cluster's data-node count has to be a
-/// whole MULTIPLE of the number of zones it is placed in, and one that is not describes a
-/// deployment the service cannot provision. The request is refused rather than stored,
-/// stating that ONE requirement — the multiple the count has to be for the number of zones
-/// asked for ([`ZONE_COUNT_WORDS`]) — for every count that does not divide, the counts
-/// below the zone count included: a count of one node over two zones is not an even number
-/// of nodes any more than three is. The sentence names the zone count in words, as the
-/// service states it, and interpolates nothing of the request.
+/// ([`super::nodes_per_zone`]) — so a zone-aware cluster's data-node count has to be at
+/// least one node per zone AND a whole MULTIPLE of the number of zones it is placed in, and
+/// one that is neither describes a deployment the service cannot provision. The request is
+/// refused rather than stored, stating the requirement that count breaks: a count BELOW the
+/// zone count is short of the floor that many zones take, so the sentence states that
+/// minimum ([`minimum_nodes_requirement`]), while a count at or above it that does not
+/// divide is short of a whole spread, so the sentence states the multiple the zone count
+/// asks for ([`ZONE_COUNT_WORDS`]). Both sentences name the zone count in words, as the
+/// service states it, and interpolate nothing of the request.
 ///
 /// `InstanceCount` is "number of data nodes in the cluster", so it is the count judged.
 /// `None` for a cluster that asks for no zone awareness (one zone holds any number of
@@ -2019,9 +2027,13 @@ pub fn zone_awareness_refusal(cluster: Option<&ClusterConfig>) -> Option<Validat
     if nodes > 0 && nodes % zones == 0 {
         return None;
     }
-    let (_, zones_word, requirement) = ZONE_COUNT_WORDS
+    let (_, zones_word, multiple) = ZONE_COUNT_WORDS
         .into_iter()
         .find(|(count, _, _)| *count == zones)?;
+    let requirement = match nodes < zones {
+        true => minimum_nodes_requirement(zones_word),
+        false => multiple.to_string(),
+    };
     Some(ValidationException {
         message: Some(format!(
             "You must choose {requirement} data nodes for a {zones_word} Availability Zone \

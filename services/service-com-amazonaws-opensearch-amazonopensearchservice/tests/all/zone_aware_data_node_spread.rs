@@ -13,14 +13,16 @@
 //! Availability Zones are enabled" and `ClusterConfig$InstanceCount` is the "number of data
 //! nodes in the cluster" (`smithy_query(query="shape",shape="ClusterConfig")`), with
 //! `ZoneAwarenessConfig$AvailabilityZoneCount` publishing "valid values are `2` and `3`" —
-//! so a zone-aware cluster's data-node count has to be a whole MULTIPLE of the number of
-//! zones it is placed in, and one that is not is refused with the modelled
-//! `ValidationException` (HTTP 400) stating that ONE requirement for the zone count asked
-//! for, named in words: an even number of nodes over two zones, a multiple of three over
-//! three. A count BELOW the zone count breaks the same requirement as one above it and is
-//! stated in the same sentence — except for a cluster asking for a standby zone, which is
-//! held to the requirement that deployment is published with, stating the rule and
-//! interpolating nothing.
+//! so a zone-aware cluster's data-node count has to be at least one node per zone AND a
+//! whole MULTIPLE of the number of zones it is placed in, and one that is neither is refused
+//! with the modelled `ValidationException` (HTTP 400) stating the requirement that count
+//! breaks, with the zone count named in words: a count BELOW the zone count is short of the
+//! floor that many zones take, so the sentence states that minimum (a minimum of two nodes
+//! over two zones, a minimum of three over three), while a count at or above the zone count
+//! that does not divide by it is short of a whole spread, so the sentence states the
+//! multiple (an even number of nodes over two zones, a multiple of three over three) —
+//! except for a cluster asking for a standby zone, which is held to the requirement that
+//! deployment is published with, stating the rule and interpolating nothing.
 //!
 //! So the assertions span a SET of inputs rather than one: both supported zone counts, named
 //! and defaulted, at counts below the zone count and above it, with and without a standby
@@ -50,22 +52,25 @@ fn domain_name(prefix: &str, row: usize) -> String {
     format!("{prefix}-{row}")
 }
 
+/// The sentence one broken requirement is stated in: `requirement` is what the deployment's
+/// data-node count has to be ("a minimum of three", "an even number of"), and `zones_word`
+/// the number of Availability Zones named in words.
+fn sentence(requirement: &str, zones_word: &str) -> String {
+    format!(
+        "You must choose {requirement} data nodes for a {zones_word} Availability Zone \
+         deployment"
+    )
+}
+
 /// The clusters whose data-node count the spread rule refuses, each with the sentence the
 /// requirement it breaks is stated in.
 ///
 /// Spans both supported zone counts (named, and the smaller one left to the service's
-/// default), counts below the zone count and counts above it that do not divide by it — one
-/// requirement, stated in one sentence for all of them — and a standby deployment, whose own
-/// published requirement states the rule rather than the zone count.
+/// default), counts below the zone count — which are held to the FLOOR that many zones take
+/// — and counts above it that do not divide by it, which are held to the MULTIPLE, plus a
+/// standby deployment, whose own published requirement states the rule rather than the zone
+/// count.
 fn refused_clusters() -> Vec<(&'static str, Value, String)> {
-    // The sentence: `requirement` is the multiple a deployment in that many zones has to run
-    // ("an even number of" over two zones, "a multiple of three" over three), named in words.
-    let sentence = |requirement: &str, zones_word: &str| {
-        format!(
-            "You must choose {requirement} data nodes for a {zones_word} Availability Zone \
-             deployment"
-        )
-    };
     let two_zones = |nodes: i64| {
         json!({
             "InstanceType": INSTANCE_TYPE,
@@ -86,7 +91,7 @@ fn refused_clusters() -> Vec<(&'static str, Value, String)> {
         (
             "two named zones, one node — below the zone count",
             two_zones(1),
-            sentence("an even number of", "two"),
+            sentence("a minimum of two", "two"),
         ),
         (
             "two named zones, three nodes — above it, not a multiple",
@@ -101,12 +106,12 @@ fn refused_clusters() -> Vec<(&'static str, Value, String)> {
         (
             "three zones, one node — below the zone count",
             three_zones(1),
-            sentence("a multiple of three", "three"),
+            sentence("a minimum of three", "three"),
         ),
         (
             "three zones, two nodes — below the zone count",
             three_zones(2),
-            sentence("a multiple of three", "three"),
+            sentence("a minimum of three", "three"),
         ),
         (
             "three zones, four nodes — above it, not a multiple",
@@ -130,7 +135,7 @@ fn refused_clusters() -> Vec<(&'static str, Value, String)> {
                 "InstanceCount": 1,
                 "ZoneAwarenessEnabled": true,
             }),
-            sentence("an even number of", "two"),
+            sentence("a minimum of two", "two"),
         ),
         (
             "zone awareness with no zone count named, seven nodes",
@@ -276,21 +281,23 @@ fn counts_that_do_not_divide(zones: i64) -> Vec<i64> {
 }
 
 #[tokio::test]
-async fn one_sentence_states_the_requirement_whatever_the_count() {
+async fn the_sentence_states_the_requirement_that_count_breaks() {
     let emulator = Emulator::new();
 
-    // The requirement each supported zone count is published with, in the words the service
-    // names the count in. The zone counts are the published values of
-    // `ZoneAwarenessConfig$AvailabilityZoneCount` ("valid values are `2` and `3`").
-    for (zones, requirement, zones_word) in [
-        (2, "an even number of", "two"),
-        (3, "a multiple of three", "three"),
+    // The two requirements each supported zone count is published with, in the words the
+    // service names the count in: the FLOOR a count below the zone count is short of, and
+    // the MULTIPLE a count at or above it has to be. The zone counts are the published
+    // values of `ZoneAwarenessConfig$AvailabilityZoneCount` ("valid values are `2` and
+    // `3`").
+    for (zones, multiple, minimum, zones_word) in [
+        (2, "an even number of", "a minimum of two", "two"),
+        (3, "a multiple of three", "a minimum of three", "three"),
     ] {
-        let expected = format!(
-            "You must choose {requirement} data nodes for a {zones_word} Availability Zone \
-             deployment"
-        );
         for nodes in counts_that_do_not_divide(zones) {
+            let expected = match nodes < zones {
+                true => sentence(minimum, zones_word),
+                false => sentence(multiple, zones_word),
+            };
             let name = format!("spread-one-{zones}-{nodes}");
             let case = format!("CreateDomain({name}, {nodes} nodes over {zones} zones)");
             let answer = emulator

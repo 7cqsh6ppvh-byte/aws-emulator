@@ -22,6 +22,12 @@
 //!   sees it: a flow the Bedrock Agent plane does not hold is a `resourceNotFoundException`
 //!   EVENT, not a transport-level 404.
 //!
+//! Inside the stream the RESOURCES the call addresses are resolved first
+//! (`crate::state::flow_invocation::resolve_invocation`): a `flowIdentifier`,
+//! `flowAliasIdentifier` or routed version this plane does not hold names nothing to
+//! invoke, so that call earns the `resourceNotFoundException` event whatever else the
+//! request carries — the session it asks to carry on included.
+//!
 //! ## What is real here
 //!
 //! The flow, the alias and the version the alias routes to are the Bedrock Agent build-time
@@ -359,6 +365,19 @@ impl<Eng: Send + Sync + 'static> InvokeFlow<Eng> {
         ctx: &OperationContext<'_>,
         input: &InvokeFlowInput,
     ) -> Result<flows::FlowRun, InStream> {
+        // The resources the call addresses are resolved BEFORE anything else about the
+        // request is judged: a `flowIdentifier`, a `flowAliasIdentifier` or a routed version
+        // this plane does not hold names nothing to invoke, so the caller is told so
+        // whatever else its request carries — the same answer the identical request carrying
+        // nothing else earns. Nothing of the flow RUNS here; the walk happens below, once
+        // the whole request has been judged.
+        flows::resolve_invocation(
+            &*self.engine,
+            ctx,
+            &input.flow_identifier,
+            &input.flow_alias_identifier,
+        )
+        .map_err(in_stream)?;
         // An `executionId` continues a conversation this service is holding open for the
         // caller: "The unique identifier for the current flow execution"
         // (`smithy_query(query="doc",shape="InvokeFlowRequest",member="executionId")`). A
@@ -385,28 +404,36 @@ impl<Eng: Send + Sync + 'static> InvokeFlow<Eng> {
             document,
         )
         .await
-        .map_err(|refusal| match refusal {
-            flows::FlowRefusal::StoreUnavailable => {
-                InStream::Internal("the flow store is unavailable".to_string())
+        .map_err(in_stream)
+    }
+}
+
+/// The stream event a refusal of the run travels as.
+///
+/// One reading for every path that resolves or runs a flow, so the resolution a request is
+/// judged against and the run it earns cannot report the same refusal as different events.
+fn in_stream(refusal: flows::FlowRefusal) -> InStream {
+    match refusal {
+        flows::FlowRefusal::StoreUnavailable => {
+            InStream::Internal("the flow store is unavailable".to_string())
+        }
+        flows::FlowRefusal::NotFound(resource) => {
+            InStream::NotFound(flows::not_found_message(resource))
+        }
+        // An input addressed to a node that is not the flow's input node is a fault in
+        // the REQUEST, named against the flow version being invoked; a flow whose
+        // definition declares no input node at all names none to provide, which leaves
+        // the run depending on something that is not there.
+        flows::FlowRefusal::NotTheInputNode {
+            submitted,
+            input_node,
+        } => match input_node {
+            Some(input_node) => {
+                InStream::Invalid(flows::not_the_input_node_message(&submitted, &input_node))
             }
-            flows::FlowRefusal::NotFound(resource) => {
-                InStream::NotFound(flows::not_found_message(resource))
-            }
-            // An input addressed to a node that is not the flow's input node is a fault in
-            // the REQUEST, named against the flow version being invoked; a flow whose
-            // definition declares no input node at all names none to provide, which leaves
-            // the run depending on something that is not there.
-            flows::FlowRefusal::NotTheInputNode {
-                submitted,
-                input_node,
-            } => match input_node {
-                Some(input_node) => {
-                    InStream::Invalid(flows::not_the_input_node_message(&submitted, &input_node))
-                }
-                None => InStream::DependencyFailed(submitted),
-            },
-            flows::FlowRefusal::Unservable(message) => InStream::Invalid(message),
-        })
+            None => InStream::DependencyFailed(submitted),
+        },
+        flows::FlowRefusal::Unservable(message) => InStream::Invalid(message),
     }
 }
 

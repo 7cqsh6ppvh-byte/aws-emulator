@@ -234,6 +234,27 @@ pub async fn run_resolved<Eng: Send + Sync + 'static>(
     })
 }
 
+/// Resolve what an invocation of these identifiers WOULD run, without running any of it:
+/// the flow, its alias and the version that alias routes to.
+///
+/// The resolution of the resources a call addresses is what decides whether the call has
+/// anything to run at all, so an operation that judges something else about its request —
+/// the session the request asks to carry on, the input it carries — asks this FIRST and
+/// states its own refusal only for a call whose resources resolved. A caller is told the
+/// flow, alias or version it named does not exist whatever else its request carries, which
+/// is the same answer it gets for the identical request carrying nothing else.
+///
+/// Reads the same stores, and refuses with the same [`FlowRefusal`] values, as the run
+/// itself ([`run_resolved`]), so the two cannot disagree about which calls resolve.
+pub fn resolve_invocation<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    flow_identifier: &str,
+    flow_alias_identifier: &str,
+) -> Result<(), FlowRefusal> {
+    routed_definition(engine, ctx, flow_identifier, flow_alias_identifier).map(|_| ())
+}
+
 /// The flow, the alias, the version and the definition one pair of identifiers resolves to,
 /// for a flow that may be invoked at all.
 #[derive(Debug)]
