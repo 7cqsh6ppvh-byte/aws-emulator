@@ -224,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let location_arn = {
             let mut store = state.lock();
-            store.advance_clock(now);
+            store.advance_clock(crate::state::clock_now(&*self.engine));
             if let Some(message) = store.at_capacity(crate::state::ResourceStore::Locations) {
                 return Err(CreateLocationEfsErrorModeled::InvalidRequestException(
                     InvalidRequestException {

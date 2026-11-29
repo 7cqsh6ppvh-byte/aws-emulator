@@ -145,7 +145,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
-        store.advance_clock(::std::time::SystemTime::now());
+        store.advance_clock(crate::state::clock_now(&*self.engine));
         // Two refusals, both worded and classified in `crate::state` so every operation
         // that resolves a `LocationArn` reports them the same way. The service holds a
         // location only because a create stored it, so an ARN that resolves to nothing is

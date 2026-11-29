@@ -28,15 +28,39 @@ const POLL_DEADLINE: Duration = Duration::from_secs(60);
 /// How long a poll loop waits between two looks.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-/// A router with just this service mounted on a fresh engine.
-fn service() -> MultiServiceRouter {
+/// How long each clock-owed transition of a task execution takes: one span per phase of a
+/// run, as this service's own `state::TRANSITION_SPAN` declares it. A case that crosses a
+/// phase boundary moves this emulator's clock on by exactly this much.
+const TRANSITION_SPAN: Duration =
+    service_com_amazonaws_datasync_fmrsservice::state::TRANSITION_SPAN;
+
+/// A router with just this service mounted on a fresh engine, and the engine its state
+/// lives in — which is how a case reaches this emulator's own clock.
+fn service_on_its_own_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(
-        service_com_amazonaws_datasync_fmrsservice::EmulatedService::new(engine),
+        service_com_amazonaws_datasync_fmrsservice::EmulatedService::new(Arc::clone(&engine)),
     );
-    router
+    (router, engine)
+}
+
+/// A router with just this service mounted on a fresh engine.
+fn service() -> MultiServiceRouter {
+    service_on_its_own_engine().0
+}
+
+/// Hold this emulator's clock still, so nothing this service owes falls due until the case
+/// moves the clock itself.
+fn hold_the_clock(engine: &engine::InMemoryEngine) {
+    service_common::clock::stop(engine).expect("the in-memory engine holds a clock");
+}
+
+/// Move this emulator's clock on by `span`, which is how a case crosses a span a
+/// transition is owed after instead of waiting for it.
+fn move_the_clock(engine: &engine::InMemoryEngine, span: Duration) {
+    service_common::clock::advance(engine, span).expect("the in-memory engine holds a clock");
 }
 
 /// One `awsJson1_1` call, returning the HTTP status and the parsed response body.
@@ -1721,14 +1745,15 @@ fn the_options_overlay_restates_the_snapshot_but_for_the_member_it_adds() {
 /// stored when it started, so they only ever move forward and are the same for every
 /// observer.
 ///
-/// Every wait here is for a CONDITION — a phase the clock has made due, a second run
-/// reaching its end — bounded by a deadline far beyond every span this service
-/// schedules, and no claim is made about a window the clock moved through, so how fast
-/// the host answers only ever changes how many looks it takes.
+/// Nothing here waits for time to pass: this emulator's clock is held still, so every
+/// phase is reached by MOVING the clock on by one of the spans the service schedules, and
+/// every read is taken at an instant the case chose. How fast the host runs changes
+/// nothing — neither which phase a read lands in nor how many reads the case gets through.
 #[tokio::test]
 async fn task_execution_phases_advance_only_with_the_clock() {
     let case = "phases";
-    let router = service();
+    let (router, engine) = service_on_its_own_engine();
+    hold_the_clock(&engine);
     let task_arn = create_task(&router, "phase-task").await;
     let execution_arn = string(
         &ok(
@@ -1759,18 +1784,16 @@ async fn task_execution_phases_advance_only_with_the_clock() {
             .unwrap_or_else(|| panic!("case {case:?}: {status:?} is not a modelled phase"))
     };
 
+    // The run is walked one span at a time, so every modelled phase is observed and each
+    // move of the clock crosses exactly one phase boundary: `step` spans past the start,
+    // the clock has carried the run to `order[step]`.
     let mut highest = 0;
     let mut reached_success = false;
-    let deadline = std::time::Instant::now() + POLL_DEADLINE;
-    let mut step = 0;
-    while !reached_success {
-        // Three reads in a row, so what two reads of the same instant report is
-        // judged against the CLOCK and not against how fast the host answered: a read
-        // is a function of the schedule stored when the execution launched, so when
-        // the outer two reads report the same phase the clock crossed no boundary
-        // during the window between them, and the read taken inside that window has
-        // to report the very same body. A window the clock did cross can only carry
-        // the phase forward, never back.
+    for (step, expected) in order.iter().enumerate() {
+        // Three reads with the clock standing still. A read is a function of the schedule
+        // stored when the execution launched, so with the clock held between them all
+        // three have to report the very same body — which is checked at every phase here,
+        // rather than only at the phases a quick host happened to read twice inside.
         let first = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
         let middle = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
         let last = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
@@ -1784,18 +1807,16 @@ async fn task_execution_phases_advance_only_with_the_clock() {
             "case {case:?}: the phase went backwards within step {step}: {first_status:?} \
              then {middle_status:?} then {last_status:?}"
         );
-        if first_rank == last_rank {
-            assert_eq!(
-                first, middle,
-                "case {case:?}: two reads with no phase boundary between them disagreed at \
-                 step {step}, got {first} then {middle}"
-            );
-            assert_eq!(
-                first, last,
-                "case {case:?}: two reads with no phase boundary between them disagreed at \
-                 step {step}, got {first} then {last}"
-            );
-        }
+        assert_eq!(
+            first, middle,
+            "case {case:?}: two reads taken at one instant disagreed at step {step}, got \
+             {first} then {middle}"
+        );
+        assert_eq!(
+            first, last,
+            "case {case:?}: two reads taken at one instant disagreed at step {step}, got \
+             {first} then {last}"
+        );
         for (which, read) in [("second", &middle), ("third", &last)] {
             assert_eq!(
                 first["StartTime"], read["StartTime"],
@@ -1808,29 +1829,30 @@ async fn task_execution_phases_advance_only_with_the_clock() {
             "case {case:?}: phase went backwards at step {step}: {first_status:?} after rank \
              {highest}"
         );
+        // One span per phase, so the phase a read reports is the one the clock was moved
+        // to and no other.
+        assert_eq!(
+            first_status, *expected,
+            "case {case:?}: {step} spans past the start the run reports {expected:?}, got \
+             {first}"
+        );
         highest = last_rank;
         reached_success = last_status == "SUCCESS";
         if reached_success {
             break;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "case {case:?}: the execution never reached SUCCESS; highest phase rank was \
-             {highest}"
-        );
-        step += 1;
-        tokio::time::sleep(POLL_INTERVAL).await;
+        move_the_clock(&engine, TRANSITION_SPAN);
     }
     assert!(
         reached_success,
         "case {case:?}: the execution never reached SUCCESS; highest phase rank was {highest}"
     );
 
-    // Once ended, the execution is stable: every later look reports the same body,
-    // however far the clock has moved past the end. The clock is carried past that end
-    // by work whose CONDITION this waits for — a whole second run, start to SUCCESS, on
-    // a task of its own — rather than by sleeping for a fixed time, so a slow host only
-    // ever means more looks at a body that may not change.
+    // Once ended, the execution is stable: every later look reports the same body, however
+    // far the clock has moved past the end. The clock is MOVED past that end rather than
+    // waited past it, and a second run — a whole execution of a task of its own, start to
+    // SUCCESS — walks its own phases over the same spans, so the finished body is compared
+    // again at every one of them.
     let ended = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
     let other_task = create_task(&router, "phase-task-clock").await;
     let other_execution = string(
@@ -1845,13 +1867,8 @@ async fn task_execution_phases_advance_only_with_the_clock() {
         case,
     );
     let other_describe = serde_json::json!({ "TaskExecutionArn": other_execution });
-    // How many times the finished execution is looked at before the second run's
-    // progress is allowed to end the loop, so the body is compared repeatedly however
-    // quickly the host carried that run to its end.
-    const MINIMUM_LOOKS: usize = 4;
-    let deadline = std::time::Instant::now() + POLL_DEADLINE;
-    let mut look = 0;
-    loop {
+    for (look, expected) in order.iter().enumerate().skip(1) {
+        move_the_clock(&engine, TRANSITION_SPAN);
         let again = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
         assert_eq!(
             ended, again,
@@ -1859,16 +1876,30 @@ async fn task_execution_phases_advance_only_with_the_clock() {
              got {again}"
         );
         let other = ok(&router, "DescribeTaskExecution", other_describe.clone(), case).await;
-        let other_status = string(&other, "Status", case);
-        if look + 1 >= MINIMUM_LOOKS && other_status == "SUCCESS" {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "case {case:?}: the second execution never reached SUCCESS; it last reported \
-             {other_status:?}"
+        assert_eq!(
+            string(&other, "Status", case),
+            *expected,
+            "case {case:?}: {look} spans into the second run it reports {expected:?}, got \
+             {other}"
         );
-        look += 1;
-        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+
+    // And far past the end of both runs, which answers exactly what one span past it did:
+    // a whole run's worth of spans, then an hour.
+    for span in [4 * TRANSITION_SPAN, Duration::from_secs(3_600)] {
+        move_the_clock(&engine, span);
+        let again = ok(&router, "DescribeTaskExecution", describe.clone(), case).await;
+        assert_eq!(
+            ended, again,
+            "case {case:?}: {span:?} further on, a finished execution must report the same \
+             body, got {again}"
+        );
+        let other = ok(&router, "DescribeTaskExecution", other_describe.clone(), case).await;
+        assert_eq!(
+            string(&other, "Status", case),
+            "SUCCESS",
+            "case {case:?}: {span:?} past its end the second run must still report SUCCESS, \
+             got {other}"
+        );
     }
 }

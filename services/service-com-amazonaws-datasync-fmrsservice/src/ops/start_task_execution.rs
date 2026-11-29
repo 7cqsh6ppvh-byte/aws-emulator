@@ -187,6 +187,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
+        // The same moment on the emulator's clock, which this run's phases fall due
+        // against: a reported timestamp is a wall-clock time, a due instant is compared on
+        // the monotonic clock this service owes every transition to.
+        let started = crate::state::Moment::new(crate::state::clock_now(&*self.engine), now);
         // Every bucket access role THIS request names is one DataSync has to take on for
         // the run it configures, so each is resolved before the execution is minted, the
         // same pre-flight `CreateTask` makes for the roles a task's own configuration
@@ -206,9 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A task's queue only moves when the run ahead finishes, which is work the clock
         // owes: the phases of every execution it has made due run before this request
         // reads any task's status.
-        crate::state::transfer::advance_transfers(&*self.engine, ctx.callback(), now).await;
+        crate::state::transfer::advance_transfers(&*self.engine, ctx.callback(), started.instant)
+            .await;
         let mut store = state.lock();
-        store.advance_clock(now);
+        store.advance_clock(started.instant);
 
         let Some(task) = store.tasks.get(&input.task_arn) else {
             return Err(StartTaskExecutionErrorModeled::InvalidRequestException(
@@ -324,9 +329,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // or not it could start it then; a queued run's phases are scheduled from
                 // the instant the run ahead of it ends, so it has no schedule yet.
                 start_time: now,
+                start_instant: started.instant,
                 launch_time: None,
                 end_time: None,
-                schedule: (!queued).then(|| crate::state::ExecutionSchedule::starting_at(now)),
+                schedule: (!queued)
+                    .then(|| crate::state::ExecutionSchedule::starting_at(started)),
                 counters: crate::state::ExecutionCounters::default(),
                 progress: crate::state::ExecutionProgress::default(),
             },
@@ -339,7 +346,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             task.execution_arns.push(execution_arn.clone());
         }
         // The task's own status follows the execution just stored.
-        store.advance_clock(now);
+        store.advance_clock(started.instant);
         drop(store);
 
         Ok(StartTaskExecutionOutput {

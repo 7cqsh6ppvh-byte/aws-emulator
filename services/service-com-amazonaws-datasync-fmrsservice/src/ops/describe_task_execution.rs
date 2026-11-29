@@ -293,7 +293,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What this execution's phases did is work the clock already made due, so it is
         // materialised before anything is reported: a report of a phase is a report of
         // what that phase found.
-        let now = ::std::time::SystemTime::now();
+        let now = crate::state::clock_now(&*self.engine);
         crate::state::transfer::advance_transfers(&*self.engine, ctx.callback(), now).await;
         let mut store = state.lock();
         store.advance_clock(now);
@@ -391,11 +391,12 @@ fn phase_result(execution: &crate::state::TaskExecution) -> TaskExecutionResultD
     // reached it, because it is still waiting in its task's queue and so has no phase
     // instants at all, or because an earlier phase ended the execution.
     let duration = |phase: u8,
-                    from: fn(&crate::state::ExecutionSchedule) -> ::std::time::SystemTime,
-                    to: fn(&crate::state::ExecutionSchedule) -> ::std::time::SystemTime| {
+                    from: fn(&crate::state::ExecutionSchedule) -> crate::state::Moment,
+                    to: fn(&crate::state::ExecutionSchedule) -> crate::state::Moment| {
         let schedule = schedule.as_ref()?;
-        (reported(phase) != crate::state::PhaseStatus::Pending)
-            .then(|| crate::state::millis_between(from(schedule), to(schedule)))
+        (reported(phase) != crate::state::PhaseStatus::Pending).then(|| {
+            crate::state::millis_between(from(schedule).wall, to(schedule).wall)
+        })
     };
     let failed = status == crate::state::TaskExecutionStatus::Error;
 

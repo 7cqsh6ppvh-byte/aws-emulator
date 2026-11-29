@@ -219,10 +219,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx);
-        let now = ::std::time::SystemTime::now();
 
         let mut store = state.lock();
-        store.advance_clock(now);
+        store.advance_clock(crate::state::clock_now(&*self.engine));
 
         // The credential this location ends up with, and the two refusals the ARN
         // itself can earn. An ARN addresses one location of one kind: an unknown ARN

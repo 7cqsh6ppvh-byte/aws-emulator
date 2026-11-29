@@ -148,7 +148,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
-        store.advance_clock(::std::time::SystemTime::now());
+        store.advance_clock(crate::state::clock_now(&*self.engine));
         let held = store
             .resource_tags_mut(&input.resource_arn)
             .map_err(refused)?;

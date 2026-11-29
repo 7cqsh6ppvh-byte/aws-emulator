@@ -169,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = crate::state::listing::page_size(input.max_results);
 
         let mut store = state.lock();
-        store.advance_clock(::std::time::SystemTime::now());
+        store.advance_clock(crate::state::clock_now(&*self.engine));
         // One entry past the page, so a final page is told from a truncated one.
         let mut tags: Vec<TagListEntry> = store
             .resource_tags(&input.resource_arn)

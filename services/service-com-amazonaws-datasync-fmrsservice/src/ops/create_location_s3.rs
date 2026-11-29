@@ -240,7 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let location_arn = {
             let mut store = state.lock();
-            store.advance_clock(now);
+            store.advance_clock(crate::state::clock_now(&*self.engine));
 
             // The agents the request named, resolved against the agents this account has
             // activated: an `AgentArn` this account holds no agent under is refused — in

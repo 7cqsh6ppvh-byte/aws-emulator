@@ -48,7 +48,7 @@ pub mod tagging;
 pub mod transfer;
 
 use std::collections::HashMap;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::ops::types::{
     AzureFederatedIdentityConfig, CmkSecretConfig, CustomSecretConfig, Ec2Config, FilterRule,
@@ -70,6 +70,49 @@ use crate::ops::types::{
 /// every role the configuration names and rejects a contradictory set of options — so a
 /// task it accepted is already validated and its first read reports it `AVAILABLE`.
 pub const TRANSITION_SPAN: Duration = Duration::from_millis(300);
+
+/// What this service reads the clock as: the instant every transition it owes is compared
+/// against.
+///
+/// The emulator's own clock ([`service_common::clock`]), never the process clock, so one
+/// emulator's owed transitions can be held still or crossed deliberately rather than only
+/// by waiting. Running by default, so a span passes for a caller of the served emulator
+/// exactly as it did before.
+pub fn clock_now<Eng: Send + Sync + 'static>(engine: &Eng) -> Instant {
+    ::service_common::clock::now(engine)
+}
+
+/// One moment on both of the clocks this service keeps time by.
+///
+/// A due instant has to be compared on a monotonic clock, and a timestamp a response
+/// reports has to be a wall-clock time, so a moment a schedule is built from carries both
+/// readings of the same moment and the two never drift apart.
+#[derive(Debug, Clone, Copy)]
+pub struct Moment {
+    /// This moment on the emulator's clock ([`clock_now`]), which every due instant is
+    /// compared against.
+    pub instant: Instant,
+    /// The same moment as the wall-clock time a timestamp member reports.
+    pub wall: SystemTime,
+}
+
+impl Moment {
+    /// The moment `instant` on the emulator's clock stands at, which is the wall-clock time
+    /// `wall`.
+    pub fn new(instant: Instant, wall: SystemTime) -> Self {
+        Self { instant, wall }
+    }
+
+    /// The moment `span` after this one, on both clocks. A span that would run off the end
+    /// of either clock's range — which no span this service records comes near — leaves
+    /// that reading where it stands rather than failing.
+    pub fn after(self, span: Duration) -> Self {
+        Self {
+            instant: self.instant.checked_add(span).unwrap_or(self.instant),
+            wall: self.wall.checked_add(span).unwrap_or(self.wall),
+        }
+    }
+}
 
 /// The region segment to use when a request carries no SigV4 credential scope to read
 /// one from (an unsigned request to the emulator).
@@ -766,23 +809,23 @@ impl ExecutionProgress {
 #[derive(Debug, Clone, Copy)]
 pub struct ExecutionSchedule {
     /// `LAUNCHING` -> `PREPARING`; also the execution's `LaunchTime`.
-    pub launched_at: SystemTime,
+    pub launched_at: Moment,
     /// `PREPARING` -> `TRANSFERRING`.
-    pub transfer_at: SystemTime,
+    pub transfer_at: Moment,
     /// `TRANSFERRING` -> `VERIFYING`.
-    pub verify_at: SystemTime,
+    pub verify_at: Moment,
     /// `VERIFYING` -> `SUCCESS`; also the execution's `EndTime`.
-    pub finished_at: SystemTime,
+    pub finished_at: Moment,
 }
 
 impl ExecutionSchedule {
     /// The schedule for an execution started at `start`, one [`TRANSITION_SPAN`] per phase.
-    pub fn starting_at(start: SystemTime) -> Self {
+    pub fn starting_at(start: Moment) -> Self {
         Self {
-            launched_at: start + TRANSITION_SPAN,
-            transfer_at: start + 2 * TRANSITION_SPAN,
-            verify_at: start + 3 * TRANSITION_SPAN,
-            finished_at: start + 4 * TRANSITION_SPAN,
+            launched_at: start.after(TRANSITION_SPAN),
+            transfer_at: start.after(2 * TRANSITION_SPAN),
+            verify_at: start.after(3 * TRANSITION_SPAN),
+            finished_at: start.after(4 * TRANSITION_SPAN),
         }
     }
 }
@@ -827,6 +870,10 @@ pub struct TaskExecution {
     pub tags: Vec<TagListEntry>,
     pub task_mode: String,
     pub start_time: SystemTime,
+    /// The same instant on the emulator's clock, which this execution's phases are
+    /// measured from. Kept beside `start_time` because a due instant has to be compared on
+    /// a monotonic clock while a reported timestamp has to be a wall-clock time.
+    pub start_instant: Instant,
     pub launch_time: Option<SystemTime>,
     pub end_time: Option<SystemTime>,
     /// When this execution's phases fall due, once it has LAUNCHED.
@@ -849,7 +896,7 @@ impl TaskExecution {
     /// whose work has run established. The execution never reports a phase as behind it
     /// until that phase's work is recorded, and it ends in `ERROR` once the clock passes
     /// the end of a phase that failed.
-    pub fn status_at(&self, now: SystemTime) -> TaskExecutionStatus {
+    pub fn status_at(&self, now: Instant) -> TaskExecutionStatus {
         if self.schedule.is_none() {
             return TaskExecutionStatus::Queued;
         }
@@ -869,17 +916,17 @@ impl TaskExecution {
 
     /// How many phase boundaries the clock has carried this execution past at `now`: 0
     /// while it is still queued or launching, 4 once its last phase's span has elapsed.
-    pub fn clock_index(&self, now: SystemTime) -> u8 {
+    pub fn clock_index(&self, now: Instant) -> u8 {
         let Some(schedule) = self.schedule else {
             return 0;
         };
-        if now >= schedule.finished_at {
+        if now >= schedule.finished_at.instant {
             4
-        } else if now >= schedule.verify_at {
+        } else if now >= schedule.verify_at.instant {
             3
-        } else if now >= schedule.transfer_at {
+        } else if now >= schedule.transfer_at.instant {
             2
-        } else if now >= schedule.launched_at {
+        } else if now >= schedule.launched_at.instant {
             1
         } else {
             0
@@ -888,14 +935,14 @@ impl TaskExecution {
 
     /// How many of this execution's phases the clock has made DUE at `now` — a phase
     /// falls due at the END of its own span, which is where its work becomes observable.
-    pub fn phases_due(&self, now: SystemTime) -> u8 {
+    pub fn phases_due(&self, now: Instant) -> u8 {
         self.clock_index(now).saturating_sub(1).min(3)
     }
 
     /// When this execution ended, if it has: the end of its last phase, or the end of
     /// the phase that failed. An execution still waiting in its task's queue has no
     /// phase instants at all, so it has not ended.
-    pub fn ended_at(&self) -> Option<SystemTime> {
+    pub fn ended_at(&self) -> Option<Moment> {
         let schedule = self.schedule?;
         match self.progress.failed_phase() {
             Some(0) => Some(schedule.transfer_at),
@@ -974,7 +1021,7 @@ impl ComAmazonawsDatasyncFmrsserviceState {
     /// An execution finishing is what releases its task, so the two steps repeat until
     /// nothing moves: a queue of executions whose spans are all behind `now` settles in
     /// one call, in the order it was queued.
-    pub fn advance_clock(&mut self, now: SystemTime) {
+    pub fn advance_clock(&mut self, now: Instant) {
         loop {
             self.settle_executions(now);
             if !self.launch_head_of_each_queue() {
@@ -986,15 +1033,17 @@ impl ComAmazonawsDatasyncFmrsserviceState {
     /// Carry every LAUNCHED execution to the status, launch time and end time the clock
     /// has made due at `now`, and report each task in the status its own most recent
     /// execution puts it in.
-    fn settle_executions(&mut self, now: SystemTime) {
+    fn settle_executions(&mut self, now: Instant) {
         for execution in self.task_executions.values_mut() {
             execution.status = execution.status_at(now);
             let launched_at = execution.schedule.map(|schedule| schedule.launched_at);
-            if execution.launch_time.is_none() && launched_at.is_some_and(|due| now >= due) {
-                execution.launch_time = launched_at;
+            if execution.launch_time.is_none()
+                && launched_at.is_some_and(|due| now >= due.instant)
+            {
+                execution.launch_time = launched_at.map(|moment| moment.wall);
             }
             if execution.status.is_terminal() && execution.end_time.is_none() {
-                execution.end_time = execution.ended_at();
+                execution.end_time = execution.ended_at().map(|moment| moment.wall);
             }
         }
 
@@ -1047,9 +1096,9 @@ impl ComAmazonawsDatasyncFmrsserviceState {
             // task, whose end is when this one starts.
             let starts_at = executions
                 .iter()
-                .filter_map(|execution| execution.end_time)
-                .max()
-                .unwrap_or(head.start_time);
+                .filter_map(|execution| execution.ended_at())
+                .max_by_key(|moment| moment.instant)
+                .unwrap_or_else(|| Moment::new(head.start_instant, head.start_time));
             let head_arn = head.arn.clone();
             if let Some(head) = self.task_executions.get_mut(&head_arn) {
                 head.schedule = Some(ExecutionSchedule::starting_at(starts_at));

@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
-        store.advance_clock(::std::time::SystemTime::now());
+        store.advance_clock(crate::state::clock_now(&*self.engine));
         // An ARN addresses one location of one kind: an unknown ARN and an ARN naming
         // another kind of location are both refused, worded in `crate::state`.
         let (location, hdfs) = store.hdfs_location(&input.location_arn).map_err(|refusal| {

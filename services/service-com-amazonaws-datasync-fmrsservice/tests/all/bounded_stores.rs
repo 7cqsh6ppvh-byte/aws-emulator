@@ -365,6 +365,7 @@ fn filler_task(arn: &str, seq: u64) -> state::Task {
 /// A stored task execution, for filling the task-execution store.
 fn filler_execution(arn: &str, task_arn: &str) -> state::TaskExecution {
     let now = SystemTime::now();
+    let started = state::Moment::new(std::time::Instant::now(), now);
     state::TaskExecution {
         arn: arn.to_string(),
         seq: 0,
@@ -378,9 +379,10 @@ fn filler_execution(arn: &str, task_arn: &str) -> state::TaskExecution {
         tags: Vec::new(),
         task_mode: "BASIC".to_string(),
         start_time: now,
+        start_instant: started.instant,
         launch_time: None,
         end_time: None,
-        schedule: Some(state::ExecutionSchedule::starting_at(now)),
+        schedule: Some(state::ExecutionSchedule::starting_at(started)),
         counters: state::ExecutionCounters::default(),
         progress: state::ExecutionProgress::default(),
     }}

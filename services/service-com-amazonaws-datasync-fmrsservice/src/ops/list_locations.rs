@@ -164,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let filters = input.filters.unwrap_or_default();
 
         let mut store = state.lock();
-        store.advance_clock(::std::time::SystemTime::now());
+        store.advance_clock(crate::state::clock_now(&*self.engine));
 
         // Every location the request asks for, in creation order, from the cursor on.
         let mut matching: Vec<(u64, LocationListEntry)> = Vec::new();

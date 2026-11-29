@@ -165,7 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Each entry reports its execution's status, and an execution's phases are work
         // the clock owes, materialised before the page is built.
-        let now = ::std::time::SystemTime::now();
+        let now = crate::state::clock_now(&*self.engine);
         crate::state::transfer::advance_transfers(&*self.engine, ctx.callback(), now).await;
         let mut store = state.lock();
         store.advance_clock(now);

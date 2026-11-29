@@ -37,7 +37,7 @@
 //! about the transfer.
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
+use std::time::Instant;
 
 use ::smithy_server_runtime::EmbeddedEmulator;
 
@@ -134,7 +134,7 @@ const SIMPLE_PATTERN: &str = "SIMPLE_PATTERN";
 pub async fn advance_transfers<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: &EmbeddedEmulator,
-    now: SystemTime,
+    now: Instant,
 ) {
     let Some(state) = super::service_state(engine) else {
         return;
@@ -342,7 +342,7 @@ impl ComAmazonawsDatasyncFmrsserviceState {
     /// An execution whose task or locations this service no longer holds still runs its
     /// phases — they have no work to do, and an execution that could never finish would
     /// never leave its task's `RUNNING` status.
-    fn next_due_phase(&self, now: SystemTime) -> Option<DuePhase> {
+    fn next_due_phase(&self, now: Instant) -> Option<DuePhase> {
         let execution = self.task_executions.values().find(|execution| {
             execution.progress.failed_phase().is_none()
                 && execution.progress.settled() < execution.phases_due(now)

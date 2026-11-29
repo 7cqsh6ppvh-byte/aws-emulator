@@ -244,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let location_arn = {
             let mut store = state.lock();
-            store.advance_clock(now);
+            store.advance_clock(crate::state::clock_now(&*self.engine));
 
             // The pre-flight DataSync performs before it stores the location: an
             // `AgentArn` this account holds no agent under is refused — in the words the

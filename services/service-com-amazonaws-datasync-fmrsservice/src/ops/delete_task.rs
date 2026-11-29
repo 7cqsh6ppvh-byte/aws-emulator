@@ -144,7 +144,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
-        store.advance_clock(::std::time::SystemTime::now());
+        store.advance_clock(crate::state::clock_now(&*self.engine));
         let Some(task) = store.tasks.remove(&input.task_arn) else {
             return Err(DeleteTaskErrorModeled::InvalidRequestException(
                 crate::state::task_not_found(&input.task_arn),

@@ -225,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
-        store.advance_clock(now);
+        store.advance_clock(crate::state::clock_now(&*self.engine));
 
         for arn in [
             &input.source_location_arn,
