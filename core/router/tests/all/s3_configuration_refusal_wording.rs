@@ -528,11 +528,11 @@ async fn a_replication_destination_that_can_take_no_replica_is_refused() {
 ///
 /// The rows span what the rule generalises over: each documented pairing a container can state
 /// one half of (`ReplicationTime` without the `Metrics` that measure it, an
-/// `AccessControlTranslation` without the `Account` whose the replicas become, a rule's
-/// `SourceSelectionCriteria` without the `EncryptionConfiguration` the replicas are sealed
-/// under), the one storage class no replica may be stored in, and — the rows that show the rule
-/// is the PAIRING and not the member — a destination naming `Metrics` on its own and one naming
-/// both halves, both of which are stored.
+/// `AccessControlTranslation` without the `Account` whose the replicas become, a rule that OPTS
+/// IN to the objects stored under SSE-KMS without the `EncryptionConfiguration` naming the key
+/// its replicas are sealed under), the one storage class no replica may be stored in, and — the
+/// rows that show the rule is the PAIRING and not the member — a destination naming `Metrics` on
+/// its own and one naming both halves, both of which are stored.
 #[tokio::test]
 async fn a_replication_destination_whose_members_do_not_pair_is_refused() {
     let router = emulator();
@@ -565,15 +565,15 @@ async fn a_replication_destination_whose_members_do_not_pair_is_refused() {
             "AccessControlTranslation with no Account beside it",
             "<AccessControlTranslation><Owner>Destination</Owner></AccessControlTranslation>",
             "",
-            "AccessControlTranslation cannot be specified without Account.",
+            "Account must be specified if the Owner in AccessControlTranslation has a value",
         ),
         (
-            "SourceSelectionCriteria with no EncryptionConfiguration beside it",
+            "an opt-in to the SSE-KMS objects with no replica key beside it",
             "",
             "<SourceSelectionCriteria><SseKmsEncryptedObjects><Status>Enabled</Status>\
              </SseKmsEncryptedObjects></SourceSelectionCriteria>",
-            "EncryptionConfiguration must be specified when SourceSelectionCriteria is \
-             specified.",
+            "ReplicaKmsKeyID or UseSourceMultiRegionKey must be specified in \
+             EncryptionConfiguration when SseKmsEncryptedObjects is enabled.",
         ),
         (
             "the storage class no replica may be stored in",

@@ -24,7 +24,12 @@
 //! carry (`DeleteMarkerReplication`, `SourceSelectionCriteria`'s two, `Account`,
 //! `StorageClass`, `AccessControlTranslation`, `EncryptionConfiguration`, `Metrics` with its
 //! `EventThreshold`, `ReplicationTime` with its `Time`), and the template SPELLING (JSON and
-//! YAML). The second test is the other half of the same rule: a declaration missing a member
+//! YAML). Every row declares a configuration Amazon S3 ACCEPTS, because what is under test is
+//! the declaration reaching it: a tag-scoped rule therefore carries
+//! `DeleteMarkerReplication` `Status` `Disabled`, which is what the API requires of one ("if
+//! your `Filter` includes a `Tag` element … the `DeleteMarkerReplication` `Status` must be set
+//! to Disabled, because Amazon S3 does not support replicating delete markers for tag-based
+//! rules"). The second test is the other half of the same rule: a declaration missing a member
 //! the API REQUIRES fails that resource with a reason naming the member, rather than
 //! completing the stack with a configuration the bucket never carried — the rows there span
 //! every required member of the property.
@@ -118,7 +123,7 @@ const JSON_TEMPLATE: &str = r#"{"Resources":{
          "Role":{"Fn::GetAtt":["ReplicationRole","Arn"]},
          "Rules":[{
            "Id":"every-tagged-report","Status":"Enabled","Priority":7,
-           "DeleteMarkerReplication":{"Status":"Enabled"},
+           "DeleteMarkerReplication":{"Status":"Disabled"},
            "Filter":{"And":{"Prefix":"reports/","TagFilters":[
              {"Key":"tier","Value":"gold"},{"Key":"team","Value":"search"}]}},
            "SourceSelectionCriteria":{

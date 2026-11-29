@@ -14,7 +14,13 @@
 //! `Destination.Bucket` that is not an S3 bucket ARN (`InvalidArgument`), or a destination
 //! objects could never be replicated into — one that does not exist, keeps no object versions,
 //! is the source bucket itself, or whose members do not describe a destination S3 can write
-//! (`InvalidRequest`).
+//! (`InvalidRequest`). Everything else a configuration has to satisfy on the request alone —
+//! its rule ids, which schema each rule is written in, the account its destination is owned
+//! by, the time its Replication Time Control asks for, the replica key a rule opting in to
+//! SSE-KMS objects needs, and the prefixes two of its rules cover — is the crate's one reading
+//! of those rules ([`crate::state::replication_configuration_refusal`]), read over the
+//! container, with the DOCUMENT it arrived as judged before the store is reached
+//! ([`crate::state::replication_document_refusal`]).
 //!
 //! The read side is `GetBucketReplication`, implemented in the same change so a put can be
 //! read back; `DeleteBucketReplication` is still the scaffold's 501 and is its own stub
@@ -256,6 +262,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // The DOCUMENT is judged on the request's own bytes BEFORE the store is reached: one
+        // of the rules a configuration has to satisfy is about the elements the caller
+        // SPELLED, which a parsed container no longer carries
+        // ([`crate::state::replication_document_refusal`]), and walking a caller's payload is
+        // work this service's guard is not held across. The verdict is answered where every
+        // other rule of the configuration is, so the refusals keep their order.
+        let document_refusal = crate::service::wire::request_document()
+            .as_deref()
+            .and_then(crate::state::replication_document_refusal);
+
         // Every refusal below is decided BEFORE anything is written, so a refused put
         // leaves the bucket's current configuration exactly as it was; and the bucket is
         // looked up FIRST, so a request naming a bucket this emulator does not hold
@@ -325,11 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_ARGUMENT_CODE,
                 crate::state::INVALID_ARGUMENT_STATUS,
-                format!(
-                    "ReplicationConfiguration.Role must be the ARN of an IAM role \
-                     (arn:<partition>:iam::<account>:role/<name>), got {:?}",
-                    configuration.role
-                ),
+                INVALID_ROLE_MESSAGE,
             ));
         }
 
@@ -434,6 +446,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And every rule the configuration has to satisfy on the REQUEST alone — the rule
+        // ids it names, the schema each rule is written in, the account its destination is
+        // owned by, the time its Replication Time Control asks for, the key a rule opting in
+        // to SSE-KMS objects seals its replicas under, and the prefixes two of its rules
+        // cover — read through the crate's one reading of those rules
+        // ([`crate::state::replication_configuration_refusal`]), after the verdict on the
+        // document the request arrived as, and before anything is written.
+        if let Some(refusal) = document_refusal
+            .or_else(|| crate::state::replication_configuration_refusal(configuration))
+        {
+            // A refusal that names the member it is about is answered through the one place
+            // this service attaches the `<ArgumentName>` / `<ArgumentValue>` pair; everything
+            // else carries its code, status and sentence alone.
+            return Err(match refusal.argument_name {
+                Some(member) => crate::scaffolded::Scaffolded::invalid_argument(
+                    member,
+                    refusal.argument_value.as_deref(),
+                    refusal.message,
+                ),
+                None => crate::scaffolded::Scaffolded::unmodeled(
+                    refusal.code,
+                    refusal.status,
+                    refusal.message,
+                ),
+            });
+        }
+
         // "Creates a replication configuration or replaces an existing one": the payload
         // is the complete container, so what it names becomes the bucket's replication
         // configuration in full.
@@ -535,11 +574,9 @@ const DESTINATION_IS_THE_SOURCE_MESSAGE: &str =
 ///   that owns the destination bucket", and `Account` is "the account ID of the destination
 ///   bucket owner … if you direct Amazon S3 to change replica ownership … by specifying the
 ///   `AccessControlTranslation` property" — so the translation says WHOSE the replicas become
-///   and names nobody without the account beside it;
-/// * `EncryptionConfiguration`: "if `SourceSelectionCriteria` is specified, you must specify
-///   this element" (`Destination$EncryptionConfiguration`) — the criteria select the
-///   KMS-encrypted objects to replicate, which nothing can be re-encrypted for without the key
-///   the replica is sealed under;
+///   and names nobody without the account beside it. An `Account` the document DID name and
+///   that is no account id is a value that is not one for that member, which is the refusal
+///   [`crate::state::replication_configuration_refusal`] reads it under;
 /// * and the `StorageClass` a replica is stored in has to be one a replica can be stored in:
 ///   "`FSX_OPENZFS` is not an accepted value when replicating objects"
 ///   (`Destination$StorageClass`) — that class holds the objects of an Amazon FSx file system,
@@ -556,13 +593,10 @@ fn destination_members_refusal(rule: &ReplicationRule) -> Option<PutBucketReplic
         ))
     };
     if destination.replication_time.is_some() && destination.metrics.is_none() {
-        return invalid(REPLICATION_TIME_AND_METRICS_MESSAGE);
+        return invalid(crate::state::REPLICATION_TIME_AND_METRICS_MESSAGE);
     }
     if destination.access_control_translation.is_some() && destination.account.is_none() {
         return invalid(ACCESS_CONTROL_TRANSLATION_NEEDS_ACCOUNT_MESSAGE);
-    }
-    if rule.source_selection_criteria.is_some() && destination.encryption_configuration.is_none() {
-        return invalid(SOURCE_SELECTION_NEEDS_ENCRYPTION_MESSAGE);
     }
     if destination.storage_class.as_deref() == Some(UNREPLICATED_STORAGE_CLASS) {
         return invalid(UNREPLICATED_STORAGE_CLASS_MESSAGE);
@@ -579,21 +613,16 @@ const UNREPLICATED_STORAGE_CLASS: &str = "FSX_OPENZFS";
 const UNREPLICATED_STORAGE_CLASS_MESSAGE: &str =
     "FSX_OPENZFS is not an accepted value when replicating objects.";
 
-/// The `<Message>` S3 refuses a destination asking for `ReplicationTime` without `Metrics`
-/// with: the requirement itself, as fixed text naming the two members and both ways to satisfy
-/// it. Nothing of the request is in it.
-const REPLICATION_TIME_AND_METRICS_MESSAGE: &str =
-    "Replication destination must contain both ReplicationTime and Metrics or neither.";
-
 /// The `<Message>` S3 refuses a destination naming `AccessControlTranslation` and no `Account`
-/// with: the requirement itself, as fixed text naming the two members.
+/// with: the requirement itself, as fixed text naming the two members and which of them is
+/// owed when the other has a value.
 const ACCESS_CONTROL_TRANSLATION_NEEDS_ACCOUNT_MESSAGE: &str =
-    "AccessControlTranslation cannot be specified without Account.";
+    "Account must be specified if the Owner in AccessControlTranslation has a value";
 
-/// And for a rule naming `SourceSelectionCriteria` whose destination names no
-/// `EncryptionConfiguration`.
-const SOURCE_SELECTION_NEEDS_ENCRYPTION_MESSAGE: &str =
-    "EncryptionConfiguration must be specified when SourceSelectionCriteria is specified.";
+/// The `<Message>` S3 refuses a `Role` that is not an IAM role ARN with: the fixed sentence
+/// S3 publishes for that member, naming neither the value the request carried nor the form the
+/// member takes — the member is what says which value was not a role.
+const INVALID_ROLE_MESSAGE: &str = "Invalid Role specified in replication configuration";
 
 /// The element a V2 `ReplicationRule` leaves out, or `None` when it names each one the schema
 /// requires of it beside the `@required` `Status`.

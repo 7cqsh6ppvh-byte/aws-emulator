@@ -1056,10 +1056,15 @@ impl ComAmazonawsS3Amazons3State {
         key: &str,
         access: &replication::RoleAccess,
     ) -> Option<ObjectReplication> {
-        // The tag set alone, because that is all the SELECTION needs: a bucket with no
-        // configuration — and a key no rule covers — pays no copy of the object at all.
-        let tags = self.bucket(bucket)?.object(key)?.tags.clone();
-        let destinations = replication::destinations(self, bucket, key, &tags);
+        // The tag set and the ENCRYPTION alone, because that is all the SELECTION needs: a
+        // bucket with no configuration — and a key no rule covers — pays no copy of the
+        // object at all.
+        let selected = {
+            let version = self.bucket(bucket)?.object(key)?;
+            (version.tags.clone(), version.encryption.uses_kms())
+        };
+        let (tags, encrypted_with_kms) = selected;
+        let destinations = replication::destinations(self, bucket, key, &tags, encrypted_with_kms);
         if destinations.is_empty() {
             return None;
         }
@@ -1113,6 +1118,8 @@ impl ComAmazonawsS3Amazons3State {
                 &source_version,
                 target.storage_class.as_deref(),
                 SystemTime::now(),
+                self.bucket(&target.bucket)
+                    .is_some_and(Bucket::object_lock_enabled),
             );
             let written = self.put_replica(
                 &target.bucket,
@@ -1187,7 +1194,11 @@ impl ComAmazonawsS3Amazons3State {
         if access.copies_nothing() {
             return 0;
         }
-        let marked: Vec<String> = replication::destinations(self, bucket, key, &[])
+        // A delete MARKER is not an object stored under any encryption, so the source
+        // selection that withholds the KMS-encrypted objects of a rule has nothing to
+        // withhold here: what decides whether a marker travels is the rule's own
+        // `DeleteMarkerReplication` ([`replication::replicates_delete_markers`]).
+        let marked: Vec<String> = replication::destinations(self, bucket, key, &[], false)
             .into_iter()
             .filter(|target| target.delete_markers && target.bucket != bucket)
             // A destination the ROLE may not lay a replicated delete in is left unmarked, the
@@ -1212,6 +1223,90 @@ impl ComAmazonawsS3Amazons3State {
             }
         }
         laid
+    }
+
+    /// Replicate the METADATA the version of `key` addressed by `version_id` in the bucket
+    /// named `bucket` now carries, reporting how many replicas it reached.
+    ///
+    /// Replication keeps a replica in step with its source, and what a later call changes
+    /// about a replicated version — its ACL, its tag set and, where the destination locks
+    /// objects, its Object Lock retention and legal hold — is replicated like the version
+    /// itself ([`replication::apply_replicated_metadata`] is the one place that says which
+    /// members those are, and the one [`replication::replica_of`] takes them from when the
+    /// copy is first written). Nothing of the replica's own bytes, entity tag or version id is
+    /// touched, and no version is stored: this is a change to a copy that is already there.
+    ///
+    /// The copy it reaches is the replica of THIS version: the one the destination holds under
+    /// the same key and the same version id, which is the id a replica keeps
+    /// ([`Self::put_replica`]). A destination holding no such version, or holding one that is
+    /// not a replica — an object a caller wrote there itself — is left exactly as it is, so a
+    /// metadata change can never be written over a version replication did not make.
+    ///
+    /// Every destination is the one a covering rule names, read through the same report the
+    /// write path reads ([`replication::destinations`]), under the same role
+    /// ([`replication::role_access`]) and bounded by the same
+    /// [`MAX_REPLICATION_DESTINATIONS_PER_WRITE`] ceiling: a role S3 cannot act as reaches
+    /// nothing, and one that may not write a destination's objects leaves that destination's
+    /// copy as it was.
+    ///
+    /// Called by the call that made the change, after the store accepted it, so a refused
+    /// change replicates nothing.
+    pub fn replicate_metadata(
+        &mut self,
+        bucket: &str,
+        key: &str,
+        version_id: Option<&str>,
+        access: &replication::RoleAccess,
+    ) -> usize {
+        if access.copies_nothing() {
+            return 0;
+        }
+        let Some(source_version) = self
+            .bucket(bucket)
+            .and_then(|held| held.addressed_object(key, version_id))
+            .cloned()
+        else {
+            return 0;
+        };
+        let targets: Vec<String> = replication::destinations(
+            self,
+            bucket,
+            key,
+            &source_version.tags,
+            source_version.encryption.uses_kms(),
+        )
+        .into_iter()
+        .filter(|target| target.bucket != bucket)
+        .filter(|target| access.may_replicate_object(&target.bucket))
+        .map(|target| target.bucket)
+        .take(MAX_REPLICATION_DESTINATIONS_PER_WRITE)
+        .collect();
+        let mut reached = 0usize;
+        for destination in targets {
+            let locks_objects = self
+                .bucket(&destination)
+                .is_some_and(Bucket::object_lock_enabled);
+            let Some(held) = self.buckets.get_mut(&destination) else {
+                continue;
+            };
+            let Some(replica) =
+                held.addressed_object_mut(key, source_version.version_id.as_deref())
+            else {
+                continue;
+            };
+            // Only a REPLICA is kept in step: an object a caller wrote into the destination
+            // itself is that caller's, whatever key it is under.
+            if !replica
+                .replication
+                .as_ref()
+                .is_some_and(|record| record.settled == REPLICATION_STATUS_REPLICA)
+            {
+                continue;
+            }
+            replication::apply_replicated_metadata(replica, &source_version, locks_objects);
+            reached += 1;
+        }
+        reached
     }
 
     /// Record `upload` as a new multipart upload in progress in the bucket named

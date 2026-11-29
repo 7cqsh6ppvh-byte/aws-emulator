@@ -1065,6 +1065,30 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
                 format!("Invalid target Storage class for {action} action"),
             )
         }
+        // `PutBucketReplication`'s container: a tag predicate's KEY is the one member of it
+        // the model can refuse by itself (`Tag$Key` targets `ObjectKey`, `length {min 1}`, and
+        // is itself `@required`), and a key of no characters is a key the predicate cannot
+        // select by rather than a document whose shape is wrong — which S3 reports against the
+        // KEY, in this family's own sentence for it
+        // ([`crate::state::EMPTY_TAG_KEY_MESSAGE`]), under the code it answers a
+        // configuration it cannot apply with.
+        //
+        // Nothing else in the container is refused here: every other rule it breaks is one the
+        // model cannot state, which the handler's own validator refuses
+        // ([`crate::state::replication_configuration_refusal`]).
+        "replicationConfiguration" => {
+            if !matches!(
+                violation.kind,
+                ViolationKind::MinLength(_) | ViolationKind::MissingRequiredMember
+            ) || !violation.path.split('.').any(|segment| segment == "key")
+            {
+                return None;
+            }
+            (
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::EMPTY_TAG_KEY_MESSAGE.to_string(),
+            )
+        }
         // `PutBucketLifecycleConfiguration`'s
         // `x-amz-transition-default-minimum-object-size` header: the value "indicates which
         // default minimum object size behavior is applied" (that member's own

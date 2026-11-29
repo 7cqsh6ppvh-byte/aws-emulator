@@ -4607,6 +4607,8 @@ mod policy_principal_form;
 mod read_encryption_headers;
 // The wire codes, statuses and sentences a refusal of this service carries.
 mod refusals;
+// What a submitted replication configuration has to say before S3 records it.
+mod replication_configuration;
 // The renames this store has performed, remembered by the client token that asked for them.
 mod renames;
 // One session `CreateSession` vended, and what it is scoped to.
@@ -4651,6 +4653,7 @@ pub use policy_resource_target::*;
 pub use public_access_block_document::*;
 pub use read_encryption_headers::*;
 pub use refusals::*;
+pub use replication_configuration::*;
 pub use renames::*;
 pub use sessions::*;
 pub use sse_customer::{

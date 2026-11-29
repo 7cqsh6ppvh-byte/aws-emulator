@@ -328,6 +328,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // The role the bucket replicates under, resolved BEFORE the store is locked (the
+        // resolution reaches IAM, so it cannot be made under this service's guard): an Object
+        // Lock retention is part of what replication keeps a replica in step with, and every
+        // copy it makes is made under that role.
+        let replication_role =
+            crate::state::replication::role_access(&*self.engine, ctx, &input.bucket).await;
         let mut store = state.lock();
         let version_id = input.version_id.as_deref();
 
@@ -478,6 +484,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(crate::service::object_write::store_full());
             }
         }
+
+        // The retention a replicated version now carries reaches the replicas of that
+        // version: replication keeps a replica in step with its source, so the change is
+        // replicated like the version itself
+        // ([`crate::state::ComAmazonawsS3Amazons3State::replicate_metadata`]) — to a
+        // destination that locks objects, which is the only bucket that could report one.
+        let _ = store.replicate_metadata(&input.bucket, &input.key, version_id, &replication_role);
 
         // Placing a retention is an object event of its own (`s3:ObjectRetention:Put`),
         // published to whatever destinations the bucket's notification configuration names

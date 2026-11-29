@@ -319,8 +319,26 @@ pub fn destination_bucket(arn: &str) -> Option<&str> {
 /// exactly one `Prefix`, `Tag`, or an `And` child element", `ReplicationRuleFilter`), and a
 /// rule carrying neither covers the whole bucket ("To include all objects in a bucket,
 /// specify an empty string", `ReplicationRule$Prefix`).
-pub fn covers(rule: &ReplicationRule, key: &str, tags: &[ResourceTag]) -> bool {
+///
+/// `encrypted_with_kms` is what the SOURCE SELECTION is read over beside the key and the
+/// tags: "by default, Amazon S3 doesn't replicate objects that are stored at rest using
+/// server-side encryption with KMS keys. To replicate Amazon Web Services KMS-encrypted
+/// objects, add the following: `SourceSelectionCriteria`, `SseKmsEncryptedObjects`, `Status`,
+/// …" (`PutBucketReplication`'s own documentation), so such an object is covered only by a
+/// rule that OPTS IN to it ([`selects_kms_encrypted_objects`]) however widely the rule's key
+/// selection reaches. An object stored under any other kind of encryption is covered by the
+/// key selection alone: the criteria ADD the KMS-encrypted objects to what a rule replicates,
+/// they do not narrow it.
+pub fn covers(
+    rule: &ReplicationRule,
+    key: &str,
+    tags: &[ResourceTag],
+    encrypted_with_kms: bool,
+) -> bool {
     if rule.status != RULE_ENABLED {
+        return false;
+    }
+    if encrypted_with_kms && !selects_kms_encrypted_objects(rule) {
         return false;
     }
     if let Some(prefix) = rule.prefix.as_deref() {
@@ -330,6 +348,24 @@ pub fn covers(rule: &ReplicationRule, key: &str, tags: &[ResourceTag]) -> bool {
         None => true,
         Some(filter) => filter_covers(filter, key, tags),
     }
+}
+
+/// Whether `rule` opts in to replicating the objects stored under SSE-KMS: its
+/// `SourceSelectionCriteria` names `SseKmsEncryptedObjects` with the status that selects them
+/// ("specifies whether Amazon S3 replicates objects created with server-side encryption using
+/// an Amazon Web Services KMS key stored in Amazon Web Services Key Management Service",
+/// `SseKmsEncryptedObjects$Status`).
+///
+/// A rule naming no criteria, or criteria naming only `ReplicaModifications`, opts in to none:
+/// that is the DEFAULT this emulator reports, and it is what makes such an object's
+/// `x-amz-replication-status` absent rather than pending.
+pub fn selects_kms_encrypted_objects(rule: &ReplicationRule) -> bool {
+    rule.source_selection_criteria
+        .as_ref()
+        .and_then(|criteria| criteria.sse_kms_encrypted_objects.as_ref())
+        .is_some_and(|objects| {
+            objects.status == super::SSE_KMS_ENCRYPTED_OBJECTS_ENABLED
+        })
 }
 
 /// Whether `filter` selects the object at `key` carrying `tags`: its one `Prefix`, its one
@@ -362,14 +398,41 @@ fn filter_covers(filter: &ReplicationRuleFilter, key: &str, tags: &[ResourceTag]
 
 /// Whether the rule asks for its delete markers to be replicated.
 ///
-/// A rule that names no `DeleteMarkerReplication` does not: the container is what "specifies
-/// whether Amazon S3 replicates delete markers" (`DeleteMarkerReplication`), and a rule
-/// without it leaves the destination unmarked.
+/// The container is what "specifies whether Amazon S3 replicates delete markers"
+/// (`DeleteMarkerReplication`), so a rule naming it with any other status leaves the
+/// destination unmarked. A rule naming NO such container is read by the SCHEMA it is written
+/// in: the container belongs to the later schema — "if you specify a `Filter` in your
+/// replication configuration, you must also include a `DeleteMarkerReplication` element"
+/// (`smithy_query(query="doc",shape="DeleteMarkerReplication")`) — and "if you are using an
+/// earlier version of the replication configuration, Amazon S3 handles replication of delete
+/// markers differently" (`PutBucketReplication`'s own documentation): a rule of that earlier
+/// schema ([`written_in_earlier_schema`]) replicates the delete markers a caller's delete
+/// lays.
 pub fn replicates_delete_markers(rule: &ReplicationRule) -> bool {
-    rule.delete_marker_replication
+    match rule
+        .delete_marker_replication
         .as_ref()
         .and_then(|container| container.status.as_deref())
-        .is_some_and(|status| status == DELETE_MARKER_REPLICATION_ENABLED)
+    {
+        Some(status) => status == DELETE_MARKER_REPLICATION_ENABLED,
+        None => written_in_earlier_schema(rule),
+    }
+}
+
+/// Whether `rule` is written in the EARLIER schema of a replication configuration — the one
+/// that scopes a rule with the deprecated bare `Prefix` ("an object key name prefix that
+/// identifies the object or objects to which the rule applies", `ReplicationRule$Prefix`,
+/// `@deprecated`) rather than with the `Filter` the later schema scopes it with ("if you don't
+/// specify the `Filter` element, Amazon S3 assumes that the replication configuration is the
+/// earlier version, V1", `smithy_query(query="shape",shape="ReplicaModifications")`).
+///
+/// ONE reading of that question for every rule it decides — which delete markers a rule
+/// replicates ([`replicates_delete_markers`]) and which rules of a configuration may overlap
+/// ([`super::overlapping_prefixes`]) — so the two cannot read one rule as written in two
+/// schemas. A rule carrying NEITHER member is written in neither: it states no scope of its
+/// own, and covers the whole bucket.
+pub fn written_in_earlier_schema(rule: &ReplicationRule) -> bool {
+    rule.filter.is_none() && rule.prefix.is_some()
 }
 
 /// One destination a covering rule replicates to: where the copy goes, the storage class it
@@ -420,12 +483,17 @@ pub fn destinations(
     source: &str,
     key: &str,
     tags: &[ResourceTag],
+    encrypted_with_kms: bool,
 ) -> Vec<ReplicationTarget> {
     let Some(configuration) = store.bucket(source).and_then(super::Bucket::replication) else {
         return Vec::new();
     };
     let mut targets: Vec<ReplicationTarget> = Vec::new();
-    for rule in configuration.rules.iter().filter(|rule| covers(rule, key, tags)) {
+    for rule in configuration
+        .rules
+        .iter()
+        .filter(|rule| covers(rule, key, tags, encrypted_with_kms))
+    {
         let Some(bucket) = destination_bucket(&rule.destination.bucket) else {
             continue;
         };
@@ -457,24 +525,62 @@ pub fn destinations(
 /// which is why nothing here is recomputed: the entity tag, the checksum, the encryption
 /// configuration, the metadata and the tag set are the source version's own. The storage
 /// class is the rule's where it names one and the source's where it does not
-/// (`Destination$StorageClass`). The members a LATER call places on a stored version (its
-/// Object Lock retention and legal hold, its restore, its annotations and its ACL) are not
-/// copied: they belong to the version they were placed on.
+/// (`Destination$StorageClass`).
+///
+/// A replica also carries the source version's ACCESS CONTROL LIST, because the access
+/// control of a replicated object is part of what replication keeps in step: a change to the
+/// source's ACL is itself replicated ([`replicated_metadata`]), so the copy a rule makes
+/// starts from the list the source version carries rather than from none.
+///
+/// `object_lock_enabled` is whether the DESTINATION bucket locks objects at all: an Object
+/// Lock retention and a legal hold are state of the locked object, so they travel to a
+/// destination that has Object Lock enabled and nowhere else — a bucket that locks nothing
+/// could not report them. The members a later call places on the COPY alone (its restore and
+/// its annotations) are not copied: they belong to the version they were placed on.
 pub fn replica_of(
     source_version: &Object,
     storage_class: Option<&str>,
     at: std::time::SystemTime,
+    object_lock_enabled: bool,
 ) -> Object {
     Object {
         replication: Some(ObjectReplication::replica(at)),
         storage_class: storage_class
             .map(str::to_string)
             .unwrap_or_else(|| source_version.storage_class.clone()),
-        retention: None,
-        legal_hold: None,
+        retention: object_lock_enabled
+            .then(|| source_version.retention.clone())
+            .flatten(),
+        legal_hold: object_lock_enabled.then_some(source_version.legal_hold).flatten(),
         restore: None,
         annotations: std::collections::BTreeMap::new(),
-        acl: None,
+        acl: source_version.acl.clone(),
         ..source_version.clone()
     }
+}
+
+/// Apply to the replica `replica` the metadata the SOURCE version `source_version` now
+/// carries.
+///
+/// The members a later call places on a replicated source version — its ACL, its tag set and,
+/// where the destination locks objects, its Object Lock retention and legal hold — are
+/// replicated like the version itself: replication keeps a replica in step with its source,
+/// so a change to one of them reaches the copy, which is the same reading
+/// [`replica_of`] makes of those members when the copy is first written. The bytes, the
+/// entity tag and the version id are not touched: a metadata change does not store a version.
+///
+/// `object_lock_enabled` is the DESTINATION bucket's, for the reason [`replica_of`] takes it.
+pub fn apply_replicated_metadata(
+    replica: &mut Object,
+    source_version: &Object,
+    object_lock_enabled: bool,
+) {
+    replica.acl = source_version.acl.clone();
+    replica.tags = source_version.tags.clone();
+    replica.retention = object_lock_enabled
+        .then(|| source_version.retention.clone())
+        .flatten();
+    replica.legal_hold = object_lock_enabled
+        .then_some(source_version.legal_hold)
+        .flatten();
 }

@@ -243,7 +243,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `x-amz-request-id` / `x-amz-id-2` headers, and every notification this write
         // owes names the call it came of by them.
         let correlation = crate::state::request_ids::RequestCorrelation::mint();
-        let output = self.store(input, ctx, &correlation)?;
+        // The role the bucket replicates under, resolved HERE because the resolution reaches
+        // IAM: an ACL is part of what replication keeps a replica in step with, and every
+        // copy it makes is made under that role. The store seam below is where the guard is
+        // taken, so the hop is paid before it.
+        let replication_role =
+            crate::state::replication::role_access(&*self.engine, ctx, &input.bucket).await;
+        let output = self.store(input, ctx, &correlation, &replication_role)?;
         // Recorded LAST, so the response carries the pair the notifications already named
         // this call by.
         correlation.answer();
@@ -262,6 +268,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
         input: PutObjectAclInput,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         correlation: &crate::state::request_ids::RequestCorrelation,
+        replication_role: &crate::state::replication::RoleAccess,
     ) -> Result<crate::service::wire::ActedOnVersion<PutObjectAclOutput>, PutObjectAclError> {
         // Everything this write needs is in its deserialized input: the canned ACL, the
         // five grant headers, the version id and the expected owner all travel as members.
@@ -430,6 +437,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
                 return Err(crate::service::object_write::store_full());
             }
         }
+
+        // The ACL a replicated version now carries reaches the replicas of that version:
+        // replication keeps a replica in step with its source, so the change is replicated
+        // like the version itself ([`crate::state::ComAmazonawsS3Amazons3State::replicate_metadata`]),
+        // and a version no rule covers reaches nothing.
+        let _ = store.replicate_metadata(&input.bucket, &input.key, version_id, replication_role);
 
         // Replacing the object's ACL is an object event of its own (`s3:ObjectAcl:Put`),
         // published to whatever destinations the bucket's notification configuration names
