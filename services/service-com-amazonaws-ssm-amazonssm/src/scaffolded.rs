@@ -558,6 +558,26 @@ pub static OPS_CENTER_INVALID_ARGUMENT_SCHEMA: Schema = Schema::new_struct(
     &[&OPS_CENTER_INVALID_ARGUMENT_MESSAGE],
 );
 
+/// See [`DUPLICATE_INSTANCE_ID_SCHEMA`].
+static DUPLICATE_INSTANCE_ID_MESSAGE: Schema = capital_message_member!("DuplicateInstanceId");
+
+/// Schema for the synthetic `DuplicateInstanceId` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the shapes above: the modelled
+/// shape of that name declares NO members at all, so a handler cannot word this refusal
+/// through it — and the service does word it, naming the node id the request repeated. The
+/// wire `__type` comes from [`OperationError::shape_name`] below, which answers the modelled
+/// name.
+pub static DUPLICATE_INSTANCE_ID_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#DuplicateInstanceId",
+        "smithy.framework",
+        "DuplicateInstanceId",
+    ),
+    ShapeType::Structure,
+    &[&DUPLICATE_INSTANCE_ID_MESSAGE],
+);
+
 /// See [`INVALID_RESOURCE_ID_SCHEMA`].
 static INVALID_RESOURCE_ID_MESSAGE: Schema = capital_message_member!("InvalidResourceId");
 
@@ -815,6 +835,21 @@ impl<E> Scaffolded<E> {
             code: "OpsCenterInvalidArgumentException",
             shape: &OPS_CENTER_INVALID_ARGUMENT_SCHEMA,
             member: &OPS_CENTER_INVALID_ARGUMENT_MESSAGE,
+            message: message.into(),
+        })
+    }
+
+    /// Refuse a call that names the same managed node more than once, with HTTP 400
+    /// `DuplicateInstanceId` carrying `message` in a `Message` member.
+    ///
+    /// Reach for this only where the operation's own model declares `DuplicateInstanceId`:
+    /// the error code is that modelled refusal's, and only the member its text travels in is
+    /// synthetic — the modelled shape declares none ([`DUPLICATE_INSTANCE_ID_SCHEMA`]).
+    pub fn duplicate_instance_id(message: impl Into<String>) -> Self {
+        Self::Worded(WordedRefusal {
+            code: "DuplicateInstanceId",
+            shape: &DUPLICATE_INSTANCE_ID_SCHEMA,
+            member: &DUPLICATE_INSTANCE_ID_MESSAGE,
             message: message.into(),
         })
     }

@@ -17,6 +17,14 @@
 //! page's first command id handed back as the `NextToken` — a cursor on the result rather
 //! than an offset into it.
 //!
+//! The `Filters` this read ADMITS are the ones the live service accepts, which the model
+//! snapshot declares narrower than the service enforces on two counts: its input is
+//! therefore declared from the overlay model beside that snapshot
+//! (`crate::ops::types` for `ListCommandsInput`, `smithy-model/LOCAL-ADDITIONS.md` for why),
+//! so a filter key naming a command or a node is admitted and the list carries one filter
+//! per key — which is also the most it can, since a key may be named only once
+//! ([`crate::state::duplicate_filter_key_rejection`]).
+//!
 //! The one write this report makes is the drop the clock already owed: a command whose
 //! history Run Command no longer retains
 //! ([`crate::state::commands::COMMAND_HISTORY_RETENTION`]) was already gone at the instant
@@ -175,10 +183,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::commands::{
             command_filter_value_rejection, command_page_size, is_command_filter_key,
-            is_command_id, CommandRecord, COMMAND_FILTER_KEY_STATUS, COMMAND_STATUS_PENDING,
-            NODE_ID_WITH_PENDING_STATUS,
+            is_command_id, CommandRecord, COMMAND_FILTER_KEY_INSTANCE_ID,
+            COMMAND_FILTER_KEY_STATUS, COMMAND_STATUS_PENDING,
+            LIST_COMMANDS_STATUS_FILTER_VALUES, NODE_ID_WITH_PENDING_STATUS,
         };
-        use crate::state::{request_region, INVALID_NEXT_TOKEN};
+        use crate::state::{
+            duplicate_filter_key_rejection, request_region, INVALID_NEXT_TOKEN,
+        };
 
         // `CommandId`'s length, `InstanceId`'s pattern, `MaxResults`'s range, the filter
         // list's length and each filter's `CommandFilterKey` are MODELLED constraints, so
@@ -192,6 +203,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let filters = input.filters.as_deref().unwrap_or_default();
+        // One filter per key, which is the rule every filter list of this service is read
+        // under: a filter NARROWS by one property of what is reported, so the same key twice
+        // is two answers to one question rather than two criteria
+        // ([`crate::state::duplicate_filter_key_rejection`], the one statement of that
+        // refusal — the managed-node describe is held to it too).
+        if let Some(why) =
+            duplicate_filter_key_rejection(filters.iter().map(|filter| filter.key.as_str()))
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
         for (position, filter) in filters.iter().enumerate() {
             // A filter has to name one of the keys the model declares: a key outside that
             // set names no property of a command, so the filter cannot be served. The
@@ -202,11 +223,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
             // A value outside what the key may carry is a validation of the request: the
-            // key is one the operation knows, so it is the value that cannot be served.
-            // The refusal names the filter's place in the list the request sent.
-            if let Some(why) =
-                command_filter_value_rejection(position + 1, &filter.key, &filter.value)
-            {
+            // key is one the operation knows, so it is the value that cannot be served. The
+            // status values are THIS listing's, which is what a command may hold.
+            if let Some(why) = command_filter_value_rejection(
+                position + 1,
+                &filter.key,
+                &filter.value,
+                LIST_COMMANDS_STATUS_FILTER_VALUES,
+            ) {
                 return Err(crate::scaffolded::Scaffolded::validation(why));
             }
         }
@@ -214,10 +238,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let node = input.instance_id.as_deref().filter(|id| !id.is_empty());
         // "You can't specify a managed node ID in the same command that you specify
         // `Status` = `Pending`. This is because the command hasn't reached the managed
-        // node yet" (`ListCommandsRequest$InstanceId`): the two criteria cannot hold
-        // together, which is a validation of the request rather than a filter the
-        // operation does not know.
-        if node.is_some()
+        // node yet" (`ListCommandsRequest$InstanceId`, and `CommandFilter`'s own note): the
+        // two criteria cannot hold together, which is a validation of the request rather
+        // than a filter the operation does not know. The rule is about the CRITERIA, so it
+        // holds however the node was named — the member of its own, or the filter key that
+        // names the same property.
+        let names_a_node = node.is_some()
+            || filters
+                .iter()
+                .any(|filter| filter.key == COMMAND_FILTER_KEY_INSTANCE_ID);
+        if names_a_node
             && filters.iter().any(|filter| {
                 filter.key == COMMAND_FILTER_KEY_STATUS && filter.value == COMMAND_STATUS_PENDING
             })

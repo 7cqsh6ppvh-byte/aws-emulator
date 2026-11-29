@@ -30,8 +30,8 @@
 //!    rule 2 states a value set as data: the sequence is fixed text of the message, and it
 //!    belongs to the type, so one row covers every member and every operation carrying it.
 //! 2. WHICH VALUES that set holds. The set a refusal lists is the set the live service
-//!    ACCEPTS, which for four of this service's enumerated types — three filter-key types
-//!    and the attribute a node summary groups by — is larger than this checkout's model
+//!    ACCEPTS, which for two of this service's enumerated types — a filter-key type and the
+//!    attribute a node summary groups by — is larger than this checkout's model
 //!    declares: the model is behind the service, and a caller reads that list to pick a
 //!    legal value. [`ACCEPTED_VALUE_SETS`] is that data, one row per type,
 //!    recognised by the value set the violation carries so the row is found wherever the
@@ -40,7 +40,10 @@
 //!    codegen builds from `smithy-model/com-amazonaws-ssm-amazonssm.json` and the
 //!    framework's own walk enforces before any handler or wrapper of this crate runs — so a
 //!    key the checked-in model does not declare stays refused until that model is revised
-//!    to the set the live service publishes. Until then the list a caller is handed is the
+//!    to the set the live service publishes, which is what the command filter key's own set
+//!    needed: a key the service ACCEPTS cannot be admitted from here, so the model declares
+//!    `CommandFilterKey`'s whole set and the type needs no row at all. Until then the list a
+//!    caller is handed is the
 //!    one the live service hands back, which is what this rule owns; the admission half is
 //!    the model's own update.
 //! 3. WHETHER THE CLAUSE QUOTES THE VALUE. A clause of this service quotes the value it
@@ -60,16 +63,21 @@
 //!    Both halves are [`stated_constraints`]'s, whose header states them in full, so one
 //!    reading of an anchor and one statement of a shape's constraint set serve every clause.
 //!
-//! The fifth difference is not a wording rule but a reading one: the value a clause
-//! stated at a COLLECTION member quotes is the collection the caller submitted, which no
-//! violation carries — the framework's walk has only its size (`<n> items`), which is not a
-//! value any caller sent. The collection comes from the echo the shared walk collects
+//! The fifth difference is not a wording rule but a reading one: the value a clause quotes
+//! is the value the CALLER SUBMITTED. Two halves of that value no violation carries. The
+//! value a clause stated at a COLLECTION member quotes is the collection itself — the
+//! framework's walk has only its size (`<n> items`), which is not a
+//! value any caller sent — and the value a clause about a LONG scalar quotes is the whole of
+//! it, where that walk stored its own elision (a prefix and the byte count it stands for),
+//! which is text this service never emits. Both come from the echo the shared walk collects
 //! beside each violation (`service_common::validation`), so
 //! [`validation_refusal_quoting_collections`] is the entry point [`crate::service`]'s
 //! per-operation wrapper words a refusal with, and
-//! `service_common::validation_message::quoting_the_submitted_collection` is the one
-//! statement of the restoring rule. Nothing else about a clause is restored: a value the
-//! framework WITHHELD stays withheld, whatever the echo holds.
+//! `service_common::validation_message`'s `quoting_the_submitted_collection` and
+//! `quoting_the_whole_submitted_value` are the one
+//! statement of each restoring rule. Nothing else about a clause is restored: a value the
+//! framework WITHHELD stays withheld, whatever the echo holds — a `@sensitive` member's value
+//! is not a value a message of this service states.
 //!
 //! The same reading of the request answers the other two things no violation carries: the
 //! VALUES the request submitted, which rule 4's constraint sets are applied to
@@ -98,36 +106,12 @@ use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use ::service_common::validation::SubmittedEcho;
 use ::service_common::validation_message::{
     aws_validation_refusal_over_elements_stating, in_hashed_enum_order, in_stated_enum_order,
-    quoting_the_submitted_collection, stated_enum_value_set, StatedEnumValueSets,
+    quoting_the_submitted_collection, quoting_the_whole_submitted_value, stated_enum_value_set,
+    StatedEnumValueSets,
 };
 use ::smithy_server_runtime::{
     DeserializableStruct, Operation, Refusal, Refused, ServerHttpProtocol,
 };
-
-/// `com.amazonaws.ssm#CommandFilterKey` as this checkout's model declares it
-/// (`smithy_query(query="shape",shape="CommandFilterKey")`).
-const COMMAND_FILTER_KEY_DECLARED: &[&str] = &[
-    "InvokedAfter",
-    "InvokedBefore",
-    "Status",
-    "ExecutionStage",
-    "DocumentName",
-];
-
-/// The `CommandFilterKey` values the live service accepts: the five the model declares, then
-/// the command and node ids it does not (recorded behaviour — fixture
-/// `ssm-list-command-invocations-invalid-filter-key` step `task#1`, where
-/// `ListCommandInvocations` with an unknown `key` is refused with `[CommandId, DocumentName,
-/// ExecutionStage, InvokedBefore, InstanceId, InvokedAfter, Status]`).
-const COMMAND_FILTER_KEY_ACCEPTED: &[&str] = &[
-    "InvokedAfter",
-    "InvokedBefore",
-    "Status",
-    "ExecutionStage",
-    "DocumentName",
-    "CommandId",
-    "InstanceId",
-];
 
 /// `com.amazonaws.ssm#OpsItemFilterKey` as this checkout's model declares it
 /// (`smithy_query(query="shape",shape="OpsItemFilterKey")`): 37 values.
@@ -268,7 +252,6 @@ const NODE_ATTRIBUTE_NAME_ACCEPTED: &[&str] = &[
 /// member of every operation that targets that type. A type the model declares in full has
 /// no row: its refusal lists exactly what the model declares.
 const ACCEPTED_VALUE_SETS: &StatedEnumValueSets<'static> = &[
-    (COMMAND_FILTER_KEY_DECLARED, COMMAND_FILTER_KEY_ACCEPTED),
     (OPS_ITEM_FILTER_KEY_DECLARED, OPS_ITEM_FILTER_KEY_ACCEPTED),
     (NODE_ATTRIBUTE_NAME_DECLARED, NODE_ATTRIBUTE_NAME_ACCEPTED),
 ];
@@ -609,7 +592,20 @@ pub(super) fn validation_refusal_quoting_collections(
 ) -> Option<Refused> {
     let quoting: Vec<Violation> = refused
         .into_iter()
-        .map(|(violation, echo)| quoting_the_submitted_collection(violation, echo))
+        .map(|(violation, echo)| {
+            // A long value is quoted WHOLE: the framework's walk stores its own elision of one
+            // (a prefix and the byte count it stands for), which is wire text this service
+            // never emits — a clause of it quotes the value the request carried, however long
+            // that value was. A value that walk WITHHELD is NOT restored, whatever the echo
+            // holds (the header's rule 5): a clause about a member whose value a response does
+            // not carry states the constraint and no value.
+            let whole = if violation.sensitive {
+                violation
+            } else {
+                quoting_the_whole_submitted_value(violation, &echo)
+            };
+            quoting_the_submitted_collection(whole, echo)
+        })
         .collect();
     // A member the OPERATION validates itself is refused in that operation's own words,
     // ahead of the clause envelope ([`service_worded_refusal`]).
@@ -669,6 +665,20 @@ mod tests {
         "LessThan",
         "GreaterThan",
         "Exists",
+    ];
+
+    /// `com.amazonaws.ssm#CommandFilterKey`
+    /// (`smithy_query(query="shape",shape="CommandFilterKey")`), whose seven values the model
+    /// declares in full — the five that name a property of a command and the two identities
+    /// the service also accepts.
+    const COMMAND_FILTER_KEY: &[&str] = &[
+        "InvokedAfter",
+        "InvokedBefore",
+        "Status",
+        "ExecutionStage",
+        "DocumentName",
+        "CommandId",
+        "InstanceId",
     ];
 
     /// A violation of `kind` on `path`, carrying `value` as the framework's walk would.
@@ -734,8 +744,13 @@ mod tests {
                 "TenantId, OrganizationId, ProjectId, SubscriptionId",
             ),
             (
-                "a filter key whose accepted set adds two ids",
-                COMMAND_FILTER_KEY_DECLARED,
+                // The same seven values the live service lists for this type, now that the
+                // model declares them all: no accepted row of its own, and rule 1 lists them
+                // in the order recorded behaviour pins — fixture
+                // `ssm-list-command-invocations-invalid-filter-key` step `task#1`, where
+                // `ListCommandInvocations` with an unknown `key` is refused with this list.
+                "a filter key the service accepts seven values for",
+                COMMAND_FILTER_KEY,
                 "CommandId, DocumentName, ExecutionStage, InvokedBefore, InstanceId, \
                  InvokedAfter, Status",
             ),

@@ -14,7 +14,10 @@
 //! same way). The command STATUSES are, because a command is minted `Pending` and only an
 //! SSM Agent's poll from the node moves it on, and this emulator runs no agent — so the
 //! statuses a `Status` or `ExecutionStage` filter spans are written onto the records the
-//! sends persisted, and the read is still reading what the store holds.
+//! sends persisted, and the read is still reading what the store holds. The command whose
+//! targets selected NO node is seeded with the status the clock settles such a command at,
+//! so this suite reads one fixed history whatever the host's speed; that the CLOCK is what
+//! settles it is [`crate::run_command_settlement_and_refusals`]'s own rule.
 //!
 //! The suites are tables. Each row is one input along the axis the rule under test
 //! generalises over — filter key, filter value, the published bounds of a value set, an
@@ -79,6 +82,10 @@ const AGENT: &str = "AWS-UpdateSSMAgent";
 /// A document of the published catalogue (`state::PUBLISHED_DOCUMENTS`) that no command
 /// below runs, so a `DocumentName` filter naming it selects none.
 const UNUSED_DOCUMENT: &str = "AWS-ConfigureS3BucketVersioning";
+
+/// A `CommandId` of the modelled shape (the hyphenated UUID, exactly 36 characters) that no
+/// send below minted, so a `CommandId` filter naming it selects none.
+const UNKNOWN_COMMAND: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
 /// One hour, the spacing between the fixture's commands.
 const HOUR: Duration = Duration::from_secs(3600);
@@ -446,9 +453,19 @@ async fn history() -> History {
     .await;
 
     // The statuses a filter spans: an agent's poll is what moves a command off `Pending`,
-    // and nothing polls here, so they are written onto the records the sends persisted.
+    // and nothing polls here, so they are written onto the records the sends persisted. The
+    // command whose targets selected no node is written with the status the CLOCK settles
+    // such a command at, so this fixture reads the same whether or not that span has passed
+    // while the suite ran.
     set_status(&engine, REGION, &agent.id, "Success", "Success");
     set_status(&engine, REGION, &powershell.id, "TimedOut", "Delivery Timed Out");
+    set_status(
+        &engine,
+        REGION,
+        &empty.id,
+        "Success",
+        commands::COMMAND_STATUS_DETAILS_NO_INSTANCES_IN_TAG,
+    );
 
     History {
         router,
@@ -591,12 +608,12 @@ async fn each_filter_selects_the_commands_whose_property_it_names() {
         FilterRow {
             case: "Status Pending",
             filters: json!([{"key": "Status", "value": "Pending"}]),
-            expected: vec![empty.clone(), shell.clone()],
+            expected: vec![shell.clone()],
         },
         FilterRow {
             case: "Status Success",
             filters: json!([{"key": "Status", "value": "Success"}]),
-            expected: vec![agent.clone()],
+            expected: vec![empty.clone(), agent.clone()],
         },
         FilterRow {
             case: "Status TimedOut",
@@ -611,6 +628,13 @@ async fn each_filter_selects_the_commands_whose_property_it_names() {
             expected: vec![powershell.clone()],
         },
         FilterRow {
+            // The detailed status of a command whose criteria selected no node, which is
+            // another of the values `CommandFilter$value` lists.
+            case: "Status NoInstancesInTag",
+            filters: json!([{"key": "Status", "value": "NoInstancesInTag"}]),
+            expected: vec![empty.clone()],
+        },
+        FilterRow {
             case: "Status no command holds",
             filters: json!([{"key": "Status", "value": "Incomplete"}]),
             expected: Vec::new(),
@@ -618,12 +642,37 @@ async fn each_filter_selects_the_commands_whose_property_it_names() {
         FilterRow {
             case: "ExecutionStage Executing",
             filters: json!([{"key": "ExecutionStage", "value": "Executing"}]),
-            expected: vec![empty.clone(), shell.clone()],
+            expected: vec![shell.clone()],
         },
         FilterRow {
             case: "ExecutionStage Complete",
             filters: json!([{"key": "ExecutionStage", "value": "Complete"}]),
+            expected: vec![empty.clone(), powershell.clone(), agent.clone()],
+        },
+        FilterRow {
+            case: "CommandId a command of the Region carries",
+            filters: json!([{"key": "CommandId", "value": shell.clone()}]),
+            expected: vec![shell.clone()],
+        },
+        FilterRow {
+            case: "CommandId nothing minted",
+            filters: json!([{"key": "CommandId", "value": UNKNOWN_COMMAND}]),
+            expected: Vec::new(),
+        },
+        FilterRow {
+            case: "InstanceId one command was issued against",
+            filters: json!([{"key": "InstanceId", "value": LINUX}]),
+            expected: vec![shell.clone()],
+        },
+        FilterRow {
+            case: "InstanceId two commands were issued against",
+            filters: json!([{"key": "InstanceId", "value": WINDOWS}]),
             expected: vec![powershell.clone(), agent.clone()],
+        },
+        FilterRow {
+            case: "InstanceId no command was issued against",
+            filters: json!([{"key": "InstanceId", "value": IDLE}]),
+            expected: Vec::new(),
         },
         FilterRow {
             case: "InvokedAfter the instant a command was requested",
@@ -661,7 +710,7 @@ async fn each_filter_selects_the_commands_whose_property_it_names() {
             case: "a document and a status",
             filters: json!([
                 {"key": "DocumentName", "value": AGENT},
-                {"key": "Status", "value": "Pending"},
+                {"key": "Status", "value": "NoInstancesInTag"},
             ]),
             expected: vec![empty.clone()],
         },
@@ -671,7 +720,7 @@ async fn each_filter_selects_the_commands_whose_property_it_names() {
                 {"key": "DocumentName", "value": AGENT},
                 {"key": "ExecutionStage", "value": "Complete"},
             ]),
-            expected: vec![agent.clone()],
+            expected: vec![empty.clone(), agent.clone()],
         },
         FilterRow {
             case: "criteria that cannot hold together",
@@ -965,9 +1014,10 @@ async fn a_request_outside_what_the_read_accepts_is_refused() {
         );
     }
 
-    // A filter-value refusal states the value, the member it was carried IN — the filter's
-    // own place in the list the request sent, counted from one — and the constraint the
-    // value failed.
+    // A filter VALUE outside the set its key admits is refused in the sentence Run Command
+    // states for that class: the value it could not take and the key it was carried for, and
+    // nothing of the request's shape — the set belongs to the KEY and not to the filter's
+    // place in the list, so the same sentence states it wherever the filter sat.
     let case = "the wording of a filter-value refusal";
     let (status, parsed) = history
         .list(&json!({"Filters": [
@@ -980,15 +1030,33 @@ async fn a_request_outside_what_the_read_accepts_is_refused() {
         "case {case:?}: expected HTTP 400, got {status} with {parsed:?}"
     );
     let message = error_message(&parsed);
-    for expected in [
-        "Value 'Sleeping'",
-        "at 'filters.2.member.value'",
-        "failed to satisfy constraint",
-        "Pending",
+    assert_eq!(
+        message, "Invalid filter value Sleeping for filter key Status",
+        "case {case:?}: expected the sentence the service states, got {message:?}"
+    );
+    // The same sentence for the other key whose values are a fixed set, and for the same
+    // offending value carried as the FIRST filter.
+    for (case, filters, expected) in [
+        (
+            "an execution stage outside its two values",
+            json!([{"key": "ExecutionStage", "value": "Halfway"}]),
+            "Invalid filter value Halfway for filter key ExecutionStage",
+        ),
+        (
+            "the same status value in the first filter",
+            json!([{"key": "Status", "value": "Sleeping"}]),
+            "Invalid filter value Sleeping for filter key Status",
+        ),
     ] {
-        assert!(
-            message.contains(expected),
-            "case {case:?}: expected the refusal to carry {expected:?}, got {message:?}"
+        let (status, parsed) = history.list(&json!({"Filters": filters})).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {parsed:?}"
+        );
+        let message = error_message(&parsed);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
         );
     }
 

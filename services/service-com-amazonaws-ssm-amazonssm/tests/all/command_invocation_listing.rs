@@ -214,6 +214,41 @@ async fn the_listing_reports_the_invocations_the_criteria_select() {
             json!({ "Filters": [{ "key": "DocumentName", "value": "AWS-RunPowerShellScript" }] }),
             vec![],
         ),
+        (
+            // The two keys that name an IDENTITY rather than a property, which this
+            // operation's own members also carry: a filter naming one narrows by it exactly
+            // as that member does.
+            "the command a filter names",
+            json!({ "Filters": [{ "key": "CommandId", "value": to_both }] }),
+            vec![(&to_both, &first), (&to_both, &second)],
+        ),
+        (
+            "the node a filter names",
+            json!({ "Filters": [{ "key": "InstanceId", "value": second }] }),
+            vec![(&to_both, &second), (&to_second, &second)],
+        ),
+        (
+            "a node no command was sent to, named by a filter",
+            json!({ "Filters": [{ "key": "InstanceId", "value": "i-0fff5555" }] }),
+            vec![],
+        ),
+        (
+            // The stage the INVOCATION is at, which every invocation of this fixture has
+            // reached the end of.
+            "the stage every invocation has reached",
+            json!({ "Filters": [{ "key": "ExecutionStage", "value": "Complete" }] }),
+            vec![
+                (&to_both, &first),
+                (&to_both, &second),
+                (&to_second, &second),
+                (&to_first, &first),
+            ],
+        ),
+        (
+            "the stage no invocation is still at",
+            json!({ "Filters": [{ "key": "ExecutionStage", "value": "Executing" }] }),
+            vec![],
+        ),
     ];
     for (why, body, expected) in rows {
         let (status, answered) = list(&emulator, &body).await;
@@ -310,11 +345,13 @@ async fn the_details_switch_decides_whether_the_per_step_results_are_reported() 
     }
 }
 
-/// RULE: a criterion the operation cannot serve is refused rather than ignored — the
-/// `ExecutionStage` filter is the one key this operation does not take ("can't be used with
-/// the `ListCommandInvocations` operation, only with `ListCommands`"), a filter value the key
-/// cannot carry is no value to compare, and a `NextToken` this read did not hand out is not a
-/// page of it. A criterion that is merely met by no stored invocation is NOT one of them.
+/// RULE: a criterion the operation cannot serve is refused rather than ignored — a filter key
+/// outside the modelled `CommandFilterKey`, a filter value the key cannot carry, and a
+/// `NextToken` this read did not hand out. A criterion that is merely met by no stored
+/// invocation is NOT one of them, and neither is the `ExecutionStage` filter: its
+/// documentation says it "can't be used with the `ListCommandInvocations` operation, only with
+/// `ListCommands`", and the live service serves a listing narrowed by it all the same, so it
+/// narrows by the stage the invocation is at.
 #[tokio::test]
 async fn a_criterion_the_operation_cannot_serve_is_refused() {
     let emulator = Emulator::new();
@@ -325,9 +362,9 @@ async fn a_criterion_the_operation_cannot_serve_is_refused() {
     // (case, the request, the status and error code it is refused with)
     let rows: Vec<(&str, Value, (u16, &str))> = vec![
         (
-            "the ExecutionStage filter, which only ListCommands takes",
-            json!({ "Filters": [{ "key": "ExecutionStage", "value": "Complete" }] }),
-            (400, "InvalidFilterKey"),
+            "a filter key outside the modelled set",
+            json!({ "Filters": [{ "key": "PluginName", "value": "aws:runShellScript" }] }),
+            (400, "ValidationException"),
         ),
         (
             "a token this read did not hand out",
@@ -337,6 +374,11 @@ async fn a_criterion_the_operation_cannot_serve_is_refused() {
         (
             "an instant no timestamp filter can read",
             json!({ "Filters": [{ "key": "InvokedAfter", "value": "yesterday" }] }),
+            (400, "ValidationException"),
+        ),
+        (
+            "an execution stage that is neither of the two",
+            json!({ "Filters": [{ "key": "ExecutionStage", "value": "Halfway" }] }),
             (400, "ValidationException"),
         ),
     ];

@@ -15,6 +15,13 @@
 //! resolved and before a command is minted, so the refusal does not depend on what the
 //! account holds.
 //!
+//! The CONFIGURATION the request carries is read first, because it is a property of the
+//! REQUEST rather than of anything the endpoint holds: the role notifications are published
+//! with (`InvalidRole`) and the notification block itself (`InvalidNotificationConfig`,
+//! which a block asking for notifications without naming the topic to publish them to is
+//! refused with). So a send whose configuration cannot be served is refused for that
+//! configuration whatever state the nodes it was addressed to are in.
+//!
 //! The send then resolves three things from state and refuses what
 //! it cannot resolve, IN THIS ORDER — the document and the values it declares are decided
 //! before any node is, so a parameter the document does not admit is what such a send is
@@ -41,7 +48,9 @@
 //! reports are counted from those invocations. Delivering a command is the SSM Agent's
 //! own poll from the node, and this emulator runs no agent on any node, so nothing moves
 //! an invocation on and nothing reports output, an exit code or an execution window for a
-//! step that never ran.
+//! step that never ran. A send whose criteria selected NO node has no invocation to wait on
+//! at all, so the clock settles that command rather than leaving it `Pending`
+//! ([`crate::state::commands::CommandRecord::materialize_due`]).
 //!
 //! Two members are persisted and reported but not RESOLVED here. `OutputS3BucketName` is
 //! a bucket of another service, which this crate holds no state of, so a send is not
@@ -348,15 +357,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         // "An Amazon Resource Name (ARN) for an Amazon Simple Notification Service
-        // (Amazon SNS) topic" (`NotificationConfig$NotificationArn`): the modelled
-        // `NotificationEvents` and `NotificationType` are enums the walk already refused
-        // a bad value for, so the ARN is what is left to read.
-        if let Some(arn) = input
-            .notification_config
-            .as_ref()
-            .and_then(|config| non_empty(config.notification_arn.as_deref()))
-        {
-            if !SNS_TOPIC.admits(arn) {
+        // (Amazon SNS) topic. Run Command pushes notifications about command status changes
+        // to this topic" (`NotificationConfig$NotificationArn`): the topic is what the
+        // configuration publishes TO, so a block that asks for notifications — it names the
+        // events to be notified of, or the type of notification — without naming a topic
+        // configures no notification at all, and is refused for the member that is missing
+        // rather than for the ones that are there. The modelled `NotificationEvents` and
+        // `NotificationType` are enums the walk already refused a bad value for, so the ARN
+        // is what is left to read: whether there is one, and whether it names a topic.
+        //
+        // Decided BEFORE any node the request names or describes is resolved, because the
+        // notification block is a property of the REQUEST: a send whose notification
+        // configuration cannot be served is refused for that configuration whatever state
+        // the nodes it was addressed to are in, so the caller is told what to correct.
+        if let Some(config) = input.notification_config.as_ref() {
+            let arn = non_empty(config.notification_arn.as_deref());
+            let asks_for_notifications = config
+                .notification_events
+                .as_deref()
+                .is_some_and(|events| !events.is_empty())
+                || non_empty(config.notification_type.as_deref()).is_some();
+            if arn.is_none() && asks_for_notifications {
+                return Err(SendCommandErrorModeled::InvalidNotificationConfig(
+                    InvalidNotificationConfig {
+                        message: Some(NOTIFICATION_ARN_IS_REQUIRED.to_string()),
+                    },
+                )
+                .into());
+            }
+            if let Some(arn) = arn.filter(|arn| !SNS_TOPIC.admits(arn)) {
                 return Err(SendCommandErrorModeled::InvalidNotificationConfig(
                     InvalidNotificationConfig {
                         message: Some(format!("NotificationArn '{arn}' {}", SNS_TOPIC.phrase())),
@@ -436,11 +465,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter(|named| !named.is_empty())
                 .unwrap_or(crate::state::DOCUMENT_HASH_TYPE);
             if hash_type == crate::state::DOCUMENT_HASH_TYPE && hash != version.hash {
+                // Fixed text for this error class: the refusal states that the hash does not
+                // match the document that was resolved, and interpolates nothing — neither
+                // the document nor the hash the request carried.
                 return Err(SendCommandErrorModeled::InvalidDocument(InvalidDocument {
-                    message: Some(format!(
-                        "Document {} doesn't have {hash_type} hash '{hash}'",
-                        document.name
-                    )),
+                    message: Some(DOCUMENT_HASH_DOES_NOT_MATCH.to_string()),
                 })
                 .into());
             }
@@ -476,11 +505,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let named: Vec<String> = input.instance_ids.clone().unwrap_or_default();
         for (position, id) in named.iter().enumerate() {
             if named[..position].contains(id) {
-                // The modelled `DuplicateInstanceId` carries no message member, so the
-                // refusal is the error code alone.
-                return Err(
-                    SendCommandErrorModeled::DuplicateInstanceId(DuplicateInstanceId {}).into(),
-                );
+                // The modelled `DuplicateInstanceId` declares no message member, and the
+                // service does word this refusal with the id that was repeated, so it travels
+                // through the channel that carries such a sentence — the same sentence the
+                // cancel of a command words it with
+                // (`crate::state::commands::duplicate_instance_id`).
+                return Err(crate::scaffolded::Scaffolded::duplicate_instance_id(
+                    crate::state::commands::duplicate_instance_id(id),
+                ));
             }
         }
         // A node takes a command through its agent's poll, so a node whose agent is not
@@ -866,6 +898,16 @@ const SNS_TOPIC: ::service_common::arn::Requirement = ::service_common::arn::Req
     resource_type: None,
     label: "an Amazon Simple Notification Service topic",
 };
+
+/// How Run Command words a notification configuration that asks for notifications without
+/// naming the topic to publish them to: fixed text naming the member the configuration needs
+/// to enable what it asked for, with nothing of the request in it.
+const NOTIFICATION_ARN_IS_REQUIRED: &str =
+    "NotificationArn is a required parameter to enable notification.";
+
+/// How Run Command words a send whose `DocumentHash` is not the hash of the document it
+/// resolved: fixed text for that error class, which names neither the document nor the hash.
+const DOCUMENT_HASH_DOES_NOT_MATCH: &str = "Document hash does not match";
 
 // `non_empty` reads an optional member the request set to nothing the same way as one it
 // omitted: an EMPTY `ServiceRoleArn`, `NotificationArn` or `DocumentVersion` names no role,

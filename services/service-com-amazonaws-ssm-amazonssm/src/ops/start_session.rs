@@ -217,8 +217,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are MODELLED constraints, so the centralized walk has already refused anything
         // outside them — and so is the expression this service publishes for `Target`, which
         // the walk's wrapper states beside them (`crate::service::refusal`). What is left to
-        // this handler is the STATE the request asks about: whether the target is a node this
-        // endpoint can reach, and whether the document it names exists.
+        // this handler about the REQUEST is the one constrained leaf that walk does not reach,
+        // a `Parameters` KEY: it is read here, before anything about the STATE the request
+        // asks about, so a request whose shape cannot be served is refused for its shape
+        // rather than for what the target happens to be doing.
+        if let Some(parameters) = input.parameters.as_ref() {
+            if let Some(message) =
+                sessions::session_parameter_key_refusal(PARAMETERS_MEMBER, parameters)
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(message));
+            }
+        }
+
+        // What is left after that is the STATE the request asks about: whether the target is a
+        // node this endpoint can reach, and whether the document it names exists.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(StartSessionErrorModeled::InternalServerError(
                 InternalServerError {
@@ -332,3 +344,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The member path a clause about the session parameters names: `StartSessionRequest$Parameters`
+/// as the validating walk spells a top-level member.
+const PARAMETERS_MEMBER: &str = "parameters";

@@ -12,10 +12,18 @@
 //! which narrow together. EVERY member of the input is such a criterion, so one no stored
 //! invocation meets — including a `CommandId` this Region holds no command under — selects no
 //! invocation and is reported as the empty page it is rather than refusing the read. What is
-//! left to refuse is a request this operation cannot read at all: a filter key it does not
-//! take (`ExecutionStage` among them — "The `ExecutionStage` filter can't be used with the
-//! `ListCommandInvocations` operation, only with `ListCommands`", `CommandFilter$key`) and a
-//! `NextToken` that names no page of this report.
+//! left to refuse is a request this operation cannot read at all: a filter key outside the set
+//! the service accepts, the same key named twice
+//! ([`crate::state::duplicate_filter_key_rejection`]) and a `NextToken` that names no page of this
+//! report.
+//!
+//! Every key of that set is served here, `ExecutionStage` included: its own documentation says
+//! it "can't be used with the `ListCommandInvocations` operation, only with `ListCommands`"
+//! (`CommandFilter$value`) and the live service nevertheless serves a listing narrowed by it,
+//! so the note is guidance to a caller rather than a refusal. The `Filters` this read ADMITS
+//! are therefore the ones the service accepts, which the model snapshot declares narrower than
+//! the service enforces on two counts — hence the input is declared from the overlay model
+//! beside that snapshot (`smithy-model/LOCAL-ADDITIONS.md` says why).
 //!
 //! "If set this returns the response of the command executions and any command output"
 //! (`Details`): the per-step results of each invocation, which are the step the node's agent
@@ -189,9 +197,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::commands::{
             command_filter_value_rejection, command_page_size, is_command_filter_key,
             is_command_id, CommandInvocationRecord, CommandRecord,
-            COMMAND_FILTER_KEY_EXECUTION_STAGE,
+            LIST_COMMAND_INVOCATIONS_STATUS_FILTER_VALUES,
         };
-        use crate::state::{managed_node_id_is_well_formed, request_region, INVALID_NEXT_TOKEN};
+        use crate::state::{
+            duplicate_filter_key_rejection, managed_node_id_is_well_formed, request_region,
+            INVALID_NEXT_TOKEN,
+        };
 
         // `CommandId`'s length, `InstanceId`'s pattern, `MaxResults`'s range, the filter
         // list's length and each filter's `CommandFilterKey` are MODELLED constraints, so
@@ -207,13 +218,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let filters = input.filters.as_deref().unwrap_or_default();
+        // One filter per key, the rule every filter list of this service is read under and
+        // the one statement of that refusal ([`crate::state::duplicate_filter_key_rejection`],
+        // which the sibling history read and the managed-node describe reach too).
+        if let Some(why) =
+            duplicate_filter_key_rejection(filters.iter().map(|filter| filter.key.as_str()))
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
         for (position, filter) in filters.iter().enumerate() {
-            // A filter has to name one of the keys the model declares, and this operation
-            // takes one fewer than its sibling: "The ExecutionStage filter can't be used
-            // with the ListCommandInvocations operation, only with ListCommands". Both are
-            // keys the operation does not accept, which is what `InvalidFilterKey` reports.
-            if !is_command_filter_key(&filter.key) || filter.key == COMMAND_FILTER_KEY_EXECUTION_STAGE
-            {
+            // A filter has to name one of the keys the modelled `CommandFilterKey` declares:
+            // a key outside that set names no property of a command or of an invocation of
+            // one, which is what `InvalidFilterKey` reports. The modelled enum is refused
+            // before this handler runs, so this is a backstop.
+            //
+            // Every key of that set is served here, `ExecutionStage` included. Its own
+            // documentation says it "can't be used with the ListCommandInvocations operation,
+            // only with ListCommands", and the live service nevertheless serves a listing
+            // narrowed by it (corpus `simparity-wire-aws-v1`, fixture
+            // `ssm-list-command-invocations-filter-count-bounds` step `task#2`) — so the note
+            // is guidance to a caller rather than a refusal, and what the key narrows by here
+            // is the stage the INVOCATION is at
+            // ([`crate::state::commands::CommandRecord::matches_invocation_filter`]).
+            if !is_command_filter_key(&filter.key) {
                 return Err(crate::scaffolded::Scaffolded::invalid_filter_key(format!(
                     "The {} filter can't be used with the {} operation",
                     filter.key,
@@ -221,10 +248,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
             // A value outside what the key may carry is a validation of the request: the
-            // key is one the operation knows, so it is the value that cannot be served.
-            if let Some(why) =
-                command_filter_value_rejection(position + 1, &filter.key, &filter.value)
-            {
+            // key is one the operation knows, so it is the value that cannot be served. The
+            // status values are THIS listing's — "the status choices depend on the API you
+            // call" — which is what one node's copy of a command may hold, a wider set than
+            // the sibling history read's.
+            if let Some(why) = command_filter_value_rejection(
+                position + 1,
+                &filter.key,
+                &filter.value,
+                LIST_COMMAND_INVOCATIONS_STATUS_FILTER_VALUES,
+            ) {
                 return Err(crate::scaffolded::Scaffolded::validation(why));
             }
         }

@@ -426,6 +426,14 @@ pub const CANCEL_SETTLES_AFTER: Duration = INVOCATION_COMPLETES_AFTER;
 /// on all managed nodes" (`Command$StatusDetails`).
 pub const COMMAND_STATUS_IN_PROGRESS: &str = "InProgress";
 
+/// The `StatusDetails` of a command whose criteria selected no managed node at all: there
+/// was no node for Run Command to send it to, so the command is finished with nothing run.
+/// One of the detailed statuses a `Status` filter of a command history may name
+/// ([`LIST_COMMANDS_STATUS_FILTER_VALUES`], which `CommandFilter$value` lists), and the
+/// `Status` that carries it is the terminal [`INVOCATION_STATUS_SUCCESS`] — the command
+/// itself did everything there was to do.
+pub const COMMAND_STATUS_DETAILS_NO_INSTANCES_IN_TAG: &str = "NoInstancesInTag";
+
 /// How long after a send the invocation it created has finished running.
 ///
 /// CHOSEN: the span this emulator gives a transition the clock owes. The span is never
@@ -686,6 +694,21 @@ impl CommandRecord {
             self.status_details = status.to_string();
             return;
         }
+        // A command whose criteria selected NO managed node has no invocation to wait on:
+        // nothing will ever be delivered for it, so it does not stay `Pending` ("the command
+        // hasn't been sent to any managed nodes") for ever — it is finished with nothing run,
+        // which Run Command reports as the terminal `Success` with the detailed status that
+        // says no node was selected ([`COMMAND_STATUS_DETAILS_NO_INSTANCES_IN_TAG`]). The move
+        // is one the CLOCK owes, at the span this emulator gives every such transition
+        // ([`INVOCATION_COMPLETES_AFTER`]), so a caller reading straight after the send still
+        // sees the `Pending` the send itself answered.
+        if self.invocations.is_empty() {
+            if now >= self.requested_at + INVOCATION_COMPLETES_AFTER {
+                self.status = INVOCATION_STATUS_SUCCESS.to_string();
+                self.status_details = COMMAND_STATUS_DETAILS_NO_INSTANCES_IN_TAG.to_string();
+            }
+            return;
+        }
         // Only a command something DELIVERED or CANCELLED is read off its invocations: a
         // record whose invocations nothing has run and nobody has cancelled carries the
         // status whatever wrote it recorded, and this is not the place to overwrite it.
@@ -736,12 +759,20 @@ impl CommandRecord {
     /// managed node IDs on which you want to cancel the command. If not provided, the
     /// command is canceled on every node on which it was requested" (`CancelCommand`). What
     /// a cancel stops is work that is still running, so an invocation that has already
-    /// reached a terminal status keeps the status it reached, and a command that has already
-    /// reached one is not cancelled at all. A cancel that covers every node the command was
-    /// requested on is the command's own outcome; one that covers some of them leaves the
-    /// command's status to be read off its invocations.
+    /// reached a terminal status keeps the status it reached, a command that has already
+    /// reached one is not cancelled at all, and a command with no invocation anywhere has
+    /// nothing to stop. A cancel that covers every node the command was requested on is the
+    /// command's own outcome; one that covers some of them leaves the command's status to be
+    /// read off its invocations.
     pub fn cancel(&mut self, named: &[String], now: SystemTime) {
         if is_terminal_status(&self.status) {
+            return;
+        }
+        // A command NO invocation of exists was sent to no node at all, so there is no work
+        // of it anywhere for a cancel to stop: the attempt is answered and the command is
+        // left as it was, to settle the way the clock settles such a command
+        // ([`Self::materialize_due`]).
+        if self.invocations.is_empty() {
             return;
         }
         let selected: Vec<String> = if named.is_empty() {
@@ -760,9 +791,9 @@ impl CommandRecord {
             .keys()
             .all(|id| selected.iter().any(|named| named == id))
         {
-            // A cancel waits only on work that is in flight: a command no invocation of is
-            // still running — one with no invocation at all, or none left to stop — has
-            // nothing for the cancel to reach, so it settles at once.
+            // A cancel waits only on work that is in flight: a command none of whose
+            // invocations is still running — none left to stop — has nothing for the cancel
+            // to wait on, so it settles at once.
             self.cancel_settles_at = Some(if running {
                 now + CANCEL_SETTLES_AFTER
             } else {
@@ -806,6 +837,10 @@ impl CommandRecord {
                 _ => false,
             },
             COMMAND_FILTER_KEY_DOCUMENT_NAME => self.document_name == value,
+            // A command id names ONE command, and a node id names the nodes a command was
+            // issued against — which is what it holds an invocation for.
+            COMMAND_FILTER_KEY_COMMAND_ID => self.command_id == value,
+            COMMAND_FILTER_KEY_INSTANCE_ID => self.invocation(value).is_some(),
             _ => false,
         }
     }
@@ -905,12 +940,13 @@ impl CommandRecord {
 
     /// Whether the filter `key`=`value` selects ONE invocation of this command.
     ///
-    /// Every key but the status narrows by a property of the COMMAND — when it was
-    /// requested and which document it runs are facts of the command, shared by each of its
-    /// invocations — so those are read through [`Self::matches_filter`]. The status is the
-    /// INVOCATION's: "ListCommandInvocations provide status about command execution", and an
+    /// Three keys narrow by a property of the INVOCATION rather than of the command: its
+    /// status ("ListCommandInvocations provide status about command execution", and an
     /// invocation of a command reaches its own status, which is what a caller narrowing a
-    /// listing of invocations by status is asking about.
+    /// listing of invocations by status is asking about), the stage that status puts it at,
+    /// and the node that holds it. Every other key narrows by a fact of the COMMAND — when it
+    /// was requested and which document it runs are shared by each of its invocations — so
+    /// those are read through [`Self::matches_filter`].
     pub fn matches_invocation_filter(
         &self,
         invocation: &CommandInvocationRecord,
@@ -919,6 +955,16 @@ impl CommandRecord {
     ) -> bool {
         match key {
             COMMAND_FILTER_KEY_STATUS => invocation.matches_status_filter(value),
+            // "Executing … currently still running" and "Complete … already completed" read
+            // off the invocation's own status, the way its `Status` filter does.
+            COMMAND_FILTER_KEY_EXECUTION_STAGE => match value {
+                EXECUTION_STAGE_EXECUTING => !is_terminal_status(&invocation.status),
+                EXECUTION_STAGE_COMPLETE => is_terminal_status(&invocation.status),
+                _ => false,
+            },
+            // A listing of INVOCATIONS narrows by the node that holds each one, rather than
+            // by whether the command reached that node at all.
+            COMMAND_FILTER_KEY_INSTANCE_ID => invocation.instance_id == value,
             other => self.matches_filter(other, value),
         }
     }
@@ -1318,6 +1364,16 @@ pub const COMMAND_FILTER_KEY_EXECUTION_STAGE: &str = "ExecutionStage";
 /// (same doc).
 pub const COMMAND_FILTER_KEY_DOCUMENT_NAME: &str = "DocumentName";
 
+/// The `CommandFilterKey` that narrows the history by the command itself, which the live
+/// service accepts beside the keys that name a property of one: a command id is the identity
+/// of exactly one command, so the filter selects that command and nothing else.
+pub const COMMAND_FILTER_KEY_COMMAND_ID: &str = "CommandId";
+
+/// The `CommandFilterKey` that narrows by the managed node a command reached: a command was
+/// issued against the nodes it holds an invocation for, and an invocation belongs to the one
+/// node that holds it.
+pub const COMMAND_FILTER_KEY_INSTANCE_ID: &str = "InstanceId";
+
 /// Whether `key` is a filter key a command history read accepts: the modelled
 /// `CommandFilterKey` enum is that whole set, so nothing else names a property of a
 /// command to narrow by.
@@ -1330,6 +1386,10 @@ pub fn is_command_filter_key(key: &str) -> bool {
 /// `ListCommands` are …") — a wider set than the modelled `CommandStatus` enum, because
 /// the detailed status a command reports in words is also named here, spelled without its
 /// spaces ([`CommandRecord::matches_status_filter`]).
+///
+/// WHICH listing is being narrowed decides the set: "the status choices depend on the API you
+/// call" (same doc), and the sibling set is
+/// [`LIST_COMMAND_INVOCATIONS_STATUS_FILTER_VALUES`].
 pub const LIST_COMMANDS_STATUS_FILTER_VALUES: &[&str] = &[
     "Pending",
     "InProgress",
@@ -1345,6 +1405,32 @@ pub const LIST_COMMANDS_STATUS_FILTER_VALUES: &[&str] = &[
     "LimitExceeded",
 ];
 
+/// The values a `Status` filter of an INVOCATION listing may name, in the order
+/// `CommandFilter$value` lists them ("The status values you can specify for
+/// `ListCommandInvocations` are …").
+///
+/// A different set from its sibling's, because the two listings report different records:
+/// what an INVOCATION of a command reaches is a `CommandInvocationStatus`, so this set names
+/// the states one node's copy of a command can be in — the transient `Delayed` and the
+/// delivery outcomes `Undeliverable`, `InvalidPlatform` and `Terminated` among them — and not
+/// the ones only a whole command reaches (`Incomplete`, `NoInstancesInTag`,
+/// `LimitExceeded`).
+pub const LIST_COMMAND_INVOCATIONS_STATUS_FILTER_VALUES: &[&str] = &[
+    "Pending",
+    "InProgress",
+    "Delayed",
+    "Success",
+    "Cancelled",
+    "Failed",
+    "TimedOut",
+    "AccessDenied",
+    "DeliveryTimedOut",
+    "ExecutionTimedOut",
+    "Undeliverable",
+    "InvalidPlatform",
+    "Terminated",
+];
+
 /// The `ExecutionStage` value that selects the commands still running: "Executing:
 /// Returns a list of command executions that are currently still running"
 /// (`CommandFilter$value`).
@@ -1354,8 +1440,8 @@ pub const EXECUTION_STAGE_EXECUTING: &str = "Executing";
 /// a list of command executions that have already completed" (same doc).
 pub const EXECUTION_STAGE_COMPLETE: &str = "Complete";
 
-/// The values an `ExecutionStage` filter may name (same doc). What a refusal of another
-/// value lists.
+/// The values an `ExecutionStage` filter may name (same doc). A value outside them is what
+/// [`command_filter_value_rejection`] refuses.
 pub const EXECUTION_STAGE_VALUES: &[&str] = &[EXECUTION_STAGE_EXECUTING, EXECUTION_STAGE_COMPLETE];
 
 /// Whether `status` is one of the terminal states, which a command and one of its
@@ -1403,30 +1489,45 @@ pub fn parse_filter_instant(value: &str) -> Option<SystemTime> {
 }
 
 /// Why `value` is not a value the filter key `key` may carry, or `None` when it is one.
-/// `position` is the filter's place in the request's `Filters` list, counted from one.
+/// `position` is the filter's place in the request's `Filters` list, counted from one, and
+/// `status_values` the values a `Status` filter of THIS listing may name.
 ///
 /// A filter value has to be a legal value of what it filters: a timestamp for the two
 /// instant keys, one of the status values the operation documents for a `Status` filter,
-/// and one of the two stages for an `ExecutionStage` filter. `DocumentName` filters a
-/// document name, which constrains nothing here — a name no document carries selects no
-/// command rather than refusing the read.
+/// and one of the two stages for an `ExecutionStage` filter. `DocumentName`, `CommandId` and
+/// `InstanceId` filter an identity, which constrains nothing here — a value nothing carries
+/// selects no command rather than refusing the read.
 ///
-/// The sentence is worded the way a request-validation refusal of this API is: the value,
-/// the member it was carried in — spelled as the emulator's own boundary validator spells a
-/// list member's path — and the constraint it failed, as the page-size refusal of every read
-/// of this service already states one (`super::page_size`). The enum clause lists the values
-/// the operation documents; the timestamp clause is this emulator's own wording of what
-/// `CommandFilter$value` documents the two instant keys as taking ("Specify a timestamp …
-/// For example, specify 2024-07-07T00:00:00Z"), which no model constraint states.
-pub fn command_filter_value_rejection(position: usize, key: &str, value: &str) -> Option<String> {
+/// WHICH status values are legal belongs to the LISTING rather than to the key: "the status
+/// choices depend on the API you call" (`CommandFilter$value`), so the caller passes the set
+/// its own operation documents ([`LIST_COMMANDS_STATUS_FILTER_VALUES`] /
+/// [`LIST_COMMAND_INVOCATIONS_STATUS_FILTER_VALUES`]) and a state only the other listing's
+/// records reach is refused there and served here.
+///
+/// A value outside the SET its key admits is refused in the sentence Run Command states for
+/// that class — the value it could not take and the key it was carried for, and nothing of
+/// the request's shape — because the set a key admits belongs to the KEY and the LISTING and
+/// not to the filter's place in the list. The timestamp clause is this emulator's own wording
+/// of what `CommandFilter$value` documents the two instant keys as taking ("Specify a
+/// timestamp … For example, specify 2024-07-07T00:00:00Z"), which no model constraint states,
+/// so it is worded the way a request-validation refusal of this API is: the value, the member
+/// it was carried in — spelled as the emulator's own boundary validator spells a list member's
+/// path — and the constraint it failed.
+pub fn command_filter_value_rejection(
+    position: usize,
+    key: &str,
+    value: &str,
+    status_values: &[&str],
+) -> Option<String> {
     let failed = |constraint: String| {
         Some(format!(
             "Value '{value}' at 'filters.{position}.member.value' failed to satisfy \
              constraint: {constraint}"
         ))
     };
-    let enumerated =
-        |values: &[&str]| format!("Member must satisfy enum value set: [{}]", values.join(", "));
+    // How Run Command states a value outside the set its filter key admits: fixed text
+    // around the value the request carried and the key it was carried for.
+    let outside_the_set = || Some(format!("Invalid filter value {value} for filter key {key}"));
     match key {
         COMMAND_FILTER_KEY_INVOKED_AFTER | COMMAND_FILTER_KEY_INVOKED_BEFORE
             if parse_filter_instant(value).is_none() =>
@@ -1435,11 +1536,9 @@ pub fn command_filter_value_rejection(position: usize, key: &str, value: &str) -
                 "Member must be a timestamp, for example 2024-07-07T00:00:00Z".to_string(),
             )
         }
-        COMMAND_FILTER_KEY_STATUS if !LIST_COMMANDS_STATUS_FILTER_VALUES.contains(&value) => {
-            failed(enumerated(LIST_COMMANDS_STATUS_FILTER_VALUES))
-        }
+        COMMAND_FILTER_KEY_STATUS if !status_values.contains(&value) => outside_the_set(),
         COMMAND_FILTER_KEY_EXECUTION_STAGE if !EXECUTION_STAGE_VALUES.contains(&value) => {
-            failed(enumerated(EXECUTION_STAGE_VALUES))
+            outside_the_set()
         }
         _ => None,
     }
@@ -1463,6 +1562,18 @@ pub const NODE_ID_WITH_PENDING_STATUS: &str =
 /// — it states the refusal for the set of ids the request named, whatever that set was,
 /// so neither the ids nor the account are repeated into it.
 pub const NODES_NOT_IN_A_VALID_STATE: &str = "Instances not in a valid state for account";
+
+/// How Run Command words a call naming the same managed node more than once.
+///
+/// `DuplicateInstanceId` states the rule in prose — "you can't specify a managed node ID in
+/// more than one association" — and the service words the refusal with the id that was
+/// repeated, taken from the request. The modelled shape declares no message member, so this
+/// travels through [`crate::scaffolded::Scaffolded::duplicate_instance_id`]; every operation
+/// that resolves a list of node ids words it the same way, because the refusal is about the
+/// repeated id and not about what was being asked of the nodes.
+pub fn duplicate_instance_id(instance_id: &str) -> String {
+    format!("Duplicate instanceIds {instance_id} not allowed.")
+}
 
 /// How Run Command words a call naming a command id its endpoint holds no command for.
 ///

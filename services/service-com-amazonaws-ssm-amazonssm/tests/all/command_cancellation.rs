@@ -472,14 +472,17 @@ struct CancelRow {
 
 /// RULE: a cancel that names no node cancels the command on every node it was requested on,
 /// whichever way the send selected them and however many it resolved.
+///
+/// A send that resolved NO node is not one of them: there is no work of it anywhere to stop,
+/// so the cancel changes nothing about it and the clock settles it
+/// ([`crate::run_command_settlement_and_refusals`] holds that rule).
 #[tokio::test]
 async fn a_cancel_stops_the_command_on_every_node_it_was_requested_on() {
     let (router, engine) = service();
     seed_inventory(&engine);
 
-    // One row per shape of send: a named node, several named nodes, nodes described by a
-    // tag, and criteria that describe no node at all, which leaves the command with no
-    // invocation to cancel.
+    // One row per shape of send: a named node, several named nodes, and nodes described by a
+    // tag.
     let rows = vec![
         CancelRow {
             case: "one named node",
@@ -506,14 +509,6 @@ async fn a_cancel_stops_the_command_on_every_node_it_was_requested_on() {
                 "Targets": [{"Key": "tag:env", "Values": ["prod"]}],
             }),
             nodes: vec![WINDOWS],
-        },
-        CancelRow {
-            case: "criteria that describe no node",
-            body: json!({
-                "DocumentName": AGENT,
-                "Targets": [{"Key": "tag:env", "Values": ["nothing-is-tagged-this"]}],
-            }),
-            nodes: vec![],
         },
     ];
 
@@ -919,8 +914,9 @@ async fn an_unknown_command_id_is_refused_by_name_whatever_resolves_it() {
 }
 
 /// RULE: a cancel that cannot resolve what it names is refused and cancels nothing — a
-/// command id no command of the Region carries, a node id named twice, and a node id naming
-/// neither an invocation of the command nor a node the Region can act on.
+/// command id no command of the Region carries, and a node id named twice. A node id that
+/// names no invocation of the command is NOT one of them: the ids say which of the command's
+/// invocations to stop, so one naming none has nothing to cancel and the attempt is answered.
 #[tokio::test]
 async fn a_cancel_that_resolves_nothing_is_refused_and_cancels_nothing() {
     let (router, engine) = service();
@@ -950,8 +946,8 @@ async fn a_cancel_that_resolves_nothing_is_refused_and_cancels_nothing() {
     )
     .await;
 
-    // One row per identity a cancel cannot resolve: the command, and each way a named node
-    // names nothing this endpoint can act on.
+    // One row per identity a cancel cannot resolve: the command it names, and a node named
+    // twice.
     let rows: Vec<(&str, Value, &str, String)> = vec![
         (
             "a command id no command carries",
@@ -969,25 +965,7 @@ async fn a_cancel_that_resolves_nothing_is_refused_and_cancels_nothing() {
             "the same node named twice",
             json!({"CommandId": id, "InstanceIds": [LINUX, LINUX]}),
             "DuplicateInstanceId",
-            "<no message>".to_string(),
-        ),
-        (
-            "a node id nothing is registered under",
-            json!({"CommandId": id, "InstanceIds": [UNREGISTERED]}),
-            "InvalidInstanceId",
-            commands::NODES_NOT_IN_A_VALID_STATE.to_string(),
-        ),
-        (
-            "a registered node whose agent is not reporting",
-            json!({"CommandId": id, "InstanceIds": [OFFLINE]}),
-            "InvalidInstanceId",
-            commands::NODES_NOT_IN_A_VALID_STATE.to_string(),
-        ),
-        (
-            "a node registered in another Region only",
-            json!({"CommandId": id, "InstanceIds": [OTHER_ONLY]}),
-            "InvalidInstanceId",
-            commands::NODES_NOT_IN_A_VALID_STATE.to_string(),
+            commands::duplicate_instance_id(LINUX),
         ),
     ];
 
@@ -1012,6 +990,53 @@ async fn a_cancel_that_resolves_nothing_is_refused_and_cancels_nothing() {
         assert_eq!(
             held, commands::COMMAND_STATUS_PENDING,
             "case {case:?}: expected the refused cancel to leave the command Pending, got \
+             {held:?}"
+        );
+    }
+
+    // The other direction: a node id that names no invocation of the command is SERVED —
+    // there is nothing for the cancel to stop on that node, whatever state the node is in and
+    // whether the Region holds one at all — and the invocation the command does hold is left
+    // as it was.
+    let served: Vec<(&str, Value)> = vec![
+        (
+            "a node id nothing is registered under",
+            json!({"CommandId": id, "InstanceIds": [UNREGISTERED]}),
+        ),
+        (
+            "a registered node whose agent is not reporting",
+            json!({"CommandId": id, "InstanceIds": [OFFLINE]}),
+        ),
+        (
+            "a node registered in another Region only",
+            json!({"CommandId": id, "InstanceIds": [OTHER_ONLY]}),
+        ),
+        (
+            "a registered node the command was never sent to",
+            json!({"CommandId": id, "InstanceIds": [IDLE]}),
+        ),
+        (
+            "several such ids at once",
+            json!({"CommandId": id, "InstanceIds": [UNREGISTERED, OFFLINE, IDLE]}),
+        ),
+    ];
+    for (case, body) in served {
+        let (status, parsed) = cancel(&router, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the attempt to be answered with HTTP 200, got {status} \
+             with {parsed:?}"
+        );
+        let held = command_status(&router, case, &id).await;
+        assert_eq!(
+            held, commands::COMMAND_STATUS_PENDING,
+            "case {case:?}: expected a cancel that reached no invocation to leave the command \
+             Pending, got {held:?}"
+        );
+        let held = invocation_status(&router, case, &id, LINUX).await;
+        assert_eq!(
+            held, commands::COMMAND_STATUS_PENDING,
+            "case {case:?}: expected the invocation of {LINUX} to be left Pending, got \
              {held:?}"
         );
     }

@@ -1043,7 +1043,16 @@ pub struct ServiceSettingNotFound {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#CommandFilter")]
+/// One criterion of a Run Command history read, declared from the OVERLAY model
+/// (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`): the `key`'s
+/// enumerated type is the one shape of this structure whose published value set is not the
+/// one the service accepts, and the two listings that carry this filter are declared from
+/// the same overlay, so a request cannot be admitted against one set and reported against
+/// another.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ssm#CommandFilter",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CommandFilter {
     pub key: String,
@@ -1266,7 +1275,7 @@ pub const CLOUD_PROVIDER_VALUES: &[&str] = &["AWS", "Azure", "GCP"];
 
 
 /// The values `CommandFilterKey` accepts on the wire.
-pub const COMMAND_FILTER_KEY_VALUES: &[&str] = &["DocumentName", "ExecutionStage", "InvokedAfter", "InvokedBefore", "Status"];
+pub const COMMAND_FILTER_KEY_VALUES: &[&str] = &["CommandId", "DocumentName", "ExecutionStage", "InstanceId", "InvokedAfter", "InvokedBefore", "Status"];
 
 
 /// The values `CommandInvocationStatus` accepts on the wire.

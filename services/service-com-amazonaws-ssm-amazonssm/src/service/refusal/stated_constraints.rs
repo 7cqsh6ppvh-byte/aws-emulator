@@ -39,7 +39,11 @@
 //!
 //! A row is keyed by the constraints the model DECLARES for the shape ([`Declared`]), read
 //! off the member's own schema, so it holds for every member of every operation that targets
-//! that shape and for no member that targets another.
+//! that shape and for no member that targets another. A member a member schema cannot answer
+//! for — one NESTED inside a structure or a list, whose target shape's constraints are
+//! reachable from no schema here — is keyed by its PATH and its operations instead
+//! ([`STATED_PATHS`]), which is the same set stated over the same values through the same
+//! walk.
 //!
 //! ## 3. Where a constraint broken by a collection's elements is stated
 //!
@@ -63,7 +67,7 @@ use ::aws_smithy_schema_server::constraints::{
 };
 use ::service_common::validation::{quoted_echo, unanchored, unanchored_at_the_close};
 use ::service_common::validation_message::{
-    element_constraint_set, element_set_requirement, requirement,
+    element_constraint_set, element_set_requirement, hashed_enum_order, requirement,
 };
 
 /// `com.amazonaws.ssm#OpsItemId`'s expression, which `OpsItemEventFilterValue` carries too
@@ -141,6 +145,29 @@ const CHOSEN_NAME_PATTERN: &str = r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$";
 /// request.
 const SESSION_TARGET_PATTERN: &str = "^[a-zA-Z0-9_:-]{1,400}$";
 
+/// The step name a per-node Run Command read asks about, as the live service publishes it for
+/// `GetCommandInvocation`'s own `PluginName` parameter: this checkout's model bounds
+/// `CommandPluginName` by a length FLOOR alone and declares neither a ceiling nor an
+/// expression (`smithy_query(query="shape",shape="CommandPluginName")`), while the service
+/// holds the value to a band of 4 to 128 characters and publishes that band as the expression
+/// it is written in, the whole-value pair included.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-get-command-invocation-plugin-name-length-bound`): a `pluginName` that is too short is
+/// refused for the expression AND for the floor, and one that is too long for the expression
+/// AND for the ceiling — before anything about the command or the node is resolved, which is a
+/// different claim about the request.
+const COMMAND_PLUGIN_NAME_PATTERN: &str = "^.{4,128}$";
+
+/// The value a command history filter carries, as the live service publishes it for
+/// `CommandFilter$value`: this checkout's model bounds the shape by its length alone and
+/// declares no expression (`smithy_query(query="shape",shape="CommandFilterValue")`:
+/// `length 1..128`), while the service holds the value to that band written as the expression
+/// it publishes, the whole-value pair included — the form this model itself declares for the
+/// length-bounded strings it does publish an expression for (`SessionReason` is
+/// `length 1..256` with `pattern ^.{1,256}$`).
+const COMMAND_FILTER_VALUE_PATTERN: &str = "^.{1,128}$";
+
 /// `com.amazonaws.ssm#OpsAggregatorType`'s expression as the model declares it
 /// (`smithy_query(query="shape",shape="OpsAggregatorType")`), which this service publishes
 /// with the `^` it OPENS with and without the `$` it closes with.
@@ -183,6 +210,8 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     CLOUD_CONNECTOR_IAM_ROLE_ARN_PATTERN,
     CHOSEN_NAME_PATTERN,
     SESSION_TARGET_PATTERN,
+    COMMAND_PLUGIN_NAME_PATTERN,
+    COMMAND_FILTER_VALUE_PATTERN,
 ];
 
 /// The expressions this service publishes with the anchor they OPEN with and without the one
@@ -213,6 +242,9 @@ enum Constraint {
     /// The expression a value has to satisfy, as the model writes it where the model
     /// declares one and as the service publishes it where it does not.
     Pattern(&'static str),
+    /// The VALUES an enumerated type admits, as the model declares them — listed in a clause
+    /// in the order this service lists a value set ([`in_hashed_enum_order`]'s derivation).
+    EnumValues(&'static [&'static str]),
     /// The value has to be there at all — what a set stated at a collection says about an
     /// element of a list that is not `@sparse`.
     Present,
@@ -228,6 +260,15 @@ impl Constraint {
             Self::MaxValue(max) => ViolationKind::MaxValue(max.to_string()),
             Self::MinValue(min) => ViolationKind::MinValue(min.to_string()),
             Self::Pattern(regex) => ViolationKind::Pattern(quoted_pattern(regex)),
+            // The ORDER a value set is listed in belongs to the enumerated type and is
+            // derived from the values themselves, so a set nested inside a clause is listed
+            // exactly as the clause about one value of that type lists it.
+            Self::EnumValues(values) => ViolationKind::EnumValue(
+                hashed_enum_order(values)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            ),
             Self::Present => ViolationKind::MissingRequiredMember,
         }
     }
@@ -247,6 +288,7 @@ impl Constraint {
             Self::MaxValue(max) => value.parse::<i64>().is_ok_and(|number| number > max),
             Self::MinValue(min) => value.parse::<i64>().is_ok_and(|number| number < min),
             Self::Pattern(regex) => !satisfies(regex, value),
+            Self::EnumValues(values) => !values.contains(&value),
             Self::Present => false,
         }
     }
@@ -311,6 +353,30 @@ struct StatedShape {
     /// this checkout's model gives every member targeting it — in which case every other
     /// operation keeps the model's own constraints.
     operations: &'static [&'static str],
+    /// The constraints the live service enforces, in the order its clauses state them.
+    constraints: &'static [Constraint],
+}
+
+/// One NESTED member whose stated constraint set is keyed by its PATH.
+///
+/// The schema-keyed rows above recognise a member by the constraints the model declares for
+/// it ([`Declared`]), which is readable off a TOP-LEVEL member's own schema and off no
+/// other: a member schema carries nothing of its target shape's members, so a member inside
+/// a structure inside a list is reachable from no schema a refusal has in hand. Such a
+/// member is keyed by the path the validating walk reports it at instead, with every step
+/// into a collection element folded away ([`folded`]) so one row covers every position — and
+/// by the OPERATIONS it holds for, because a path is not a shape: two operations spell the
+/// same filter path over different value shapes.
+#[derive(Debug)]
+struct StatedPath {
+    /// The operations this row holds for. Never empty, for the reason above.
+    operations: &'static [&'static str],
+    /// The member as a violation path names it, with its element steps folded away.
+    member: &'static str,
+    /// The shape the constraints belong to, read by the test that holds the rows to the
+    /// model (see [`StatedShape::shapes`]).
+    #[cfg_attr(not(test), allow(dead_code))]
+    shape: &'static str,
     /// The constraints the live service enforces, in the order its clauses state them.
     constraints: &'static [Constraint],
 }
@@ -447,6 +513,17 @@ const SESSION_TARGET: &[Constraint] = &[
     Constraint::MinLength(1),
 ];
 
+/// `com.amazonaws.ssm#CommandPluginName`: the expression the live service publishes for the
+/// step name ([`COMMAND_PLUGIN_NAME_PATTERN`]), then the band it holds that name to — the
+/// ceiling the model declares none of, and the floor it does. The expression first, which is
+/// the order the other two ids of the per-node Run Command read are stated in
+/// ([`COMMAND_ID`], [`RUN_COMMAND_INSTANCE_ID`]).
+const COMMAND_PLUGIN_NAME: &[Constraint] = &[
+    Constraint::Pattern(COMMAND_PLUGIN_NAME_PATTERN),
+    Constraint::MaxLength(128),
+    Constraint::MinLength(4),
+];
+
 /// Every SHAPE of this service whose stated constraint set is its own.
 const STATED_SHAPES: &[StatedShape] = &[
     StatedShape {
@@ -545,7 +622,51 @@ const STATED_SHAPES: &[StatedShape] = &[
         operations: &["StartSession"],
         constraints: SESSION_TARGET,
     },
+    StatedShape {
+        shapes: &["com.amazonaws.ssm#CommandPluginName"],
+        declared: Declared {
+            pattern: None,
+            min_length: Some(4),
+            max_length: None,
+            min_value: None,
+            max_value: None,
+        },
+        members: &["pluginName"],
+        operations: &[],
+        constraints: COMMAND_PLUGIN_NAME,
+    },
 ];
+
+/// `com.amazonaws.ssm#CommandFilterValue`: the expression the live service publishes for a
+/// command filter's value, then the band it holds that value to.
+///
+/// This checkout's model bounds the shape by its length alone and declares no expression
+/// (`smithy_query(query="shape",shape="CommandFilterValue")`: `length 1..128`), while the
+/// service holds the value to the same band written as the expression it publishes — the form
+/// this model itself declares for the length-bounded strings it does publish an expression
+/// for (`SessionReason` is `length 1..256` with `pattern ^.{1,256}$`). The expression is
+/// stated FIRST, which is the order the other members whose band the model declares and whose
+/// expression it does not are stated in ([`COMMAND_ID`], [`COMMAND_PLUGIN_NAME`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-list-command-invocations-filter-value-length-bounds`): a filter value one character
+/// past the band is refused with TWO clauses about that one member.
+const COMMAND_FILTER_VALUE: &[Constraint] = &[
+    Constraint::Pattern(COMMAND_FILTER_VALUE_PATTERN),
+    Constraint::MaxLength(128),
+    Constraint::MinLength(1),
+];
+
+/// Every NESTED member of this service whose stated constraint set is its own.
+const STATED_PATHS: &[StatedPath] = &[StatedPath {
+    // The two Run Command history reads, whose `Filters` carry this shape. Named because the
+    // path alone is not a shape: other reads of this service spell a filter's `value` over
+    // value shapes of their own.
+    operations: &["ListCommands", "ListCommandInvocations"],
+    member: "filters.member.value",
+    shape: "com.amazonaws.ssm#CommandFilterValue",
+    constraints: COMMAND_FILTER_VALUE,
+}];
 
 /// Every COLLECTION member of this service whose element set a clause states itself.
 const STATED_ELEMENTS: &[StatedElements] = &[
@@ -564,7 +685,37 @@ const STATED_ELEMENTS: &[StatedElements] = &[
         shape: "com.amazonaws.ssm#OpsItemEventFilterValue",
         constraints: OPS_ITEM_EVENT_FILTER_VALUE,
     },
+    StatedElements {
+        // `NotificationConfig$NotificationEvents`, a list nested inside a structure member:
+        // the set its elements have to satisfy is reachable from no schema here, so it is
+        // stated as the data it is. Named for the operation whose input carries that
+        // configuration.
+        operations: &["SendCommand"],
+        collection: "notificationConfig.notificationEvents",
+        shape: "com.amazonaws.ssm#NotificationEvent",
+        constraints: NOTIFICATION_EVENT,
+    },
 ];
+
+/// `com.amazonaws.ssm#NotificationEvent`: the values the model declares for the events a
+/// notification configuration may ask for
+/// (`smithy_query(query="shape",shape="NotificationEvent")`), stated at the LIST member that
+/// holds them rather than at the element that broke the set.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-send-command-notification-events-enum` step `task#2`): a `SendCommand` whose
+/// `NotificationEvents` carries a value outside the type is refused with ONE clause, stated at
+/// `notificationConfig.notificationEvents` with the list quoted and the element shape's set
+/// nested inside it — the grouping rule 3 of this module's header states, which no schema here
+/// can read for a list nested inside a structure member.
+const NOTIFICATION_EVENT: &[Constraint] = &[Constraint::EnumValues(&[
+    "All",
+    "InProgress",
+    "Success",
+    "TimedOut",
+    "Cancelled",
+    "Failed",
+])];
 
 /// Every expression a row states, compiled once.
 ///
@@ -577,6 +728,7 @@ static COMPILED: LazyLock<HashMap<&'static str, ::regex::Regex>> = LazyLock::new
     let stated = STATED_SHAPES
         .iter()
         .flat_map(|row| row.constraints.iter())
+        .chain(STATED_PATHS.iter().flat_map(|row| row.constraints.iter()))
         .chain(STATED_ELEMENTS.iter().flat_map(|row| row.constraints.iter()));
     stated
         .filter_map(|constraint| match constraint {
@@ -685,6 +837,33 @@ fn shape_for(
     })
 }
 
+/// The path row that holds for the member `member_path` under `operation`, or `None` when
+/// this service states no set of its own for that member.
+///
+/// Keyed by the path with its element steps folded away ([`folded`]) and by the operation,
+/// which [`StatedPath`] says why.
+fn path_for(operation: Option<&str>, member_path: &str) -> Option<&'static StatedPath> {
+    let folded_path = folded(member_path);
+    STATED_PATHS.iter().find(|row| {
+        row.member == folded_path
+            && operation.is_some_and(|operation| row.operations.contains(&operation))
+    })
+}
+
+/// The constraint set this service states for the member `member_path` under `operation`, by
+/// whichever of the two keyings recognises it: its path, else the shape the operation's own
+/// input schema says that top-level member targets.
+fn stated_set_for(
+    operation: Option<&str>,
+    input: Option<&'static Schema>,
+    member_path: &str,
+) -> Option<&'static [Constraint]> {
+    if let Some(row) = path_for(operation, member_path) {
+        return Some(row.constraints);
+    }
+    shape_for(operation, input, member_path).map(|row| row.constraints)
+}
+
 /// The element row that holds for the collection member `collection` under `operation`, or
 /// `None` when this service states no set of its own for that collection's elements.
 fn elements_for(operation: Option<&str>, collection: &str) -> Option<&'static StatedElements> {
@@ -743,10 +922,11 @@ fn shape_of_violation(
 /// (`service_common::validation::submitted_renderings`), which is why this is reached with
 /// the REQUEST in hand: a value that breaks only a constraint the model does not declare
 /// carries no violation at all, and the service refuses it all the same. `input` is the
-/// operation's own input schema, which the member's shape is recognised by ([`Declared`]).
-/// Where neither is available — the refusal path with no modelled operation — a member is
-/// recognised from the violation itself ([`shape_of_violation`]) and its set is stated over
-/// the value that violation carries.
+/// operation's own input schema, which a TOP-LEVEL member's shape is recognised by
+/// ([`Declared`]); a NESTED member is recognised by its path instead ([`StatedPath`]).
+/// Where neither the request nor the schema is available — the refusal path with no modelled
+/// operation — a member is recognised from the violation itself ([`shape_of_violation`]) and
+/// its set is stated over the value that violation carries.
 ///
 /// A member the framework also reported keeps the value half of the clause the framework
 /// wrote for it, so a long value is quoted back under exactly the ceiling every other clause
@@ -762,9 +942,9 @@ pub(super) fn restating_the_stated_sets(
     let mut stated: Vec<(String, Vec<Violation>)> = values
         .iter()
         .filter_map(|(path, value)| {
-            let row = shape_for(operation, input, path)?;
+            let constraints = stated_set_for(operation, input, path)?;
             let reported = violations.iter().find(|violation| violation.path == *path);
-            let broken = broken_by(row, path, value, reported);
+            let broken = broken_by(constraints, path, value, reported);
             (!broken.is_empty()).then_some((path.clone(), broken))
         })
         .collect();
@@ -780,7 +960,7 @@ pub(super) fn restating_the_stated_sets(
         let Some(value) = violation.value.as_deref() else {
             continue;
         };
-        let broken = broken_by(row, &violation.path, value, Some(violation));
+        let broken = broken_by(row.constraints, &violation.path, value, Some(violation));
         if !broken.is_empty() {
             stated.push((violation.path.clone(), broken));
         }
@@ -811,19 +991,19 @@ pub(super) fn restating_the_stated_sets(
     restated
 }
 
-/// One clause per constraint of `row` that `value` breaks, stated at `path`, in the order the
-/// row states them.
+/// One clause per constraint of `constraints` that `value` breaks, stated at `path`, in the
+/// order they are stated in.
 ///
 /// `reported` is the clause the framework's walk wrote about that member, when it wrote one:
 /// its value half is kept, so a value is quoted back under exactly the ceiling every other
 /// clause of this service carries, and a value that walk WITHHELD stays withheld.
 fn broken_by(
-    row: &'static StatedShape,
+    constraints: &'static [Constraint],
     path: &str,
     value: &str,
     reported: Option<&Violation>,
 ) -> Vec<Violation> {
-    row.constraints
+    constraints
         .iter()
         .copied()
         .filter(|constraint| constraint.broken_by(value))
@@ -968,6 +1148,11 @@ mod tests {
                     .map(move |shape| (*shape, row.constraints, row.operations))
             })
             .chain(
+                STATED_PATHS
+                    .iter()
+                    .map(|row| (row.shape, row.constraints, row.operations)),
+            )
+            .chain(
                 STATED_ELEMENTS
                     .iter()
                     .map(|row| (row.shape, row.constraints, row.operations)),
@@ -1024,6 +1209,9 @@ mod tests {
             let stated_by_a_row = STATED_SHAPES
                 .iter()
                 .any(|row| row_pattern(row.constraints) == Some(*published))
+                || STATED_PATHS
+                    .iter()
+                    .any(|row| row_pattern(row.constraints) == Some(*published))
                 || STATED_ELEMENTS
                     .iter()
                     .any(|row| row_pattern(row.constraints) == Some(*published));

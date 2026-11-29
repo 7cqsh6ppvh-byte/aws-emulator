@@ -16,16 +16,18 @@
 //! answered without a change. A cancelled invocation reports `Cancelling` until the cancel
 //! settles and `Cancelled` after it, and no step result moves it on.
 //!
-//! Two things the request names are resolved against the store, and what it cannot resolve
-//! is refused:
+//! One thing the request names is resolved against the store, and what it cannot resolve is
+//! refused:
 //!
-//! * the COMMAND, among the commands the Region's endpoint holds (`InvalidCommandId`);
-//! * the nodes the request NAMES in `InstanceIds` — "a list of managed node IDs on which
-//!   you want to cancel the command" — which are identities, each named once
-//!   (`DuplicateInstanceId`) and each naming something this cancel can act on: an
-//!   invocation the command created, or a node registered in that Region whose agent is
-//!   reporting (`InvalidInstanceId`). A request that names none cancels the command "on
-//!   every node on which it was requested".
+//! * the COMMAND, among the commands the Region's endpoint holds (`InvalidCommandId`).
+//!
+//! The nodes the request NAMES in `InstanceIds` are not resolved against the inventory at
+//! all: they name which of THIS COMMAND's invocations to stop rather than nodes the call acts
+//! on in their own right, so an id the command holds no invocation for has nothing to cancel
+//! and the attempt is answered — whatever state the node it names is in, and whether or not
+//! the Region holds one. The one thing such an id is refused for is being named TWICE
+//! (`DuplicateInstanceId`), because a list of identities names each of them once. A request
+//! that names none cancels the command "on every node on which it was requested".
 //!
 //! The result shape carries no member — "whether or not the command was successfully
 //! canceled" is the 200 itself.
@@ -192,45 +194,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is what a read of it would have reported at this instant.
         store.materialize_due(now);
 
-        let Some(command) = store.command(&region, &input.command_id) else {
+        if store.command(&region, &input.command_id).is_none() {
             // "The specified command ID isn't valid": the refusal names the id that
             // resolved no command, which is the one the request carried.
             return Err(crate::scaffolded::Scaffolded::invalid_command_id(
                 crate::state::commands::command_not_found(&input.command_id),
             ));
-        };
+        }
         // "(Optional) A list of managed node IDs on which you want to cancel the command":
-        // an id is an identity, so it is named once and names something this cancel can act
-        // on. The invocations the command PERSISTED are resolved first, because an
-        // invocation is a history record that outlives the node that held it.
+        // an id is an identity, so it is named once — the one thing this cancel refuses a
+        // node id for.
         let named: Vec<String> = input.instance_ids.clone().unwrap_or_default();
-        let has_invocation: Vec<bool> = named
-            .iter()
-            .map(|id| command.invocation(id).is_some())
-            .collect();
         for (position, id) in named.iter().enumerate() {
             if named[..position].contains(id) {
-                // The modelled `DuplicateInstanceId` carries no message member, so the
-                // refusal is the error code alone.
-                return Err(
-                    CancelCommandErrorModeled::DuplicateInstanceId(DuplicateInstanceId {}).into(),
-                );
+                // The modelled `DuplicateInstanceId` declares no message member, and the
+                // service does word this refusal with the id that was repeated, so it
+                // travels through the channel that carries such a sentence
+                // (`crate::state::commands::duplicate_instance_id`).
+                return Err(crate::scaffolded::Scaffolded::duplicate_instance_id(
+                    crate::state::commands::duplicate_instance_id(id),
+                ));
             }
         }
-        // A node that holds no invocation of this command has to be one the service can act
-        // on through this endpoint: a node whose agent is not reporting is one of the states
-        // `InvalidInstanceId` is documented for ("SSM Agent isn't registered with the SSM
-        // endpoint … The managed node isn't in a valid state").
-        if named
-            .iter()
-            .zip(&has_invocation)
-            .any(|(id, held)| !held && !store.node_agent_is_responding(&region, id))
-        {
-            return Err(CancelCommandErrorModeled::InvalidInstanceId(InvalidInstanceId {
-                message: Some(crate::state::commands::NODES_NOT_IN_A_VALID_STATE.to_string()),
-            })
-            .into());
-        }
+        // Nothing else about a named node is resolved. "Attempts to cancel the command
+        // specified by the Command ID" (`CancelCommand`) is a best-effort stop of work IN
+        // FLIGHT, and the ids name which of THIS COMMAND's invocations to stop — not nodes
+        // the call acts on in their own right — so an id this command holds no invocation
+        // for has nothing to cancel and the attempt is answered rather than refused,
+        // whatever state the node it names is in or whether the Region holds one at all.
 
         // The cancel itself, decided and recorded by the store that owns the command: the
         // invocations still running stop, and the command reports the cancel a caller asked

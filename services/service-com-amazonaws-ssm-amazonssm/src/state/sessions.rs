@@ -82,6 +82,71 @@ pub const CONNECTION_STATUS_NOTCONNECTED: &str = "notconnected";
 /// `ValidationException` with exactly this sentence.
 pub const INVALID_TARGET_ID_FORMAT: &str = "Invalid target ID format";
 
+/// The least number of characters a KEY of `SessionManagerParameters` may have, as the model
+/// declares the map's key shape
+/// (`smithy_query(query="shape",shape="SessionManagerParameters")`: the key targets
+/// `SessionManagerParameterName`, `length 1..255`).
+const MIN_SESSION_PARAMETER_NAME_CHARS: i64 = 1;
+
+/// The greatest number of characters such a key may have (same shape).
+const MAX_SESSION_PARAMETER_NAME_CHARS: i64 = 255;
+
+/// The expression the live service publishes for that key shape, which this checkout's model
+/// declares none of: any run of characters inside the band the model declares, written with
+/// the whole-value pair the service publishes it in — so a key holding a line break is
+/// outside it however short it is.
+pub const SESSION_PARAMETER_NAME_PATTERN: &str = "^.{1,255}$";
+
+/// That expression, compiled once: it is a SERVICE CONSTANT, never built from a request, so
+/// one compile serves every call. An expression this engine cannot compile leaves every key
+/// satisfying it — the framework's own treatment of one — so no key is refused for an
+/// expression nothing evaluated.
+static SESSION_PARAMETER_NAME: ::std::sync::LazyLock<Option<::regex::Regex>> =
+    ::std::sync::LazyLock::new(|| ::regex::Regex::new(SESSION_PARAMETER_NAME_PATTERN).ok());
+
+/// Whether `name` is a key `SessionManagerParameters` admits: inside the length band the
+/// model declares for its key shape, and inside the expression the service publishes for it.
+fn session_parameter_name_is_well_formed(name: &str) -> bool {
+    let characters = i64::try_from(name.chars().count()).unwrap_or(i64::MAX);
+    (MIN_SESSION_PARAMETER_NAME_CHARS..=MAX_SESSION_PARAMETER_NAME_CHARS).contains(&characters)
+        && SESSION_PARAMETER_NAME
+            .as_ref()
+            .is_none_or(|expression| expression.is_match(name))
+}
+
+/// How a session start refuses a `Parameters` map carrying a key its key shape does not
+/// admit, or `None` when every key of `parameters` is one that shape admits.
+///
+/// A map's KEY is the one constrained leaf no walk ahead of a handler reports — that walk
+/// reads a key as a path segment rather than as a value — so the operation applies the key
+/// shape's own constraints and states the refusal itself, in the framework's own envelope and
+/// clause over the MAP member (`::service_common::validation_message::map_key_refusal`): ONE
+/// clause however many keys offend, naming the whole set a key has to satisfy rather than the
+/// constraint one key broke. The clause states no value, which is what every recorded
+/// refusal of this operation states.
+///
+/// Read BEFORE the operation asks anything about the target's state, the way the form of that
+/// target is: a request whose shape cannot be served is refused for its shape whatever the
+/// node it was addressed to is doing.
+#[must_use]
+pub fn session_parameter_key_refusal(
+    member_path: &str,
+    parameters: &::std::collections::HashMap<String, Vec<String>>,
+) -> Option<String> {
+    if parameters
+        .keys()
+        .all(|name| session_parameter_name_is_well_formed(name))
+    {
+        return None;
+    }
+    Some(::service_common::validation_message::map_key_refusal(
+        member_path,
+        MIN_SESSION_PARAMETER_NAME_CHARS,
+        MAX_SESSION_PARAMETER_NAME_CHARS,
+        SESSION_PARAMETER_NAME_PATTERN,
+    ))
+}
+
 /// How far back a report of ENDED sessions reaches: "Retrieves a list of all active
 /// sessions (both connected and disconnected) or terminated sessions from the past 30
 /// days" (`DescribeSessions`), so a session that ended before that window is no longer
