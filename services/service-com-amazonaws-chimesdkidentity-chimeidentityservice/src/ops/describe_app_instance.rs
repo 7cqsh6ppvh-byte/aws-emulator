@@ -151,31 +151,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A reporting operation: it reads the stored instance and writes nothing.
         let Some(record) = state.app_instances.get(&input.app_instance_arn) else {
-            return Err(match state.unresolved_arn(&input.app_instance_arn) {
-                // The AppInstance this ARN names has been deleted, so it can no longer
-                // serve a read of its own ARN: the answer is the modelled permanent
-                // refusal, which is what a caller polling a deleted instance waits for.
-                crate::state::UnresolvedArn::DeletedAppInstance => {
-                    DescribeAppInstanceErrorModeled::ForbiddenException(ForbiddenException {
-                        code: Some("Forbidden".to_string()),
-                        message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-                    })
-                    .into()
-                }
-                // This operation models no 404 shape, so an ARN that never named an
-                // instance is refused with the modelled `BadRequestException` carrying
-                // the `NotFound` error code.
-                crate::state::UnresolvedArn::NeverExisted => {
+            // Which class an ARN this service holds no resource under earns, and the `Code`
+            // and sentence it carries, is the crate's ONE unresolved-ARN rule
+            // ([`crate::state::unresolved_arn_refusal`]); all this handler adds is the
+            // variant of its OWN error enum for each class.
+            return Err(match crate::state::unresolved_arn_refusal(
+                &state,
+                crate::state::AddressedResource::AppInstance,
+                &input.app_instance_arn,
+            ) {
+                crate::state::UnresolvedRefusal::BadRequest { code, message } => {
                     DescribeAppInstanceErrorModeled::BadRequestException(BadRequestException {
-                        code: Some("NotFound".to_string()),
-                        message: Some(format!(
-                            "AppInstance {} does not exist",
-                            input.app_instance_arn
-                        )),
+                        code: Some(code.to_string()),
+                        message: Some(message),
                     })
-                    .into()
                 }
-            });
+                crate::state::UnresolvedRefusal::Forbidden { code, message } => {
+                    DescribeAppInstanceErrorModeled::ForbiddenException(ForbiddenException {
+                        code: Some(code.to_string()),
+                        message: Some(message),
+                    })
+                }
+            }
+            .into());
         };
 
         Ok(DescribeAppInstanceOutput {

@@ -155,37 +155,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
 
         let Some(record) = state.app_instances.get_mut(&input.app_instance_arn) else {
-            // An ARN this service resolves to nothing earns one of TWO answers: an
-            // `AppInstance` that has been DELETED can hold no retention settings, so the
-            // request is one this caller may no longer make; an ARN that never named an
+            // Which class an ARN this service holds no resource under earns, and the `Code`
+            // and sentence it carries, is the crate's ONE unresolved-ARN rule
+            // ([`crate::state::unresolved_arn_refusal`]): an `AppInstance` that has been
+            // DELETED can hold no retention settings, while an ARN that never named an
             // instance is simply absent. Asked only here, so a served put never walks the
-            // deleted instances.
-            return Err(match state.unresolved_arn(&input.app_instance_arn) {
-                crate::state::UnresolvedArn::DeletedAppInstance => {
-                    PutAppInstanceRetentionSettingsErrorModeled::ForbiddenException(
-                        ForbiddenException {
-                            code: Some("Forbidden".to_string()),
-                            message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-                        },
-                    )
-                    .into()
-                }
-                // This operation models no 404 shape, so an ARN that never named an
-                // instance is refused with the modelled `BadRequestException` carrying
-                // the `NotFound` error code.
-                crate::state::UnresolvedArn::NeverExisted => {
+            // deleted instances. All this handler adds is the variant of its OWN error enum
+            // for each class.
+            return Err(match crate::state::unresolved_arn_refusal(
+                &state,
+                crate::state::AddressedResource::AppInstance,
+                &input.app_instance_arn,
+            ) {
+                crate::state::UnresolvedRefusal::BadRequest { code, message } => {
                     PutAppInstanceRetentionSettingsErrorModeled::BadRequestException(
                         BadRequestException {
-                            code: Some("NotFound".to_string()),
-                            message: Some(format!(
-                                "AppInstance {} does not exist",
-                                input.app_instance_arn
-                            )),
+                            code: Some(code.to_string()),
+                            message: Some(message),
                         },
                     )
-                    .into()
                 }
-            });
+                crate::state::UnresolvedRefusal::Forbidden { code, message } => {
+                    PutAppInstanceRetentionSettingsErrorModeled::ForbiddenException(
+                        ForbiddenException {
+                            code: Some(code.to_string()),
+                            message: Some(message),
+                        },
+                    )
+                }
+            }
+            .into());
         };
 
         // A PUT REPLACES whatever retention settings the instance carried with the ones

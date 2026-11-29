@@ -206,10 +206,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // across the demotion below, so the decision and the write belong to ONE snapshot.
         let store = state.lock();
         if !store.app_instances.contains_key(&input.app_instance_arn) {
-            return Err(unresolved(
-                store.unresolved_arn(&input.app_instance_arn),
-                format!("AppInstance {} does not exist", input.app_instance_arn),
-            ));
+            // Which class the refusal belongs to, and the `Code` and sentence it carries,
+            // is the crate's ONE unresolved-ARN rule; all this handler adds is the variant
+            // of its OWN error enum for each class.
+            return Err(match crate::state::unresolved_arn_refusal(
+                &store,
+                crate::state::AddressedResource::AppInstance,
+                &input.app_instance_arn,
+            ) {
+                crate::state::UnresolvedRefusal::BadRequest { code, message } => {
+                    DeleteAppInstanceAdminErrorModeled::BadRequestException(BadRequestException {
+                        code: Some(code.to_string()),
+                        message: Some(message),
+                    })
+                }
+                crate::state::UnresolvedRefusal::Forbidden { code, message } => {
+                    DeleteAppInstanceAdminErrorModeled::ForbiddenException(ForbiddenException {
+                        code: Some(code.to_string()),
+                        message: Some(message),
+                    })
+                }
+            }
+            .into());
         }
 
         // Demoting is the removal of one record from a SET, so it is idempotent: whether
@@ -223,39 +241,5 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(DeleteAppInstanceAdminOutput)
     }
-}
-
-/// Refuse the request for an ARN this service holds no resource for.
-///
-/// An ARN whose `AppInstance` has been DELETED is refused as a request this caller may no
-/// longer make: the instance that scoped the promotion is gone, and that is a different
-/// answer from the one an ARN that never named a resource earns.
-fn unresolved(
-    unresolved: crate::state::UnresolvedArn,
-    absent: String,
-) -> DeleteAppInstanceAdminError {
-    match unresolved {
-        crate::state::UnresolvedArn::DeletedAppInstance => {
-            DeleteAppInstanceAdminErrorModeled::ForbiddenException(ForbiddenException {
-                code: Some("Forbidden".to_string()),
-                message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-            })
-            .into()
-        }
-        crate::state::UnresolvedArn::NeverExisted => not_found(absent),
-    }
-}
-
-/// Refuse the request for a resource this service does not hold.
-///
-/// This operation models no 404 shape, so an absent resource is reported the way the rest
-/// of this service reports one: the modelled `BadRequestException` carrying the `NotFound`
-/// error code.
-fn not_found(message: String) -> DeleteAppInstanceAdminError {
-    DeleteAppInstanceAdminErrorModeled::BadRequestException(BadRequestException {
-        code: Some("NotFound".to_string()),
-        message: Some(message),
-    })
-    .into()
 }
 

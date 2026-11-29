@@ -194,11 +194,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no identity and so can administer nothing. The predicate is the crate's one
         // answer to "does this ARN name an identity of this service", and the kind it
         // resolves to is what the absent-identity refusal below names.
+        //
+        // The `AppInstance` that would authorize the promotion has to exist, and an ARN
+        // this service holds none under is refused by the crate's ONE unresolved-ARN rule
+        // ([`crate::state::unresolved_arn_refusal`]) rather than by a decision restated
+        // here.
         if !store.app_instances.contains_key(&input.app_instance_arn) {
-            return Err(unresolved(
-                store.unresolved_arn(&input.app_instance_arn),
-                format!("AppInstance {} does not exist", input.app_instance_arn),
-            ));
+            return Err(refuse(crate::state::unresolved_arn_refusal(
+                &store,
+                crate::state::AddressedResource::AppInstance,
+                &input.app_instance_arn,
+            )));
         }
         let Some(kind) =
             crate::state::identity_kind(&input.app_instance_admin_arn).filter(|_| {
@@ -225,15 +231,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // live identity for — one never created, or one a delete has taken away — names
         // nothing to promote and is refused rather than recorded. The name this promotion
         // reports comes off that same record, which for a bot may carry none.
+        //
+        // Which class that refusal belongs to, and the `Code` and the sentence it carries,
+        // is the crate's ONE unresolved-ARN rule again — asked for the kind the ARN
+        // resolves to, which is what its sentence names.
         let Some((_, name)) = store.held_identity(&input.app_instance_admin_arn) else {
-            return Err(unresolved(
-                store.unresolved_arn(&input.app_instance_admin_arn),
-                format!(
-                    "{} {} does not exist",
-                    kind.resource_name(),
-                    input.app_instance_admin_arn
-                ),
-            ));
+            return Err(refuse(crate::state::unresolved_arn_refusal(
+                &store,
+                kind.into(),
+                &input.app_instance_admin_arn,
+            )));
         };
 
         // Recording the promotion is idempotent: an identity already promoted keeps the
@@ -255,36 +262,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Refuse the request for an ARN this service holds no resource for.
+/// Wrap the crate's one unresolved-ARN refusal in the variant of THIS operation's error
+/// enum.
 ///
-/// An ARN whose `AppInstance` has been DELETED is refused as a request this caller may no
-/// longer make: the instance that would have authorized the promotion is gone, and that is
-/// a different answer from the one an ARN that never named a resource earns.
-fn unresolved(
-    unresolved: crate::state::UnresolvedArn,
-    absent: String,
-) -> CreateAppInstanceAdminError {
-    match unresolved {
-        crate::state::UnresolvedArn::DeletedAppInstance => {
-            CreateAppInstanceAdminErrorModeled::ForbiddenException(ForbiddenException {
-                code: Some("Forbidden".to_string()),
-                message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
+/// Which class an ARN this service holds no resource under earns, and the `Code` and the
+/// sentence it carries, is decided by [`crate::state::unresolved_arn_refusal`] for every
+/// handler that makes the distinction; all this adds is the enum, which is this operation's
+/// own type and so the one thing those handlers cannot share.
+fn refuse(refusal: crate::state::UnresolvedRefusal) -> CreateAppInstanceAdminError {
+    match refusal {
+        crate::state::UnresolvedRefusal::BadRequest { code, message } => {
+            CreateAppInstanceAdminErrorModeled::BadRequestException(BadRequestException {
+                code: Some(code.to_string()),
+                message: Some(message),
             })
-            .into()
         }
-        crate::state::UnresolvedArn::NeverExisted => not_found(absent),
+        crate::state::UnresolvedRefusal::Forbidden { code, message } => {
+            CreateAppInstanceAdminErrorModeled::ForbiddenException(ForbiddenException {
+                code: Some(code.to_string()),
+                message: Some(message),
+            })
+        }
     }
-}
-
-/// Refuse the request for a resource this service does not hold.
-///
-/// This operation models no 404 shape, so an absent resource is reported the way the rest
-/// of this service reports one: the modelled `BadRequestException` carrying the `NotFound`
-/// error code.
-fn not_found(message: String) -> CreateAppInstanceAdminError {
-    CreateAppInstanceAdminErrorModeled::BadRequestException(BadRequestException {
-        code: Some("NotFound".to_string()),
-        message: Some(message),
-    })
     .into()
 }

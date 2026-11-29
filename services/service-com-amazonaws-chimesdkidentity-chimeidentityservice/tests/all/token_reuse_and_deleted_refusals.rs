@@ -27,6 +27,11 @@
 //! that pattern is anchored at all, whether the member's value is one the service
 //! discloses, and how many clauses one refusal carries. A further test pins the bound on
 //! the deletions the emulator remembers, and the order in which it forgets them.
+//!
+//! The last test pins the same unresolved-ARN rule as ONE decision: every operation that
+//! distinguishes a deleted `AppInstance` from an ARN that never named anything answers from
+//! the one statement of it, so the class, the `Code` and the sentence cannot differ between
+//! them.
 
 use serde_json::{json, Value};
 
@@ -1177,4 +1182,246 @@ async fn every_clause_of_a_refusal_carries_the_published_expression() {
         stated, expected,
         "expected every clause to quote its published expression, got {message:?}"
     );
+}
+
+/// One `AppInstance` and one child of each kind under it, which is what a row addresses.
+struct Addressed {
+    instance: String,
+    user: String,
+    bot: String,
+}
+
+/// How one operation is addressed by an ARN this service holds no live resource under.
+///
+/// The rows below span what the rule generalises over: which operation serves the call,
+/// which of the three kinds of ARN it is addressed by, and whether the call carries a body.
+struct UnresolvedCall {
+    label: &'static str,
+    method: &'static str,
+    /// The request line, built from the ARNs under test.
+    path: fn(&Addressed) -> String,
+    /// The request body, for an operation that takes one.
+    body: fn(&Addressed) -> Option<Value>,
+    /// The ARN the call is addressed BY, from those same ARNs.
+    addressed: fn(&Addressed) -> String,
+    /// The model's shape name for the resource that ARN was addressed as, which is how the
+    /// absent-resource sentence names it.
+    addressed_kind: &'static str,
+}
+
+/// One operation per former copy of the refusal — `CreateAppInstanceAdmin` and
+/// `DeleteAppInstanceAdmin` each held their own — plus five more operations, so all three
+/// addressed kinds and a call with and without a body are covered.
+fn calls_resolved_through_one_refusal() -> Vec<UnresolvedCall> {
+    vec![
+        UnresolvedCall {
+            label: "CreateAppInstanceAdmin",
+            method: "POST",
+            path: |arns| format!("/app-instances/{}/admins", uri_encode(&arns.instance)),
+            body: |arns| Some(json!({ "AppInstanceAdminArn": arns.user })),
+            addressed: |arns| arns.instance.clone(),
+            addressed_kind: "AppInstance",
+        },
+        UnresolvedCall {
+            label: "DeleteAppInstanceAdmin",
+            method: "DELETE",
+            path: |arns| {
+                format!(
+                    "/app-instances/{}/admins/{}",
+                    uri_encode(&arns.instance),
+                    uri_encode(&arns.user)
+                )
+            },
+            body: |_arns| None,
+            addressed: |arns| arns.instance.clone(),
+            addressed_kind: "AppInstance",
+        },
+        UnresolvedCall {
+            label: "PutAppInstanceRetentionSettings",
+            method: "PUT",
+            path: |arns| {
+                format!(
+                    "/app-instances/{}/retention-settings",
+                    uri_encode(&arns.instance)
+                )
+            },
+            body: |_arns| {
+                Some(json!({
+                    "AppInstanceRetentionSettings":
+                        crate::app_instance_retention_settings::settings(30),
+                }))
+            },
+            addressed: |arns| arns.instance.clone(),
+            addressed_kind: "AppInstance",
+        },
+        UnresolvedCall {
+            label: "DescribeAppInstanceUser",
+            method: "GET",
+            path: |arns| format!("/app-instance-users/{}", uri_encode(&arns.user)),
+            body: |_arns| None,
+            addressed: |arns| arns.user.clone(),
+            addressed_kind: "AppInstanceUser",
+        },
+        UnresolvedCall {
+            label: "ListAppInstanceUserEndpoints",
+            method: "GET",
+            path: |arns| format!("/app-instance-users/{}/endpoints", uri_encode(&arns.user)),
+            body: |_arns| None,
+            addressed: |arns| arns.user.clone(),
+            addressed_kind: "AppInstanceUser",
+        },
+        UnresolvedCall {
+            label: "DeleteAppInstanceBot",
+            method: "DELETE",
+            path: |arns| format!("/app-instance-bots/{}", uri_encode(&arns.bot)),
+            body: |_arns| None,
+            addressed: |arns| arns.bot.clone(),
+            addressed_kind: "AppInstanceBot",
+        },
+        UnresolvedCall {
+            label: "UpdateAppInstanceBot",
+            method: "PUT",
+            path: |arns| format!("/app-instance-bots/{}", uri_encode(&arns.bot)),
+            body: |_arns| Some(json!({ "Name": "renamed", "Metadata": "" })),
+            addressed: |arns| arns.bot.clone(),
+            addressed_kind: "AppInstanceBot",
+        },
+    ]
+}
+
+/// RULE: every operation that distinguishes the two ways an ARN resolves to no resource of
+/// this service answers from ONE decision — the modelled `ForbiddenException` (403,
+/// `Forbidden`, AWS's fixed forbidden sentence) once the `AppInstance` behind the ARN has
+/// been deleted, and the modelled `BadRequestException` (400, `NotFound`, "`<Kind>` `<arn>`
+/// does not exist") for an ARN that never named anything — so no two of them can word the
+/// same refusal differently.
+///
+/// The table walks the operations that used to carry their own copy of that decision
+/// (`CreateAppInstanceAdmin`, `DeleteAppInstanceAdmin`) beside five more, over both ways the
+/// ARN fails to resolve and all three resource kinds the absent-ARN sentence names; the tail
+/// drives the SECOND ARN `CreateAppInstanceAdmin` resolves — the identity being promoted —
+/// through the same decision.
+#[tokio::test]
+async fn every_unresolved_arn_is_refused_by_one_shared_decision() {
+    let emulator = Emulator::new();
+
+    // One set of ARNs whose `AppInstance` has been DELETED: the instance's own ARN, and the
+    // ARNs of the user and the bot the delete cascaded away with it.
+    let doomed = emulator
+        .app_instance("one-decision-doomed", "tok-one-decision-doomed")
+        .await;
+    let cascaded_user = emulator
+        .user(&doomed, "one-decision-user", "tok-one-decision-user")
+        .await;
+    let (status, answer) = emulator
+        .call(
+            "POST",
+            "/app-instance-bots",
+            Some(json!({
+                "AppInstanceArn": doomed,
+                "ClientRequestToken": "tok-one-decision-bot",
+                "Name": "one-decision-bot",
+                "Configuration": lex_configuration(),
+            })),
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "expected CreateAppInstanceBot to answer 201, got {status} {answer:?}"
+    );
+    let cascaded_bot = minted(&answer, "AppInstanceBotArn", "the cascaded bot");
+    let deleted = Addressed {
+        instance: doomed,
+        user: cascaded_user,
+        bot: cascaded_bot,
+    };
+    let (status, answer) = emulator
+        .call(
+            "DELETE",
+            &format!("/app-instances/{}", uri_encode(&deleted.instance)),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 204,
+        "expected DeleteAppInstance to answer 204, got {status} {answer:?}"
+    );
+
+    // And one set of the same three shapes that never named anything here.
+    let live = emulator
+        .app_instance("one-decision-live", "tok-one-decision-live")
+        .await;
+    let unknown_instance = format!("{live}x");
+    let unknown = Addressed {
+        user: format!("{unknown_instance}/user/nobody"),
+        bot: format!("{unknown_instance}/bot/nobody"),
+        instance: unknown_instance,
+    };
+
+    for call in calls_resolved_through_one_refusal() {
+        let deleted_arn = (call.addressed)(&deleted);
+        let (status, answer) = emulator
+            .call(call.method, &(call.path)(&deleted), (call.body)(&deleted))
+            .await;
+        assert_eq!(
+            (
+                status,
+                answer["Code"].as_str(),
+                answer["Message"].as_str()
+            ),
+            (403, Some("Forbidden"), Some(FORBIDDEN_MESSAGE)),
+            "case {:?} addressed by the deleted {} {deleted_arn}: expected the one \
+             permanent refusal, got {status} {answer:?}",
+            call.label,
+            call.addressed_kind
+        );
+
+        let unknown_arn = (call.addressed)(&unknown);
+        let absent = format!("{} {unknown_arn} does not exist", call.addressed_kind);
+        let (status, answer) = emulator
+            .call(call.method, &(call.path)(&unknown), (call.body)(&unknown))
+            .await;
+        assert_eq!(
+            (
+                status,
+                answer["Code"].as_str(),
+                answer["Message"].as_str()
+            ),
+            (400, Some("NotFound"), Some(absent.as_str())),
+            "case {:?} addressed by the {} {unknown_arn}, which never existed: expected \
+             the one absent-resource refusal, got {status} {answer:?}",
+            call.label,
+            call.addressed_kind
+        );
+    }
+
+    // `CreateAppInstanceAdmin` resolves a SECOND ARN — the identity it promotes — through
+    // the same decision, so under a LIVE app instance an identity ARN that names no held
+    // identity earns the absent-resource refusal naming the KIND that ARN resolves to,
+    // not the instance.
+    for (child_segment, kind) in [("user", "AppInstanceUser"), ("bot", "AppInstanceBot")] {
+        let unknown_identity = format!("{live}/{child_segment}/nobody");
+        let (status, answer) = emulator
+            .call(
+                "POST",
+                &format!("/app-instances/{}/admins", uri_encode(&live)),
+                Some(json!({ "AppInstanceAdminArn": unknown_identity })),
+            )
+            .await;
+        assert_eq!(
+            (
+                status,
+                answer["Code"].as_str(),
+                answer["Message"].as_str()
+            ),
+            (
+                400,
+                Some("NotFound"),
+                Some(format!("{kind} {unknown_identity} does not exist").as_str())
+            ),
+            "case \"CreateAppInstanceAdmin promoting an absent {kind} of a live \
+             AppInstance\": expected the one absent-resource refusal, got {status} \
+             {answer:?}"
+        );
+    }
 }

@@ -275,31 +275,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         match state.insert_user(record) {
             crate::state::InsertUser::Stored => {}
-            // A parent whose own AppInstance was deleted can no longer take a user; any
-            // other unknown parent is refused with the modelled `BadRequestException`
-            // carrying the `NotFound` error code, this operation modelling no 404 shape.
+            // A parent this service holds no `AppInstance` under is refused by the crate's
+            // ONE unresolved-ARN rule ([`crate::state::unresolved_arn_refusal`]) — a parent
+            // whose own `AppInstance` was deleted can no longer take a user, and one that
+            // never existed is simply absent; all this handler adds is the variant of its
+            // OWN error enum for each class.
             crate::state::InsertUser::NoSuchAppInstance => {
-                return Err(match state.unresolved_arn(&input.app_instance_arn) {
-                    crate::state::UnresolvedArn::DeletedAppInstance => {
-                        CreateAppInstanceUserErrorModeled::ForbiddenException(ForbiddenException {
-                            code: Some("Forbidden".to_string()),
-                            message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-                        })
-                        .into()
-                    }
-                    crate::state::UnresolvedArn::NeverExisted => {
+                return Err(match crate::state::unresolved_arn_refusal(
+                    &state,
+                    crate::state::AddressedResource::AppInstance,
+                    &input.app_instance_arn,
+                ) {
+                    crate::state::UnresolvedRefusal::BadRequest { code, message } => {
                         CreateAppInstanceUserErrorModeled::BadRequestException(
                             BadRequestException {
-                                code: Some("NotFound".to_string()),
-                                message: Some(format!(
-                                    "AppInstance {} does not exist",
-                                    input.app_instance_arn
-                                )),
+                                code: Some(code.to_string()),
+                                message: Some(message),
                             },
                         )
-                        .into()
                     }
-                });
+                    crate::state::UnresolvedRefusal::Forbidden { code, message } => {
+                        CreateAppInstanceUserErrorModeled::ForbiddenException(ForbiddenException {
+                            code: Some(code.to_string()),
+                            message: Some(message),
+                        })
+                    }
+                }
+                .into());
             }
             // The id is the caller's choice and is unique within its instance, so a
             // second create of the same id under a NEW token is a conflict, not a

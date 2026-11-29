@@ -174,36 +174,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Which answer an unresolvable ARN earns is decided from the store BEFORE the
         // record is taken for writing, so the decision is one read rather than a second
-        // borrow inside the refusal.
-        let unresolved = state.unresolved_arn(&input.app_instance_bot_arn);
+        // borrow inside the refusal. The decision itself is the crate's ONE unresolved-ARN
+        // rule ([`crate::state::unresolved_refusal`]); all this handler adds is the variant
+        // of its OWN error enum for each class, this operation modelling no 404 shape for
+        // the absence `crate::ops::describe_app_instance_bot` reports through the 404 shape
+        // its own model declares.
+        let unresolved = crate::state::unresolved_refusal(
+            state.unresolved_arn(&input.app_instance_bot_arn),
+            crate::state::AddressedResource::AppInstanceBot,
+            &input.app_instance_bot_arn,
+        );
         let Some(record) = state.bot_mut(&input.app_instance_bot_arn) else {
             return Err(match unresolved {
-                // The `AppInstance` this bot hung off has been deleted, taking the bot
-                // with it, so nothing is left to write: the answer is the modelled
-                // permanent refusal.
-                crate::state::UnresolvedArn::DeletedAppInstance => {
-                    UpdateAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
-                        code: Some("Forbidden".to_string()),
-                        message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-                    })
-                    .into()
-                }
-                // This operation models no 404 shape, so an ARN that never named a bot is
-                // reported absent with the modelled `BadRequestException` carrying the
-                // `NotFound` error code — the same absence
-                // `crate::ops::describe_app_instance_bot` reports through the 404 shape
-                // its own model declares.
-                crate::state::UnresolvedArn::NeverExisted => {
+                crate::state::UnresolvedRefusal::BadRequest { code, message } => {
                     UpdateAppInstanceBotErrorModeled::BadRequestException(BadRequestException {
-                        code: Some("NotFound".to_string()),
-                        message: Some(format!(
-                            "AppInstanceBot {} does not exist",
-                            input.app_instance_bot_arn
-                        )),
+                        code: Some(code.to_string()),
+                        message: Some(message),
                     })
-                    .into()
                 }
-            });
+                crate::state::UnresolvedRefusal::Forbidden { code, message } => {
+                    UpdateAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
+                        code: Some(code.to_string()),
+                        message: Some(message),
+                    })
+                }
+            }
+            .into());
         };
 
         // `Name` and `Metadata` are both `required`, so an update REPLACES the stored

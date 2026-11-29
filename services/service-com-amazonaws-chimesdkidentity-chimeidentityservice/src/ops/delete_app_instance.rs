@@ -198,31 +198,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Deleting an AppInstance deletes everything it owns, so the users and bots it
         // holds go with it and a later Describe of one of them resolves to nothing.
         let Some(removed) = state.remove_app_instance(&input.app_instance_arn) else {
-            return Err(match state.unresolved_arn(&input.app_instance_arn) {
-                // This instance is already deleted, so a second delete addressed to its
-                // ARN is a request this caller may no longer make rather than a report
-                // that the ARN is unknown.
-                crate::state::UnresolvedArn::DeletedAppInstance => {
-                    DeleteAppInstanceErrorModeled::ForbiddenException(ForbiddenException {
-                        code: Some("Forbidden".to_string()),
-                        message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-                    })
-                    .into()
-                }
-                // This operation models no 404 shape, so an ARN that never named an
-                // instance is refused with the modelled `BadRequestException` carrying
-                // the `NotFound` error code.
-                crate::state::UnresolvedArn::NeverExisted => {
+            // Which class an ARN this service holds no resource under earns, and the `Code`
+            // and sentence it carries, is the crate's ONE unresolved-ARN rule
+            // ([`crate::state::unresolved_arn_refusal`]) — a second delete of an already
+            // deleted instance among them; all this handler adds is the variant of its OWN
+            // error enum for each class.
+            return Err(match crate::state::unresolved_arn_refusal(
+                &state,
+                crate::state::AddressedResource::AppInstance,
+                &input.app_instance_arn,
+            ) {
+                crate::state::UnresolvedRefusal::BadRequest { code, message } => {
                     DeleteAppInstanceErrorModeled::BadRequestException(BadRequestException {
-                        code: Some("NotFound".to_string()),
-                        message: Some(format!(
-                            "AppInstance {} does not exist",
-                            input.app_instance_arn
-                        )),
+                        code: Some(code.to_string()),
+                        message: Some(message),
                     })
-                    .into()
                 }
-            });
+                crate::state::UnresolvedRefusal::Forbidden { code, message } => {
+                    DeleteAppInstanceErrorModeled::ForbiddenException(ForbiddenException {
+                        code: Some(code.to_string()),
+                        message: Some(message),
+                    })
+                }
+            }
+            .into());
         };
 
         // The cascade reaches the tags too: the instance's own and those of every child it

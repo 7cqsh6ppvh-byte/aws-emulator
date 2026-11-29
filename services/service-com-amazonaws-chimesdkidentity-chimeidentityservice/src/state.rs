@@ -57,6 +57,11 @@ use crate::ops::types::{
 /// generic tagging handlers resolve through rather than each stating it again.
 pub mod tagging_arn;
 
+/// The one rule that decides how a call addressed by an ARN this store holds no live
+/// resource under is refused, which every handler that makes that distinction resolves
+/// through rather than each stating it again.
+pub mod unresolved_arn;
+
 /// Whether the Amazon Pinpoint application an endpoint's `ResourceArn` names EXISTS, asked
 /// of the service that owns applications rather than answered from this store.
 pub mod pinpoint_application;
@@ -64,6 +69,10 @@ pub mod pinpoint_application;
 pub use tagging_arn::{
     lock_store_and_tag_directory, tagging_arn_refusal, too_many_tags_message, withdrawal_for,
     TaggingArnRefusal, RESOURCE_LIMIT_EXCEEDED_CODE,
+};
+
+pub use unresolved_arn::{
+    unresolved_arn_refusal, unresolved_refusal, AddressedResource, UnresolvedRefusal,
 };
 
 /// The region used for a minted ARN when the request carries no SigV4 credential

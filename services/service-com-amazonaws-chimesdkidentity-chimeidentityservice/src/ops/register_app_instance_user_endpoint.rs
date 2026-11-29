@@ -282,33 +282,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusals applies. In either refusal nothing is written.
         match state.insert_endpoint(record) {
             crate::state::InsertEndpoint::Stored => {}
-            // A user whose own AppInstance was deleted can no longer take an endpoint; any
-            // other unknown user is refused with the modelled `BadRequestException`
-            // carrying the `NotFound` error code, this operation modelling no 404 shape.
+            // A user this service holds nothing under is refused by the crate's ONE
+            // unresolved-ARN rule ([`crate::state::unresolved_arn_refusal`]) — a user whose
+            // own `AppInstance` was deleted can no longer take an endpoint, and one that
+            // never existed is simply absent; all this handler adds is the variant of its
+            // OWN error enum for each class.
             crate::state::InsertEndpoint::NoSuchAppInstanceUser => {
-                return Err(match state.unresolved_arn(&input.app_instance_user_arn) {
-                    crate::state::UnresolvedArn::DeletedAppInstance => {
-                        RegisterAppInstanceUserEndpointErrorModeled::ForbiddenException(
-                            ForbiddenException {
-                                code: Some("Forbidden".to_string()),
-                                message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-                            },
-                        )
-                        .into()
-                    }
-                    crate::state::UnresolvedArn::NeverExisted => {
+                return Err(match crate::state::unresolved_arn_refusal(
+                    &state,
+                    crate::state::AddressedResource::AppInstanceUser,
+                    &input.app_instance_user_arn,
+                ) {
+                    crate::state::UnresolvedRefusal::BadRequest { code, message } => {
                         RegisterAppInstanceUserEndpointErrorModeled::BadRequestException(
                             BadRequestException {
-                                code: Some("NotFound".to_string()),
-                                message: Some(format!(
-                                    "AppInstanceUser {} does not exist",
-                                    input.app_instance_user_arn
-                                )),
+                                code: Some(code.to_string()),
+                                message: Some(message),
                             },
                         )
-                        .into()
                     }
-                });
+                    crate::state::UnresolvedRefusal::Forbidden { code, message } => {
+                        RegisterAppInstanceUserEndpointErrorModeled::ForbiddenException(
+                            ForbiddenException {
+                                code: Some(code.to_string()),
+                                message: Some(message),
+                            },
+                        )
+                    }
+                }
+                .into());
             }
             crate::state::InsertEndpoint::AtCapacity => {
                 return Err(

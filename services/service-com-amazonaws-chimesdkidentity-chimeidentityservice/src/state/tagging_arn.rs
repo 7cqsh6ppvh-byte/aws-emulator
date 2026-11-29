@@ -42,18 +42,11 @@ use ::std::sync::MutexGuard;
 
 use ::service_common::chime_tags::{ChimeTagDirectory, WithdrawnClass};
 
+use super::unresolved_arn::{FORBIDDEN_CODE, NOT_FOUND_CODE};
 use super::{
     ComAmazonawsChimesdkidentityChimeidentityserviceState, UnresolvedArn,
     FORBIDDEN_REQUEST_MESSAGE,
 };
-
-/// The `Code` a refusal of an ARN that names no resource this service serves tagging for
-/// carries: no tagging operation of this model declares a 404 shape, so the refusal is the
-/// modelled `BadRequestException` identified by this code.
-const NOT_FOUND_CODE: &str = "NotFound";
-
-/// The `Code` of the modelled permanent refusal (`ForbiddenException`).
-const FORBIDDEN_CODE: &str = "Forbidden";
 
 /// The `Code` a refusal carries when the member owning the resource states a tagging call
 /// naming it as an invalid request.

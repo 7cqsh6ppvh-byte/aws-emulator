@@ -159,34 +159,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Which refusal an unresolvable ARN earns is decided from the store BEFORE the
         // record is taken for writing, so the decision is one read rather than a second
-        // borrow inside the refusal.
-        let unresolved = state.unresolved_arn(&input.app_instance_arn);
+        // borrow inside the refusal. The decision itself is the crate's ONE unresolved-ARN
+        // rule ([`crate::state::unresolved_refusal`]); all this handler adds is the variant
+        // of its OWN error enum for each class.
+        let unresolved = crate::state::unresolved_refusal(
+            state.unresolved_arn(&input.app_instance_arn),
+            crate::state::AddressedResource::AppInstance,
+            &input.app_instance_arn,
+        );
         let Some(record) = state.app_instances.get_mut(&input.app_instance_arn) else {
             return Err(match unresolved {
-                // The AppInstance this ARN names has been deleted, so there is nothing
-                // left to update: the answer is the modelled permanent refusal.
-                crate::state::UnresolvedArn::DeletedAppInstance => {
-                    UpdateAppInstanceErrorModeled::ForbiddenException(ForbiddenException {
-                        code: Some("Forbidden".to_string()),
-                        message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-                    })
-                    .into()
-                }
-                // This operation models no 404 shape, so an ARN that never named an
-                // instance is refused with the modelled `BadRequestException` carrying
-                // the `NotFound` error code — the same refusal `DescribeAppInstance`
-                // states for an absent instance.
-                crate::state::UnresolvedArn::NeverExisted => {
+                crate::state::UnresolvedRefusal::BadRequest { code, message } => {
                     UpdateAppInstanceErrorModeled::BadRequestException(BadRequestException {
-                        code: Some("NotFound".to_string()),
-                        message: Some(format!(
-                            "AppInstance {} does not exist",
-                            input.app_instance_arn
-                        )),
+                        code: Some(code.to_string()),
+                        message: Some(message),
                     })
-                    .into()
                 }
-            });
+                crate::state::UnresolvedRefusal::Forbidden { code, message } => {
+                    UpdateAppInstanceErrorModeled::ForbiddenException(ForbiddenException {
+                        code: Some(code.to_string()),
+                        message: Some(message),
+                    })
+                }
+            }
+            .into());
         };
 
         // `Name` and `Metadata` are both `required`, so an update REPLACES the stored

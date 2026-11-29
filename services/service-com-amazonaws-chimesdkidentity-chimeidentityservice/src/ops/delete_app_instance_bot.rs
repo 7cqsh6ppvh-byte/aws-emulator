@@ -202,33 +202,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
 
         if state.remove_bot(&input.app_instance_bot_arn).is_none() {
-            return Err(match state.unresolved_arn(&input.app_instance_bot_arn) {
-                // The `AppInstance` this bot hung off has been deleted, taking the bot
-                // with it, so there is nothing left to delete: the answer is the modelled
-                // permanent refusal.
-                crate::state::UnresolvedArn::DeletedAppInstance => {
-                    DeleteAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
-                        code: Some("Forbidden".to_string()),
-                        message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-                    })
-                    .into()
-                }
-                // This operation models no 404 shape, so an ARN that never named a bot is
-                // reported absent with the modelled `BadRequestException` carrying the
-                // `NotFound` error code — the same absence
-                // `crate::ops::describe_app_instance_bot` reports through the 404 shape
-                // its own model declares.
-                crate::state::UnresolvedArn::NeverExisted => {
+            // Which class an ARN this service holds no resource under earns, and the `Code`
+            // and sentence it carries, is the crate's ONE unresolved-ARN rule
+            // ([`crate::state::unresolved_arn_refusal`]); all this handler adds is the
+            // variant of its OWN error enum for each class, this operation modelling no 404
+            // shape for the absence `crate::ops::describe_app_instance_bot` reports through
+            // the 404 shape its own model declares.
+            return Err(match crate::state::unresolved_arn_refusal(
+                &state,
+                crate::state::AddressedResource::AppInstanceBot,
+                &input.app_instance_bot_arn,
+            ) {
+                crate::state::UnresolvedRefusal::BadRequest { code, message } => {
                     DeleteAppInstanceBotErrorModeled::BadRequestException(BadRequestException {
-                        code: Some("NotFound".to_string()),
-                        message: Some(format!(
-                            "AppInstanceBot {} does not exist",
-                            input.app_instance_bot_arn
-                        )),
+                        code: Some(code.to_string()),
+                        message: Some(message),
                     })
-                    .into()
                 }
-            });
+                crate::state::UnresolvedRefusal::Forbidden { code, message } => {
+                    DeleteAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
+                        code: Some(code.to_string()),
+                        message: Some(message),
+                    })
+                }
+            }
+            .into());
         }
 
         // The ARN is WITHDRAWN rather than merely forgotten — the record carries the class
