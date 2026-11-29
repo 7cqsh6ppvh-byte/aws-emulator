@@ -72,5 +72,7 @@ pub struct UpdateFunctionCodeOutput {
     pub capacity_provider_config: Option<CapacityProviderConfig>,
     pub config_sha256: Option<String>,
     pub durable_config: Option<DurableConfig>,
+    pub runtime_config: Option<FunctionRuntimeConfig>,
+    pub accelerator_config: Option<AcceleratorConfig>,
 }
 

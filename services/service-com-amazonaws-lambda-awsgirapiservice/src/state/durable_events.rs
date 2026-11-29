@@ -539,7 +539,11 @@ fn in_flight_or_release(
     let owed = !store.pending_durable_events.is_empty()
         || store.functions.values().any(|function| {
             function.durable_executions.values().any(|execution| {
-                execution.status == super::EXECUTION_STATUS_RUNNING
+                // A move the clock still owes — the terminal status of a running execution,
+                // and the pause, resume or deletion a call accepted
+                // ([`super::DurableExecutionRecord::clock_owes`]) — is work this store has
+                // not published the end of yet.
+                execution.clock_owes()
                     || store
                         .noticed_durable_status
                         .get(&function.durable_execution_arn(execution))

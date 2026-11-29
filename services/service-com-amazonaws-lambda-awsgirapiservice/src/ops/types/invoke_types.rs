@@ -105,6 +105,20 @@ pub struct ResourceNotReadyException {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.lambda#RuntimeAliasDeletedException")]
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeAliasDeletedException {
+    pub r#type: Option<String>,
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.lambda#RuntimeVersionDeletedException")]
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeVersionDeletedException {
+    pub r#type: Option<String>,
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#SerializedRequestEntityTooLargeException")]
 #[derive(Debug, Clone, Default)]
 pub struct SerializedRequestEntityTooLargeException {

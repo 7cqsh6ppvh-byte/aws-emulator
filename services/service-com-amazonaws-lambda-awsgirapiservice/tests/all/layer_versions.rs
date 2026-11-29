@@ -760,30 +760,29 @@ async fn a_function_reports_the_layer_versions_it_was_created_with() {
     let cases: Vec<(&str, Value, Option<Value>)> = vec![
         ("no-layers", Value::Null, None),
         (
-            // `UncompressedCodeSize` is the size of the layer archive's CONTENTS: the
-            // archives these rows publish are bytes this emulator cannot read as an
-            // archive, so there is nothing to expand and the member reports 0 beside the
-            // stored size. The member tracking a real archive's contents is pinned in
-            // `function_layer_unzipped_size`.
+            // A `Layers` entry carries the members the model's `Layer` declares and no
+            // others: its ARN, the STORED size of that version's archive, and the signature
+            // members a signed archive carries (`smithy_query(query="shape",
+            // shape="Layer")`).
             "one-layer",
             json!([first]),
             Some(json!([
-                { "Arn": first, "CodeSize": first_size, "UncompressedCodeSize": 0 },
+                { "Arn": first, "CodeSize": first_size },
             ])),
         ),
         (
             "two-layers-in-order",
             json!([second, first]),
             Some(json!([
-                { "Arn": second, "CodeSize": second_size, "UncompressedCodeSize": 0 },
-                { "Arn": first, "CodeSize": first_size, "UncompressedCodeSize": 0 },
+                { "Arn": second, "CodeSize": second_size },
+                { "Arn": first, "CodeSize": first_size },
             ])),
         ),
         (
             "aws-managed-layer",
             json!([managed]),
             Some(json!([
-                { "Arn": managed, "CodeSize": 0, "UncompressedCodeSize": 0 },
+                { "Arn": managed, "CodeSize": 0 },
             ])),
         ),
     ];
@@ -1360,10 +1359,10 @@ async fn deleting_a_layer_version_a_function_refers_to_leaves_that_function_alon
     let first = layer_version_arn("referenced", 1);
     let second = layer_version_arn("companion", 1);
     let expected_layers = json!([
-        // The archives here are bytes this emulator cannot read as an archive, so the
-        // expanded size of their contents is 0 (see `function_layer_unzipped_size`).
-        { "Arn": first, "CodeSize": archive_size(&archives, 1), "UncompressedCodeSize": 0 },
-        { "Arn": second, "CodeSize": archive_size(&archives, 2), "UncompressedCodeSize": 0 },
+        // A `Layers` entry carries what the model's `Layer` declares: the version's ARN and
+        // the stored size of its archive (`smithy_query(query="shape", shape="Layer")`).
+        { "Arn": first, "CodeSize": archive_size(&archives, 1) },
+        { "Arn": second, "CodeSize": archive_size(&archives, 2) },
     ]);
 
     let created = json_call(

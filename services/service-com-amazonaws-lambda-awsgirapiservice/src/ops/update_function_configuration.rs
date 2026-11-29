@@ -919,6 +919,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // `TenancyConfig` is the one setting this operation models no member for:
         // "Tenant isolation configuration cannot be modified after function creation."
+        if let Some(runtime_config) = input.runtime_config {
+            config.runtime_config = Some(runtime_config);
+        }
+        if let Some(accelerator_config) = input.accelerator_config {
+            config.accelerator_config = Some(accelerator_config);
+        }
 
         // A new revision is minted on every change to a function's configuration, and
         // `LastModified` is "The date and time that the function was last updated".
@@ -1056,6 +1062,8 @@ fn function_configuration(
         capacity_provider_config,
         config_sha256,
         durable_config,
+        runtime_config,
+        accelerator_config,
     } = configuration;
     UpdateFunctionConfigurationOutput {
         function_name,
@@ -1098,5 +1106,7 @@ fn function_configuration(
         capacity_provider_config,
         config_sha256,
         durable_config,
+        runtime_config,
+        accelerator_config,
     }
 }

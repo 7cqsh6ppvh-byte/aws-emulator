@@ -35,6 +35,8 @@ pub struct UpdateFunctionConfigurationInput {
     pub logging_config: Option<LoggingConfig>,
     pub capacity_provider_config: Option<CapacityProviderConfig>,
     pub durable_config: Option<DurableConfig>,
+    pub runtime_config: Option<FunctionRuntimeConfig>,
+    pub accelerator_config: Option<AcceleratorConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#FunctionConfiguration")]
@@ -80,5 +82,7 @@ pub struct UpdateFunctionConfigurationOutput {
     pub capacity_provider_config: Option<CapacityProviderConfig>,
     pub config_sha256: Option<String>,
     pub durable_config: Option<DurableConfig>,
+    pub runtime_config: Option<FunctionRuntimeConfig>,
+    pub accelerator_config: Option<AcceleratorConfig>,
 }
 

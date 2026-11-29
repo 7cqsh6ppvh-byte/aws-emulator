@@ -384,6 +384,7 @@ pub struct KafkaSchemaValidationConfig {
 pub struct SelfManagedKafkaEventSourceConfig {
     pub consumer_group_id: Option<String>,
     pub schema_registry_config: Option<KafkaSchemaRegistryConfig>,
+    pub consumption_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#DocumentDBEventSourceConfig")]
@@ -543,6 +544,19 @@ pub struct LambdaManagedInstancesCapacityProviderConfig {
     pub execution_environment_memory_gi_b_per_v_cpu: Option<f64>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.lambda#FunctionRuntimeConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct FunctionRuntimeConfig {
+    pub runtime_arn: String,
+    pub runtime_alias: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.lambda#AcceleratorConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct AcceleratorConfig {
+    pub accelerator_memory_size: i32,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#FunctionConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct CreateFunctionOutput {
@@ -586,6 +600,8 @@ pub struct CreateFunctionOutput {
     pub capacity_provider_config: Option<CapacityProviderConfig>,
     pub config_sha256: Option<String>,
     pub durable_config: Option<DurableConfig>,
+    pub runtime_config: Option<FunctionRuntimeConfig>,
+    pub accelerator_config: Option<AcceleratorConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#VpcConfigResponse")]
@@ -620,13 +636,6 @@ pub struct TracingConfigResponse {
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#Layer")]
 #[derive(Debug, Clone, Default)]
 pub struct Layer {
-    /// The size of the layer version's archive once expanded. The member was added to
-    /// this service's on-disk model from the recorded AWS responses — the shipped model
-    /// snapshot declares no such member on this shape, while AWS carries it on every
-    /// layer a function's configuration reports — and its value is projected by
-    /// [`crate::state::FunctionRecord::reported`], from the size
-    /// [`crate::state::FunctionLayer`] measured off the attached layer version's archive.
-    pub uncompressed_code_size: i64,
     pub arn: Option<String>,
     pub code_size: i64,
     pub signing_profile_version_arn: Option<String>,
@@ -936,13 +945,6 @@ pub struct GetLayerVersionOutput {
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#LayerVersionContentOutput")]
 #[derive(Debug, Clone, Default)]
 pub struct LayerVersionContentOutput {
-    /// The size of the layer archive's contents once expanded. The member was added to
-    /// this service's on-disk model from the recorded AWS responses — the shipped model
-    /// snapshot declares no such member on this shape, while AWS carries it on every
-    /// layer version it reports — and its value is projected by
-    /// [`crate::state::LayerVersionRecord::content`], the one place a stored archive
-    /// becomes this shape.
-    pub uncompressed_code_size: i64,
     pub location: Option<String>,
     pub code_sha256: Option<String>,
     pub code_size: i64,
@@ -960,7 +962,7 @@ pub const ARCHITECTURE_VALUES: &[&str] = &["arm64", "x86_64"];
 
 
 /// The values `CapacityProviderPredefinedMetricType` accepts on the wire.
-pub const CAPACITY_PROVIDER_PREDEFINED_METRIC_TYPE_VALUES: &[&str] = &["LambdaCapacityProviderAverageCPUUtilization"];
+pub const CAPACITY_PROVIDER_PREDEFINED_METRIC_TYPE_VALUES: &[&str] = &["LambdaCapacityProviderAverageCPUUtilization", "LambdaCapacityProviderAverageGPUUtilization"];
 
 
 /// The values `CapacityProviderScalingMode` accepts on the wire.
@@ -996,11 +998,11 @@ pub const EVENT_SOURCE_POSITION_VALUES: &[&str] = &["AT_TIMESTAMP", "LATEST", "T
 
 
 /// The values `EventType` accepts on the wire.
-pub const EVENT_TYPE_VALUES: &[&str] = &["CallbackFailed", "CallbackStarted", "CallbackSucceeded", "CallbackTimedOut", "ChainedInvokeFailed", "ChainedInvokeStarted", "ChainedInvokeStopped", "ChainedInvokeSucceeded", "ChainedInvokeTimedOut", "ContextFailed", "ContextStarted", "ContextSucceeded", "ExecutionFailed", "ExecutionStarted", "ExecutionStopped", "ExecutionSucceeded", "ExecutionTimedOut", "InvocationCompleted", "StepFailed", "StepStarted", "StepSucceeded", "WaitCancelled", "WaitStarted", "WaitSucceeded"];
+pub const EVENT_TYPE_VALUES: &[&str] = &["CallbackFailed", "CallbackStarted", "CallbackSucceeded", "CallbackTimedOut", "ChainedInvokeFailed", "ChainedInvokeStarted", "ChainedInvokeStopped", "ChainedInvokeSucceeded", "ChainedInvokeTimedOut", "ContextFailed", "ContextStarted", "ContextSucceeded", "ExecutionFailed", "ExecutionPaused", "ExecutionResumed", "ExecutionStarted", "ExecutionStopped", "ExecutionSucceeded", "ExecutionTimedOut", "InvocationCompleted", "StepFailed", "StepStarted", "StepSucceeded", "WaitCancelled", "WaitStarted", "WaitSucceeded"];
 
 
 /// The values `ExecutionStatus` accepts on the wire.
-pub const EXECUTION_STATUS_VALUES: &[&str] = &["FAILED", "RUNNING", "STOPPED", "SUCCEEDED", "TIMED_OUT"];
+pub const EXECUTION_STATUS_VALUES: &[&str] = &["DELETING", "FAILED", "PAUSED", "PAUSING", "RUNNING", "STOPPED", "SUCCEEDED", "TIMED_OUT"];
 
 
 /// The values `FullDocument` accepts on the wire.
@@ -1031,6 +1033,10 @@ pub const INVOCATION_TYPE_VALUES: &[&str] = &["DryRun", "Event", "RequestRespons
 pub const INVOKE_MODE_VALUES: &[&str] = &["BUFFERED", "RESPONSE_STREAM"];
 
 
+/// The values `KafkaEventSourceMappingConsumptionMode` accepts on the wire.
+pub const KAFKA_EVENT_SOURCE_MAPPING_CONSUMPTION_MODE_VALUES: &[&str] = &["Queue", "Stream"];
+
+
 /// The values `KafkaSchemaRegistryAuthType` accepts on the wire.
 pub const KAFKA_SCHEMA_REGISTRY_AUTH_TYPE_VALUES: &[&str] = &["BASIC_AUTH", "CLIENT_CERTIFICATE_TLS_AUTH", "OAUTHBEARER_AUTH", "SERVER_ROOT_CA_CERTIFICATE"];
 
@@ -1044,7 +1050,7 @@ pub const LAST_UPDATE_STATUS_VALUES: &[&str] = &["Failed", "InProgress", "Succes
 
 
 /// The values `LastUpdateStatusReasonCode` accepts on the wire.
-pub const LAST_UPDATE_STATUS_REASON_CODE_VALUES: &[&str] = &["CapacityProviderScalingLimitExceeded", "DependencyError", "DisabledKMSKey", "DisallowedByVpcEncryptionControl", "EC2RequestLimitExceeded", "EFSIOError", "EFSMountConnectivityError", "EFSMountFailure", "EFSMountTimeout", "EniLimitExceeded", "FunctionError", "FunctionError.ExtensionInitError", "FunctionError.InitResourceExhausted", "FunctionError.InitTimeout", "FunctionError.InvalidEntryPoint", "FunctionError.InvalidWorkingDirectory", "FunctionError.PermissionDenied", "FunctionError.RuntimeInitError", "FunctionError.TooManyExtensions", "ImageAccessDenied", "ImageDeleted", "InsufficientCapacity", "InsufficientRolePermissions", "InternalError", "InvalidConfiguration", "InvalidImage", "InvalidRuntime", "InvalidSecurityGroup", "InvalidStateKMSKey", "InvalidSubnet", "InvalidZipFileException", "KMSKeyAccessDenied", "KMSKeyNotFound", "ServiceQuotaExceededException", "SubnetOutOfIPAddresses", "VcpuLimitExceeded"];
+pub const LAST_UPDATE_STATUS_REASON_CODE_VALUES: &[&str] = &["CapacityProviderScalingLimitExceeded", "DependencyError", "DisabledKMSKey", "DisallowedByVpcEncryptionControl", "EC2RequestLimitExceeded", "EFSIOError", "EFSMountConnectivityError", "EFSMountFailure", "EFSMountTimeout", "EniLimitExceeded", "FunctionError", "FunctionError.ExtensionInitError", "FunctionError.InitResourceExhausted", "FunctionError.InitTimeout", "FunctionError.InvalidEntryPoint", "FunctionError.InvalidWorkingDirectory", "FunctionError.PermissionDenied", "FunctionError.RuntimeInitError", "FunctionError.TooManyExtensions", "ImageAccessDenied", "ImageDeleted", "IncompatibleAcceleratorInstanceTypes", "InsufficientCapacity", "InsufficientRolePermissions", "InternalError", "InvalidConfiguration", "InvalidImage", "InvalidRuntime", "InvalidSecurityGroup", "InvalidStateKMSKey", "InvalidSubnet", "InvalidZipFileException", "KMSKeyAccessDenied", "KMSKeyNotFound", "ServiceQuotaExceededException", "SubnetOutOfIPAddresses", "VcpuLimitExceeded"];
 
 
 /// The values `LogFormat` accepts on the wire.
@@ -1084,7 +1090,7 @@ pub const RECURSIVE_LOOP_VALUES: &[&str] = &["Allow", "Terminate"];
 
 
 /// The values `Runtime` accepts on the wire.
-pub const RUNTIME_VALUES: &[&str] = &["dotnet10", "dotnet6", "dotnet8", "dotnetcore1.0", "dotnetcore2.0", "dotnetcore2.1", "dotnetcore3.1", "go1.x", "java11", "java11.al2023", "java17", "java17.al2023", "java21", "java25", "java8", "java8.al2", "java8.al2023", "nodejs", "nodejs10.x", "nodejs12.x", "nodejs14.x", "nodejs16.x", "nodejs18.x", "nodejs20.x", "nodejs22.x", "nodejs24.x", "nodejs26.x", "nodejs4.3", "nodejs4.3-edge", "nodejs6.10", "nodejs8.10", "provided", "provided.al2", "provided.al2023", "python2.7", "python3.10", "python3.11", "python3.12", "python3.13", "python3.14", "python3.15", "python3.6", "python3.7", "python3.8", "python3.9", "ruby2.5", "ruby2.7", "ruby3.2", "ruby3.3", "ruby3.4", "ruby4.0"];
+pub const RUNTIME_VALUES: &[&str] = &["custom", "dotnet10", "dotnet6", "dotnet8", "dotnetcore1.0", "dotnetcore2.0", "dotnetcore2.1", "dotnetcore3.1", "go1.x", "java11", "java11.al2023", "java17", "java17.al2023", "java21", "java25", "java8", "java8.al2", "java8.al2023", "nodejs", "nodejs10.x", "nodejs12.x", "nodejs14.x", "nodejs16.x", "nodejs18.x", "nodejs20.x", "nodejs22.x", "nodejs24.x", "nodejs26.x", "nodejs4.3", "nodejs4.3-edge", "nodejs6.10", "nodejs8.10", "provided", "provided.al2", "provided.al2023", "python2.7", "python3.10", "python3.11", "python3.12", "python3.13", "python3.14", "python3.15", "python3.6", "python3.7", "python3.8", "python3.9", "ruby2.5", "ruby2.7", "ruby3.2", "ruby3.3", "ruby3.4", "ruby4.0"];
 
 
 /// The values `S3ObjectStorageMode` accepts on the wire.
@@ -1112,7 +1118,7 @@ pub const STATE_VALUES: &[&str] = &["Active", "ActiveNonInvocable", "Deactivated
 
 
 /// The values `StateReasonCode` accepts on the wire.
-pub const STATE_REASON_CODE_VALUES: &[&str] = &["CapacityProviderScalingLimitExceeded", "Creating", "DependencyError", "DisabledKMSKey", "DisallowedByVpcEncryptionControl", "DrainingDurableExecutions", "EC2RequestLimitExceeded", "EFSIOError", "EFSMountConnectivityError", "EFSMountFailure", "EFSMountTimeout", "EniLimitExceeded", "FunctionError", "FunctionError.ExtensionInitError", "FunctionError.InitResourceExhausted", "FunctionError.InitTimeout", "FunctionError.InvalidEntryPoint", "FunctionError.InvalidWorkingDirectory", "FunctionError.PermissionDenied", "FunctionError.RuntimeInitError", "FunctionError.TooManyExtensions", "Idle", "ImageAccessDenied", "ImageDeleted", "InsufficientCapacity", "InsufficientRolePermissions", "InternalError", "InvalidConfiguration", "InvalidImage", "InvalidRuntime", "InvalidSecurityGroup", "InvalidStateKMSKey", "InvalidSubnet", "InvalidZipFileException", "KMSKeyAccessDenied", "KMSKeyNotFound", "Restoring", "ServiceQuotaExceededException", "SubnetOutOfIPAddresses", "VcpuLimitExceeded"];
+pub const STATE_REASON_CODE_VALUES: &[&str] = &["CapacityProviderScalingLimitExceeded", "Creating", "DependencyError", "DisabledKMSKey", "DisallowedByVpcEncryptionControl", "DrainingDurableExecutions", "EC2RequestLimitExceeded", "EFSIOError", "EFSMountConnectivityError", "EFSMountFailure", "EFSMountTimeout", "EniLimitExceeded", "FunctionError", "FunctionError.ExtensionInitError", "FunctionError.InitResourceExhausted", "FunctionError.InitTimeout", "FunctionError.InvalidEntryPoint", "FunctionError.InvalidWorkingDirectory", "FunctionError.PermissionDenied", "FunctionError.RuntimeInitError", "FunctionError.TooManyExtensions", "Idle", "ImageAccessDenied", "ImageDeleted", "IncompatibleAcceleratorInstanceTypes", "InsufficientCapacity", "InsufficientRolePermissions", "InternalError", "InvalidConfiguration", "InvalidImage", "InvalidRuntime", "InvalidSecurityGroup", "InvalidStateKMSKey", "InvalidSubnet", "InvalidZipFileException", "KMSKeyAccessDenied", "KMSKeyNotFound", "Restoring", "ServiceQuotaExceededException", "SubnetOutOfIPAddresses", "VcpuLimitExceeded"];
 
 
 /// The values `SystemLogLevel` accepts on the wire.

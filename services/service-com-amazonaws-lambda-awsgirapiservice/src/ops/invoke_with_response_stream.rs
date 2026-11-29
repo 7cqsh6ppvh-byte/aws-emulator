@@ -69,7 +69,7 @@
 //! * **Output:** `StatusCode` (`@httpResponseCode`), `ExecutedVersion` (`@httpHeader
 //!   X-Amz-Executed-Version`), `EventStream` (`@streaming` union, `@httpPayload`),
 //!   `ResponseStreamContentType` (`@httpHeader Content-Type`)
-//! * **Errors:** the 40 the operation declares, carried on
+//! * **Errors:** the 42 the operation declares, carried on
 //!   [`InvokeWithResponseStreamErrorModeled`] below with the status the model gives each.
 
 #[allow(unused_imports)]
@@ -121,6 +121,8 @@ pub enum InvokeWithResponseStreamErrorModeled {
     ResourceConflictException(ResourceConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ResourceNotReadyException(ResourceNotReadyException),
+    RuntimeAliasDeletedException(RuntimeAliasDeletedException),
+    RuntimeVersionDeletedException(RuntimeVersionDeletedException),
     S3FilesMountConnectivityException(S3FilesMountConnectivityException),
     S3FilesMountFailureException(S3FilesMountFailureException),
     S3FilesMountTimeoutException(S3FilesMountTimeoutException),
@@ -135,6 +137,19 @@ pub enum InvokeWithResponseStreamErrorModeled {
     TooManyRequestsException(TooManyRequestsException),
     UnsupportedMediaTypeException(UnsupportedMediaTypeException),
 }
+
+// The shapes this operation reads a request through and writes its frames from are
+// hand-authored, in `src/ops/types/invoke_with_response_stream_types.rs`, because the
+// scaffold generator declines this operation and renders no types module for it. It also
+// renders no DECLARATION of one: the generated `ops/types/mod.rs` names only the modules the
+// generator itself writes, and every model update rewrites that file. So the hand-authored
+// module is declared HERE, from the operation's own file — the one file a model update never
+// touches — and the shapes are in scope for this module exactly as the generated ones are.
+// The path is relative to `src/ops/`, because this module is itself declared with a `#[path]`
+// attribute by the generated `ops/mod.rs`.
+#[path = "types/invoke_with_response_stream_types.rs"]
+mod response_stream_shapes;
+pub use response_stream_shapes::*;
 
 /// This operation's error channel. Wrapping the modeled enum is what lets it refuse a bad
 /// request the model has no error for (`Scaffolded::validation`) and state the one path it

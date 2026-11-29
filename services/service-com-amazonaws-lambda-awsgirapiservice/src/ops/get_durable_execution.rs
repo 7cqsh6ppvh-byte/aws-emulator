@@ -339,6 +339,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             durable_config: record
                 .config_of(&execution.version)
                 .and_then(|config| config.durable_config.clone()),
+            // "The details of the pause, including when you requested it and whether it pauses
+            // the execution timeout. This field is only present when the execution status is
+            // PAUSING or PAUSED" — and the reason inside it is execution data, so a compact
+            // read withholds that one member with the rest
+            // (`crate::state::durable_pause`).
+            pause_details: execution.pause_details(include_execution_data),
+            // "The date and time when the durable execution will time out […] This field isn't
+            // present for completed executions": the instant the execution's own
+            // `ExecutionTimeout` is due at, which every resume has already pushed out by the
+            // time it spent paused.
+            expected_execution_timeout_timestamp: execution
+                .expected_timeout()
+                .map(::aws_smithy_types::DateTime::from),
         })
     }
 }

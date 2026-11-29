@@ -26,6 +26,7 @@ pub mod create_function_url_config_types;
 pub mod delete_alias_types;
 pub mod delete_capacity_provider_types;
 pub mod delete_code_signing_config_types;
+pub mod delete_durable_execution_types;
 pub mod delete_event_source_mapping_types;
 pub mod delete_function_code_signing_config_types;
 pub mod delete_function_concurrency_types;
@@ -60,7 +61,6 @@ pub mod get_resource_policy_types;
 pub mod get_runtime_management_config_types;
 pub mod invoke_async_types;
 pub mod invoke_types;
-pub mod invoke_with_response_stream_types;
 pub mod list_aliases_types;
 pub mod list_capacity_providers_types;
 pub mod list_code_signing_configs_types;
@@ -76,6 +76,7 @@ pub mod list_layers_types;
 pub mod list_provisioned_concurrency_configs_types;
 pub mod list_tags_types;
 pub mod list_versions_by_function_types;
+pub mod pause_durable_execution_types;
 pub mod publish_layer_version_types;
 pub mod publish_version_types;
 pub mod put_function_code_signing_config_types;
@@ -88,6 +89,7 @@ pub mod put_resource_policy_types;
 pub mod put_runtime_management_config_types;
 pub mod remove_layer_version_permission_types;
 pub mod remove_permission_types;
+pub mod resume_durable_execution_types;
 pub mod send_durable_execution_callback_failure_types;
 pub mod send_durable_execution_callback_heartbeat_types;
 pub mod send_durable_execution_callback_success_types;
@@ -128,6 +130,8 @@ pub use delete_alias_types::*;
 pub use delete_capacity_provider_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_code_signing_config_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_durable_execution_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_event_source_mapping_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -197,8 +201,6 @@ pub use invoke_async_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use invoke_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use invoke_with_response_stream_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_aliases_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_capacity_providers_types::*;
@@ -229,6 +231,8 @@ pub use list_tags_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_versions_by_function_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use pause_durable_execution_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use publish_layer_version_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use publish_version_types::*;
@@ -252,6 +256,8 @@ pub use put_runtime_management_config_types::*;
 pub use remove_layer_version_permission_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use remove_permission_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use resume_durable_execution_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use send_durable_execution_callback_failure_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

@@ -2,14 +2,12 @@
 
 //! End-to-end tests for the member set a layer version's `Content` carries.
 //!
-//! The rule under test is that every read of a layer version reports its archive through
-//! the same `LayerVersionContentOutput` member set AWS carries — the link to the archive,
-//! its digest, its stored size and the size of its expanded contents
-//! (`UncompressedCodeSize`) — so a client can read any of them off the body without
-//! testing for the key. The expanded size is a measurement of a copy Lambda holds
-//! unpacked, and a layer archive is stored exactly as it was uploaded, so the member is
-//! carried with its own default whatever the archive: a client reading it gets a number
-//! rather than nothing.
+//! The rule under test is that every read of a layer version reports its archive through the
+//! same `LayerVersionContentOutput` member set the model declares (`smithy_query(query="shape",
+//! shape="LayerVersionContentOutput")`: the link to the archive, its digest, its stored size,
+//! the signature members and the resolved Amazon S3 object) — so a client can read any of them
+//! off the body without testing for the key, and a member the model does not declare is
+//! carried by no read, whatever the archive was published from.
 //!
 //! Every suite drives real HTTP requests through the router, so the assertions are about
 //! the wire behaviour (status, body) rather than about any handler's internals, and every
@@ -142,22 +140,15 @@ fn content(case: &str, reader: &str, body: &Value) -> Value {
         .unwrap_or_else(|| panic!("case {case:?} ({reader}): expected a Content member, got {body:?}"))
 }
 
-/// The `Content.UncompressedCodeSize` the body carries, which every layer version must
-/// report as a number rather than leave out.
-fn uncompressed_code_size(case: &str, reader: &str, body: &Value) -> i64 {
+/// Assert the `Content` the body carries declares no expanded-size member, which the model's
+/// `LayerVersionContentOutput` does not declare.
+fn without_expanded_size(case: &str, reader: &str, body: &Value) {
     let content = content(case, reader, body);
-    let member = content
-        .get("UncompressedCodeSize")
-        .cloned()
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?} ({reader}): expected Content to carry UncompressedCodeSize, got \
-                 {content:?}"
-            )
-        });
-    member.as_i64().unwrap_or_else(|| {
-        panic!("case {case:?} ({reader}): expected UncompressedCodeSize to be a number, got {member:?}")
-    })
+    assert!(
+        content.get("UncompressedCodeSize").is_none(),
+        "case {case:?} ({reader}): the model's LayerVersionContentOutput declares no \
+         expanded-size member, so a read must carry none, got {content:?}"
+    );
 }
 
 /// The `Content.CodeSize` the body carries: the size of the stored archive itself.
@@ -180,14 +171,13 @@ struct Case {
     code_size: i64,
 }
 
-/// Every read of a layer version carries the expanded size of its archive, whatever the
-/// archive was published from.
+/// Every read of a layer version reports the stored size of its archive and no member the
+/// model does not declare, whatever the archive was published from.
 #[tokio::test]
-async fn every_layer_version_read_carries_the_expanded_size_of_its_archive() {
+async fn every_layer_version_read_carries_the_stored_size_of_its_archive() {
     // One row per form the rule generalises over: how the archive was supplied (inline
     // bytes or an Amazon S3 location, in both storage modes) and how large the stored
-    // archive is (empty, small, large) — the member is carried for each of them, and
-    // tracks none of them, because no expanded copy of the archive exists to measure.
+    // archive is (empty, small, large).
     let cases = vec![
         Case {
             name: "inline-empty",
@@ -260,27 +250,22 @@ async fn every_layer_version_read_carries_the_expanded_size_of_its_archive() {
             ("GetLayerVersion", read.json()),
             ("GetLayerVersionByArn", by_arn.json()),
         ] {
-            let expanded = uncompressed_code_size(case.name, reader, &body);
-            assert_eq!(
-                expanded, 0,
-                "case {:?} ({reader}): expected UncompressedCodeSize 0, got {expanded}",
-                case.name
-            );
             let stored = code_size(case.name, reader, &body);
             assert_eq!(
                 stored, case.code_size,
                 "case {:?} ({reader}): expected CodeSize {}, got {stored}",
                 case.name, case.code_size
             );
+            without_expanded_size(case.name, reader, &body);
         }
     }
 }
 
-/// The member is carried by every version of a layer, not only by its first: a second
+/// The member set is the same for every version of a layer, not only for its first: a second
 /// publish under the same name reports it as well, and so does the read of the older
 /// version beside it.
 #[tokio::test]
-async fn every_version_of_one_layer_carries_the_member() {
+async fn every_version_of_one_layer_carries_the_member_set() {
     let router = router();
     for length in [32_usize, 256] {
         let published = publish(
@@ -301,10 +286,12 @@ async fn every_version_of_one_layer_carries_the_member() {
     for version in [1_i64, 2] {
         let body = get_version(&router, "versioned", version).await.json();
         let case = format!("version {version}");
-        let expanded = uncompressed_code_size(&case, "GetLayerVersion", &body);
+        let stored = code_size(&case, "GetLayerVersion", &body);
+        let expected = if version == 1 { 32 } else { 256 };
         assert_eq!(
-            expanded, 0,
-            "case {case:?}: expected UncompressedCodeSize 0, got {expanded}"
+            stored, expected,
+            "case {case:?}: expected CodeSize {expected}, got {stored}"
         );
+        without_expanded_size(&case, "GetLayerVersion", &body);
     }
 }

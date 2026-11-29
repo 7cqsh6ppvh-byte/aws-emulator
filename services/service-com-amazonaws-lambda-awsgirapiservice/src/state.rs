@@ -192,17 +192,21 @@ use base64::Engine as _;
 use sha2::Digest as _;
 
 use crate::ops::types::{
-    AccountLimit, AccountUsage, AliasRoutingConfiguration, AllowedPublishers, CapacityProvider,
+    AcceleratorConfig, AccountLimit, AccountUsage, AliasRoutingConfiguration, AllowedPublishers,
+    CapacityProvider,
     CapacityProviderConfig, CapacityProviderPermissionsConfig, CapacityProviderScalingConfig,
     CapacityProviderTelemetryConfig, CapacityProviderVpcConfig, CodeSigningConfig,
     CodeSigningPolicies, ContextFailedDetails, ContextStartedDetails, ContextSucceededDetails,
     Cors, CreateFunctionOutput, DeadLetterConfig, DurableConfig, Environment,
-    EphemeralStorage, ErrorObject, Event, EventError, EventInput, EventResult,
-    ExecutionFailedDetails, ExecutionStoppedDetails, ExecutionSucceededDetails,
-    ExecutionTimedOutDetails, FileSystemConfig, FunctionScalingConfig,
+    EphemeralStorage, ErrorObject, Event, EventError, EventInput, EventPauseReason,
+    EventResult, EventResumeReason,
+    ExecutionFailedDetails, ExecutionPausedDetails, ExecutionResumedDetails,
+    ExecutionStoppedDetails, ExecutionSucceededDetails,
+    ExecutionTimedOutDetails, FileSystemConfig, FunctionRuntimeConfig, FunctionScalingConfig,
     GetFunctionScalingConfigOutput, GetLayerVersionOutput, GetProvisionedConcurrencyConfigOutput,
     ImageConfig, InstanceRequirements, LayerVersionContentOutput, LayerVersionsListItem,
-    LoggingConfig, PropagateTags, ProvisionedConcurrencyConfigListItem, ResolvedS3Object,
+    LoggingConfig, PauseDetails, PropagateTags, ProvisionedConcurrencyConfigListItem,
+    ResolvedS3Object,
     RetryDetails, SelfManagedEventSource, StepFailedDetails, StepStartedDetails,
     StepSucceededDetails, TenancyConfig, VpcConfig, WaitCancelledDetails, WaitStartedDetails,
     WaitSucceededDetails,
@@ -535,6 +539,16 @@ pub use durable_steps::DurableStepJournal;
 pub mod durable_checkpoint;
 pub use durable_checkpoint::{
     mint_checkpoint_token, AnsweredCheckpoint, INVALID_CHECKPOINT_TOKEN_MESSAGE,
+};
+
+/// The PAUSE, the RESUME and the DELETION a caller asks of one durable execution live in
+/// [`durable_pause`], beside the execution they move: which status each is admitted from, the
+/// instant the clock owes the move at, and what a paused execution's `ExecutionTimeout` owes.
+pub mod durable_pause;
+pub use durable_pause::{
+    DeleteOutcome, DurableLifecycle, LifecycleOutcome, EVENT_TYPE_EXECUTION_PAUSED,
+    EVENT_TYPE_EXECUTION_RESUMED, EXECUTION_STATUS_DELETING, EXECUTION_STATUS_PAUSED,
+    EXECUTION_STATUS_PAUSING,
 };
 
 /// The CALLBACKS of a durable execution live in [`durable_callbacks`], beside the execution
@@ -1342,6 +1356,16 @@ pub struct FunctionConfig {
     pub capacity_provider_config: Option<CapacityProviderConfig>,
     /// The durable-execution settings, when the caller named them.
     pub durable_config: Option<DurableConfig>,
+    /// The customer-managed runtime the function runs on, when the caller named one:
+    /// `FunctionRuntimeConfig` is "the customer-managed runtime configuration for your
+    /// function. Specifies the customer-managed runtime and the runtime alias that your
+    /// function uses." A function on a managed runtime holds none.
+    pub runtime_config: Option<FunctionRuntimeConfig>,
+    /// The accelerator settings of the function's execution environment, when the caller
+    /// named them: `AcceleratorConfig` is "the accelerator resource settings for a Lambda
+    /// execution environment, including the amount of accelerator memory to allocate." A
+    /// function that asked for no accelerator holds none.
+    pub accelerator_config: Option<AcceleratorConfig>,
     /// The tenant isolation settings, when the caller named them. `CreateFunction` is
     /// the only operation that sets this one: "Tenant isolation configuration cannot be
     /// modified after function creation", and `UpdateFunctionConfiguration` models no
@@ -2217,6 +2241,9 @@ pub struct DurableExecutionRecord {
     /// of what happened to the execution. Bounded by
     /// [`durable_callbacks::MAX_EXECUTION_CALLBACKS`].
     pub callbacks: BTreeMap<String, durable_callbacks::CallbackRecord>,
+    /// The PAUSE, the RESUME and the DELETION a caller has asked of this execution, and the
+    /// instants the clock owes each of those moves at ([`durable_pause`]).
+    pub lifecycle: DurableLifecycle,
 }
 
 impl DurableExecutionRecord {
@@ -2228,6 +2255,11 @@ impl DurableExecutionRecord {
     /// [`EXECUTION_STATUS_TIMED_OUT`] and it ended when that timeout fell due. It would
     /// have been owed at the same instant even if nobody had called.
     pub fn materialize(&mut self, now: SystemTime) {
+        // The pause, the resume and the timeout a paused execution owes, each at the instant
+        // the clock made it due ([`durable_pause`]): they are applied first, because a pause
+        // that fell due takes the execution out of `RUNNING` and a resume that fell due puts
+        // it back, and the rest of this reads the status it is in now.
+        self.materialize_lifecycle(now);
         if self.status != EXECUTION_STATUS_RUNNING {
             return;
         }
@@ -2237,17 +2269,7 @@ impl DurableExecutionRecord {
         // ([`DurableExecutionRecord::timeout_callbacks`]).
         self.timeout_callbacks(now);
         if let Some(due) = self.timeout_due.filter(|due| now >= *due) {
-            self.status = EXECUTION_STATUS_TIMED_OUT.to_string();
-            self.ended = Some(due);
-            self.timeout_due = None;
-            // The history records what happened, so the transition the clock owed is
-            // appended as the event it is, timed at the instant it fell due rather than
-            // at the call that noticed it. `ExecutionTimedOutDetails$Error` is optional
-            // and no in-process runtime here produced an error payload for the
-            // execution, so none is reported.
-            let mut event = self.next_event(EVENT_TYPE_EXECUTION_TIMED_OUT, due);
-            event.execution_timed_out_details = Some(ExecutionTimedOutDetails { error: None });
-            self.history.push(event);
+            self.time_out(due);
         }
     }
 

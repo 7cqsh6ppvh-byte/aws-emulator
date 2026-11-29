@@ -401,6 +401,8 @@ fn function_configuration(configuration: CreateFunctionOutput) -> GetFunctionCon
         capacity_provider_config,
         config_sha256,
         durable_config,
+        runtime_config,
+        accelerator_config,
     } = configuration;
     GetFunctionConfigurationOutput {
         function_name,
@@ -443,6 +445,8 @@ fn function_configuration(configuration: CreateFunctionOutput) -> GetFunctionCon
         capacity_provider_config,
         config_sha256,
         durable_config,
+        runtime_config,
+        accelerator_config,
     }
 }
 

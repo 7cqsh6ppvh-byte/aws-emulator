@@ -948,6 +948,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.durable_config.as_ref(),
             ),
             tenancy_config: input.tenancy_config.clone(),
+            // The customer-managed runtime and the accelerator the request asked the
+            // execution environment for, kept as the caller stated them: both are
+            // optional, so a request that named neither leaves the function with neither.
+            runtime_config: input.runtime_config.clone(),
+            accelerator_config: input.accelerator_config.clone(),
             signing_profile_version_arn: package_signature
                 .as_ref()
                 .map(|signature| signature.profile_version_arn.clone()),

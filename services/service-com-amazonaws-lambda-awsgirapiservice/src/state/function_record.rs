@@ -292,6 +292,13 @@ impl FunctionRecord {
         for execution in self.durable_executions.values_mut() {
             execution.materialize(now);
         }
+        // And the deletion a caller accepted: "the execution has `DELETING` status until the
+        // deletion finishes", so an execution whose removal the clock has already made due is
+        // no longer held and every read of it is the not-found it now is
+        // (`crate::state::durable_pause`). The record cannot drop itself, so it is dropped
+        // here.
+        self.durable_executions
+            .retain(|_, execution| !execution.is_deleted(now));
     }
 
     /// Record that an update to this function's code or configuration was accepted at
@@ -606,6 +613,9 @@ impl FunctionRecord {
             // Nor has the run taken any wait for something outside itself, so there is no
             // callback for a client to signal yet (`crate::state::durable_callbacks`).
             callbacks: BTreeMap::new(),
+            // And nobody has paused, resumed or deleted it, so the clock owes it none of
+            // those moves (`crate::state::durable_pause`).
+            lifecycle: crate::state::DurableLifecycle::default(),
         };
         // The history opens with the event the start itself is: "The input payload
         // provided for the durable execution" and "the maximum amount of time that the
@@ -967,12 +977,6 @@ impl FunctionRecord {
                     .map(|layer| Layer {
                         arn: Some(layer.arn.clone()),
                         code_size: layer.code_size,
-                        // `UncompressedCodeSize` is the size of that layer version's
-                        // archive once expanded, which is what a client sums its layers'
-                        // sizes over to see how much of Lambda's unzipped-size limit the
-                        // function has left; it is measured off the stored archive when the
-                        // version is attached (`crate::state::FunctionLayer`).
-                        uncompressed_code_size: layer.uncompressed_code_size,
                         ..Layer::default()
                     })
                     .collect()
@@ -1085,6 +1089,12 @@ impl FunctionRecord {
             }),
             capacity_provider_config: config.capacity_provider_config.clone(),
             durable_config: config.durable_config.clone(),
+            // The customer-managed runtime and the accelerator the execution environment
+            // was asked for, as the write that applied this configuration stored them. A
+            // function on a managed runtime and one that asked for no accelerator report
+            // neither member, because neither is configured.
+            runtime_config: config.runtime_config.clone(),
+            accelerator_config: config.accelerator_config.clone(),
             tenancy_config: config.tenancy_config.clone(),
             // "The ARN of the signing profile version" and "The ARN of the signing job" of
             // the deployment package this configuration holds: both are read off the

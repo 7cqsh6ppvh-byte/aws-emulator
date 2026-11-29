@@ -559,6 +559,8 @@ fn function_configuration(configuration: CreateFunctionOutput) -> PublishVersion
         capacity_provider_config: configuration.capacity_provider_config,
         config_sha256: configuration.config_sha256,
         durable_config: configuration.durable_config,
+        runtime_config: configuration.runtime_config,
+        accelerator_config: configuration.accelerator_config,
     }
 }
 

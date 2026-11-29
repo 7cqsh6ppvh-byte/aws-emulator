@@ -19,17 +19,14 @@
 //!    of a different operation (`CreateFunction`'s `Role`).
 //!
 //! 2. **The accepted set.** The pattern is the acceptance predicate for the label, so
-//!    every Lambda resource ARN it admits — a function, optionally qualified, a LAYER, a
+//!    every Lambda resource ARN it admits — a function, optionally qualified, a
 //!    code-signing configuration, an event source mapping, a capacity provider and a
 //!    network connector — reaches the operation's handler and is answered from state,
-//!    while anything outside it is refused at the boundary. A layer ARN is the row this
-//!    suite exists for: before the fix the shared pattern carried no `layer:` alternative,
-//!    so tagging, listing tags on, or untagging a Lambda layer was refused 400 at the
-//!    boundary. The alternative's source is the constraint AWS itself echoes for a refused
-//!    `Resource` (the `simparity-wire-aws-v1` fixture `lambda-microvms-tag-error-paths`,
-//!    whose recorded message quotes `…|layer:([a-zA-Z0-9-_]+)|…`), corroborated by the
-//!    sibling Lambda MicroVMs model, whose `TaggableResource` carries the same
-//!    alternative (`smithy_query(query="shape", shape="TaggableResource")` on it).
+//!    while anything outside it is refused at the boundary. The alternation is the model's
+//!    own and nothing else: the upstream model this crate ships carries no `layer:`
+//!    alternative (`smithy_query(query="shape", shape="TaggableResource")`), so a layer ARN
+//!    is outside the accepted set and refused at the boundary like any other resource type
+//!    the alternation does not name.
 //!
 //! The rows differ along what the rules generalise over: the resource TYPE the ARN names,
 //! the PARTITION and region it carries, the FORM of the resource id (the whole character
@@ -72,7 +69,7 @@ const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
 /// The `Resource` requirement as AWS states it: the model's `TaggableResource` pattern
 /// (`smithy_query(query="shape", shape="TaggableResource")`) with the anchors the
 /// whole-value expression is wrapped in dropped, and nothing else changed.
-const RESOURCE_EXPRESSION: &str = r"arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1}:\d{12}:(function:[a-zA-Z0-9-_]+(:(\$LATEST|[a-zA-Z0-9-_]+))?|layer:([a-zA-Z0-9-_]+)|code-signing-config:csc-[a-z0-9]{17}|event-source-mapping:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(capacity-provider|network-connector):[a-zA-Z0-9-_]{1,64})";
+const RESOURCE_EXPRESSION: &str = r"arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1}:\d{12}:(function:[a-zA-Z0-9-_]+(:(\$LATEST|[a-zA-Z0-9-_]+))?|code-signing-config:csc-[a-z0-9]{17}|event-source-mapping:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(capacity-provider|network-connector):[a-zA-Z0-9-_]{1,64})";
 
 /// `CreateFunction`'s `Role` requirement, stated the same way: the model's `RoleArn`
 /// pattern (`smithy_query(query="shape", shape="RoleArn")`,
@@ -298,18 +295,26 @@ fn malformed_resources() -> Vec<MalformedResource> {
             resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:alias:blue"),
         },
         MalformedResource {
+            // The alternation names no `layer:` resource type at all, so every form of a
+            // layer ARN is outside it.
+            name: "a layer ARN",
+            resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:my-layer"),
+        },
+        MalformedResource {
+            name: "a layer version ARN",
+            resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:my-layer:1"),
+        },
+        MalformedResource {
             // The type segment is matched literally, so a different case is a different
             // segment.
             name: "the layer type segment in upper case",
             resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:LAYER:my-layer"),
         },
         MalformedResource {
-            // `layer:([a-zA-Z0-9-_]+)` admits no `.`.
-            name: "a layer name carrying a character outside its class",
+            name: "a layer name carrying a character outside the function class",
             resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:my.layer"),
         },
         MalformedResource {
-            // `+` is one or more, so an empty layer name is outside the alternative.
             name: "an empty layer name",
             resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:"),
         },
@@ -431,8 +436,8 @@ struct AdmittedResource {
 }
 
 /// One row per alternative the pattern admits, varying the partition, the region and the
-/// form of the resource id — including every shape of layer name the layer alternative
-/// admits, which is the alternative this suite exists for.
+/// form of the resource id — including both ends of the one published length bound the
+/// alternation carries.
 fn admitted_resources(existing_function: &str) -> Vec<AdmittedResource> {
     let longest_provider = "p".repeat(MAX_PROVIDER_ID_LENGTH);
     vec![
@@ -449,30 +454,19 @@ fn admitted_resources(existing_function: &str) -> Vec<AdmittedResource> {
             list_code: Some("ResourceNotFoundException"),
         },
         AdmittedResource {
-            name: "a layer",
-            resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:my-layer"),
-            list_status: 404,
-            list_code: Some("ResourceNotFoundException"),
+            // `function:[a-zA-Z0-9-_]+(:(\$LATEST|[a-zA-Z0-9-_]+))?` — the qualified form.
+            // The pattern admits it, so it reaches the HANDLER, which refuses it with the
+            // modelled `InvalidParameterValueException` rather than at the boundary.
+            name: "a function at a published version",
+            resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:no-such-function:7"),
+            list_status: 400,
+            list_code: Some("InvalidParameterValueException"),
         },
         AdmittedResource {
-            // `layer:([a-zA-Z0-9-_]+)` — every character class the alternative admits.
-            name: "a layer whose name spans the admitted character class",
-            resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:My_Layer-09"),
-            list_status: 404,
-            list_code: Some("ResourceNotFoundException"),
-        },
-        AdmittedResource {
-            // One character is the shortest name the `+` admits.
-            name: "a layer whose name is one character",
-            resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:a"),
-            list_status: 404,
-            list_code: Some("ResourceNotFoundException"),
-        },
-        AdmittedResource {
-            // The partition and region fields are their own alternations, so a layer in
+            // The partition and region fields are their own alternations, so a function in
             // another partition is admitted too.
-            name: "a layer in the GovCloud partition",
-            resource: format!("arn:aws-us-gov:lambda:us-gov-west-1:{ACCOUNT}:layer:gov-layer"),
+            name: "a function in the GovCloud partition",
+            resource: format!("arn:aws-us-gov:lambda:us-gov-west-1:{ACCOUNT}:function:gov-fn"),
             list_status: 404,
             list_code: Some("ResourceNotFoundException"),
         },

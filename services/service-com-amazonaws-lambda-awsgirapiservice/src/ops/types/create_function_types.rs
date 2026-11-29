@@ -42,6 +42,8 @@ pub struct CreateFunctionInput {
     pub tenancy_config: Option<TenancyConfig>,
     pub capacity_provider_config: Option<CapacityProviderConfig>,
     pub durable_config: Option<DurableConfig>,
+    pub runtime_config: Option<FunctionRuntimeConfig>,
+    pub accelerator_config: Option<AcceleratorConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#FunctionCode")]

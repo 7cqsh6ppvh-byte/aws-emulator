@@ -79,6 +79,8 @@
 //!   RemovePermission API operations: Call GetPolicy to retrieve the latest RevisionId for
 //!   your resource. For all other API operations: Call GetFunction or GetAlias to retrieve
 //!   the latest RevisionId for your resource.
+//! * `ResourceConflictException` (HTTP 409) — The resource already exists, or another
+//!   operation is in progress.
 //! * `ResourceNotFoundException` (HTTP 404) — The resource specified in the request does not
 //!   exist.
 //! * `ServiceException` (HTTP 500) — The Lambda service encountered an internal error.
@@ -128,6 +130,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for RemoveLayerVersionPermis
 pub enum RemoveLayerVersionPermissionErrorModeled {
     InvalidParameterValueException(InvalidParameterValueException),
     PreconditionFailedException(PreconditionFailedException),
+    ResourceConflictException(ResourceConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceException(ServiceException),
     TooManyRequestsException(TooManyRequestsException),

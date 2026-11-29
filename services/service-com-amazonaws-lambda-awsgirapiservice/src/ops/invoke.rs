@@ -249,6 +249,11 @@
 //!   exist.
 //! * `ResourceNotReadyException` (HTTP 502) — The function is inactive and its VPC connection
 //!   is no longer available. Wait for the VPC connection to reestablish and try again.
+//! * `RuntimeAliasDeletedException` (HTTP 409) — The runtime alias for your function is no
+//!   longer available. Update your function to use an available runtime alias.
+//! * `RuntimeVersionDeletedException` (HTTP 409) — The runtime version used by your function
+//!   is no longer available. Update your function to use an available runtime version or
+//!   runtime alias.
 //! * `S3FilesMountConnectivityException` (HTTP 408) — The Lambda function couldn't make a
 //!   network connection to the configured S3 Files access point.
 //! * `S3FilesMountFailureException` (HTTP 403) — The Lambda function couldn't mount the
@@ -327,6 +332,8 @@ pub enum InvokeErrorModeled {
     ResourceConflictException(ResourceConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ResourceNotReadyException(ResourceNotReadyException),
+    RuntimeAliasDeletedException(RuntimeAliasDeletedException),
+    RuntimeVersionDeletedException(RuntimeVersionDeletedException),
     S3FilesMountConnectivityException(S3FilesMountConnectivityException),
     S3FilesMountFailureException(S3FilesMountFailureException),
     S3FilesMountTimeoutException(S3FilesMountTimeoutException),

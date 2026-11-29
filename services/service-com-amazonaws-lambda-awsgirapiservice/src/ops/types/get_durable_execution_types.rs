@@ -34,11 +34,21 @@ pub struct GetDurableExecutionOutput {
     pub trace_header: Option<TraceHeader>,
     pub execution_data_included: Option<bool>,
     pub durable_config: Option<DurableConfig>,
+    pub pause_details: Option<PauseDetails>,
+    pub expected_execution_timeout_timestamp: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#TraceHeader")]
 #[derive(Debug, Clone, Default)]
 pub struct TraceHeader {
     pub x_amzn_trace_id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.lambda#PauseDetails")]
+#[derive(Debug, Clone)]
+pub struct PauseDetails {
+    pub pause_request_timestamp: ::aws_smithy_types::DateTime,
+    pub reason: Option<String>,
+    pub execution_timeout_paused: bool,
 }
 

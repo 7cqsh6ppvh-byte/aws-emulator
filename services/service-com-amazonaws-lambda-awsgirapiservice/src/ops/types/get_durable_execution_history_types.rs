@@ -62,6 +62,8 @@ pub struct Event {
     pub callback_failed_details: Option<CallbackFailedDetails>,
     pub callback_timed_out_details: Option<CallbackTimedOutDetails>,
     pub invocation_completed_details: Option<InvocationCompletedDetails>,
+    pub execution_paused_details: Option<ExecutionPausedDetails>,
+    pub execution_resumed_details: Option<ExecutionResumedDetails>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#ExecutionStartedDetails")]
@@ -245,5 +247,34 @@ pub struct InvocationCompletedDetails {
     pub end_timestamp: ::aws_smithy_types::DateTime,
     pub request_id: String,
     pub error: Option<EventError>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.lambda#ExecutionPausedDetails")]
+#[derive(Debug, Clone)]
+pub struct ExecutionPausedDetails {
+    pub pause_request_timestamp: ::aws_smithy_types::DateTime,
+    pub reason: Option<EventPauseReason>,
+    pub execution_timeout_paused: bool,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.lambda#EventPauseReason")]
+#[derive(Debug, Clone, Default)]
+pub struct EventPauseReason {
+    pub payload: Option<String>,
+    pub truncated: Option<bool>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.lambda#ExecutionResumedDetails")]
+#[derive(Debug, Clone)]
+pub struct ExecutionResumedDetails {
+    pub resume_request_timestamp: ::aws_smithy_types::DateTime,
+    pub reason: Option<EventResumeReason>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.lambda#EventResumeReason")]
+#[derive(Debug, Clone, Default)]
+pub struct EventResumeReason {
+    pub payload: Option<String>,
+    pub truncated: Option<bool>,
 }
 

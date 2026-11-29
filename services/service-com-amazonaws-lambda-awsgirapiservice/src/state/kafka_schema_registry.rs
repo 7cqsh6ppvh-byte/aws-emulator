@@ -188,6 +188,7 @@ mod tests {
                 SelfManagedKafkaEventSourceConfig {
                     consumer_group_id: None,
                     schema_registry_config: Some(registry.clone()),
+                    consumption_mode: None,
                 }
             });
             let amazon_managed = (row.carrier == Carrier::AmazonManaged).then(|| {
@@ -219,6 +220,7 @@ mod tests {
         let stated = SelfManagedKafkaEventSourceConfig {
             consumer_group_id: Some("orders".to_string()),
             schema_registry_config: None,
+            consumption_mode: None,
         };
         let message = schema_registry_config_refusal(Some(&stated), None, None);
         assert_eq!(
@@ -254,6 +256,7 @@ mod tests {
             let stated = SelfManagedKafkaEventSourceConfig {
                 consumer_group_id: None,
                 schema_registry_config: Some(registry),
+                consumption_mode: None,
             };
             let message = schema_registry_config_refusal(
                 Some(&stated),

@@ -136,6 +136,7 @@ pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind, &str)] = &[
     ("DeleteAlias", CallKind::Mutating, "20150331"),
     ("DeleteCapacityProvider", CallKind::Mutating, "20251130"),
     ("DeleteCodeSigningConfig", CallKind::Mutating, "20200422"),
+    ("DeleteDurableExecution", CallKind::Mutating, "20251201"),
     ("DeleteEventSourceMapping", CallKind::Mutating, "20150331"),
     ("DeleteFunction", CallKind::Mutating, "20150331"),
     (
@@ -227,6 +228,7 @@ pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind, &str)] = &[
     ),
     ("ListTags", CallKind::Reporting, "20170331"),
     ("ListVersionsByFunction", CallKind::Reporting, "20150331"),
+    ("PauseDurableExecution", CallKind::Mutating, "20251201"),
     ("PublishLayerVersion", CallKind::Mutating, "20181031"),
     ("PublishVersion", CallKind::Mutating, "20150331"),
     (
@@ -255,6 +257,7 @@ pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind, &str)] = &[
         "20181031",
     ),
     ("RemovePermission", CallKind::Mutating, "20150331"),
+    ("ResumeDurableExecution", CallKind::Mutating, "20251201"),
     (
         "SendDurableExecutionCallbackFailure",
         CallKind::Mutating,

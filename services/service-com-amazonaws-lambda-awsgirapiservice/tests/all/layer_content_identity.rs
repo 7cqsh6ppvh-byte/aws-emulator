@@ -212,16 +212,14 @@ async fn layer_content_carries_the_identity_of_the_archive_lambda_holds() {
         );
 
         // The members the content carries: the archive's own identity, plus the caller's
-        // object only where Lambda was asked to reference it. `UncompressedCodeSize` is a
-        // member of every layer version a read reports — the recorded behaviour
-        // `LayerVersionRecord::content` states, where it carries the archive's EXPANDED size,
-        // which no storage mode produces a copy of — so the set it belongs to is asserted
-        // here and its value is that member's own concern.
+        // object only where Lambda was asked to reference it. The set is the one the model's
+        // `LayerVersionContentOutput` declares, so a member the model does not declare is
+        // carried by no read (`smithy_query(query="shape",
+        // shape="LayerVersionContentOutput")`).
         let mut expected_members = vec![
             "CodeSha256".to_string(),
             "CodeSize".to_string(),
             "Location".to_string(),
-            "UncompressedCodeSize".to_string(),
         ];
         if referenced {
             expected_members.push("ResolvedS3Object".to_string());
