@@ -40,6 +40,9 @@
 //! Minting happens on the paths that CHANGE a cluster — its create, and an update that turns
 //! the Slurm REST API on — and never on a read: a cluster already holding a key is never
 //! given a second one ([`owed`]), so reading a cluster changes nothing a later caller sees.
+//! The same paths take a key back off ([`surrender`]) and release its secret when the change
+//! turns the daemon that key belongs to OFF, so what a cluster reports always names a key one
+//! of the daemons it RUNS uses.
 
 use super::{ClusterRecord, ClusterSlurmConfiguration, JwtAuth, JwtKey, SlurmAuthKey};
 
@@ -137,17 +140,46 @@ impl Minted {
     }
 }
 
-/// The keys `record` is still owed.
+/// Which of a cluster's two keys its own CONFIGURATION gives it: a generated key belongs to a
+/// Slurm daemon, so the cluster has the key exactly while it runs that daemon.
+///
+/// The ONE answer to that question, so what a cluster is owed ([`owed`]) and what it has to
+/// give back ([`surrender`]) are the two sides of one rule rather than two readings of the
+/// configuration that could drift apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Entitled {
+    /// The shared Slurm key, which EVERY cluster has ([`Owed::auth_key`]) — so no change to a
+    /// cluster's configuration takes this one back, and the delete is what releases it
+    /// ([`take`]).
+    auth_key: bool,
+    /// The JWT key, which a cluster whose Slurm REST API is enabled has ([`Owed::jwt_key`]) —
+    /// so a change that turns that API off takes this one back ([`surrender`]).
+    jwt_key: bool,
+}
+
+impl Entitled {
+    /// Read off the stored record, so this is derived state: asking it changes nothing.
+    fn of(record: &ClusterRecord) -> Self {
+        Self {
+            auth_key: true,
+            jwt_key: record.slurm_rest_enabled(),
+        }
+    }
+}
+
+/// The keys `record` is still owed: the ones its configuration gives it ([`Entitled`]) that it
+/// does not already carry.
 ///
 /// A key is owed only while the record carries NONE: the secret a cluster already holds is the
 /// cluster's key, so no later call generates a second one and no read can move what a cluster
 /// reports.
 #[must_use]
 pub fn owed(record: &ClusterRecord) -> Owed {
+    let entitled = Entitled::of(record);
     let slurm = record.slurm_configuration.as_ref();
     Owed {
-        auth_key: slurm.is_none_or(|slurm| slurm.auth_key.is_none()),
-        jwt_key: record.slurm_rest_enabled()
+        auth_key: entitled.auth_key && slurm.is_none_or(|slurm| slurm.auth_key.is_none()),
+        jwt_key: entitled.jwt_key
             && slurm.is_none_or(|slurm| {
                 slurm
                     .jwt_auth
@@ -155,6 +187,37 @@ pub fn owed(record: &ClusterRecord) -> Owed {
                     .is_none_or(|jwt_auth| jwt_auth.jwt_key.is_none())
             }),
     }
+}
+
+/// Take off `record` every key its configuration NO LONGER gives it ([`Entitled`]) and report
+/// the ARNs of the secrets those keys lived in, for the call that releases them — the mirror of
+/// [`owed`], for a change that turns a daemon OFF.
+///
+/// The member goes with the daemon: a key is reported for a daemon the cluster RUNS, so a
+/// cluster whose Slurm REST API a change has turned off reports no `jwtAuth` at all, exactly as
+/// it publishes no endpoint for that daemon ([`ClusterRecord::slurm_rest_enabled`]) — rather
+/// than a key naming the secret a daemon it no longer runs would have verified its tokens with.
+/// The secret itself is released like any other secret nothing reports ([`release`]), so none is
+/// left behind.
+pub fn surrender(record: &mut ClusterRecord) -> Vec<String> {
+    let entitled = Entitled::of(record);
+    let mut released = Vec::new();
+    let Some(slurm) = record.slurm_configuration.as_mut() else {
+        return released;
+    };
+    if !entitled.auth_key {
+        released.extend(slurm.auth_key.take().map(|key| key.secret_arn));
+    }
+    if !entitled.jwt_key {
+        released.extend(
+            slurm
+                .jwt_auth
+                .take()
+                .and_then(|jwt_auth| jwt_auth.jwt_key)
+                .map(|key| key.secret_arn),
+        );
+    }
+    released
 }
 
 /// Write the keys `minted` onto the cluster's stored Slurm configuration: the ONE place the

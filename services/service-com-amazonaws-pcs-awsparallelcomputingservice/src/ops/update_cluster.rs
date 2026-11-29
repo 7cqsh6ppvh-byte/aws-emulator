@@ -224,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The change this update applies, decided and written with the store LOCKED — and
         // the guard released before the hop below, so nothing of this service's state is
         // held across a call to another service.
-        let (cluster_id, cluster_arn, owed_keys) = {
+        let (cluster_id, cluster_arn, owed_keys, surrendered_secrets) = {
             let mut state = store.lock();
             state.settle();
 
@@ -374,6 +374,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // whose Slurm REST API this update turned ON is owed the JWT key that daemon
             // verifies its tokens with, and one already holding a key is owed nothing
             // (`crate::state::cluster_secrets::owed`).
+            //
+            // And the mirror: a key is reported for a daemon the cluster RUNS, so an update
+            // that turned a daemon OFF takes that daemon's key off the record here — the same
+            // call that stopped publishing its endpoint — and the secret it lived in is
+            // released below (`crate::state::cluster_secrets::surrender`).
+            let surrendered_secrets = crate::state::cluster_secrets::surrender(cluster);
             let owed_keys = crate::state::cluster_secrets::owed(cluster);
             let cluster_arn = cluster.arn.clone();
             let cluster_name = cluster.name.clone();
@@ -386,11 +392,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &cluster_id,
                 &cluster_name,
             );
-            (cluster_id, cluster_arn, owed_keys)
+            (cluster_id, cluster_arn, owed_keys, surrendered_secrets)
         };
         // The settle pass above is not run again below: the transition this update owes is
         // materialised by the NEXT request, so the cluster this call answers with is still
         // the UPDATING one it stored.
+
+        // The secret a key the cluster gave up lived in is released the way the delete path
+        // releases the ones a cluster held: a secret nothing reports is not left behind. No
+        // hop is made when the change gave up nothing (`cluster_secrets::release`).
+        crate::state::cluster_secrets::release(
+            &*self.engine,
+            ctx,
+            &cluster_arn,
+            &surrendered_secrets,
+        )
+        .await;
 
         // The secret each generated key lives in is created the way the create path creates
         // the cluster's own (`crate::state::cluster_secrets`): as this service's service

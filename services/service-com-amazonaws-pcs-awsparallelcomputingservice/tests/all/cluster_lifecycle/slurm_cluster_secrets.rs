@@ -22,7 +22,10 @@
 //!   share a key;
 //! * the keys are the CLUSTER's: a read never changes or re-mints them, an update that turns
 //!   the REST API on adds the JWT key without touching the shared key, and deleting the cluster
-//!   releases both secrets.
+//!   releases both secrets;
+//! * a key is reported for a daemon the cluster RUNS, so an update that turns the REST API OFF
+//!   takes `jwtAuth` back off the cluster — exactly as it stops publishing that daemon's
+//!   endpoint — and releases the secret that key lived in, while the shared key stays.
 //!
 //! The rows differ along what the rule generalises over: whether the create carried a
 //! `slurmConfiguration` at all, whether it named the REST API and with which `SlurmRestMode`
@@ -534,6 +537,254 @@ async fn an_update_that_enables_the_slurm_rest_api_adds_the_jwt_key() {
         (auth_before, jwt),
         "case {case:?}: expected a further update to leave both keys where they were, got {again}"
     );
+}
+
+/// One row of the Slurm REST API switch table: how the cluster came to hold its JWT key, the
+/// `slurmConfiguration` the update under test carries, and whether the cluster's REST API is
+/// still on once that update has been applied.
+struct RestSwitchCase {
+    case: &'static str,
+    cluster: &'static str,
+    /// Whether the CREATE enabled the REST API. Where it did not, an update turns it on before
+    /// the update under test, so the key that update takes off was minted by an update rather
+    /// than by the create.
+    enabled_by_create: bool,
+    /// The `slurmConfiguration` the update under test carries.
+    update: Value,
+    /// Whether the Slurm REST API is still on afterwards, which decides both whether the
+    /// cluster reports `jwtAuth` and whether it publishes that daemon's endpoint.
+    rest_after: bool,
+}
+
+/// The rows, spanning what the rule generalises over: how the cluster came to hold the key,
+/// which `SlurmRestMode` member the update names for the REST API
+/// (`smithy_query(query="shape",shape="SlurmRestMode")`: `STANDARD`, `NONE`) or whether it names
+/// the member at all, and which other Slurm members the update carries beside it.
+fn rest_switch_cases() -> Vec<RestSwitchCase> {
+    vec![
+        RestSwitchCase {
+            case: "an update that turns the REST API off",
+            cluster: "keys-rest-turned-off",
+            enabled_by_create: true,
+            update: json!({ "slurmRest": { "mode": "NONE" } }),
+            rest_after: false,
+        },
+        RestSwitchCase {
+            case: "an update that turns the REST API off beside other Slurm members",
+            cluster: "keys-rest-off-with-members",
+            enabled_by_create: true,
+            update: json!({
+                "slurmRest": { "mode": "NONE" },
+                "scaleDownIdleTimeInSeconds": 1200,
+                "accounting": { "mode": "STANDARD", "defaultPurgeTimeInDays": 7 },
+            }),
+            rest_after: false,
+        },
+        RestSwitchCase {
+            case: "an update that turns off a REST API an earlier update turned on",
+            cluster: "keys-rest-on-then-off",
+            enabled_by_create: false,
+            update: json!({ "slurmRest": { "mode": "NONE" } }),
+            rest_after: false,
+        },
+        RestSwitchCase {
+            case: "an update that names the REST API as STANDARD again",
+            cluster: "keys-rest-named-again",
+            enabled_by_create: true,
+            update: json!({ "slurmRest": { "mode": "STANDARD" } }),
+            rest_after: true,
+        },
+        RestSwitchCase {
+            case: "an update that leaves the REST API alone",
+            cluster: "keys-rest-untouched",
+            enabled_by_create: true,
+            update: json!({ "scaleDownIdleTimeInSeconds": 900 }),
+            rest_after: true,
+        },
+    ]
+}
+
+/// The endpoint type the Slurm REST daemon is published on — a modelled `EndpointType` member
+/// (`smithy_query(query="shape",shape="EndpointType")`: `SLURMCTLD`, `SLURMDBD`, `SLURMRESTD`).
+const REST_ENDPOINT_TYPE: &str = "SLURMRESTD";
+
+/// The `type` of every endpoint a cluster publishes.
+fn endpoint_types(cluster: &Value) -> Vec<String> {
+    cluster["endpoints"]
+        .as_array()
+        .map(|endpoints| {
+            endpoints
+                .iter()
+                .map(|endpoint| endpoint["type"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn an_update_that_disables_the_slurm_rest_api_takes_the_jwt_key_off() {
+    let router = emulator();
+    let secrets = secrets_manager(&router);
+
+    for row in rest_switch_cases() {
+        let case = row.case;
+        let created_mode = if row.enabled_by_create {
+            "STANDARD"
+        } else {
+            "NONE"
+        };
+        let created = ok(
+            &router,
+            case,
+            "CreateCluster",
+            create_request(&KeyCase {
+                case,
+                cluster: row.cluster,
+                slurm: Some(json!({ "slurmRest": { "mode": created_mode } })),
+                jwt_key: row.enabled_by_create,
+            }),
+        )
+        .await;
+        let cluster_id = created["cluster"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if !row.enabled_by_create {
+            ok(
+                &router,
+                case,
+                "UpdateCluster",
+                json!({
+                    "clusterIdentifier": row.cluster,
+                    "slurmConfiguration": { "slurmRest": { "mode": "STANDARD" } },
+                }),
+            )
+            .await;
+        }
+
+        // The cluster under test runs the REST daemon: it reports the JWT key that daemon
+        // verifies its tokens with, in a secret this emulator holds, and publishes the daemon's
+        // endpoint.
+        let before = active_cluster(&router, case, row.cluster).await;
+        let auth_before = reported_key(&before, "authKey");
+        let jwt_before = reported_key(&before, "jwtAuth");
+        assert!(
+            !jwt_before.0.is_empty(),
+            "case {case:?}: expected a jwtAuth.jwtKey while the Slurm REST API is on, got {before}"
+        );
+        asserted_secret(
+            &secrets,
+            case,
+            &cluster_id,
+            (&jwt_before.0, &jwt_before.1),
+            "jwt_key",
+        )
+        .await;
+        assert!(
+            endpoint_types(&before).iter().any(|r#type| r#type == REST_ENDPOINT_TYPE),
+            "case {case:?}: expected a {REST_ENDPOINT_TYPE} endpoint while the Slurm REST API is \
+             on, got {:?}",
+            endpoint_types(&before)
+        );
+
+        let updated = ok(
+            &router,
+            case,
+            "UpdateCluster",
+            json!({
+                "clusterIdentifier": row.cluster,
+                "slurmConfiguration": row.update.clone(),
+            }),
+        )
+        .await;
+        let settled = active_cluster(&router, case, row.cluster).await;
+
+        // The shared Slurm key belongs to the cluster whichever way the REST API went: every
+        // cluster is a Slurm cluster, so nothing here touches it.
+        assert_eq!(
+            reported_key(&settled, "authKey"),
+            auth_before,
+            "case {case:?}: expected the shared Slurm key to be left exactly as it was, got \
+             {settled}"
+        );
+        asserted_secret(
+            &secrets,
+            case,
+            &cluster_id,
+            (&auth_before.0, &auth_before.1),
+            "slurm_key",
+        )
+        .await;
+
+        if row.rest_after {
+            // An update that leaves the daemon running leaves its key where it was, in the
+            // secret it already lived in.
+            for (when, answer) in [
+                ("the update's own answer", &updated["cluster"]),
+                ("the read after it", &settled),
+            ] {
+                assert_eq!(
+                    reported_key(answer, "jwtAuth"),
+                    jwt_before,
+                    "case {case:?}: expected {when} to report the JWT key unchanged, got {answer}"
+                );
+            }
+            assert!(
+                endpoint_types(&settled).iter().any(|r#type| r#type == REST_ENDPOINT_TYPE),
+                "case {case:?}: expected the {REST_ENDPOINT_TYPE} endpoint to stay published, \
+                 got {:?}",
+                endpoint_types(&settled)
+            );
+            asserted_secret(
+                &secrets,
+                case,
+                &cluster_id,
+                (&jwt_before.0, &jwt_before.1),
+                "jwt_key",
+            )
+            .await;
+            continue;
+        }
+
+        // The daemon is off, so the member reporting its key is gone — from the update's own
+        // answer and from every later read — and so is the endpoint it was published on.
+        for (when, answer) in [
+            ("the update's own answer", &updated["cluster"]),
+            ("the read after it", &settled),
+        ] {
+            assert!(
+                answer["slurmConfiguration"]["jwtAuth"].is_null(),
+                "case {case:?}: expected no jwtAuth in {when} once the Slurm REST API is off, \
+                 got {answer}"
+            );
+        }
+        assert!(
+            !endpoint_types(&settled).iter().any(|r#type| r#type == REST_ENDPOINT_TYPE),
+            "case {case:?}: expected no {REST_ENDPOINT_TYPE} endpoint once the Slurm REST API is \
+             off, got {:?}",
+            endpoint_types(&settled)
+        );
+
+        // The secret that key lived in is released rather than left behind.
+        released_secret(&secrets, case, &jwt_before.0).await;
+
+        // And nothing brings the member back: a later update neither re-mints the key nor
+        // reports the secret that is gone.
+        let again = ok(
+            &router,
+            case,
+            "UpdateCluster",
+            json!({
+                "clusterIdentifier": row.cluster,
+                "slurmConfiguration": { "scaleDownIdleTimeInSeconds": 700 },
+            }),
+        )
+        .await;
+        assert!(
+            again["cluster"]["slurmConfiguration"]["jwtAuth"].is_null(),
+            "case {case:?}: expected a further update to report no jwtAuth, got {again}"
+        );
+    }
 }
 
 #[tokio::test]
