@@ -162,11 +162,17 @@ impl Intent {
 ///
 /// Such an entry is a slot the intent declares that nothing has filled, which is
 /// the documented `null` of `Intent$slots`.
+///
+/// Only the members that CARRY a value answer this. `shape` is not one of them:
+/// it says which member a value would be in — "when the `shape` value is `List`,
+/// it indicates that the `values` field contains a list of slot values. When the
+/// value is `Scalar`, it indicates that the `value` field contains a single
+/// value" (`Slot$shape`) — so a slot naming a shape and holding nothing is still
+/// a slot nothing has filled. This is the one predicate the whole crate decides
+/// "is this slot filled?" by, so the dialog that elicits a slot and the wire form
+/// that reports it cannot disagree about it.
 pub fn is_unfilled(slot: &Slot) -> bool {
-    slot.value.is_none()
-        && slot.values.is_none()
-        && slot.sub_slots.is_none()
-        && slot.shape.is_none()
+    slot.value.is_none() && slot.values.is_none() && slot.sub_slots.is_none()
 }
 
 impl ::aws_smithy_schema::serde::SerializableStruct for Intent {

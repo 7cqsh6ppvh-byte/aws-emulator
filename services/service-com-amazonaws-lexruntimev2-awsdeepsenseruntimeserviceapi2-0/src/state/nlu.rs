@@ -62,7 +62,8 @@
 use super::bot_model::{resolve_slot_value, BotLocaleModel, ModelIntent};
 use super::{DIALOG_ACTION_CLOSE, INTERPRETATION_SOURCE, MAX_UTTERANCE_CHARS};
 use crate::ops::types::{
-    ConfidenceScore, DialogAction, Intent, Interpretation, Message, SessionState, Slot, Value,
+    is_unfilled, ConfidenceScore, DialogAction, Intent, Interpretation, Message, SessionState, Slot,
+    Value,
 };
 use std::collections::HashMap;
 
@@ -494,10 +495,12 @@ const SHAPE_SCALAR: &str = "Scalar";
 /// Does the session hold a value for that slot? A slot the map names without a
 /// value is not filled: "if a slot has not been filled, the value is null"
 /// (`Intent$slots`).
+///
+/// Which entries those are is [`is_unfilled`]'s answer, the one the wire form of
+/// `Intent$slots` is written from, so a slot this dialog goes on eliciting is
+/// exactly a slot the response reports as the documented `null`.
 fn has_value(slots: &HashMap<String, Slot>, name: &str) -> bool {
-    slots
-        .get(name)
-        .is_some_and(|slot| slot.value.is_some() || slot.values.is_some())
+    slots.get(name).is_some_and(|slot| !is_unfilled(slot))
 }
 
 /// The slot the conversation is waiting for an answer to: the one the dialog
