@@ -201,8 +201,9 @@
 //! request, the stage's variables and the call's context — so the template that keys the
 //! call is RENDERED from those values ([`rendered_mapping_template`],
 //! [`mapping_template`]) and the text it produced is the integration request and the
-//! response body. What is NOT rendered is the half that is statements rather than values —
-//! a DIRECTIVE (`#set`, `#if`, …) — and a reference naming anything outside that set: a
+//! response body. The DIRECTIVES performed are the ones decidable from those same values —
+//! the binding (`#set`), the choice (`#if`) and the repetition (`#foreach`). What is NOT
+//! rendered is a directive outside them and a reference naming anything outside that set: a
 //! hand-written stand-in for either would silently produce the wrong body, so such a
 //! template is an integration this call cannot perform rather than a body built by
 //! guesswork.
@@ -3699,10 +3700,11 @@ struct UnrenderableTemplate {
 /// A mapping template is "a map of Velocity templates" (`Integration$requestTemplates`),
 /// which has two halves: REFERENCES, which name values of the call and are rendered from
 /// them ([`mapping_template`]), and DIRECTIVES, which are statements. This emulator renders
-/// the references and performs the one directive that states a BINDING (`#set`); a template
-/// carrying a CONTROL-FLOW directive is reported as the integration it cannot perform rather
-/// than passed through as if it were a literal body. A template with neither half IS the
-/// body, and renders to itself through the same path.
+/// the references and performs the directives that are decidable from the call alone — the
+/// BINDING (`#set`), the CHOICE (`#if`) and the REPETITION (`#foreach`); a template carrying
+/// any other directive is reported as the integration it cannot perform rather than passed
+/// through as if it were a literal body. A template with neither half IS the body, and
+/// renders to itself through the same path.
 fn rendered_mapping_template(
     template: &str,
     inputs: &TemplateInputs,
@@ -3799,14 +3801,15 @@ const VELOCITY_DIRECTIVES: &[&str] = &[
 /// The directives a mapping template IS performed for, so a template carrying one of them
 /// and no other is rendered rather than refused.
 ///
-/// `#set`, which states a BINDING of a name to a value of the call, and the conditional
-/// family, which states a CHOICE between two pieces of the template decided by those same
-/// values — both performed by the renderer ([`mapping_template`]). Every other directive
-/// (a loop, a macro, an include, a comment) is left unperformed.
-const PERFORMED_DIRECTIVES: &[&str] = &["set", "if", "elseif", "else", "end"];
+/// `#set`, which states a BINDING of a name to a value of the call, the conditional family,
+/// which states a CHOICE between two pieces of the template decided by those same values, and
+/// `#foreach`, which states a REPETITION of one piece of it per element of a collection among
+/// them — all performed by the renderer ([`mapping_template`]). Every other directive (a
+/// macro, an include, a `#break`, a comment) is left unperformed.
+const PERFORMED_DIRECTIVES: &[&str] = &["set", "if", "elseif", "else", "end", "foreach"];
 
-/// Whether `template` carries a Velocity directive this emulator does NOT perform — the
-/// control-flow half of the language, which no substitution and no binding can stand in for.
+/// Whether `template` carries a Velocity directive this emulator does NOT perform — a
+/// statement whose output no substitution, binding, choice or repetition can stand in for.
 ///
 /// The question the two mapping-template renderers ask before rendering: a template whose
 /// only directives are performed ones is rendered, and one carrying any other is reported as

@@ -255,6 +255,18 @@ impl SerializableStruct for AccessDeniedException {
 /// AHEAD of any operation, so one spelling reaches the wire from every layer.
 pub(crate) const VALIDATION_SHAPE_ID: &str = "com.amazon.coral.validate#ValidationException";
 
+/// The shape id DynamoDB names an AUTHORIZATION refusal by on the wire.
+///
+/// The same rule as the validation class above, in the namespace of the layer that decides
+/// THIS class: an authorization refusal is the service FRAMEWORK's, not the DynamoDB API
+/// model's — which declares no authorization error for any operation — so the id the body
+/// carries is that framework's own, fully qualified. It is the namespace the other refusals
+/// that framework decides ahead of the api already carry here
+/// ([`crate::service::front_door`]'s unknown-target class and
+/// [`crate::service::request_signature`]'s signature classes), so one layer names its
+/// classes one way.
+pub(crate) const ACCESS_DENIED_SHAPE_ID: &str = "com.amazon.coral.service#AccessDeniedException";
+
 /// The namespace a DynamoDB error body names its shape in.
 ///
 /// It is the API-VERSION-qualified form of the model's namespace
@@ -406,9 +418,10 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
     /// A MODELED error is named by its API-version-qualified shape id — the form this
     /// awsJson service puts in the error body, so a client or proxy that classifies an
     /// error by the body's `__type` rather than by a header reads the whole shape id. The
-    /// validation class is qualified too, in the namespace the framework that decides it
-    /// owns ([`VALIDATION_SHAPE_ID`]); the two remaining synthetic shapes are not in any
-    /// namespace this service puts on the wire and keep their bare names.
+    /// two classes the service FRAMEWORK decides rather than the model are qualified too, each
+    /// in the namespace of the layer that owns it ([`VALIDATION_SHAPE_ID`],
+    /// [`ACCESS_DENIED_SHAPE_ID`]); the scaffold signal is not in any namespace this service
+    /// puts on the wire and keeps its bare name.
     ///
     /// Keep the literals as they are: changing one changes the wire error code clients
     /// match on. They are intentionally not tied to the Rust variant names.
@@ -417,7 +430,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => "NotImplemented",
             Self::Modeled(e) => qualified_shape_id(e.shape_name()),
             Self::ValidationException(_) => VALIDATION_SHAPE_ID,
-            Self::AccessDenied(_) => "AccessDeniedException",
+            Self::AccessDenied(_) => ACCESS_DENIED_SHAPE_ID,
         }
     }
 

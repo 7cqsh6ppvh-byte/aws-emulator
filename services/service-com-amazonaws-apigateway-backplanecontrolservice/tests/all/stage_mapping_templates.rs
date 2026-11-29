@@ -417,7 +417,7 @@ async fn a_template_this_emulator_does_not_render_is_a_configuration_error() {
     let unrendered: &[(&str, &str)] = &[
         (
             "a directive this emulator does not perform",
-            "#foreach($i in $input.path('$.ids'))\n{\"a\":1}\n#end",
+            "#macro(item)x#end\n{\"a\":1}\n",
         ),
         ("a comment directive", "## a comment"),
         (
@@ -490,7 +490,7 @@ async fn a_request_template_this_emulator_does_not_render_is_a_configuration_err
     let unrendered: &[(&str, &str)] = &[
         (
             "a directive this emulator does not perform",
-            "#foreach($i in $input.path('$.ids'))\n{\"statusCode\": 200}\n#end",
+            "#macro(item)x#end\n{\"statusCode\": 200}\n",
         ),
         (
             "a context member this call carries no value for",

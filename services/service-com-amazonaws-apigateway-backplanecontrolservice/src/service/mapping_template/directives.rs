@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The Velocity DIRECTIVES a mapping template is performed for: `#set` and the conditional
-//! family (`#if`, `#elseif`, `#else`, `#end`).
+//! The Velocity DIRECTIVES a mapping template is performed for: `#set`, the conditional
+//! family (`#if`, `#elseif`, `#else`, `#end`) and the loop (`#foreach` … `#end`).
 //!
 //! A mapping template is "a map of Velocity templates" (`Integration$requestTemplates`), and
 //! the language has two halves: REFERENCES, which name values of the call, and DIRECTIVES,
-//! which are statements about them. Two kinds of statement are decidable from the call alone,
-//! and both are what API Gateway's own mapping-template examples are written with:
+//! which are statements about them. Three kinds of statement are decidable from the call alone,
+//! and all three are what API Gateway's own mapping-template examples are written with:
 //!
 //! * `#set` — "the `#set` directive is used to set the value of a reference": a BINDING of a
 //!   name to a value of this call, which is what lets a template name a sub-document of the
@@ -17,7 +17,10 @@
 //!   ([`Override`]);
 //! * `#if` / `#elseif` / `#else` / `#end` — a CHOICE between two pieces of the template,
 //!   decided by a condition over those same values, which is how a template renders one
-//!   document for a request that carries a member and another for one that does not.
+//!   document for a request that carries a member and another for one that does not;
+//! * `#foreach` / `#end` — a REPETITION of one piece of the template, once per element of a
+//!   collection among those values, which is the only way a template maps a LIST the call
+//!   carries (the items a backend answered, say) into the document it builds.
 //!
 //! The GRAMMAR is not read here: the language is the same one AppSync's resolver templates
 //! are written in, so a directive, the expression it takes and the line break that ends its
@@ -27,8 +30,8 @@
 //! ([`super::Render::perform`]) — evaluating an expression against the call is the renderer's
 //! own work, because only the renderer holds the call.
 //!
-//! The directives that are neither a binding nor a choice (`#foreach`, `#macro`, `#parse`, a
-//! comment) stay unperformed, and a template carrying one is refused before rendering.
+//! The directives that are none of those three (`#macro`, `#parse`, `#break`, a comment) stay
+//! unperformed, and a template carrying one is refused before rendering.
 
 use ::service_common::velocity_template::{Access, Expr, Parse, Reference};
 
@@ -40,6 +43,9 @@ pub(super) enum Directive {
     /// `#set($context.requestOverride.header.name = expression)` and its siblings: a
     /// statement about the CALL rather than a name of the template's own.
     Override(Override),
+    /// `#foreach($name in collection)`: the name each pass binds, and the expression whose
+    /// value is iterated.
+    ForEach { name: String, over: Expr },
     /// `#if(condition)`
     If(Expr),
     /// `#elseif(condition)`
@@ -185,6 +191,10 @@ pub(super) fn directive_at(
             },
             Err(why) => Err(why),
         }),
+        "foreach" => Some(
+            loop_header(&mut parse)
+                .map(|(name, over)| (Directive::ForEach { name, over }, parse.at)),
+        ),
         "if" => Some(
             parse
                 .parenthesised()
@@ -201,6 +211,55 @@ pub(super) fn directive_at(
         // template carrying it before rendering, and a `#` followed by anything else is text.
         _ => None,
     }
+}
+
+/// The HEADER of a `#foreach`: the name each pass binds and the expression it iterates, read
+/// off `($name in collection)` — the one form the directive takes.
+///
+/// The pieces are the shared reader's own (a variable, the `in` keyword, an expression), so
+/// the grammar read here is the language's; what this plane does not read is the BODY, which
+/// the renderer walks in place rather than parsing into nodes — a loop's body is the same
+/// template text every other piece of it is.
+fn loop_header(parse: &mut Parse<'_>) -> Result<(String, Expr), String> {
+    let malformed = || {
+        "its #foreach states no variable and collection to iterate, which is the one form that \
+         directive takes"
+            .to_string()
+    };
+    parse.skip_spaces();
+    if parse.peek(0) != Some('(') {
+        return Err(malformed());
+    }
+    parse.at += 1;
+    parse.skip_spaces();
+    if parse.peek(0) != Some('$') {
+        return Err(malformed());
+    }
+    parse.at += 1;
+    // Both spellings of the loop variable, the bare `$name` and the formal `${name}`.
+    let braced = parse.peek(0) == Some('{');
+    if braced {
+        parse.at += 1;
+    }
+    let name = parse.identifier().ok_or_else(malformed)?;
+    if braced {
+        if parse.peek(0) != Some('}') {
+            return Err(malformed());
+        }
+        parse.at += 1;
+    }
+    parse.skip_spaces();
+    if !parse.matches(&['i', 'n']) {
+        return Err(malformed());
+    }
+    parse.at += 2;
+    let over = parse.expression()?;
+    parse.skip_spaces();
+    if parse.peek(0) != Some(')') {
+        return Err(malformed());
+    }
+    parse.at += 1;
+    Ok((name, over))
 }
 
 /// The index rendering resumes at after a directive that ended at `at`: past the line break
@@ -240,6 +299,7 @@ mod tests {
                             OverrideTarget::Status => "status".to_string(),
                         }
                     ),
+                    Directive::ForEach { name, .. } => format!("foreach {name}"),
                     Directive::If(_) => "if".to_string(),
                     Directive::ElseIf(_) => "elseif".to_string(),
                     Directive::Else => "else".to_string(),
@@ -301,6 +361,30 @@ mod tests {
             ("a parenthesised condition", "#if(($a || $b) && $c)", "if", 21),
             ("space inside the condition", "#if( $d != 1 )", "if", 14),
             ("an elseif", "#elseif($d >= 2)", "elseif", 16),
+            // The loop, over the forms its header takes: the one every mapping-template
+            // example that maps a list is written with, the formal spelling of the directive
+            // and of its variable, a collection the language spells as a literal, and the
+            // space a developer writes inside it.
+            (
+                "the form a loop over a backend's items is written with",
+                "#foreach($item in $inputRoot.Items)",
+                "foreach item",
+                35,
+            ),
+            (
+                "the formal spelling of the directive",
+                "#{foreach}($i in $b)",
+                "foreach i",
+                20,
+            ),
+            (
+                "the formal spelling of the loop variable",
+                "#foreach(${i} in $b)",
+                "foreach i",
+                20,
+            ),
+            ("a literal range", "#foreach($i in [1..3])", "foreach i", 22),
+            ("space inside the header", "#foreach( $i in $b )", "foreach i", 20),
             ("else", "#else", "else", 5),
             ("end", "#end", "end", 4),
             ("the formal spelling of end", "#{end}", "end", 6),
@@ -368,8 +452,9 @@ mod tests {
         let rows: &[(&str, &str)] = &[
             ("a colour in the body", "#fff0aa"),
             ("a hash of its own", "# set($a = 1)"),
-            ("a loop", "#foreach($a in $b)x#end"),
             ("a macro", "#macro(m)x#end"),
+            ("a loop's own break", "#break"),
+            ("a name that only starts with foreach", "#foreachable"),
             ("a name that only starts with set", "#settle($a = 1)"),
             ("a name that only starts with if", "#ifconfig"),
         ];
@@ -403,6 +488,11 @@ mod tests {
             ("an unclosed condition", "#if($a < 1"),
             ("a comparison with nothing to compare", "#if($a <)"),
             ("a condition of its own", "#if"),
+            ("a loop over nothing", "#foreach($i in )"),
+            ("a loop naming no variable", "#foreach(i in $b)"),
+            ("a loop with no `in`", "#foreach($i $b)"),
+            ("an unclosed loop header", "#foreach($i in $b"),
+            ("a loop with no header at all", "#foreach"),
         ];
         for (case, template) in rows {
             let actual = read(template);

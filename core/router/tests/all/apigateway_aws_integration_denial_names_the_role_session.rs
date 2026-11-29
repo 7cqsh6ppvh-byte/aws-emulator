@@ -10,9 +10,10 @@
 //! role's own IAM ARN — a role is not an identity a request speaks for, and the session is what
 //! tells an operator which assume was refused. The document the refusal travels in is the one
 //! the layer that DECIDES authorization writes, ahead of the service's own code: the AWS common
-//! error envelope, whose `__type` carries the BARE error code (`AccessDeniedException`, not a
-//! shape id qualified by the service model's namespace, which is what an SDK resolves the error
-//! code it classifies by) and whose sentence travels under the capitalized `Message` member.
+//! error envelope, whose `__type` carries the class THAT LAYER names — for the stream api the
+//! rows below address, the bare error code (`AccessDeniedException`) rather than a shape id
+//! qualified by the service model's namespace — and whose sentence travels under the
+//! capitalized `Message` member.
 //! The sentence itself is IAM's: `User: {principal} is not authorized to perform: {action} on
 //! resource: {resource} because no identity-based policy allows the {action} action`, closed by
 //! the clause that distinguishes IAM's default deny from an explicit one.
@@ -68,8 +69,9 @@ const APIGATEWAY_TRUST: &str = concat!(
     r#""Principal":{"Service":"apigateway.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#
 );
 
-/// The error code the refusal's `__type` carries: the bare code, which is what the layer
-/// deciding authorization ahead of the service writes.
+/// The error code the refusal's `__type` carries for this api: the bare code the layer
+/// deciding authorization ahead of the stream service writes (an api whose frontend words the
+/// class as a whole shape id carries that instead).
 const ACCESS_DENIED_TYPE: &str = "AccessDeniedException";
 
 /// The member the AWS common error envelope carries that refusal's sentence in.

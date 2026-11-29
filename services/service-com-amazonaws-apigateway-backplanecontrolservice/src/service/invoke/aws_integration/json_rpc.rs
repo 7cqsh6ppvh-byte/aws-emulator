@@ -78,6 +78,15 @@ pub(super) struct JsonRpcApi {
     /// addresses the ARN's resource. A name becomes the `{resource-type}/{name}` path of an
     /// ARN in the call's own partition, Region and account.
     pub(super) name_members: &'static [(&'static str, &'static str)],
+    /// What this api's frontend names an AUTHORIZATION REFUSAL in the body's `__type`, or
+    /// `None` where it names it by the bare error code ([`ACCESS_DENIED_TYPE`]).
+    ///
+    /// Such a refusal is decided by the service FRAMEWORK in front of the api rather than by
+    /// the api's own model, so the id it carries is that framework's and is read off the
+    /// service's own refusal rather than from the model: an api whose frontend publishes a
+    /// fully-qualified shape id states it here, because an SDK and an integration-response
+    /// mapping that branch on `__type` read exactly what the service sent.
+    pub(super) access_denied_type: Option<&'static str>,
 }
 
 /// Every AWS JSON-RPC api this data plane places an `AWS` integration's call against. The
@@ -93,10 +102,13 @@ const REFUSAL_STATUS: u16 = 400;
 
 /// The error code each of these apis names an authorization refusal by, which is the whole of
 /// what the refusal's `__type` carries: an authorization refusal is decided AHEAD of the
-/// service's own code and serialized by the layer that decides it, not by the modelled error
-/// shape of the api, so the value is the BARE code rather than a shape id qualified by the
-/// model's namespace — which is also what an SDK resolves the error code it classifies by out
-/// of `__type`.
+/// service's own code and serialized by the layer that decides it, so the value each api
+/// publishes is that LAYER's own name for the class — a bare code where the frontend words it
+/// bare, and a fully-qualified shape id where it words it qualified ([`JsonRpcApi::
+/// access_denied_type`]).
+///
+/// The fallback for an api that publishes none, which is the bare code an SDK resolves the
+/// error class it classifies by out of `__type` either way.
 const ACCESS_DENIED_TYPE: &str = "AccessDeniedException";
 
 /// The member that refusal carries its sentence in, written by the same layer: `Message`,
@@ -297,7 +309,7 @@ fn addressed_resource(api: &JsonRpcApi, body: &[u8]) -> Addressed {
 pub(super) fn access_denied(call: &Call, principal: &str) -> Answered {
     let action = call.iam_action();
     let body = ::serde_json::json!({
-        "__type": ACCESS_DENIED_TYPE,
+        "__type": call.api.access_denied_type.unwrap_or(ACCESS_DENIED_TYPE),
         MESSAGE_MEMBER: ::service_common::iam_authorization::not_authorized_by_identity_policy(
             principal,
             &action,
@@ -539,30 +551,50 @@ mod tests {
         }
     }
 
-    /// RULE: a refusal of the integration's role carries the BARE error code the addressed api
-    /// words an unauthorized call under, in the AWS common envelope's `Message` member, naming
-    /// the principal the call would have been made as, the action and the resource.
+    /// RULE: a refusal of the integration's role carries the error class the addressed api's
+    /// own frontend words an unauthorized call under — a fully-qualified shape id where that
+    /// frontend names one, the bare code otherwise — in the AWS common envelope's `Message`
+    /// member, naming the principal the call would have been made as, the action and the
+    /// resource.
     #[test]
     fn an_unauthorized_call_is_refused_the_way_the_addressed_api_words_it() {
         /// The identity such a call is made as, which is what the sentence names.
         const SESSION: &str =
             "arn:aws:sts::000000000000:assumed-role/apigateway-integration/BackplaneAssumeRoleSession";
-        /// (case, the api, the action, the document, the resource the sentence names)
-        type Row<'a> = (&'a str, &'static JsonRpcApi, &'a str, &'a str, &'a str);
+        /// (case, the api, the action, the document, the resource the sentence names, the
+        /// class the body's `__type` carries)
+        type Row<'a> = (
+            &'a str,
+            &'static JsonRpcApi,
+            &'a str,
+            &'a str,
+            &'a str,
+            &'a str,
+        );
         let rows: &[Row<'_>] = &[
             (
-                "a table write",
+                "a table write, whose frontend names the class by its whole shape id",
                 &super::super::dynamodb::API,
                 "PutItem",
                 r#"{"TableName":"capacity"}"#,
                 "arn:aws:dynamodb:eu-west-1:000000000000:table/capacity",
+                "com.amazon.coral.service#AccessDeniedException",
             ),
             (
-                "a stream write",
+                "a table read, the same api and another action",
+                &super::super::dynamodb::API,
+                "Query",
+                r#"{"TableName":"capacity"}"#,
+                "arn:aws:dynamodb:eu-west-1:000000000000:table/capacity",
+                "com.amazon.coral.service#AccessDeniedException",
+            ),
+            (
+                "a stream write, whose frontend names it by the bare code",
                 &super::super::kinesis::API,
                 "PutRecord",
                 r#"{"StreamName":"orders","Data":"aGk=","PartitionKey":"k"}"#,
                 "arn:aws:kinesis:eu-west-1:000000000000:stream/orders",
+                ACCESS_DENIED_TYPE,
             ),
             (
                 "a stream write naming its stream by ARN, in another Region",
@@ -570,9 +602,10 @@ mod tests {
                 "PutRecords",
                 r#"{"StreamARN":"arn:aws:kinesis:us-east-2:000000000000:stream/other","Records":[]}"#,
                 "arn:aws:kinesis:us-east-2:000000000000:stream/other",
+                ACCESS_DENIED_TYPE,
             ),
         ];
-        for (case, api, action, body, expected_resource) in rows {
+        for (case, api, action, body, expected_resource, expected_type) in rows {
             let refused = access_denied(&call(api, action, body), SESSION);
             assert_eq!(
                 refused.status, REFUSAL_STATUS,
@@ -584,8 +617,8 @@ mod tests {
                 .expect("the refusal carries the service's own JSON envelope");
             assert_eq!(
                 document["__type"],
-                Value::String(ACCESS_DENIED_TYPE.to_string()),
-                "case {case:?}: expected the bare error code the service names it by, got \
+                Value::String((*expected_type).to_string()),
+                "case {case:?}: expected the class {expected_type:?} that api names it by, got \
                  {document:?}"
             );
             assert!(

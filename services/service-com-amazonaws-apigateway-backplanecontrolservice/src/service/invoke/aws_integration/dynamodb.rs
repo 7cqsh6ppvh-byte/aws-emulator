@@ -26,7 +26,14 @@ const DYNAMODB_SUBDOMAIN: &str = "dynamodb";
 /// * `media_type` is the media type `awsJson1_0` carries;
 /// * `resource_type` is the resource field of a table ARN (`table/{TableName}`), and
 ///   `name_members` the member every table action names its table in (`TableName`, required on
-///   each of them). The api names no table BY ARN, so a call addresses one by name alone.
+///   each of them). The api names no table BY ARN, so a call addresses one by name alone;
+/// * `access_denied_type` is the fully-qualified shape id this api's frontend words an
+///   authorization refusal in. The service framework in front of Amazon DynamoDB decides such
+///   a refusal rather than its model — which declares no authorization error for any operation
+///   — so the class it carries is that framework's own, namespace included, exactly as the
+///   other refusals it decides ahead of the api are
+///   (`com.amazon.coral.service#UnknownOperationException` for a target it binds nothing for,
+///   `com.amazon.coral.validate#ValidationException` for a request's own contents).
 pub(super) const API: JsonRpcApi = JsonRpcApi {
     subdomain: DYNAMODB_SUBDOMAIN,
     service_name: "Amazon DynamoDB",
@@ -35,4 +42,5 @@ pub(super) const API: JsonRpcApi = JsonRpcApi {
     resource_type: "table",
     arn_members: &[],
     name_members: &[("TableName", "table")],
+    access_denied_type: Some("com.amazon.coral.service#AccessDeniedException"),
 };

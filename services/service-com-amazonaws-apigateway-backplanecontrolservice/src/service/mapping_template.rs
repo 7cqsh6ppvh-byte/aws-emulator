@@ -22,12 +22,15 @@
 //! same values ([`directives`]): `#set`, because what it states is a BINDING — "the `#set`
 //! directive is used to set the value of a reference", so the name it binds is a value of
 //! this same closed set, read once and resolved by the references that name it afterwards —
-//! and the conditional family (`#if`, `#elseif`, `#else`, `#end`), because what it states is a
-//! CHOICE between two pieces of the template decided by a condition over them. Together they
-//! are what lets a template name a SUB-DOCUMENT of the payload (the form every API Gateway
-//! mapping-template example opens with) and render one document for a request that carries a
-//! member and another for one that does not. A directive's own line renders nothing, and the
-//! text of a branch this call does not take renders nothing and resolves nothing.
+//! the conditional family (`#if`, `#elseif`, `#else`, `#end`), because what it states is a
+//! CHOICE between two pieces of the template decided by a condition over them, and the loop
+//! (`#foreach`, `#end`), because what it states is a REPETITION of one piece of the template,
+//! once per element of a collection among them. Together they are what lets a template name a
+//! SUB-DOCUMENT of the payload (the form every API Gateway mapping-template example opens
+//! with), render one document for a request that carries a member and another for one that
+//! does not, and render one piece of a document per element of a LIST the call carries. A
+//! directive's own line renders nothing, and the text of a branch this call does not take
+//! renders nothing and resolves nothing.
 //!
 //! The one `#set` that binds no name of the template's own is an OVERRIDE of the request or
 //! response the template is building (`$context.requestOverride.header.<name>`,
@@ -49,9 +52,9 @@
 //!   own grammar gives for a string literal;
 //! * a `$input` reference to the payload where the call has no payload the template can
 //!   read (see [`TemplateInputs::payload`]);
-//! * a directive that is neither a binding nor a choice (`#foreach`, `#macro`, `#parse`, a
-//!   comment), which is a statement whose output this emulator does not decide; the caller
-//!   checks for one before rendering.
+//! * a directive that is none of those three (`#macro`, `#parse`, `#break`, a comment), which
+//!   is a statement whose output this emulator does not decide; the caller checks for one
+//!   before rendering.
 //!
 //! A `$` that opens no reference at all is literal text, exactly as the language treats it,
 //! so a template carrying no reference renders to itself.
@@ -60,7 +63,8 @@ use std::collections::BTreeMap;
 
 use ::service_common::velocity_template::Expr;
 
-/// Reading the directives a template is performed for: `#set` and the conditional family.
+/// Reading the directives a template is performed for: `#set`, the conditional family and the
+/// loop.
 mod directives;
 /// The methods a reference may CALL on the value it reached — this plane's policy over the
 /// shared reading of the language's value methods.
@@ -195,8 +199,8 @@ const MAX_RENDER_WORK: usize = 4 * 1024 * 1024;
 
 
 /// `template` rendered against `inputs`, refusing outright a template that carries a
-/// CONTROL-FLOW directive — the half of the language that is statements rather than values
-/// (see the module docs).
+/// directive this plane does not perform — the statements of the language whose output it does
+/// not decide (see the module docs).
 ///
 /// The ONE entry point for a caller that renders a mapping template and reports both
 /// refusals the same way. The REST data plane in this crate checks the two halves
@@ -235,22 +239,32 @@ pub fn rendered(template: &str, inputs: &TemplateInputs) -> Result<Rendering, Un
         work: MAX_RENDER_WORK,
         request: Overrides::default(),
         response: Overrides::default(),
+        loops: Vec::new(),
+        passes: 0,
     };
     let mut rendered = String::with_capacity(template.len());
-    // The conditional directives this template has opened and not closed yet: what decides
-    // whether the text being read is rendered at all.
-    let mut branches: Vec<Branch> = Vec::new();
+    // The directives this template has opened and not closed yet — a conditional and a loop
+    // are both closed by `#end` — which is what decides whether the text being read is
+    // rendered at all, and where rendering goes next when a loop has another pass to make.
+    let mut blocks: Vec<Block> = Vec::new();
     let mut at = 0usize;
     while at < glyphs.len() {
-        // A directive is a statement about the call — a binding, or a choice between two
-        // pieces of the template — and renders nothing itself; a `#` that opens none is text,
-        // which is what the language does with one (a colour, a fragment, a comment the
-        // caller already refused).
+        // A directive is a statement about the call — a binding, a choice between two pieces
+        // of the template, or a repetition of one — and renders nothing itself; a `#` that
+        // opens none is text, which is what the language does with one (a colour, a fragment,
+        // a comment the caller already refused).
         if glyphs[at] == '#' {
             match directives::directive_at(&glyphs, at) {
                 Some(Ok((directive, next))) => {
-                    render.perform(&directive, &mut branches)?;
-                    at = directives::past_gobbled_newline(&glyphs, next);
+                    let resumed = directives::past_gobbled_newline(&glyphs, next);
+                    at = render.perform(&directive, &mut blocks, resumed)?;
+                    // A loop renders its body once per element, so the text ONE PASS appends
+                    // is what carries the rendering towards the cap: checked where a pass
+                    // ends, the way it is checked after each resolved reference below. The
+                    // check is the length of what has been built, so it stays O(1).
+                    if rendered.len() > MAX_RENDERED_BYTES {
+                        return Err(too_large());
+                    }
                 }
                 Some(Err(reason)) => {
                     return Err(Unrendered {
@@ -258,7 +272,7 @@ pub fn rendered(template: &str, inputs: &TemplateInputs) -> Result<Rendering, Un
                     })
                 }
                 None => {
-                    if emitting(&branches) {
+                    if emitting(&blocks) {
                         rendered.push('#');
                     }
                     at += 1;
@@ -267,7 +281,7 @@ pub fn rendered(template: &str, inputs: &TemplateInputs) -> Result<Rendering, Un
             continue;
         }
         if glyphs[at] != '$' {
-            if emitting(&branches) {
+            if emitting(&blocks) {
                 rendered.push(glyphs[at]);
             }
             at += 1;
@@ -276,7 +290,7 @@ pub fn rendered(template: &str, inputs: &TemplateInputs) -> Result<Rendering, Un
         // A `$` that does not open a reference is text: the language renders it as it
         // stands, which is what a price or a shell-looking literal in a body is.
         if !opens_reference(&glyphs, at) {
-            if emitting(&branches) {
+            if emitting(&blocks) {
                 rendered.push('$');
             }
             at += 1;
@@ -285,8 +299,9 @@ pub fn rendered(template: &str, inputs: &TemplateInputs) -> Result<Rendering, Un
         // The text of a branch this call does NOT take is not rendered at all, so a
         // reference inside it names nothing and resolves nothing: it is stepped over. That
         // is what makes a template whose other branch reads a member this call has no value
-        // for renderable — the branch it took is the one that had to resolve.
-        if !emitting(&branches) {
+        // for renderable — the branch it took is the one that had to resolve. The body of a
+        // loop over no elements is stepped over the same way, for the same reason.
+        if !emitting(&blocks) {
             at = reference_at(&glyphs, at, 0).map_or(at + 1, |(_, next)| next);
             continue;
         }
@@ -304,18 +319,13 @@ pub fn rendered(template: &str, inputs: &TemplateInputs) -> Result<Rendering, Un
         // cap cannot itself become the quadratic cost it exists to prevent. One value may
         // carry the total past the cap, which is why it is checked after each one.
         if rendered.len() > MAX_RENDERED_BYTES {
-            return Err(Unrendered {
-                reason: format!(
-                    "it renders to more than the {MAX_RENDERED_BYTES} bytes this emulator \
-                     renders"
-                ),
-            });
+            return Err(too_large());
         }
         at = next;
     }
-    if !branches.is_empty() {
+    if !blocks.is_empty() {
         return Err(Unrendered {
-            reason: "it opens a #if it does not close".to_string(),
+            reason: "it opens a #if or #foreach it does not close".to_string(),
         });
     }
     Ok(Rendering {
@@ -325,12 +335,41 @@ pub fn rendered(template: &str, inputs: &TemplateInputs) -> Result<Rendering, Un
     })
 }
 
-/// How many conditional directives one template may have open at once.
+/// A rendering that would carry more text than one body of this emulator does.
+fn too_large() -> Unrendered {
+    Unrendered {
+        reason: format!(
+            "it renders to more than the {MAX_RENDERED_BYTES} bytes this emulator renders"
+        ),
+    }
+}
+
+/// How many conditional and loop directives one template may have open at once.
 ///
 /// The template is caller-stored data, so the nesting this emulator follows is bounded here
 /// rather than by that text; it sits far above the one or two levels a mapping template is
 /// written with.
 const MAX_BRANCH_DEPTH: usize = 16;
+
+/// Emulator resource guard, NOT an AWS quota: how many loop PASSES one rendering may make,
+/// counted across every `#foreach` in it.
+///
+/// What a loop repeats is bounded by the text it appends ([`MAX_RENDERED_BYTES`]) and by what
+/// binding each element and reading the body again cost ([`MAX_RENDER_WORK`],
+/// [`Render::next_pass`]), but a pass whose body renders nothing and reads nothing costs
+/// neither — a loop over a long collection with an empty body, say — so the passes are bounded
+/// on their own as well. It sits far above the elements any backend answer a method response
+/// may carry has.
+const MAX_LOOP_PASSES: usize = 10_000;
+
+/// The variable Velocity binds the state of the innermost loop to, which is how a template
+/// separates one rendered element from the next (`#if($foreach.hasNext),#end`): its `index`
+/// (from zero), its `count` (from one) and `hasNext`, whether another element follows.
+const FOREACH_VARIABLE: &str = "foreach";
+
+/// The variable Velocity binds the innermost loop's `count` to on its own, which is the older
+/// spelling of the same position.
+const COUNT_VARIABLE: &str = "velocityCount";
 
 /// How deeply the expression of a directive may nest before this emulator stops evaluating
 /// it.
@@ -348,6 +387,27 @@ const MAX_EXPRESSION_DEPTH: usize = 16;
 /// of the template's own text, so there is no spelling of it to quote.
 const OVERRIDE_SOURCE: &str = "the value an override states";
 
+/// One directive of a template that is OPEN — one `#end` closes either kind.
+#[derive(Debug)]
+enum Block {
+    /// A conditional (`#if` and its `#elseif`/`#else` branches).
+    Branch(Branch),
+    /// A loop (`#foreach`), whose state is the frame beside it on [`Render::loops`]:
+    /// `emitting` is whether the pass being read now renders, which is false for a loop over
+    /// no elements at all and for one inside a branch nothing takes.
+    Loop { emitting: bool },
+}
+
+impl Block {
+    /// Whether the text up to this directive's next branch or `#end` renders.
+    fn emitting(&self) -> bool {
+        match self {
+            Self::Branch(branch) => branch.emitting,
+            Self::Loop { emitting } => *emitting,
+        }
+    }
+}
+
 /// One conditional directive of a template that is open: whether the piece being read now is
 /// rendered, whether a branch of it has already been taken, and whether the directive itself
 /// sits in rendered text.
@@ -362,10 +422,31 @@ struct Branch {
     inside: bool,
 }
 
-/// Whether the text being read now is rendered: every conditional directive open over it has
-/// to be rendering its current branch.
-fn emitting(branches: &[Branch]) -> bool {
-    branches.iter().all(|branch| branch.emitting)
+/// One `#foreach` of a template that is open: what it iterates, where it is in that
+/// collection, where its body begins, and what the names it binds held before it.
+#[derive(Debug)]
+struct LoopFrame {
+    /// The name each pass binds its element to.
+    name: String,
+    /// The elements the loop iterates, read ONCE where the directive was performed — a
+    /// collection the loop's own body may rebind the reference to is still the collection the
+    /// loop is iterating, which is what Velocity's `#foreach` does.
+    elements: Vec<::serde_json::Value>,
+    /// Which element the pass being rendered now is on.
+    index: usize,
+    /// The index in the template its body begins at, which is where a further pass resumes.
+    body: usize,
+    /// What the loop variable, `$foreach` and `$velocityCount` were bound to before this
+    /// loop, each restored where it closes: the names a loop binds are the loop's own, so a
+    /// template reads what it held before it again afterwards, and an inner loop leaves the
+    /// outer one's position standing.
+    shadowed: [Option<::serde_json::Value>; 3],
+}
+
+/// Whether the text being read now is rendered: every directive open over it has to be
+/// rendering its current branch or pass.
+fn emitting(blocks: &[Block]) -> bool {
+    blocks.iter().all(Block::emitting)
 }
 
 /// One rendering in progress: the values it resolves against, the payload read as a
@@ -385,11 +466,19 @@ struct Render<'i> {
     request: Overrides,
     /// What they have stated about the METHOD RESPONSE.
     response: Overrides,
+    /// The `#foreach` directives open over the text being read, innermost last: the state of
+    /// each, beside the [`Block::Loop`] that holds its place among the open directives.
+    loops: Vec<LoopFrame>,
+    /// How many loop passes this rendering has made, which [`MAX_LOOP_PASSES`] bounds.
+    passes: usize,
 }
 
 impl Render<'_> {
-    /// Perform one directive: a `#set` binds a name for the references that follow it, and a
-    /// conditional opens, moves on or closes the choice it states.
+    /// Perform one directive and answer where rendering resumes: a `#set` binds a name for
+    /// the references that follow it, a conditional opens, moves on or closes the choice it
+    /// states, and a loop opens, repeats or closes the repetition it states. `resumed` is the
+    /// index just past the directive, which is where rendering goes on for all but a loop
+    /// with another pass to make — that one goes back to its body.
     ///
     /// Nothing is bound and no condition is evaluated inside a branch this call does not
     /// take: the piece of template it sits in renders nothing, so what it says about the call
@@ -397,11 +486,12 @@ impl Render<'_> {
     fn perform(
         &mut self,
         directive: &directives::Directive,
-        branches: &mut Vec<Branch>,
-    ) -> Result<(), Unrendered> {
+        blocks: &mut Vec<Block>,
+        resumed: usize,
+    ) -> Result<usize, Unrendered> {
         use directives::Directive;
 
-        let inside = emitting(branches);
+        let inside = emitting(blocks);
         match directive {
             Directive::Set { name, value } => {
                 if inside {
@@ -433,7 +523,7 @@ impl Render<'_> {
                     if overriding.target == directives::OverrideTarget::Status
                         && stated.as_i64().is_none()
                     {
-                        return Ok(());
+                        return Ok(resumed);
                     }
                     let text = Self::written(stated, OVERRIDE_SOURCE)?;
                     self.spend(text.len())?;
@@ -446,7 +536,7 @@ impl Render<'_> {
                 }
             }
             Directive::If(condition) => {
-                if branches.len() >= MAX_BRANCH_DEPTH {
+                if blocks.len() >= MAX_BRANCH_DEPTH {
                     return Err(Unrendered {
                         reason: format!(
                             "it nests conditional directives deeper than the \
@@ -455,27 +545,27 @@ impl Render<'_> {
                     });
                 }
                 let taken = inside && self.truth(condition, 0)?;
-                branches.push(Branch {
+                blocks.push(Block::Branch(Branch {
                     emitting: taken,
                     taken,
                     inside,
-                });
+                }));
             }
             Directive::ElseIf(condition) => {
-                let Some(open) = branches.last() else {
+                let Some(Block::Branch(open)) = blocks.last() else {
                     return Err(Unrendered {
                         reason: "it carries a #elseif that closes no #if".to_string(),
                     });
                 };
                 let (already, inside) = (open.taken, open.inside);
                 let take = !already && inside && self.truth(condition, 0)?;
-                if let Some(open) = branches.last_mut() {
+                if let Some(Block::Branch(open)) = blocks.last_mut() {
                     open.emitting = take;
                     open.taken = already || take;
                 }
             }
             Directive::Else => {
-                let Some(open) = branches.last_mut() else {
+                let Some(Block::Branch(open)) = blocks.last_mut() else {
                     return Err(Unrendered {
                         reason: "it carries a #else that closes no #if".to_string(),
                     });
@@ -483,15 +573,178 @@ impl Render<'_> {
                 open.emitting = open.inside && !open.taken;
                 open.taken = true;
             }
-            Directive::End => {
-                if branches.pop().is_none() {
+            // A loop states a REPETITION of the piece of template up to its `#end`, once per
+            // element of the collection it names: the collection is read once, here, and the
+            // first pass's element is bound before its body is read. A loop over NO elements
+            // renders nothing at all, so its body is stepped over exactly as the text of a
+            // branch nothing takes is.
+            Directive::ForEach { name, over } => {
+                if blocks.len() >= MAX_BRANCH_DEPTH {
                     return Err(Unrendered {
-                        reason: "it carries a #end that closes no #if".to_string(),
+                        reason: format!(
+                            "it nests directives deeper than the {MAX_BRANCH_DEPTH} this \
+                             emulator performs"
+                        ),
                     });
                 }
+                let elements = match inside {
+                    true => self.iterated(over)?,
+                    false => Vec::new(),
+                };
+                let any = !elements.is_empty();
+                self.loops.push(LoopFrame {
+                    shadowed: [
+                        self.bindings.get(name).cloned(),
+                        self.bindings.get(FOREACH_VARIABLE).cloned(),
+                        self.bindings.get(COUNT_VARIABLE).cloned(),
+                    ],
+                    name: name.clone(),
+                    elements,
+                    index: 0,
+                    body: resumed,
+                });
+                blocks.push(Block::Loop { emitting: any });
+                if any {
+                    self.bound_pass()?;
+                }
+            }
+            Directive::End => match blocks.last() {
+                // The `#end` of a loop: the next element, if the collection has one, with
+                // rendering resuming at the body it closes; otherwise the loop is done.
+                Some(Block::Loop { .. }) => return self.next_pass(blocks, resumed),
+                Some(Block::Branch(_)) => {
+                    blocks.pop();
+                }
+                None => {
+                    return Err(Unrendered {
+                        reason: "it carries a #end that closes no #if or #foreach".to_string(),
+                    })
+                }
+            },
+        }
+        Ok(resumed)
+    }
+
+    /// The ELEMENTS a `#foreach` over `over` iterates.
+    ///
+    /// Velocity iterates a collection: a LIST is its elements in order, and a MAP is its
+    /// values — which is what makes a template able to walk the items a backend answered
+    /// (`$input.path('$.Items')`) and the members of one of them. A reference that names no
+    /// collection at all is not iterable, so the loop makes no pass rather than one pass over
+    /// the value itself, and a value the call does not carry is no collection either.
+    ///
+    /// A literal RANGE (`[1..3]`) is the one collection the language SPELLS rather than reads
+    /// off the call, so its elements are built here — bounded before they are built, so a
+    /// range nothing could render is refused rather than allocated.
+    fn iterated(&mut self, over: &Expr) -> Result<Vec<::serde_json::Value>, Unrendered> {
+        use ::serde_json::Value;
+        use ::service_common::velocity_template::{range_elements, range_endpoints, range_length};
+
+        if let Expr::Range(from, to) = over {
+            let from = self.value_of(from, 0)?;
+            let to = self.value_of(to, 0)?;
+            // A range between ends that are not whole numbers is no collection, so it
+            // iterates nothing — the same answer as a reference that names none.
+            let Some((from, to)) = range_endpoints(&from, &to) else {
+                return Ok(Vec::new());
+            };
+            if range_length(from, to) > MAX_LOOP_PASSES {
+                return Err(Self::too_many_passes());
+            }
+            return Ok(range_elements(from, to));
+        }
+        let value = self.value_of(over, 0)?;
+        Ok(match value {
+            Value::Array(elements) => elements,
+            Value::Object(members) => members.into_iter().map(|(_, value)| value).collect(),
+            _ => Vec::new(),
+        })
+    }
+
+    /// Bind the names one pass of the innermost loop renders under: its element, under the
+    /// loop's own variable, and the position of the pass, under the two variables Velocity
+    /// states it in ([`FOREACH_VARIABLE`], [`COUNT_VARIABLE`]).
+    fn bound_pass(&mut self) -> Result<(), Unrendered> {
+        let Some(frame) = self.loops.last() else {
+            return Ok(());
+        };
+        let Some(element) = frame.elements.get(frame.index).cloned() else {
+            return Ok(());
+        };
+        let (name, index, total) = (frame.name.clone(), frame.index, frame.elements.len());
+        self.passes = self.passes.saturating_add(1);
+        if self.passes > MAX_LOOP_PASSES {
+            return Err(Self::too_many_passes());
+        }
+        // The element is charged the way a `#set` binding is: a pass holds a value of the
+        // call, so the loop's own cost is bounded by the same budget every read is.
+        self.spend(weight(&element))?;
+        self.bindings.insert(name, element);
+        let count = index.saturating_add(1);
+        self.bindings.insert(
+            FOREACH_VARIABLE.to_string(),
+            ::serde_json::json!({
+                "index": index,
+                "count": count,
+                "hasNext": count < total,
+            }),
+        );
+        self.bindings
+            .insert(COUNT_VARIABLE.to_string(), ::serde_json::json!(count));
+        Ok(())
+    }
+
+    /// Close one pass of the innermost loop: either the next element, with rendering going
+    /// back to the body the `#end` closes, or the end of the loop, with the names it bound
+    /// restored and rendering going on past it.
+    ///
+    /// A further pass READS the body again, so the pass just finished is charged the body's own
+    /// length against this rendering's budget: the whole scanning cost of a loop is then
+    /// bounded by [`MAX_RENDER_WORK`], however short the text each pass renders is, which is
+    /// what keeps a loop from multiplying the template's size by its element count.
+    fn next_pass(
+        &mut self,
+        blocks: &mut Vec<Block>,
+        resumed: usize,
+    ) -> Result<usize, Unrendered> {
+        let mut again = None;
+        let mut scanned = 0usize;
+        if let Some(frame) = self.loops.last_mut() {
+            frame.index = frame.index.saturating_add(1);
+            scanned = resumed.saturating_sub(frame.body);
+            if frame.index < frame.elements.len() {
+                again = Some(frame.body);
             }
         }
-        Ok(())
+        if let Some(body) = again {
+            self.spend(scanned)?;
+            self.bound_pass()?;
+            return Ok(body);
+        }
+        if let Some(frame) = self.loops.pop() {
+            for (name, held) in [
+                (frame.name.as_str(), &frame.shadowed[0]),
+                (FOREACH_VARIABLE, &frame.shadowed[1]),
+                (COUNT_VARIABLE, &frame.shadowed[2]),
+            ] {
+                match held {
+                    Some(value) => self.bindings.insert(name.to_string(), value.clone()),
+                    None => self.bindings.remove(name),
+                };
+            }
+        }
+        blocks.pop();
+        Ok(resumed)
+    }
+
+    /// A rendering whose loops would make more passes than one request may cause.
+    fn too_many_passes() -> Unrendered {
+        Unrendered {
+            reason: format!(
+                "its loops iterate more than the {MAX_LOOP_PASSES} times this emulator renders \
+                 one template for"
+            ),
+        }
     }
 
     /// Whether `condition` holds for this call.
@@ -2330,6 +2583,49 @@ mod tests {
                 lines,
                 stated.iter().map(|line| (*line).to_string()).collect::<Vec<String>>(),
                 "case {case:?}: expected the overrides {stated:?}, got {lines:?}"
+            );
+        }
+    }
+
+    /// RULE: a loop is bounded on its own as well as by what it renders — the passes one
+    /// rendering makes ([`MAX_LOOP_PASSES`]) and the body each further pass READS
+    /// ([`MAX_RENDER_WORK`]) are both charged — so a template a caller stored cannot multiply
+    /// the work of one request by the size of a collection it names.
+    ///
+    /// The rows span the two bounds and the case each exists for: a loop whose body renders
+    /// nothing (so the rendered-size cap never trips) over a range past the pass bound, a loop
+    /// whose body renders nothing over a range just within it, and a loop whose body is large
+    /// enough that reading it again for every element passes the work bound.
+    #[test]
+    fn a_loop_is_bounded_by_the_passes_it_makes_and_the_body_each_one_reads() {
+        // (case, the template, whether it renders)
+        let rows: &[(&str, String, bool)] = &[
+            (
+                "a loop over a range past the passes one rendering makes",
+                format!("#foreach($i in [1..{}])#end", MAX_LOOP_PASSES + 1),
+                false,
+            ),
+            (
+                "a loop over a range within it",
+                format!("#foreach($i in [1..{MAX_LOOP_PASSES}])#end"),
+                true,
+            ),
+            (
+                "a loop whose body is read again for every element",
+                format!(
+                    "#foreach($i in [1..{MAX_LOOP_PASSES}]){}#end",
+                    "$input.params('absent')".repeat(1_000)
+                ),
+                false,
+            ),
+        ];
+        let inputs = inputs();
+        for (case, template, renders) in rows {
+            let actual = rendered(template, &inputs);
+            assert_eq!(
+                actual.is_ok(),
+                *renders,
+                "case {case:?}: expected renders == {renders}, got {actual:?}"
             );
         }
     }

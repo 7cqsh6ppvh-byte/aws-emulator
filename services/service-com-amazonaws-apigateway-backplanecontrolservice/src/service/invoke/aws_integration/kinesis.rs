@@ -32,7 +32,10 @@ const KINESIS_SUBDOMAIN: &str = "kinesis";
 ///   and `StreamARN` — "It is recommended that you use the StreamARN input parameter when you
 ///   invoke this API" (`PutRecord`), so an ARN the request carried wins over a name beside it;
 /// * `name_members` are the members that name a resource instead: `StreamName`, and
-///   `ChannelName`, which a channel create addresses its channel by.
+///   `ChannelName`, which a channel create addresses its channel by;
+/// * `access_denied_type` is `None`: this api's frontend names an authorization refusal by the
+///   bare error code, as its modelled errors are named on the wire, so nothing of its own is
+///   published for it.
 pub(super) const API: JsonRpcApi = JsonRpcApi {
     subdomain: KINESIS_SUBDOMAIN,
     service_name: "Amazon Kinesis",
@@ -41,4 +44,5 @@ pub(super) const API: JsonRpcApi = JsonRpcApi {
     resource_type: "stream",
     arn_members: &["ResourceARN", "ChannelARN", "ConsumerARN", "StreamARN"],
     name_members: &[("StreamName", "stream"), ("ChannelName", "channel")],
+    access_denied_type: None,
 };

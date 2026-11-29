@@ -584,7 +584,7 @@ mod tests {
             // emulator does not perform.
             ("$stageVariables.where", None),
             ("$context.nothing", None),
-            ("#foreach($x in $input.path('$.ids'))x#end", None),
+            ("#macro(wrap)x#end", None),
         ];
         for (template, expected) in cases {
             let rendered = rendered_template(template, Some(call)).ok();

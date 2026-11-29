@@ -269,7 +269,7 @@ async fn every_internal_error_a_deployed_stage_answers_names_its_exception_class
         "templated",
         json!({
             "type": "MOCK",
-            "requestTemplates": { JSON: "#foreach($i in $input.path('$.ids'))\n{\"held\": 1}\n#end" },
+            "requestTemplates": { JSON: "#macro(item)x#end\n{\"held\": 1}\n" },
         }),
     )
     .await;

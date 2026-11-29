@@ -12,9 +12,11 @@
 //! is PERFORMED for, because each states something about the call — a binding, a choice —
 //! rather than work of its own; they are what lets a template name a SUB-DOCUMENT of the
 //! payload, which is why every API Gateway mapping-template example opens with one
-//! (`#set($inputRoot = $input.path('$'))`). A directive that is neither (`#foreach`,
-//! `#macro`, a comment) is a statement this emulator does not perform, so a template carrying
-//! one is answered through the api's `API_CONFIGURATION_ERROR` gateway response.
+//! (`#set($inputRoot = $input.path('$'))`). A directive that is none of them (`#macro`,
+//! `#parse`, a comment) is a statement this emulator does not perform, so a template carrying
+//! one is answered through the api's `API_CONFIGURATION_ERROR` gateway response. The loop
+//! (`#foreach`) states a REPETITION of one piece of the template per element of a collection
+//! and IS performed; the sibling `mapping_template_iteration` suite is the rule for it.
 //!
 //! The rows differ along what the rule generalises over: which side of the integration the
 //! directive sits on (the request template, which for a `MOCK` names the status code that
@@ -152,7 +154,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "a directive this emulator does not perform",
         request_template: r#"{"statusCode": 200}"#,
-        response_template: "#foreach($i in $input.path('$.ids'))\n{\"a\":1}\n#end",
+        response_template: "#macro(item)x#end\n{\"a\":1}\n",
         query: "",
         status: 500,
         body: r#"{"message":"Internal server error"}"#,
