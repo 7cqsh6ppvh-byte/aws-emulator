@@ -16,6 +16,11 @@
 //! page is cut in (template id, version number) order with a cursor naming the version the
 //! next page starts at.
 //!
+//! A version whose `ImageId` names a Systems Manager parameter instead of an AMI reports that
+//! reference as stored, or the AMI it resolves to when `ResolveAlias` asks for it — the value
+//! Parameter Store holds for the reference at the instant of the read, asked of the service
+//! that OWNS parameters, so the id reported is the id a launch from that version would run.
+//!
 //! This operation only REPORTS: nothing here writes to the store, so two reads of the same
 //! template answer with the same versions.
 //!
@@ -188,24 +193,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use std::collections::BTreeSet;
+        use std::collections::{BTreeMap, BTreeSet};
 
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            CompiledFilter, LAUNCH_TEMPLATE_ID_PREFIX, LAUNCH_TEMPLATE_VERSION_DEFAULT,
-            LAUNCH_TEMPLATE_VERSION_LATEST, LaunchTemplateRecord, MAX_FILTER_MATCH_STEPS,
-            MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES, MAX_FILTERS, MAX_RESOURCE_IDS,
-            MatchBudget, decode_page_token, encode_page_token,
-            invalid_launch_template_id_malformed, invalid_launch_template_name_not_found,
-            invalid_pagination_token_for, matches_every_filter,
-            max_results_outside_published_range, require_service_state,
-            resolve_launch_template_version, specified_launch_template_id_not_found,
+            AliasResolution, CompiledFilter, LAUNCH_TEMPLATE_ID_PREFIX,
+            LAUNCH_TEMPLATE_VERSION_DEFAULT, LAUNCH_TEMPLATE_VERSION_LATEST,
+            LaunchTemplateRecord, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUE_BYTES,
+            MAX_FILTER_VALUES, MAX_FILTERS, MAX_RESOURCE_IDS, MatchBudget, decode_page_token,
+            encode_page_token, invalid_launch_template_id_malformed,
+            invalid_launch_template_name_not_found, invalid_pagination_token_for,
+            matches_every_filter, max_results_outside_published_range, request_region,
+            require_service_state, resolve_launch_template_version, resolved_image_alias,
+            specified_launch_template_id_not_found,
         };
 
-        // A launch template version carries no Region member and this operation reads no
-        // other request metadata, so the Region the call is signed for selects only the
-        // response envelope.
-        let _ = ctx;
+        // A launch template version carries no Region member of its own, so the Region the
+        // call is signed for selects the response envelope — and, for a request that asks
+        // for a Systems Manager reference to be resolved, the endpoint the parameter that
+        // reference names is read at.
+        let region = request_region(ctx.parts());
 
         // Matching cost is templates x versions x filters x values x value length, and the
         // model bounds none of them: every request-chosen factor is capped here, before any
@@ -368,7 +375,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // "If true, and if a Systems Manager parameter is specified for ImageId, the AMI ID
+        // is displayed in the response for imageId. If false … the parameter is displayed.
+        // Default: false" (`ResolveAlias`) — a fact of the REQUEST, read here because it
+        // decides whether the service that owns parameters is asked anything at all.
+        let resolve_alias = input.resolve_alias.unwrap_or(false);
+
         let state = require_service_state(&*self.engine)?;
+
+        // WHICH Systems Manager parameters the versions this request describes name, read
+        // under a guard of this store that is taken and GIVEN BACK here — because what each
+        // reference resolves to is asked of the service that OWNS parameters straight after,
+        // and no lock of this store is ever held while another service is called. A request
+        // that asks for no resolution names none, and neither does a dry run, which reads
+        // nothing at all.
+        let references = if resolve_alias && !input.dry_run.unwrap_or(false) {
+            let store = state.lock();
+            image_alias_references(&store, selector)
+        } else {
+            Vec::new()
+        };
+
+        // And what each of them resolves to AT THIS INSTANT: "the AMI ID is displayed in the
+        // response for imageId" is the value Parameter Store holds for the reference — a
+        // parameter of the account's own and a published one alike — so the id reported here
+        // is the id a launch from the same stored version would run, read through the one
+        // resolution of such a reference this crate has
+        // ([`crate::state::resolved_image_alias`]). A reference no Parameter Store answered
+        // about at all is left to the published image catalog this service itself projects
+        // into that store, and one it produces no value for keeps the stored reference, which
+        // is what `ResolveAlias` false reports for every version.
+        let mut resolved_references: BTreeMap<String, String> = BTreeMap::new();
+        for reference in references {
+            if let AliasResolution::Value(image_id) =
+                resolved_image_alias(ctx, &region, &reference).await
+            {
+                resolved_references.insert(reference, image_id);
+            }
+        }
+
         let store = state.lock();
 
         // A launch template id is a value the service ITSELF issued, so it is SCREENED before
@@ -429,16 +474,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is hidden and this parameter widens nothing today.
         let include_managed = input.include_managed_resources.unwrap_or(false);
 
-        // "If true, and if a Systems Manager parameter is specified for ImageId, the AMI ID
-        // is displayed in the response for imageId. If false … the parameter is displayed.
-        // Default: false" (`ResolveAlias`). The parameter -> AMI mapping the visible image
-        // catalog publishes is read ONCE per request, so resolving an alias costs a map
-        // lookup per version rather than a scan of the image store.
-        let resolve_alias = input.resolve_alias.unwrap_or(false);
+        // The parameter -> AMI mapping every version of this request resolves against, read
+        // ONCE per request so resolving a reference costs a map lookup per version rather
+        // than a scan of the image store: the catalog this service publishes into Parameter
+        // Store, with what that store itself answered for the references these versions carry
+        // laid over it — the account's own parameter being the one it holds for a name, and
+        // the catalog what resolves a published name on an emulator carrying no Parameter
+        // Store to ask.
         let resolvable_parameters = if resolve_alias {
-            store.public_ssm_parameter_image_ids(::engine::emulator_account_id())
+            let mut resolvable =
+                store.public_ssm_parameter_image_ids(::engine::emulator_account_id());
+            resolvable.extend(resolved_references);
+            resolvable
         } else {
-            ::std::collections::BTreeMap::new()
+            BTreeMap::new()
         };
 
         // Every comparison this request makes is charged to ONE budget, so the PRODUCT of
@@ -499,13 +548,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .as_deref()
                         .and_then(ssm_image_alias_parameter)
                         .map(str::to_string);
-                    // A parameter no visible image publishes resolves to no AMI, and
-                    // "the AMI ID is displayed in the response for imageId" is then
-                    // nothing this version can say: the stored value — the parameter
-                    // itself, which is what `ResolveAlias` false reports — is left in
-                    // place for that one version. A template whose alias cannot be
-                    // resolved is still a valid template, so it never hides the other
-                    // versions the same request asked for.
+                    // A reference nothing resolves names no AMI, and "the AMI ID is
+                    // displayed in the response for imageId" is then nothing this
+                    // version can say: the stored value — the reference itself, which
+                    // is what `ResolveAlias` false reports — is left in place for that
+                    // one version. A template whose alias cannot be resolved is still a
+                    // valid template, so it never hides the other versions the same
+                    // request asked for.
                     if let Some(parameter) = alias {
                         if let Some(image_id) = resolvable_parameters.get(&parameter) {
                             data.image_id = Some(image_id.clone());
@@ -581,6 +630,57 @@ const MIN_PAGE_SIZE: i32 = 1;
 /// that names no `MaxResults` gets, so the `NextToken` path behaves the same whether or not
 /// a page size was asked for.
 const MAX_PAGE_SIZE: i32 = 200;
+
+/// How many distinct Systems Manager parameter references ONE describe resolves against the
+/// service that owns parameters.
+///
+/// Every reference is one question asked of that service, and a request may name every
+/// template of the account, so the number of questions is bounded by the most versions one
+/// page can report ([`MAX_PAGE_SIZE`]) rather than by how many templates the account holds. A
+/// reference past that bound is resolved against the published image catalog alone, exactly
+/// as every reference is on an emulator carrying no Parameter Store to ask.
+const MAX_RESOLVED_IMAGE_ALIASES: usize = MAX_PAGE_SIZE as usize;
+
+/// The Systems Manager parameter references the stored versions of the templates `selector`
+/// names carry, each listed once.
+///
+/// "Alternatively, you can specify a Systems Manager parameter … the Systems Manager parameter
+/// will resolve to an AMI ID on launch" (`RequestLaunchTemplateData$ImageId`): which part of
+/// such a value is the reference is the one reading of it this crate has
+/// ([`ssm_image_alias_parameter`]), so a describe that reports what a reference resolves to
+/// and a launch that runs from it read the same text. A selector naming a template this store
+/// does not hold carries no reference: the refusal for it is the describe's own to state.
+fn image_alias_references(
+    store: &crate::state::ComAmazonawsEc2Amazonec2State,
+    selector: TemplateSelector<'_>,
+) -> Vec<String> {
+    let records: Vec<&crate::state::LaunchTemplateRecord> = match selector {
+        TemplateSelector::Id(id) => store.launch_templates.get(id).into_iter().collect(),
+        TemplateSelector::Name(name) => store
+            .launch_template_id_for_name(name)
+            .and_then(|id| store.launch_templates.get(&id))
+            .into_iter()
+            .collect(),
+        TemplateSelector::EveryTemplate => store.launch_templates.values().collect(),
+    };
+    let mut references: ::std::collections::BTreeSet<String> = ::std::collections::BTreeSet::new();
+    for record in records {
+        for version in record.versions.values() {
+            if references.len() >= MAX_RESOLVED_IMAGE_ALIASES {
+                break;
+            }
+            if let Some(reference) = version
+                .data
+                .image_id
+                .as_deref()
+                .and_then(ssm_image_alias_parameter)
+            {
+                references.insert(reference.to_string());
+            }
+        }
+    }
+    references.into_iter().collect()
+}
 
 /// The filter names this operation documents, from
 /// `DescribeLaunchTemplateVersionsRequest$Filters`:
