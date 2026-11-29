@@ -486,7 +486,7 @@ async fn the_checks_a_templated_send_passes_run_in_one_order() {
     rows.push(Refusal {
         send: paused_set,
         code: "ConfigurationSetSendingPausedException",
-        message: format!("Email sending is disabled for configuration set <{PAUSED_SET}>."),
+        message: format!("Sending is paused for configuration set {PAUSED_SET}"),
     });
 
     // The recipient set is read FIRST, before anything the account holds: a
@@ -624,10 +624,7 @@ async fn a_templated_send_is_refused_while_the_account_is_paused() {
             (code.as_deref(), message.as_deref()),
             (
                 Some("AccountSendingPausedException"),
-                Some(
-                    "Email sending is disabled for this account. Enable it with \
-                     UpdateAccountSendingEnabled."
-                )
+                Some("Sending is paused for this account.")
             ),
             "case {:?}: expected the account pause, got {code:?} / {message:?}",
             row.case

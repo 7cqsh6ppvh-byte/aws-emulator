@@ -3,8 +3,10 @@
 //! @op PutAccountSendingAttributes
 //! Sets the account-level switch that enables or disables this account's ability to
 //! send email in this Region, so `GetAccount` reports it as `SendingEnabled` and
-//! `SendEmail` refuses while it is off. This is the ONLY file to touch for this
-//! operation.
+//! `SendEmail` refuses while it is off. The account has ONE such switch, which the
+//! classic SES surface writes and reads as well, so the write is published as the
+//! account's ([`crate::state::publish_account_sending`]). This is the ONLY file to touch
+//! for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -156,6 +158,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and `SendEmail` refuses while it is off. The member is modelled with a
         // default of `false`, so a request that omits it disables sending.
         store.account.sending_enabled = input.sending_enabled;
+        // Whether the account may send is a fact about the ACCOUNT, not about this API, so
+        // the write is published as the account's one sending switch: the classic SES
+        // surface reports it as `GetAccountSendingEnabled$Enabled` and refuses a send of
+        // its own while this call has it paused. The store lock is dropped first, since
+        // the publication takes it itself.
+        drop(store);
+        crate::state::publish_account_sending(&*self.engine);
 
         Ok(PutAccountSendingAttributesOutput {})
     }

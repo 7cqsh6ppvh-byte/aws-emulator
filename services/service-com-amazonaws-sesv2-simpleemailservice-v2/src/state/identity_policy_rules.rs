@@ -4,8 +4,9 @@
 //! the sentences this service refuses a policy write with.
 //!
 //! Every operation that writes one of an identity's policies —
-//! `CreateEmailIdentityPolicy` and `UpdateEmailIdentityPolicy` — reads them from here,
-//! so the two cannot come to disagree about what a policy name and a policy document
+//! `CreateEmailIdentityPolicy` and `UpdateEmailIdentityPolicy` — and the one that
+//! addresses a policy by name alone — `DeleteEmailIdentityPolicy` — reads them from here,
+//! so the three cannot come to disagree about what a policy name and a policy document
 //! may be, or about how the refusal of a name that is already taken, or of one that
 //! names no policy, is worded. Each operation wraps a sentence in the error its own
 //! model binds; nothing here names an operation's error shape.
@@ -86,6 +87,22 @@ fn is_policy_name(value: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
+/// Why this service will not address a sending-authorization policy named
+/// `policy_name`, as the sentence the refusal carries, or `None` when the name is one it
+/// admits.
+///
+/// The NAME half of the policy's rules on its own, because the operations that only
+/// address a policy by name — `DeleteEmailIdentityPolicy` — have no document to read, and
+/// a name they refused differently from the writes would be one condition stated twice.
+pub fn identity_policy_name_defect(policy_name: &str) -> Option<String> {
+    (!is_policy_name(policy_name)).then(|| {
+        format!(
+            "The policy name {policy_name} can only include alphanumeric characters, \
+             dashes, and underscores."
+        )
+    })
+}
+
 /// Why this service will not hold `policy` under `policy_name` as one of an
 /// identity's sending-authorization policies, as the sentence the refusal carries, or
 /// `None` when both the name and the document are admissible.
@@ -97,11 +114,8 @@ fn is_policy_name(value: &str) -> bool {
 /// in the same words whichever of them it called. Each operation wraps the sentence
 /// in the error its own model binds for invalid input.
 pub fn identity_policy_write_defect(policy_name: &str, policy: &str) -> Option<String> {
-    if !is_policy_name(policy_name) {
-        return Some(format!(
-            "The policy name {policy_name} can only include alphanumeric characters, \
-             dashes, and underscores."
-        ));
+    if let Some(defect) = identity_policy_name_defect(policy_name) {
+        return Some(defect);
     }
 
     // The document's ceiling: "The policy cannot exceed 4 KB." The model bounds

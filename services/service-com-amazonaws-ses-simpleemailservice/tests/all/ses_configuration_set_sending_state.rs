@@ -270,9 +270,7 @@ async fn a_paused_set_refuses_a_send_naming_it() {
                     refusal(&body),
                     (
                         Some("ConfigurationSetSendingPausedException".to_string()),
-                        Some(format!(
-                            "Email sending is disabled for configuration set <{name}>."
-                        ))
+                        Some(format!("Sending is paused for configuration set {name}"))
                     ),
                     "case send naming {name} with sending disabled: expected the paused refusal, \
                      got {body}"

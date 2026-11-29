@@ -9,9 +9,10 @@
 //!
 //! The rule these cases pin: an operation that ADDRESSES an email identity record by name
 //! and does not find it is refused 404 `NotFoundException` with the sentence SES words for
-//! THAT operation — `Email identity <NAME> does not exist.` on the identity reads and the
-//! certificate operations, which quote the name in angle brackets, and `Email identity
-//! NAME does not exist.` on `DeleteEmailIdentity` and the policy create, which do not. The
+//! THAT operation — `Email identity <NAME> does not exist.` on the identity reads, the
+//! sending-authorization policy operations and the certificate operations, which quote the
+//! name in angle brackets, and `Email identity NAME does not exist.` on
+//! `DeleteEmailIdentity`, which does not. The
 //! only variable part of either sentence is the `EmailIdentity` the request spelled, so the
 //! two forms differ in exactly the brackets and nothing else.
 //!
@@ -214,6 +215,24 @@ async fn quoting_refusals(ses: &Ses, case: &Case) -> Vec<(&'static str, Reply)> 
             .await,
         ),
         (
+            "CreateEmailIdentityPolicy",
+            ses.call(
+                "POST",
+                &format!("/v2/email/identities/{identity}/policies/Policy1"),
+                Some(json!({"Policy": policy_document()})),
+            )
+            .await,
+        ),
+        (
+            "UpdateEmailIdentityPolicy",
+            ses.call(
+                "PUT",
+                &format!("/v2/email/identities/{identity}/policies/Policy1"),
+                Some(json!({"Policy": policy_document()})),
+            )
+            .await,
+        ),
+        (
             // The name arrives in the BODY here, so the wording cannot be coming from
             // the request line.
             "ListEmailIdentityCertificates",
@@ -257,18 +276,7 @@ async fn quoting_refusals(ses: &Ses, case: &Case) -> Vec<(&'static str, Reply)> 
 /// it did not find unquoted, each answered once for `case`.
 async fn unquoting_refusals(ses: &Ses, case: &Case) -> Vec<(&'static str, Reply)> {
     let identity = case.identity;
-    vec![
-        ("DeleteEmailIdentity", ses.delete_identity(identity).await),
-        (
-            "CreateEmailIdentityPolicy",
-            ses.call(
-                "POST",
-                &format!("/v2/email/identities/{identity}/policies/Policy1"),
-                Some(json!({"Policy": policy_document()})),
-            )
-            .await,
-        ),
-    ]
+    vec![("DeleteEmailIdentity", ses.delete_identity(identity).await)]
 }
 
 /// Every implemented write that sets an attribute ON an email identity, each answered once

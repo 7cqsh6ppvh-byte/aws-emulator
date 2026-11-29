@@ -881,7 +881,22 @@ pub struct AccountSettings {
     /// Whether sending is enabled for the whole account
     /// (`UpdateAccountSendingEnabled`); a send is refused with
     /// `AccountSendingPausedException` while it is false.
+    ///
+    /// This surface's copy of the ACCOUNT's one sending switch, which lives in the
+    /// shared engine ([`::service_common::ses_account::SesAccountSendingSwitch`]) and
+    /// which the SES v2 surface writes and reads as well: one account has exactly one
+    /// such switch, so a pause written through either API is what both report and what
+    /// both send paths are gated on. [`reconcile_account_sending`] is where the copy and
+    /// the account's switch are brought back into agreement.
     pub sending_enabled: bool,
+    /// The setting this surface's copy of the sending switch
+    /// ([`Self::sending_enabled`]) and the account's switch last agreed on.
+    ///
+    /// What tells a copy this surface has written since that agreement — which is then
+    /// published as the account's switch — from one that has not moved, which adopts the
+    /// account's value and so picks up a write made through the other API
+    /// ([`::service_common::ses_account::SesAccountSendingSwitch::reconcile`]).
+    pub agreed_sending_enabled: bool,
     /// Whether this account has been granted production access, which is the
     /// opposite of being in the sandbox. An operation that SES serves only to an
     /// account out of the sandbox — `SendCustomVerificationEmail`, whose
@@ -896,6 +911,7 @@ impl Default for AccountSettings {
             max_24_hour_send: SANDBOX_MAX_24_HOUR_SEND,
             max_send_rate: SANDBOX_MAX_SEND_RATE,
             sending_enabled: true,
+            agreed_sending_enabled: true,
             production_access_granted: PRODUCTION_ACCESS_AT_ACCOUNT_START,
         }
     }
@@ -3190,6 +3206,45 @@ pub fn unverified_identity_message(identity: &str) -> String {
     format!("Identity {identity} is not verified")
 }
 
+/// The sentence the SENDING AUTHORIZATION policy operations refuse an `Identity` that is
+/// not a verified identity of this account with: one FIXED sentence, which names no value
+/// at all — the service does not report which identity was asked for.
+///
+/// One wording for the operations that act on a policy OF an identity
+/// (`PutIdentityPolicy`, `GetIdentityPolicies`, `DeleteIdentityPolicy`), which is the whole
+/// class those three refuse an identity this account has not verified in; it is answered
+/// under the query error code `InvalidParameterValue`
+/// ([`crate::scaffolded::Scaffolded::invalid_parameter_value`]), the code the classic
+/// surface states an unusable parameter value with, since this surface models no error for
+/// the condition at all. The `SetIdentity*` writes state their own gate in terms of the
+/// identity they were given ([`unverified_identity_message`]), and the policy LISTING
+/// refuses nothing: an identity this account does not hold simply carries no policy.
+pub const INVALID_POLICY_IDENTITY_MESSAGE: &str =
+    "Invalid identity. Must be a verified email address or domain.";
+
+/// The sentence every send of this surface is refused with while the ACCOUNT's sending
+/// switch is off: one FIXED sentence, which names no value at all.
+///
+/// `AccountSendingPausedException` is "Indicates that email sending is disabled for your
+/// entire Amazon SES account", and this is the sentence the service answers for it. One
+/// wording for all four send operations, because one condition — the account is paused —
+/// is what each of them reports, whichever API wrote the pause
+/// ([`::service_common::ses_account::SesAccountSendingSwitch`]).
+pub const ACCOUNT_SENDING_PAUSED_MESSAGE: &str = "Sending is paused for this account.";
+
+/// The sentence a send that names a configuration set whose own sending is paused is
+/// refused with, naming that set.
+///
+/// `ConfigurationSetSendingPausedException` is "Indicates that email sending is disabled
+/// for the configuration set", and the sentence the service answers for it is fixed text —
+/// `Sending is paused for configuration set ` — followed by the set the request named,
+/// bare, with no trailing period. One wording for every send path that resolves a
+/// configuration set, and the same sentence the SES v2 surface answers its own send with,
+/// so one condition reads the same whichever API reports it.
+pub fn configuration_set_sending_paused_message(configuration_set_name: &str) -> String {
+    format!("Sending is paused for configuration set {configuration_set_name}")
+}
+
 /// Whether `candidate` is a domain strictly BELOW `parent`: it ends in `parent`
 /// after a label separator, so it carries at least one more label.
 ///
@@ -3479,7 +3534,10 @@ fn system_entropy() -> u64 {
 /// the account's configuration-set registry the same way
 /// ([`reconcile_configuration_sets`]), and for the same reason. Its email templates are
 /// reconciled against the account's email-template registry the same way
-/// ([`reconcile_templates`]), and for the same reason.
+/// ([`reconcile_templates`]), and for the same reason. Its copy of the account's
+/// sending switch is reconciled against the account's own switch the same way
+/// ([`reconcile_account_sending`]), so this surface's reads and its send path are
+/// gated on the one switch the account holds.
 pub fn service_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
 ) -> Option<::engine::ServiceState<ComAmazonawsSesSimpleemailserviceState>> {
@@ -3490,7 +3548,70 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     reconcile_configuration_sets(&state, &configuration_sets, SystemTime::now());
     let templates = template_registry(engine)?;
     reconcile_templates(&state, &templates);
+    let sending = account_sending_switch(engine)?;
+    reconcile_account_sending(&state, &sending);
     Some(state)
+}
+
+/// The account's sending switch in the shared engine, which this service and the SES v2
+/// surface both write and read: call it with a handler's `&*self.engine`.
+///
+/// An operation that PAUSES or RESUMES the account publishes the change here
+/// ([`publish_account_sending`]), so the other surface reports it and refuses a send from
+/// the moment the call returns. Take this lock while holding this service's own store,
+/// never the other way round, so two callers on different surfaces cannot wait on each
+/// other.
+pub fn account_sending_switch<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> Option<::engine::ServiceState<::service_common::ses_account::SesAccountSendingSwitch>> {
+    (engine as &dyn ::std::any::Any)
+        .downcast_ref::<::engine::InMemoryEngine>()
+        .map(::engine::InMemoryEngine::state::<
+            ::service_common::ses_account::SesAccountSendingSwitch,
+        >)
+}
+
+/// Bring this service's copy of the account's sending switch and the account's switch
+/// back into agreement, so both SES APIs answer for ONE switch.
+///
+/// The reconciliation itself is the switch's
+/// ([`::service_common::ses_account::SesAccountSendingSwitch::reconcile`]), written once
+/// there rather than per surface; what this service contributes is where its copy and the
+/// last agreement are held.
+fn reconcile_account_sending(
+    state: &::engine::ServiceState<ComAmazonawsSesSimpleemailserviceState>,
+    switch: &::engine::ServiceState<::service_common::ses_account::SesAccountSendingSwitch>,
+) {
+    // The lock order of this service: its own store, then the shared record.
+    let mut state = state.lock();
+    let mut switch = switch.lock();
+    let account = &mut state.account;
+    switch.reconcile(
+        &mut account.sending_enabled,
+        &mut account.agreed_sending_enabled,
+    );
+}
+
+/// Publish this service's copy of the account's sending switch as the account's switch, so
+/// every other API over this account reports what this one just wrote and gates its sends
+/// on it.
+///
+/// What an operation that PAUSES or RESUMES the account calls once it has written its own
+/// copy. Reads this service's store WITHOUT reconciling it ([`own_state`]): the write being
+/// published is newer than the account record's copy of it.
+pub fn publish_account_sending<Eng: Send + Sync + 'static>(engine: &Eng) {
+    let Some(state) = own_state(engine) else {
+        return;
+    };
+    let Some(switch) = account_sending_switch(engine) else {
+        return;
+    };
+    // The lock order of this service: its own store, then the shared record.
+    let mut state = state.lock();
+    let mut switch = switch.lock();
+    let enabled = state.account.sending_enabled;
+    switch.publish(enabled);
+    state.account.agreed_sending_enabled = enabled;
 }
 
 /// This service's store WITHOUT reconciling it against the account's identity registry

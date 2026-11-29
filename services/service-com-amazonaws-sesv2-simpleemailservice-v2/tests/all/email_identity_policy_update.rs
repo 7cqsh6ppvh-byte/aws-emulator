@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sesv2_simpleemailservice_v2::state::{
-    email_identity_not_found_unquoted, identity_key, identity_policy_not_found,
+    email_identity_not_found, identity_key, identity_policy_not_found,
     ComAmazonawsSesv2SimpleemailserviceV2State, MAX_IDENTITY_POLICIES, MAX_POLICY_BYTES,
     VERIFICATION_SETTLE,
 };
@@ -643,7 +643,7 @@ async fn an_update_for_an_identity_the_account_does_not_hold_is_refused() {
             reply.status,
             reply.body
         );
-        let expected = email_identity_not_found_unquoted(case);
+        let expected = email_identity_not_found(case);
         assert_eq!(
             reply.message(),
             expected,

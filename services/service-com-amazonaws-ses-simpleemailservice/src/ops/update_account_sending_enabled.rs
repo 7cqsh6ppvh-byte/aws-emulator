@@ -5,6 +5,10 @@
 //! Enables or disables email sending for the whole account, which is the state
 //! `GetAccountSendingEnabled` reports and every send is checked against.
 //!
+//! The account has ONE such switch, which the SES v2 surface writes and reads as well, so
+//! the write is published as the account's
+//! ([`crate::state::publish_account_sending`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -161,6 +165,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused by and what `GetAccountSendingEnabled` reports. Idempotent —
         // setting the value it already holds is the same request.
         state.lock().account.sending_enabled = input.enabled;
+
+        // Whether the account may send is a fact about the ACCOUNT, not about this API, so
+        // the write is published as the account's one sending switch: the SES v2 surface
+        // reports it as `GetAccount$SendingEnabled` and refuses a send of its own while
+        // this call has it paused. The guard of the write above is a temporary, so this
+        // service's store is already released when the publication takes it itself.
+        crate::state::publish_account_sending(&*self.engine);
 
         // The modelled output has no members: what the call produced is the state
         // it wrote, which `GetAccountSendingEnabled` reports.

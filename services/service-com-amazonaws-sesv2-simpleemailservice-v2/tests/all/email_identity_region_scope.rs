@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sesv2_simpleemailservice_v2::state::{
-    domain_not_verified_for_dkim, email_identity_not_found, email_identity_not_found_unquoted,
+    domain_not_verified_for_dkim, email_identity_not_found,
     identity_is_not_a_sending_identity, unverified_identities_message,
     ComAmazonawsSesv2SimpleemailserviceV2State,
 };
@@ -303,8 +303,8 @@ async fn an_identity_is_reachable_only_from_the_region_it_was_created_in() {
         );
         assert_eq!(
             policy_away.message(),
-            email_identity_not_found_unquoted(identity),
-            "case {case:?}: the refusal is the one every identity write answers with"
+            email_identity_not_found(identity),
+            "case {case:?}: the refusal is the one the identity's policy plane answers with"
         );
 
         // The attribute writes take the identity as their INPUT, so from another Region the

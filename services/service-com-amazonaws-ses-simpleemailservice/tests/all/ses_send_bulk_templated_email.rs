@@ -695,7 +695,7 @@ async fn a_condition_of_the_whole_bulk_call_refuses_it_with_its_own_error() {
     rows.push(Refusal {
         call: paused_set,
         code: "ConfigurationSetSendingPausedException",
-        message: format!("Email sending is disabled for configuration set <{PAUSED_SET}>."),
+        message: format!("Sending is paused for configuration set {PAUSED_SET}"),
     });
 
     // The number of destinations the request carries is read FIRST, before
@@ -927,10 +927,7 @@ async fn a_bulk_call_is_refused_while_the_account_is_paused() {
             (code.as_deref(), message.as_deref()),
             (
                 Some("AccountSendingPausedException"),
-                Some(
-                    "Email sending is disabled for this account. Enable it with \
-                     UpdateAccountSendingEnabled."
-                )
+                Some("Sending is paused for this account.")
             ),
             "case {:?}: expected the account pause, got {code:?} / {message:?}",
             row.case

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteEmailIdentityPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteEmailIdentityPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteEmailIdentityPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes ONE sending-authorization policy from an email identity of this account, so
+//! the identity's policy reads no longer report it. Idempotent, as the operation's own
+//! documentation states: a policy name the identity carries nothing under is a success
+//! that changes nothing. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -108,6 +103,15 @@ impl From<DeleteEmailIdentityPolicyErrorModeled> for DeleteEmailIdentityPolicyEr
     }
 }
 
+/// This operation's refusal of input it cannot act on: the modelled
+/// `BadRequestException` ("The input you provided is invalid.") carrying `message`.
+fn bad_request(message: String) -> DeleteEmailIdentityPolicyError {
+    DeleteEmailIdentityPolicyErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+    })
+    .into()
+}
+
 /// The `DeleteEmailIdentityPolicy` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -144,18 +148,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteEmailIdentityPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteEmailIdentityPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteEmailIdentityPolicy"))
+        // An email identity belongs to the Region it was created in, so the
+        // `EmailIdentity` this request names is resolved among the identities of the
+        // Region the caller signed for ([`crate::state::request_region`]).
+        let region = crate::state::request_region(ctx.parts());
+
+        // What a policy NAME may be is the policy's rule rather than this operation's,
+        // so it is read from `crate::state` — the same rule, in the same words, that the
+        // two policy writes read — and refused here as the invalid input the model binds
+        // `BadRequestException` for, before anything is removed.
+        if let Some(defect) = crate::state::identity_policy_name_defect(&input.policy_name) {
+            return Err(bad_request(defect));
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // The engine is not the shared in-memory engine, so this service has no
+            // store to write to. That is not a modelled SES state: answer the
+            // scaffold's 501 rather than a modelled error that reads as one.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "DeleteEmailIdentityPolicy without the shared emulator state",
+            ));
+        };
+
+        let mut store = state.lock();
+        // A read of the table reports settled statuses; do the same here so this write
+        // lands on the same record a read would have reported.
+        store.settle(::std::time::SystemTime::now());
+
+        // "This API is for the identity owner only. If you have not verified the
+        // identity, this API will return an error": the policy hangs off an identity
+        // this account holds, so a name it holds none for is the modelled 404, worded
+        // the way the identity's POLICY plane words it — the name quoted in angle
+        // brackets, as its read and its two writes do.
+        let Some(record) = store.identity_in_mut(&region, &input.email_identity) else {
+            return Err(DeleteEmailIdentityPolicyErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(crate::state::email_identity_not_found(
+                        &input.email_identity,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // "Deletes the specified sending authorization policy for the given identity
+        // ... This API returns successfully even if a policy with the specified name
+        // does not exist": the delete is keyed on the name and idempotent, so removing
+        // an entry the identity does not carry is a success that changes nothing. Only
+        // the named policy is touched, so every other policy of the identity, and every
+        // other identity, stays as it was.
+        let removed = record.policies.remove(&input.policy_name).is_some();
+
+        // Which principals may send through an identity is a fact about the ACCOUNT's
+        // identity, not about this API, so the account's identity registry takes the set
+        // this call left behind and every other API over those identities reports it.
+        // Published after this service's own store is released, which keeps this
+        // service's lock order (its store, then the registry), and only when the delete
+        // removed something: a delete that changed nothing has nothing to publish.
+        drop(store);
+        if removed {
+            crate::state::publish_identity(&*self.engine, &input.email_identity);
+        }
+
+        // `DeleteEmailIdentityPolicyResponse` has no members: what the call produced is
+        // the state it wrote, which the identity's policy reads report.
+        Ok(DeleteEmailIdentityPolicyOutput {})
     }
 }

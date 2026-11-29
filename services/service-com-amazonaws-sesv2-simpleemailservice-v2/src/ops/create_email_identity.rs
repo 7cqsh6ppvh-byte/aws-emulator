@@ -216,7 +216,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store.identities.contains_key(&key) {
             return Err(CreateEmailIdentityErrorModeled::AlreadyExistsException(
                 AlreadyExistsException {
-                    message: Some(format!("Email identity {identity} already exists.")),
+                    // AWS's own sentence for an identity SES is already verifying,
+                    // ungrammatical final verb included: the fixed text
+                    // `Email identity ` + the identity the request named + ` already
+                    // exist.`
+                    message: Some(format!("Email identity {identity} already exist.")),
                 },
             )
             .into());

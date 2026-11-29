@@ -167,18 +167,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "This operation is for the identity owner only. If you have not
         // verified the identity, it returns an error" — the refusal this
         // operation's own documentation states, through the service's 400
-        // channel because it models no error of its own. Its sibling
+        // channel because it models no error of its own: the invalid-identity
+        // sentence under the query code `InvalidParameterValue`, which is how the
+        // sending-authorization policy operations of this surface state that one
+        // condition ([`crate::state::INVALID_POLICY_IDENTITY_MESSAGE`]). Its sibling
         // `ListIdentityPolicies` answers an identity the account does not hold
         // with an empty list instead, which is what the recorded service does
         // for THAT operation; nothing records this one serving such a call, so
         // its documented refusal stands. The identity may be named by its name
         // or by its ARN.
         let Some(policies) = state.identity_policies(&input.identity) else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Identity {:?} is not a verified identity of this account; verify it before \
-                 reading its sending authorization policies",
-                input.identity
-            )));
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                crate::state::INVALID_POLICY_IDENTITY_MESSAGE,
+            ));
         };
 
         // Only a name the identity actually carries gets an entry: a name that

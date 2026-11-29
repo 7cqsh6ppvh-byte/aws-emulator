@@ -251,14 +251,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "This operation is for the identity owner only. If you have not
         // verified the identity, it returns an error." The identity may be named
-        // by its name or by its ARN, which is what `identity_key` reads.
+        // by its name or by its ARN, which is what `identity_key` reads. The
+        // refusal is the service's own invalid-identity one — the fixed sentence
+        // under the query code `InvalidParameterValue`
+        // ([`crate::state::INVALID_POLICY_IDENTITY_MESSAGE`]) — and nothing is
+        // stored.
         let maximum = crate::state::MAX_IDENTITY_POLICIES;
         let Some(policies) = state.identity_policies_mut(&input.identity) else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Identity {:?} is not a verified identity of this account; verify it before \
-                 attaching a sending authorization policy to it",
-                input.identity
-            )));
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                crate::state::INVALID_POLICY_IDENTITY_MESSAGE,
+            ));
         };
 
         // "Adds or UPDATES a sending authorization policy": a name the identity

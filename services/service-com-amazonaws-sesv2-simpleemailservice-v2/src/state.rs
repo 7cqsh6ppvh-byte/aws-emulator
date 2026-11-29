@@ -3720,7 +3720,22 @@ pub const SHARED_POOL_DELIVERY_MODE_ACCOUNT: &str = "ACCOUNT";
 #[derive(Debug, Clone)]
 pub struct AccountState {
     /// `SendingEnabled`: whether email sending is enabled for the account.
+    ///
+    /// This surface's copy of the ACCOUNT's one sending switch, which lives in the
+    /// shared engine ([`::service_common::ses_account::SesAccountSendingSwitch`]) and
+    /// which the classic SES surface writes and reads as well: one account has exactly
+    /// one such switch, so a pause written through either API is what both report and
+    /// what both send paths are gated on. [`reconcile_account_sending`] is where the copy
+    /// and the account's switch are brought back into agreement.
     pub sending_enabled: bool,
+    /// The setting this surface's copy of the sending switch
+    /// ([`Self::sending_enabled`]) and the account's switch last agreed on.
+    ///
+    /// What tells a copy this surface has written since that agreement — which is then
+    /// published as the account's switch — from one that has not moved, which adopts the
+    /// account's value and so picks up a write made through the other API
+    /// ([`::service_common::ses_account::SesAccountSendingSwitch::reconcile`]).
+    pub agreed_sending_enabled: bool,
     /// `DedicatedIpAutoWarmupEnabled`: whether dedicated IPs associated with the
     /// account are warmed up automatically.
     pub dedicated_ip_auto_warmup_enabled: bool,
@@ -3778,6 +3793,7 @@ impl Default for AccountState {
     fn default() -> Self {
         Self {
             sending_enabled: true,
+            agreed_sending_enabled: true,
             dedicated_ip_auto_warmup_enabled: true,
             production_access_enabled: false,
             enforcement_status: ENFORCEMENT_STATUS_HEALTHY.to_string(),
@@ -3938,12 +3954,13 @@ pub fn addr_spec(address: &str) -> &str {
 ///
 /// One sentence — the fixed text `Email identity <` + `> does not exist.`, with the
 /// `EmailIdentity` the request spelled as its only variable part — shared by the
-/// identity reads (`GetEmailIdentity`, `GetEmailIdentityPolicies`) and the
-/// certificate operations, which are the operations recorded answering the quoted
-/// form, so a client sees the same wording whichever of them first tells it the
-/// identity is gone.
+/// identity reads (`GetEmailIdentity`, `GetEmailIdentityPolicies`), the sending-
+/// authorization POLICY writes of an identity (`CreateEmailIdentityPolicy`,
+/// `UpdateEmailIdentityPolicy`) and the certificate operations, which are the operations
+/// recorded answering the quoted form, so a client sees the same wording whichever of
+/// them first tells it the identity is gone.
 ///
-/// The identity WRITES, and the delete, are recorded answering the same sentence
+/// The DELETE of the identity record itself is recorded answering the same sentence
 /// with the identity unquoted: that form is [`email_identity_not_found_unquoted`],
 /// and the two must not be swapped — a client that strips the brackets off one
 /// operation's sentence would read the wrong resource name out of the other's.
@@ -3957,9 +3974,10 @@ pub fn email_identity_not_found(identity: &str) -> String {
 /// The same sentence as [`email_identity_not_found`] without the angle brackets
 /// around the value: the fixed text `Email identity ` + ` does not exist.`, with the
 /// `EmailIdentity` the request spelled as its only variable part. `DeleteEmailIdentity`
-/// and `CreateEmailIdentityPolicy` — the operations that address the identity RECORD
-/// without quoting its name — are the ones recorded answering this form, stated once
-/// here so no two of them word the one condition differently.
+/// — the operation that addresses the identity RECORD itself in order to remove it — is
+/// the one recorded answering this form. The POLICY plane of an identity quotes the name
+/// instead ([`email_identity_not_found`]), which is the sentence its read and its two
+/// writes all answer.
 ///
 /// The attribute writes (`PutEmailIdentity*Attributes`) do NOT answer it: they classify
 /// an identity they cannot resolve as invalid input, worded by
@@ -4225,7 +4243,10 @@ pub fn decode_tagged_page_token(tag: &str, token: &str) -> Option<String> {
 /// against the account's configuration-set registry the same way
 /// ([`reconcile_configuration_sets`]), and for the same reason. Its email templates are
 /// reconciled against the account's email-template registry the same way
-/// ([`reconcile_templates`]), and for the same reason.
+/// ([`reconcile_templates`]), and for the same reason. Its copy of the account's sending
+/// switch is reconciled against the account's own switch the same way
+/// ([`reconcile_account_sending`]), so this surface's reads and its send paths are gated
+/// on the one switch the account holds.
 pub fn service_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
 ) -> Option<::engine::ServiceState<ComAmazonawsSesv2SimpleemailserviceV2State>> {
@@ -4237,7 +4258,70 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     reconcile_configuration_sets(&state, &configuration_sets, SystemTime::now());
     let templates = template_registry(engine)?;
     reconcile_templates(&state, &templates);
+    let sending = account_sending_switch(engine)?;
+    reconcile_account_sending(&state, &sending);
     Some(state)
+}
+
+/// The account's sending switch in the shared engine, which this service and the classic
+/// SES surface both write and read: call it with a handler's `&*self.engine`.
+///
+/// An operation that PAUSES or RESUMES the account publishes the change here
+/// ([`publish_account_sending`]), so the other surface reports it and refuses a send from
+/// the moment the call returns. Take this lock while holding this service's own store,
+/// never the other way round, so two callers on different surfaces cannot wait on each
+/// other.
+pub fn account_sending_switch<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> Option<::engine::ServiceState<::service_common::ses_account::SesAccountSendingSwitch>> {
+    (engine as &dyn ::std::any::Any)
+        .downcast_ref::<::engine::InMemoryEngine>()
+        .map(::engine::InMemoryEngine::state::<
+            ::service_common::ses_account::SesAccountSendingSwitch,
+        >)
+}
+
+/// Bring this service's copy of the account's sending switch and the account's switch back
+/// into agreement, so both SES APIs answer for ONE switch.
+///
+/// The reconciliation itself is the switch's
+/// ([`::service_common::ses_account::SesAccountSendingSwitch::reconcile`]), written once
+/// there rather than per surface; what this service contributes is where its copy and the
+/// last agreement are held.
+fn reconcile_account_sending(
+    state: &::engine::ServiceState<ComAmazonawsSesv2SimpleemailserviceV2State>,
+    switch: &::engine::ServiceState<::service_common::ses_account::SesAccountSendingSwitch>,
+) {
+    // The lock order of this service: its own store, then the shared record.
+    let mut state = state.lock();
+    let mut switch = switch.lock();
+    let account = &mut state.account;
+    switch.reconcile(
+        &mut account.sending_enabled,
+        &mut account.agreed_sending_enabled,
+    );
+}
+
+/// Publish this service's copy of the account's sending switch as the account's switch, so
+/// every other API over this account reports what this one just wrote and gates its sends
+/// on it.
+///
+/// What an operation that PAUSES or RESUMES the account calls once it has written its own
+/// copy. Reads this service's store WITHOUT reconciling it ([`own_state`]): the write being
+/// published is newer than the account record's copy of it.
+pub fn publish_account_sending<Eng: Send + Sync + 'static>(engine: &Eng) {
+    let Some(state) = own_state(engine) else {
+        return;
+    };
+    let Some(switch) = account_sending_switch(engine) else {
+        return;
+    };
+    // The lock order of this service: its own store, then the shared record.
+    let mut state = state.lock();
+    let mut switch = switch.lock();
+    let enabled = state.account.sending_enabled;
+    switch.publish(enabled);
+    state.account.agreed_sending_enabled = enabled;
 }
 
 /// This service's store WITHOUT reconciling it against the account's identity registry

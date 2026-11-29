@@ -652,8 +652,18 @@ async fn an_identity_this_account_does_not_hold_carries_no_policy() {
                  refused, got {status} with {body}"
             );
             assert!(
-                body.contains("<Code>ValidationException</Code>"),
+                body.contains("<Code>InvalidParameterValue</Code>"),
                 "case {operation}({unknown}): expected the refusal code, got {body}"
+            );
+            assert!(
+                body.contains(
+                    "Invalid identity. Must be a verified email address or domain."
+                ),
+                "case {operation}({unknown}): expected the invalid-identity sentence, got {body}"
+            );
+            assert!(
+                !body.contains(unknown),
+                "case {operation}({unknown}): the refusal names no identity, got {body}"
             );
         }
     }

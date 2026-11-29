@@ -207,7 +207,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(record) = store.identity_in_mut(&region, &input.email_identity) else {
             return Err(CreateEmailIdentityPolicyErrorModeled::NotFoundException(
                 NotFoundException {
-                    message: Some(crate::state::email_identity_not_found_unquoted(
+                    // The sentence the POLICY plane of an identity states a missing
+                    // identity in, which quotes the name in angle brackets exactly as the
+                    // policy READ does ([`crate::state::email_identity_not_found`]); the
+                    // delete of the identity RECORD itself is the one that names it bare.
+                    message: Some(crate::state::email_identity_not_found(
                         &input.email_identity,
                     )),
                 },

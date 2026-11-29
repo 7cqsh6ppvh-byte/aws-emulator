@@ -357,9 +357,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 SendBulkTemplatedEmailErrorModeled::AccountSendingPausedException(
                     AccountSendingPausedException {
                         message: Some(
-                            "Email sending is disabled for this account. Enable it with \
-                             UpdateAccountSendingEnabled."
-                                .to_string(),
+                            crate::state::ACCOUNT_SENDING_PAUSED_MESSAGE.to_string(),
                         ),
                     },
                 )
@@ -386,10 +384,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     SendBulkTemplatedEmailErrorModeled::ConfigurationSetSendingPausedException(
                         ConfigurationSetSendingPausedException {
                             configuration_set_name: Some(configuration_set_name.to_string()),
-                            message: Some(format!(
-                                "Email sending is disabled for configuration set \
-                                 <{configuration_set_name}>."
-                            )),
+                            message: Some(
+                                crate::state::configuration_set_sending_paused_message(
+                                    configuration_set_name,
+                                ),
+                            ),
                         },
                     )
                     .into(),

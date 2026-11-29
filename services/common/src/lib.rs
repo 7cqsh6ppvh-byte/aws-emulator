@@ -123,6 +123,9 @@
 //!   configuration sets those same two APIs publish, written by whichever surface records,
 //!   configures or deletes a set and read by both, so a set created with either API is
 //!   described, used on a send and deleted through the other;
+//! * [`ses_account`], the account's one email-sending switch — the flag those same two
+//!   APIs both write and read, so a pause made through either is reported by the other
+//!   and refuses a send made through either;
 //! * [`service_principal_calls`], the cross-service calls one service is making as its own
 //!   SERVICE PRINCIPAL on behalf of one of its resources — written by the calling service
 //!   while its call is in flight and read by the service that authorizes that call, which
@@ -920,6 +923,10 @@ pub mod ses_identities;
 /// configuration sets one account holds and the options of each that both APIs publish,
 /// written by whichever surface records, configures or deletes one and read by both.
 pub mod ses_configuration_sets;
+/// The account's SENDING SWITCH, shared by the two SES surfaces: the one account-wide
+/// email-sending flag, written by whichever surface pauses or resumes the account and read
+/// by both, which is also what gates every send.
+pub mod ses_account;
 /// The account's EMAIL TEMPLATE registry, shared by the two SES surfaces: the set of email
 /// templates one account holds and the content of each, written by whichever surface
 /// records, replaces or deletes one and read by both — and the continuation token of the

@@ -360,9 +360,15 @@ async fn an_identity_this_account_does_not_hold_is_refused_and_nothing_is_remove
             );
             assert_eq!(
                 element(&body, "Code").as_deref(),
-                Some("ValidationException"),
+                Some("InvalidParameterValue"),
                 "case DeleteIdentityPolicy({unknown}, {name:?}): expected the refusal code, got \
                  {body}"
+            );
+            assert_eq!(
+                element(&body, "Message").as_deref(),
+                Some("Invalid identity. Must be a verified email address or domain."),
+                "case DeleteIdentityPolicy({unknown}, {name:?}): expected the invalid-identity \
+                 sentence, got {body}"
             );
         }
     }

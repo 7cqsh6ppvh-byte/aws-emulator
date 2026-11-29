@@ -150,15 +150,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // verified the identity, it returns an error." So an identity this
         // account does not hold is REFUSED, the refusal this operation's own
         // documentation states, through the service's 400 channel because it
-        // models no error of its own. The lookup is keyed by `identity_key`, so
+        // models no error of its own: the invalid-identity sentence under the
+        // query code `InvalidParameterValue`, which is how the
+        // sending-authorization policy operations of this surface state that one
+        // condition ([`crate::state::INVALID_POLICY_IDENTITY_MESSAGE`]), and
+        // nothing is removed. The lookup is keyed by `identity_key`, so
         // the identity may be named either way the member documents: by its
         // name, or by its ARN.
         let Some(policies) = state.identity_policies_mut(&input.identity) else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Identity {:?} is not a verified identity of this account; verify it before \
-                 deleting one of its sending authorization policies",
-                input.identity
-            )));
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                crate::state::INVALID_POLICY_IDENTITY_MESSAGE,
+            ));
         };
 
         // "Deletes the specified sending authorization policy for the given

@@ -187,13 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "This API is for the identity owner only. If you have not verified the
         // identity, this API will return an error": the policy hangs off an identity
         // this account holds, so a name it holds none for is the modelled 404 rather
-        // than a new record — worded the way the identity WRITES word it. Holding the
+        // than a new record — worded the way the POLICY plane of an identity words it,
+        // quoting the name in angle brackets, which is the sentence
+        // `CreateEmailIdentityPolicy` and the policy read answer too. Holding the
         // identity is what the rule turns on, not the status of the verification it
         // started, which is the reading `CreateEmailIdentityPolicy` takes too.
         let Some(record) = store.identity_in_mut(&region, &input.email_identity) else {
             return Err(UpdateEmailIdentityPolicyErrorModeled::NotFoundException(
                 NotFoundException {
-                    message: Some(crate::state::email_identity_not_found_unquoted(
+                    message: Some(crate::state::email_identity_not_found(
                         &input.email_identity,
                     )),
                 },
