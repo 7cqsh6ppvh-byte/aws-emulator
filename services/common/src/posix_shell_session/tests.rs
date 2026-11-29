@@ -254,10 +254,73 @@ fn only_the_catalog_is_performed() {
     }
     assert_eq!(
         BUILT_IN_COMMANDS.len(),
-        12,
-        "case the catalog: expected the twelve session-local utilities, got \
+        13,
+        "case the catalog: expected the thirteen session-local utilities, got \
          {BUILT_IN_COMMANDS:?}"
     );
+}
+
+/// RULE: `expr` writes the VALUE of the expression its arguments make, and answers the status
+/// that utility answers for a value of zero and for an expression it does not evaluate.
+///
+/// The rows differ along what the rule generalises over: which operators the expression carries,
+/// how it is grouped, what the value comes to, and which expressions are evaluated at all.
+#[test]
+fn expr_writes_the_value_of_the_expression_its_arguments_make() {
+    let statuses = Statuses::default();
+    // (case, the program, the status, what it wrote)
+    let rows: [(&str, &str, i32, &[&str]); 9] = [
+        ("a sum", "expr 1 + 2", statuses.success, &["3"]),
+        ("a difference", "expr 9 - 4", statuses.success, &["5"]),
+        ("a product", "expr 6 '*' 7", statuses.success, &["42"]),
+        ("an integer quotient", "expr 7 / 2", statuses.success, &["3"]),
+        ("a remainder", "expr 7 % 2", statuses.success, &["1"]),
+        (
+            "a grouped expression",
+            "expr '(' 2 + 3 ')' '*' 4",
+            statuses.success,
+            &["20"],
+        ),
+        // "0 if the expression is neither null nor 0", so a value of zero answers 1.
+        ("a value of zero", "expr 5 - 5", statuses.failure, &["0"]),
+        // "2 — invalid expression": a word that is no integer, and a division by zero.
+        ("a word that is no integer", "expr one + 2", statuses.syntax_error, &[]),
+        ("a division by zero", "expr 1 / 0", statuses.syntax_error, &[]),
+    ];
+    for (case, line, expected_status, expected_output) in rows {
+        let mut held = session();
+        let status = held.run(line);
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected status {expected_status}, got {status}"
+        );
+        assert_eq!(
+            held.output(),
+            expected_output,
+            "case {case:?}: expected {expected_output:?}, got {:?}",
+            held.output()
+        );
+    }
+
+    // The text the words make is held to the bounds a line of the program is read under, so an
+    // expression nesting more groups than those bounds admit is evaluated by nothing — while one
+    // inside them is evaluated as it stands. The words reach this utility already expanded, so
+    // the nesting is theirs rather than the line's and the reading is checked where it is made.
+    // (case, how many groups the expression nests, what it comes to)
+    let nested: [(&str, usize, Option<i64>); 2] = [
+        ("inside the bounds", 8, Some(7)),
+        ("past them", 100, None),
+    ];
+    for (case, levels, expected) in nested {
+        let mut words: Vec<String> = vec!["(".to_string(); levels];
+        words.push("7".to_string());
+        words.extend(vec![")".to_string(); levels]);
+        let value = super::expression_value(&words, &Bounds::default());
+        assert_eq!(
+            value, expected,
+            "case {case:?}: expected {expected:?} for {levels} groups, got {value:?}"
+        );
+    }
 }
 
 /// RULE: `seq` writes the NUMBERS from the first operand to the last in steps of the
@@ -1950,6 +2013,131 @@ fn a_session_over_a_working_tree_performs_the_file_utilities() {
         "case \"the arithmetic\": expected what the expression comes to, got {:?}",
         computing.variable("RESULT")
     );
+}
+
+/// RULE: the arithmetic a program computes with is bounded by the EXPRESSION it carries rather
+/// than by the nesting of a quoted word, so an expression a program BUILDS out of a column of
+/// values — one term per value — has the value that expression comes to.
+///
+/// The rows differ along what the rule generalises over: how many terms the expression carries,
+/// and whether the program built it or wrote it.
+#[test]
+fn an_expression_built_out_of_a_column_of_values_has_its_value() {
+    let statuses = Statuses::default();
+    // (case, how many terms, the sum they come to)
+    let rows: [(&str, i64); 4] = [
+        ("one term", 1),
+        ("a few terms", 8),
+        ("a column of a hundred values", 100),
+        ("one of several hundred", 400),
+    ];
+    for (case, terms) in rows {
+        let mut held = working_tree_session();
+        let written: Vec<String> = (1..=terms).map(|number| number.to_string()).collect();
+        let line = format!("export TOTAL=\"$(( {} ))\"", written.join(" + "));
+        let status = held.run(&line);
+        assert_eq!(
+            status, statuses.success,
+            "case {case:?}: expected the expansion to be performed, got {status}"
+        );
+        let expected = (terms * (terms + 1) / 2).to_string();
+        assert_eq!(
+            held.variable("TOTAL"),
+            Some(expected.as_str()),
+            "case {case:?}: expected {expected:?}, got {:?}",
+            held.variable("TOTAL")
+        );
+    }
+}
+
+/// RULE: the result of an expansion performed on an UNQUOTED word is split into fields, so a
+/// construct performed over words is performed over one field per value the expansion came to —
+/// and a QUOTED expansion is one field however many separators its value carries.
+///
+/// The rows differ along what the rule generalises over: which construct is performed over the
+/// fields (a loop, a command's own words), where the values came from (a command substitution, a
+/// variable), how many of them there are, whether the expansion was quoted, and what a session
+/// publishes as its separators.
+#[test]
+fn an_unquoted_expansion_is_split_into_fields() {
+    let statuses = Statuses::default();
+    // (case, the program, the line it writes)
+    let rows: [(&str, &str, &str); 10] = [
+        (
+            "a loop over what a command wrote",
+            "T=0; for i in $(seq 1 100); do T=$((T+i)); done; echo SUM $T",
+            "SUM 5050",
+        ),
+        (
+            "a loop over the values a variable holds",
+            "export V=\"3 4 5\"; T=0; for i in $V; do T=$((T+i)); done; echo SUM $T",
+            "SUM 12",
+        ),
+        (
+            // "the result shall be one field": the loop runs once, over the whole value.
+            "the same variable, quoted",
+            "export V=\"3 4 5\"; N=0; for i in \"$V\"; do N=$((N+1)); done; echo SUM $N",
+            "SUM 1",
+        ),
+        (
+            "a word whose expansion came to nothing contributes no field",
+            "N=0; for i in $ABSENT; do N=$((N+1)); done; echo SUM $N",
+            "SUM 0",
+        ),
+        (
+            "a command's own words",
+            "export V=\"one two three\"; echo $V",
+            "one two three",
+        ),
+        (
+            // Three fields reach the utility, which writes them with one space between each.
+            "the fields reach the command as its own words",
+            "echo $(seq 1 3)",
+            "1 2 3",
+        ),
+        (
+            "a quoted expansion reaches it as one word",
+            "export V=\"a  b\"; echo \"$V\"",
+            "a  b",
+        ),
+        (
+            // "If the value of IFS is null, no field splitting shall be performed."
+            "a session that publishes no separators at all",
+            "export IFS=\"\"; export V=\"a b\"; echo $V",
+            "a b",
+        ),
+        (
+            // "The fields … that are the result of expansions in an assignment are not field
+            // split": the value a program holds is the whole of what the expansion came to.
+            "an assignment is not split",
+            "export V=\"a b\"; export W=$V; echo \"[$W]\"",
+            "[a b]",
+        ),
+        (
+            // A name word whose expansion came to no field leaves the command's own first
+            // word as its name, which is the command a shell then looks for.
+            "a name word that expands to nothing",
+            "$ABSENT echo kept",
+            "kept",
+        ),
+    ];
+    for (case, program, expected) in rows {
+        let mut held = working_tree_session();
+        let mut status = 0;
+        for line in program.lines() {
+            status = held.run(line);
+        }
+        assert_eq!(
+            status, statuses.success,
+            "case {case:?}: expected the program to be performed, got {status}"
+        );
+        assert_eq!(
+            held.output().last().map(String::as_str),
+            Some(expected),
+            "case {case:?}: expected {expected:?}, got {:?}",
+            held.output()
+        );
+    }
 }
 
 /// RULE: the environment SEEDS the files its program is to find in the working tree, and

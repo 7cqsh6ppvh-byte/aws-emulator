@@ -17,8 +17,22 @@
 //! Two kinds of node in this emulator publish one: an Amazon EC2 instance's guest, and a node
 //! of an Amazon EMR cluster. WHAT each publishes is its own service's fact
 //! ([`PublishedInstanceMetadata`], implemented by the service that holds the node); the wire —
-//! the address, the session token a request presents, the client's options and the statuses it
-//! exits with — is the same for both and is therefore stated HERE rather than once per service.
+//! the address, the session token a request presents, the STATUS each request is answered with
+//! ([`METADATA_OK`] and the refusals beside it), the client's options and the statuses it exits
+//! with — is the same for both and is therefore stated HERE rather than once per service.
+//!
+//! # What a program reads back
+//!
+//! A program reads the document the service served, and it reads the STATUS the service
+//! answered through the format the client was asked to write once the transfer was over
+//! (`-w '%{http_code}'`, [`written_out`]) — which is how a script observes the enforcement
+//! boundary of this service rather than guessing it from an empty body: a read made without the
+//! session token on a node that requires one is answered [`METADATA_UNAUTHORIZED`], a token
+//! request stating a lifetime outside the range the service issues a token for is answered
+//! [`METADATA_BAD_REQUEST`], and a path the node publishes nothing at is answered
+//! [`METADATA_NOT_FOUND`]. The client's own exit status is not that status: a transfer it made
+//! is a success however the service answered it, unless it was asked to report an HTTP error as
+//! a failure ([`HTTP_RETURNED_ERROR`]).
 //!
 //! # No network, no host
 //!
@@ -121,6 +135,13 @@ const SERVED_MEDIA_TYPE: &str = "text/plain";
 /// The method a read is made with, and the one a session token is asked for with.
 const GET_METHOD: &str = "GET";
 const PUT_METHOD: &str = "PUT";
+
+/// The lifetimes a token request may state, in seconds: the header's value is "the lifetime of
+/// the token, in seconds. The maximum is 21,600 seconds (6 hours)", and the shortest one a
+/// token is issued for is one second — so a request stating a lifetime outside that range is a
+/// request the service will not answer with a token.
+pub const SHORTEST_TOKEN_LIFETIME: i64 = 1;
+pub const LONGEST_TOKEN_LIFETIME: i64 = 21_600;
 
 /// What ONE node's metadata service publishes, which is the service holding that node's own
 /// fact.
@@ -238,6 +259,13 @@ impl Answer {
 impl MetadataClient {
     /// Perform one invocation of the client: `None` for an invocation naming anything but this
     /// node's metadata service, or written in a form the client does not perform.
+    ///
+    /// What the client WRITES is the document the service served, in the file `-o` named or on
+    /// the program's own output, and after it the format `-w` asked for — which is how a script
+    /// reads the STATUS the service answered ([`written_out`]) beside the document. The status
+    /// the program exits with is the client's own: a transfer it made is a success however the
+    /// service answered it, unless the invocation asked for an HTTP error to be reported as a
+    /// failure (`-f`).
     fn fetch(&self, arguments: &[String], files: &mut dyn ProgramFiles) -> Option<ProgramOutcome> {
         let invocation = Invocation::read(arguments)?;
         let path = metadata_path(&invocation.url)?;
@@ -279,7 +307,8 @@ impl MetadataClient {
 
     /// What the metadata service answers `invocation` for `path`: the value it publishes there,
     /// or the status it answers a request it will not serve — a path it publishes nothing at, a
-    /// method that path does not take, or a read without the session token this node requires.
+    /// method that path does not take, a token request stating a lifetime it issues none for, or
+    /// a read without the session token this node requires.
     fn answer(&self, invocation: &Invocation, path: &str) -> Answer {
         if invocation.method == PUT_METHOD {
             // The token path is the one path a PUT addresses; every other path takes reads
@@ -287,9 +316,15 @@ impl MetadataClient {
             if path != METADATA_TOKEN_PATH {
                 return Answer::refused(METHOD_NOT_ALLOWED);
             }
-            // A token request states how long the token is to be good for, and one that does
-            // not is a request the service will not answer.
-            if invocation.header(METADATA_TOKEN_TTL_HEADER).is_none() {
+            // A token request states how long the token is to be good for, and one that states
+            // none — or a lifetime outside the range the service issues a token for
+            // ([`LONGEST_TOKEN_LIFETIME`]) — is a request the service will not answer.
+            let stated = invocation
+                .header(METADATA_TOKEN_TTL_HEADER)
+                .and_then(|stated| stated.trim().parse::<i64>().ok());
+            if stated.is_none_or(|lifetime| {
+                !(SHORTEST_TOKEN_LIFETIME..=LONGEST_TOKEN_LIFETIME).contains(&lifetime)
+            }) {
                 return Answer::refused(BAD_REQUEST);
             }
             return match self.token.clone() {

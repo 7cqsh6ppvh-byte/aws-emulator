@@ -62,6 +62,17 @@
 //!   regular-expression engine rather than by anything written here: as a BASIC expression by
 //!   default, as an EXTENDED one under `-E` ("interpret PATTERNS as extended regular
 //!   expressions") and as a literal string under `-F` ("interpret PATTERNS as fixed strings").
+//! * `paste [-s] [-d LIST]` — "merge lines of files": its input unchanged, or, under `-s`
+//!   ("paste one file at a time instead of in parallel"), ALL of its lines on one line joined
+//!   by the delimiters `-d LIST` names, cycling through them ("reuse characters from LIST
+//!   instead of TABs") — which is how a program turns a column of values into one expression
+//!   (`seq 1 100 | paste -sd+`);
+//! * `bc` — "an arbitrary precision calculator language": the VALUE of each expression line of
+//!   its input, one per line. The expression is read and evaluated by the one evaluator this
+//!   workspace has for such an expression ([`crate::posix_shell_arithmetic`], over the grammar
+//!   `brush-parser` reads one with), whose operators, precedence and integer semantics are the
+//!   ones this language has at its own default scale ("scale … initial value … 0"), and whose
+//!   variables are the ones the input itself assigns.
 //!
 //! The option spellings and the output forms above are each utility's own, from the GNU
 //! coreutils manual (`wc`, `cut`, `head`, `tail`, `sort`, `uniq`, `tr`, `sha2 utilities`,
@@ -90,6 +101,13 @@
 //!   a set this module does not read (an escape or a class outside the ones above, a `[:class:]`
 //!   in SET2 that is not `[:lower:]` or `[:upper:]`, which is the only place the utility itself
 //!   admits one) is not performed either;
+//! * a `paste` of SEVERAL files at once is not performed: what such an invocation writes is one
+//!   line per line of every file read together, which does not follow from one input;
+//! * a line of `bc` whose meaning is not the one the shared evaluator gives it — the
+//!   exponentiation operator, which that evaluator reads as another operator entirely — and one
+//!   carrying anything beyond an expression (a function, a statement, an assignment to the
+//!   scale, a comment) is reported as the utility's own syntax error
+//!   ([`CALCULATOR_SYNTAX_ERROR`]) rather than answered with a number nothing evaluated;
 //! * every other utility, option and operand form answers as a command the session could not
 //!   run ([`Filter::read`] answering `None`), which is the fail-closed default the session's
 //!   own catalog keeps.
@@ -119,7 +137,17 @@ pub const TEXT_FILTER_COMMANDS: &[&str] = &[
     "sha512sum",
     "base64",
     GREP_COMMAND,
+    PASTE_COMMAND,
+    CALCULATOR_COMMAND,
 ];
+
+/// The utility of [`TEXT_FILTER_COMMANDS`] that writes the lines of its input as ONE line:
+/// "paste — merge lines of files".
+const PASTE_COMMAND: &str = "paste";
+
+/// The utility of [`TEXT_FILTER_COMMANDS`] that writes the VALUE of each expression line of its
+/// input: "bc — an arbitrary precision calculator language".
+const CALCULATOR_COMMAND: &str = "bc";
 
 /// The utility of [`TEXT_FILTER_COMMANDS`] whose operands are the character SETS it works
 /// over rather than a file: "tr … reads from standard input", so it never names one.
@@ -273,6 +301,22 @@ enum Work {
     Base64(Base64Work),
     /// `grep`, selecting the lines its pattern matches.
     Grep(GrepWork),
+    /// `paste`, writing the lines of its input as one line.
+    Paste(PasteWork),
+    /// `bc`, writing the value of each expression line of its input.
+    Calculate,
+}
+
+/// What one `paste` invocation writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PasteWork {
+    /// `-s`/`--serial`: "paste one file at a time instead of in parallel", which for ONE input
+    /// is all of its lines written as one line.
+    serial: bool,
+    /// `-d LIST`/`--delimiters=LIST`: "reuse characters from LIST instead of TABs", cycled
+    /// through as the lines are joined. Empty for the invocation that asked for no delimiter at
+    /// all (`-d ''`), whose lines are joined by nothing.
+    delimiters: Vec<char>,
 }
 
 /// What one invocation of a filter came to: what it writes to standard output, and the
@@ -401,6 +445,13 @@ impl Filter {
             "sha256sum" => Work::Digest(Digester::Sha256),
             "sha512sum" => Work::Digest(Digester::Sha512),
             "base64" => Work::Base64(base64_work(&options)?),
+            PASTE_COMMAND => Work::Paste(paste_work(&options)?),
+            CALCULATOR_COMMAND => {
+                // Its options carry nothing about what it computes, so what they decide is
+                // only whether the invocation is one this utility performs at all.
+                calculator_performs(&options)?;
+                Work::Calculate
+            }
             _ => return None,
         };
         Some(Self { work, file })
@@ -440,6 +491,8 @@ impl Filter {
             }
             Work::Base64(work) => Selection::wrote(base64_performed(*work, input)?),
             Work::Grep(work) => grep_performed(work, input)?,
+            Work::Paste(work) => Selection::wrote(pasted(work, input)),
+            Work::Calculate => Selection::wrote(calculated(label, input)?),
         })
     }
 }
@@ -457,6 +510,8 @@ fn value_taking_options(name: &str) -> &'static [&'static str] {
         // `grep`'s pattern, for the invocation that names it with an option rather than as its
         // first operand.
         GREP_COMMAND => &["-e", "--regexp"],
+        // `paste`'s delimiter list.
+        PASTE_COMMAND => &["-d", "--delimiters"],
         // `wc`'s counts and the checksum utilities take none.
         _ => &[],
     }
@@ -998,6 +1053,220 @@ fn lines_of(input: &str) -> Vec<&str> {
         .unwrap_or(input)
         .split('\n')
         .collect()
+}
+
+/// The delimiter `paste` joins lines with when the invocation names none: "instead of TABs" is
+/// what `-d` replaces, so a TAB is the one it uses.
+const DEFAULT_PASTE_DELIMITER: char = '\t';
+
+/// What one `paste` invocation asks for, or `None` for an option form it does not perform.
+///
+/// The letters are read one by one, because that is how the utility reads them: `-sd+` carries
+/// the two `-s` and `-d +` ask for, and the list a `d` takes is the rest of its own word
+/// ([`Filter::read`] has already folded the spelling that writes it as the next word).
+fn paste_work(options: &[String]) -> Option<PasteWork> {
+    let mut serial = false;
+    let mut delimiters: Option<Vec<char>> = None;
+    for option in options {
+        if option == "--serial" {
+            serial = true;
+            continue;
+        }
+        if let Some(list) = option.strip_prefix("--delimiters") {
+            delimiters = Some(delimiter_list(list.strip_prefix('=').unwrap_or(list))?);
+            continue;
+        }
+        let mut letters = option.strip_prefix('-')?.chars();
+        while let Some(letter) = letters.next() {
+            match letter {
+                's' => serial = true,
+                'd' => {
+                    let list: String = letters.by_ref().collect();
+                    delimiters = Some(delimiter_list(&list)?);
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(PasteWork {
+        serial,
+        delimiters: delimiters.unwrap_or_else(|| vec![DEFAULT_PASTE_DELIMITER]),
+    })
+}
+
+/// The characters a `-d LIST` names, with the escapes the utility reads: `\n`, `\t`, `\\` and
+/// `\0`, which is "empty string (not a null character)" and so names no delimiter at all.
+///
+/// `None` for a list carrying an escape the utility does not read, which is a form this module
+/// does not perform.
+fn delimiter_list(list: &str) -> Option<Vec<char>> {
+    let mut delimiters: Vec<char> = Vec::new();
+    let mut characters = list.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            delimiters.push(character);
+            continue;
+        }
+        match characters.next()? {
+            'n' => delimiters.push('\n'),
+            't' => delimiters.push('\t'),
+            '\\' => delimiters.push('\\'),
+            '0' => {}
+            _ => return None,
+        }
+    }
+    Some(delimiters)
+}
+
+/// What `paste` writes for `input`: its lines unchanged, or all of them on ONE line joined by
+/// the delimiters the invocation named, cycling through them as the utility does.
+///
+/// A list naming no delimiter at all joins the lines with nothing, and an input holding no line
+/// has nothing to write.
+fn pasted(work: &PasteWork, input: &str) -> String {
+    let lines = lines_of(input);
+    if !work.serial {
+        // One input read "in parallel" is one column, so every line is its own output line.
+        return lines.iter().map(|line| format!("{line}\n")).collect();
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut written = String::new();
+    for (at, line) in lines.iter().enumerate() {
+        if at > 0 && !work.delimiters.is_empty() {
+            let cycled = at.saturating_sub(1) % work.delimiters.len();
+            if let Some(delimiter) = work.delimiters.get(cycled) {
+                written.push(*delimiter);
+            }
+        }
+        written.push_str(line);
+    }
+    written.push('\n');
+    written
+}
+
+/// The options `bc` is invoked with that it performs: the one that keeps its own banner off its
+/// output, which this utility never writes anyway, and the one that asks for the standard
+/// warnings.
+///
+/// `None` for every other option — including the one that loads the MATH LIBRARY (`-l`), which
+/// changes the scale every expression is computed at and defines functions of its own.
+fn calculator_performs(options: &[String]) -> Option<()> {
+    options
+        .iter()
+        .all(|option| CALCULATOR_OPTIONS.contains(&option.as_str()))
+        .then_some(())
+}
+
+/// Those options: "-q, --quiet  Do not print the normal GNU bc welcome" and
+/// "-s, --standard  Process exactly the POSIX bc language", which is the language below.
+const CALCULATOR_OPTIONS: &[&str] = &["-q", "--quiet", "-s", "--standard"];
+
+/// What `bc` writes to standard error for a line it does not evaluate, and the label it names
+/// the input by when it was read from standard input: "(standard_in) 1: syntax error" is the
+/// whole of what the utility writes for one.
+pub const CALCULATOR_SYNTAX_ERROR: &str = "syntax error";
+const CALCULATOR_INPUT_LABEL: &str = "(standard_in)";
+
+/// The operator this language gives a meaning the shared evaluator does not: in this language
+/// `^` is "the exponentiation operator" and in the shell's arithmetic it is the bitwise
+/// exclusive or, so a line carrying it is not a line that evaluator can be asked about.
+const EXPONENTIATION_OPERATOR: char = '^';
+
+/// How many levels of ONE expression are evaluated, and how many bytes of a line are read as
+/// one.
+///
+/// Both are the EMULATOR's own numbers: the input is caller-supplied text, and reading and
+/// evaluating an expression costs a level of recursion per operator in it, so what one line can
+/// make this process spend is bounded here rather than by the text. Far above the terms a
+/// program sums a column of values into (`seq 1 100 | paste -sd+ | bc`) and far below what
+/// would cost this process anything noticeable.
+const MOST_CALCULATOR_DEPTH: usize = 1_024;
+const MOST_CALCULATOR_LINE_BYTES: usize = 4_096;
+
+/// The character a nested GROUP of that language opens with, and how many of them ONE line may
+/// carry.
+///
+/// READING an expression costs the grammar a level of recursion per group the line nests, and
+/// that happens before any depth the EVALUATION is bounded by applies — so the groups are
+/// counted here, WITHOUT parsing, the way the shared session counts them for a line of a program
+/// ([`crate::posix_shell_session`]). A count of the opening characters can only be higher than
+/// the depth a parse descends to and never lower, so it refuses a line and never admits one, and
+/// it is the same number that session holds a line to.
+const CALCULATOR_GROUP_INDICATOR: char = '(';
+const MOST_CALCULATOR_GROUPS: usize = 64;
+
+/// How many variables ONE run of it holds, for the same reason.
+const MOST_CALCULATOR_VARIABLES: usize = 64;
+
+/// The variables one run of `bc` holds: the ones its own input assigned, which is the whole of
+/// the state such a run has.
+#[derive(Debug, Default)]
+struct CalculatorVariables(::std::collections::BTreeMap<String, String>);
+
+impl crate::posix_shell_arithmetic::ArithmeticVariables for CalculatorVariables {
+    fn arithmetic_value(&self, name: &str) -> Option<String> {
+        self.0.get(name).cloned()
+    }
+
+    fn set_arithmetic_value(&mut self, name: &str, value: i64) -> bool {
+        if !self.0.contains_key(name) && self.0.len() >= MOST_CALCULATOR_VARIABLES {
+            return false;
+        }
+        self.0.insert(name.to_string(), value.to_string());
+        true
+    }
+}
+
+/// What `bc` writes for `input`, which was read from `label`: the value of each expression line
+/// of it, one per line.
+///
+/// A line that only ASSIGNS writes nothing — an assignment is a statement of this language
+/// rather than an expression whose value is written — and a blank line writes nothing either.
+/// `Err` is the utility's own syntax error, naming the line it was read at, which is what it
+/// writes for a line this module does not evaluate.
+fn calculated(label: &str, input: &str) -> Result<String, String> {
+    let named = if label == STANDARD_INPUT_LABEL {
+        CALCULATOR_INPUT_LABEL.to_string()
+    } else {
+        label.to_string()
+    };
+    let mut variables = CalculatorVariables::default();
+    let mut written = String::new();
+    for (at, line) in lines_of(input).iter().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let number = at.saturating_add(1);
+        let Some(value) = evaluated_expression(line, &mut variables) else {
+            return Err(format!("{named} {number}: {CALCULATOR_SYNTAX_ERROR}\n"));
+        };
+        if let Some(value) = value {
+            written.push_str(&format!("{value}\n"));
+        }
+    }
+    Ok(written)
+}
+
+/// The value of ONE line of that language: `Some(Some(value))` for an expression, `Some(None)`
+/// for a line that only assigns — which writes nothing — and `None` for a line this module does
+/// not evaluate.
+fn evaluated_expression(line: &str, variables: &mut CalculatorVariables) -> Option<Option<i64>> {
+    if line.len() > MOST_CALCULATOR_LINE_BYTES || line.contains(EXPONENTIATION_OPERATOR) {
+        return None;
+    }
+    // The groups the line nests, counted before anything parses it
+    // ([`MOST_CALCULATOR_GROUPS`]).
+    if line.matches(CALCULATOR_GROUP_INDICATOR).count() > MOST_CALCULATOR_GROUPS {
+        return None;
+    }
+    let parsed = ::brush_parser::arithmetic::parse(line).ok()?;
+    let value =
+        crate::posix_shell_arithmetic::evaluate(&parsed, MOST_CALCULATOR_DEPTH, variables)?;
+    let assigns = matches!(parsed, ::brush_parser::ast::ArithmeticExpr::Assignment(_, _));
+    Some((!assigns).then_some(value))
 }
 
 /// `cut`'s selection out of each line of `input`, each written on its own line — which the
@@ -1935,6 +2204,202 @@ mod tests {
         }
     }
 
+    /// RULE: `paste -s` writes the lines of its input as ONE line, joined by the delimiters the
+    /// invocation named, and `bc` writes the value of each expression line of its input.
+    ///
+    /// The rows span what the rule generalises over: how the delimiter list is written, how many
+    /// delimiters it names, how many lines the input holds, and the operators an expression
+    /// carries.
+    #[test]
+    fn lines_are_merged_and_expressions_are_evaluated() {
+        // (case, the utility, its arguments, the input, what it writes)
+        let rows: Vec<(&str, &str, Vec<String>, String, String)> = vec![
+            (
+                "paste -sd+ joins the lines with the delimiter",
+                PASTE_COMMAND,
+                words(&["-sd+"]),
+                "1\n2\n3\n".to_string(),
+                "1+2+3\n".to_string(),
+            ),
+            (
+                "the delimiter written as the next word",
+                PASTE_COMMAND,
+                words(&["-s", "-d", ","]),
+                "a\nb\n".to_string(),
+                "a,b\n".to_string(),
+            ),
+            (
+                "the long option spellings",
+                PASTE_COMMAND,
+                words(&["--serial", "--delimiters=:"]),
+                "a\nb\nc".to_string(),
+                "a:b:c\n".to_string(),
+            ),
+            (
+                // "reuse characters from LIST instead of TABs": the list is cycled through.
+                "several delimiters, cycled through",
+                PASTE_COMMAND,
+                words(&["-s", "-d", ",;"]),
+                "a\nb\nc\nd\n".to_string(),
+                "a,b;c,d\n".to_string(),
+            ),
+            (
+                "no delimiter at all",
+                PASTE_COMMAND,
+                words(&["-s", "-d", ""]),
+                "a\nb\n".to_string(),
+                "ab\n".to_string(),
+            ),
+            (
+                "a TAB when the invocation names none",
+                PASTE_COMMAND,
+                words(&["-s"]),
+                "a\nb\n".to_string(),
+                "a\tb\n".to_string(),
+            ),
+            (
+                "one line is that line",
+                PASTE_COMMAND,
+                words(&["-sd+"]),
+                "7\n".to_string(),
+                "7\n".to_string(),
+            ),
+            (
+                "no input at all",
+                PASTE_COMMAND,
+                words(&["-sd+"]),
+                String::new(),
+                String::new(),
+            ),
+            (
+                // One input read in parallel is one column, so every line stays its own.
+                "paste without -s writes its input as it stands",
+                PASTE_COMMAND,
+                words(&[]),
+                "a\nb\n".to_string(),
+                "a\nb\n".to_string(),
+            ),
+            (
+                "bc evaluates a sum",
+                CALCULATOR_COMMAND,
+                words(&[]),
+                "1+2+3\n".to_string(),
+                "6\n".to_string(),
+            ),
+            (
+                // The column of values a program sums, as the pipeline that writes it does:
+                // `seq 1 100 | paste -sd+ | bc`.
+                "bc evaluates the whole sum of a column",
+                CALCULATOR_COMMAND,
+                words(&[]),
+                format!(
+                    "{}\n",
+                    (1..=100)
+                        .map(|number: i64| number.to_string())
+                        .collect::<Vec<String>>()
+                        .join("+")
+                ),
+                "5050\n".to_string(),
+            ),
+            (
+                "bc respects precedence and grouping",
+                CALCULATOR_COMMAND,
+                words(&["-q"]),
+                "2+3*4\n(2+3)*4\n".to_string(),
+                "14\n20\n".to_string(),
+            ),
+            (
+                // "scale … initial value … 0", so a quotient is the integer one.
+                "bc divides at its own default scale",
+                CALCULATOR_COMMAND,
+                words(&[]),
+                "7/2\n7%2\n".to_string(),
+                "3\n1\n".to_string(),
+            ),
+            (
+                // An assignment is a statement of that language, so it writes nothing, and the
+                // variable it set is there for the lines after it.
+                "bc keeps the variables its input assigns",
+                CALCULATOR_COMMAND,
+                words(&[]),
+                "x = 6\nx * 7\n".to_string(),
+                "42\n".to_string(),
+            ),
+            (
+                "bc writes nothing for a blank line",
+                CALCULATOR_COMMAND,
+                words(&[]),
+                "\n\n4-1\n".to_string(),
+                "3\n".to_string(),
+            ),
+        ];
+        for (case, name, arguments, input, expected) in rows {
+            let filter = Filter::read(name, &arguments).unwrap_or_else(|| {
+                panic!("case {case:?}: expected {name} {arguments:?} to be a form this module \
+                        performs")
+            });
+            let written = filter
+                .perform(STANDARD_INPUT_LABEL, &input)
+                .unwrap_or_else(|refusal| {
+                    panic!("case {case:?}: expected an output, got the refusal {refusal:?}")
+                });
+            assert_eq!(
+                written.written, expected,
+                "case {case:?}: expected {expected:?}, got {written:?}"
+            );
+        }
+    }
+
+    /// RULE: a line `bc` does not evaluate is reported as that utility's own syntax error,
+    /// naming the line it was read at, rather than answered with a number nothing evaluated.
+    #[test]
+    fn a_line_the_calculator_does_not_evaluate_is_its_own_syntax_error() {
+        // (case, the input, the line the error names)
+        let rows: [(&str, &str, usize); 4] = [
+            ("a line that is no expression", "hello there\n", 1),
+            (
+                "the operator whose meaning differs",
+                "1+1\n2^3\n",
+                2,
+            ),
+            ("a statement of the language", "print 2\n", 1),
+            ("an assignment to the scale", "scale=2; 1/3\n", 1),
+        ];
+        for (case, input, line) in rows {
+            let filter = Filter::read(CALCULATOR_COMMAND, &words(&[]))
+                .unwrap_or_else(|| panic!("case {case:?}: the utility is performed"));
+            let refusal = filter
+                .perform(STANDARD_INPUT_LABEL, input)
+                .err()
+                .unwrap_or_else(|| panic!("case {case:?}: expected the utility's own refusal"));
+            assert_eq!(
+                refusal,
+                format!("{CALCULATOR_INPUT_LABEL} {line}: {CALCULATOR_SYNTAX_ERROR}\n"),
+                "case {case:?}: expected the syntax error naming line {line}, got {refusal:?}"
+            );
+        }
+
+        // A line nesting more groups than one may carry is not read at all: the count is taken
+        // before anything parses it, so the depth a parse would descend to is never reached.
+        // (case, how many groups the line nests, whether the utility evaluates it)
+        let nested: [(&str, usize, bool); 2] = [
+            ("inside the bound", MOST_CALCULATOR_GROUPS, true),
+            ("past it", MOST_CALCULATOR_GROUPS + 1, false),
+        ];
+        for (case, groups, evaluated) in nested {
+            let input = format!("{}7{}\n", "(".repeat(groups), ")".repeat(groups));
+            let filter = Filter::read(CALCULATOR_COMMAND, &words(&[]))
+                .unwrap_or_else(|| panic!("case {case:?}: the utility is performed"));
+            let answered = filter.perform(STANDARD_INPUT_LABEL, &input);
+            assert_eq!(
+                answered.is_ok(),
+                evaluated,
+                "case {case:?}: expected evaluated == {evaluated} for {groups} groups, got \
+                 {answered:?}"
+            );
+        }
+    }
+
     /// RULE: a utility, option or operand form whose output does not follow from ONE input is
     /// not performed at all.
     #[test]
@@ -1978,6 +2443,19 @@ mod tests {
             ("tr with an unterminated class", "tr", words(&["[:upper", "x"])),
             ("base64 with an option it has none of", "base64", words(&["-x"])),
             ("base64 with a width that is not one", "base64", words(&["-w", "wide"])),
+            ("paste with an option it has none of", PASTE_COMMAND, words(&["-z"])),
+            (
+                "paste with an escape its list does not read",
+                PASTE_COMMAND,
+                words(&["-s", "-d", r"\d"]),
+            ),
+            (
+                // "-l, --mathlib  Define the standard math library": it changes the scale every
+                // expression is computed at and defines functions of its own.
+                "bc asked for the math library",
+                CALCULATOR_COMMAND,
+                words(&["-l"]),
+            ),
             // A LANGUAGE rather than a filter: its output follows from a program, which is
             // not one input.
             ("a utility this module has none of", "awk", words(&["{print}"])),

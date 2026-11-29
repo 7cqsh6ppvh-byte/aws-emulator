@@ -17,8 +17,8 @@
 //!   session work over a machine's tree and another over a container's own layer with the
 //!   volumes mounted into it;
 //! * the file UTILITIES ([`FILE_COMMANDS`], [`perform_file_command`]) — `cat`, `ls`,
-//!   `mkdir`, `touch`, `rm`, `cp`, `mv` and `sync` — each with the output form and the
-//!   diagnostic wording the utility itself is specified to write;
+//!   `mkdir`, `touch`, `rm`, `cp`, `mv`, `sync` and `mktemp` — each with the output form and
+//!   the diagnostic wording the utility itself is specified to write;
 //! * the `test` questions that are about a FILE ([`file_test_answer`]), beside the ones about
 //!   values alone ([`crate::posix_shell_session::value_test_answer`]);
 //! * the REDIRECTIONS of the three standard streams ([`Redirections`],
@@ -143,10 +143,20 @@ pub trait ShellFiles {
 /// Each one's whole effect is on those files and on what the command writes: `cat` reads
 /// files (or its standard input), `ls` names what the files hold, `mkdir`, `touch` and `rm`
 /// change them, `cp` and `mv` DUPLICATE and RENAME what they hold ([`COPY_COMMAND`],
-/// [`MOVE_COMMAND`]), and `sync` has nothing to flush, because a write to files held in memory
-/// is in them the instant the write is performed.
-pub const FILE_COMMANDS: &[&str] =
-    &["cat", "ls", "mkdir", "touch", "rm", "sync", COPY_COMMAND, MOVE_COMMAND];
+/// [`MOVE_COMMAND`]), `sync` has nothing to flush, because a write to files held in memory
+/// is in them the instant the write is performed, and `mktemp` makes an entry under a name
+/// nothing else holds and writes that name back ([`TEMPORARY_COMMAND`]).
+pub const FILE_COMMANDS: &[&str] = &[
+    "cat",
+    "ls",
+    "mkdir",
+    "touch",
+    "rm",
+    "sync",
+    COPY_COMMAND,
+    MOVE_COMMAND,
+    TEMPORARY_COMMAND,
+];
 
 /// The utility that DUPLICATES what the files hold: "the `cp` utility shall copy the contents
 /// of `source_file` to the destination path named by `target_file`", and, in its second form,
@@ -221,6 +231,7 @@ pub fn perform_file_command(
         // data to be written": a write to these files is IN them the instant the write is
         // performed, so there is nothing pending and the utility writes nothing.
         "sync" => Some(FileCommandOutcome::succeeding()),
+        TEMPORARY_COMMAND => make_temporary(arguments, files),
         _ => None,
     }
 }
@@ -484,6 +495,272 @@ fn remove(arguments: &[String], files: &mut dyn ShellFiles) -> FileCommandOutcom
         }
     }
     outcome
+}
+
+/// The utility that makes an entry under a name nothing else holds and writes that name:
+/// "create a temporary file or directory, safely, and print its name" (`mktemp(1)`).
+///
+/// It is the one utility a script written against a machine's storage uses to name a file of
+/// its OWN — the file a program's output is collected in, the directory an archive is
+/// unpacked into — so that two runs of the same script do not write one path.
+pub const TEMPORARY_COMMAND: &str = "mktemp";
+
+/// The template that utility uses when the invocation names none: "if TEMPLATE is not
+/// specified, use `tmp.XXXXXXXXXX`, and `--tmpdir` is implied" (`mktemp(1)`).
+const DEFAULT_TEMPLATE: &str = "tmp.XXXXXXXXXX";
+
+/// The directory a template is resolved under when the invocation asks for the temporary one:
+/// "if DIR is not specified, use `$TMPDIR` if set, else `/tmp`" (`mktemp(1)`).
+///
+/// These utilities are performed over the FILES alone and read none of the variables the
+/// session holds, so the documented fallback is the directory used.
+const TEMPORARY_DIRECTORY: &str = "/tmp";
+
+/// The fewest placeholders a template carries: "TEMPLATE must contain at least 3 consecutive
+/// 'X's in last component" (`mktemp(1)`).
+const FEWEST_PLACEHOLDERS: usize = 3;
+
+/// The character a template holds the drawn part of the name as.
+const PLACEHOLDER: char = 'X';
+
+/// The characters one placeholder is replaced by, which is the alphabet the utility draws a
+/// name out of.
+const NAME_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/// How many names are drawn before the utility reports it could not make the entry: a name the
+/// files already hold is drawn again, the way the utility draws another for one that exists.
+const MOST_DRAWS: usize = 64;
+
+/// What one `mktemp` invocation asks for.
+#[derive(Debug)]
+struct TemporaryRequest {
+    /// Whether it asks for a DIRECTORY (`-d`, `--directory`) rather than a file.
+    directory: bool,
+    /// Whether it asks for a name alone (`-u`, `--dry-run`), making nothing.
+    dry_run: bool,
+    /// Whether the diagnostic of an entry that could not be made is suppressed (`-q`).
+    quiet: bool,
+    /// The template as the invocation WROTE it, which is what a diagnostic about the template
+    /// itself names.
+    written: String,
+    /// The part of the path before the placeholders, with the directory the template is
+    /// resolved under already joined on.
+    head: String,
+    /// How many placeholders the template carries.
+    placeholders: usize,
+    /// What follows them: the text after the placeholders in the template, and the suffix
+    /// `--suffix` asked for after that.
+    tail: String,
+}
+
+impl TemporaryRequest {
+    /// What `arguments` ask for, or `None` for an invocation this utility performs nothing of:
+    /// an option it does not read, one whose value is missing, and more than one template.
+    fn read(arguments: &[String]) -> Option<Self> {
+        let mut directory = false;
+        let mut dry_run = false;
+        let mut quiet = false;
+        // Whether the template is resolved under the temporary directory (`-t`, `--tmpdir`),
+        // and the directory `-p`/`--tmpdir=DIR` named for it.
+        let mut under_temporary = false;
+        let mut under: Option<String> = None;
+        let mut suffix = String::new();
+        let mut named: Option<String> = None;
+        let mut words = arguments.iter();
+        while let Some(word) = words.next() {
+            if let Some(name) = word.strip_prefix("--") {
+                let (name, inline) = match name.split_once('=') {
+                    Some((name, value)) => (name, Some(value.to_string())),
+                    None => (name, None),
+                };
+                match name {
+                    "directory" => directory = true,
+                    "dry-run" => dry_run = true,
+                    "quiet" => quiet = true,
+                    "tmpdir" => {
+                        under_temporary = true;
+                        // "--tmpdir[=DIR]": the directory is optional, and given inline.
+                        under = inline.or(under);
+                    }
+                    "suffix" => suffix = inline.or_else(|| words.next().cloned())?,
+                    _ => return None,
+                }
+                continue;
+            }
+            if let Some(letters) = word.strip_prefix('-').filter(|rest| !rest.is_empty()) {
+                let mut letters = letters.chars();
+                while let Some(letter) = letters.next() {
+                    match letter {
+                        'd' => directory = true,
+                        'u' => dry_run = true,
+                        'q' => quiet = true,
+                        't' => under_temporary = true,
+                        'p' => {
+                            // `-p DIR`: the directory is the rest of this word where it
+                            // carries one, and otherwise the word after it.
+                            let rest: String = letters.by_ref().collect();
+                            under = Some(if rest.is_empty() {
+                                words.next()?.clone()
+                            } else {
+                                rest
+                            });
+                        }
+                        _ => return None,
+                    }
+                }
+                continue;
+            }
+            // One template operand: "too many templates" is a form this performs nothing of.
+            if named.replace(word.clone()).is_some() {
+                return None;
+            }
+        }
+        // "If TEMPLATE is not specified … --tmpdir is implied."
+        let written = match named {
+            Some(named) => named,
+            None => {
+                under_temporary = true;
+                DEFAULT_TEMPLATE.to_string()
+            }
+        };
+        let resolved = if under_temporary || under.is_some() {
+            // "With --tmpdir, TEMPLATE must not be absolute."
+            if written.starts_with('/') {
+                return None;
+            }
+            let directory = under.as_deref().unwrap_or(TEMPORARY_DIRECTORY);
+            format!("{}/{written}", directory.trim_end_matches('/'))
+        } else {
+            written.clone()
+        };
+        let (head, placeholders, tail) = split_placeholders(&resolved);
+        Some(Self {
+            directory,
+            dry_run,
+            quiet,
+            written,
+            head,
+            placeholders,
+            tail: format!("{tail}{suffix}"),
+        })
+    }
+
+    /// The word the diagnostics name what is being made by: a file, or a directory.
+    fn entry(&self) -> &'static str {
+        if self.directory {
+            "directory"
+        } else {
+            "file"
+        }
+    }
+
+    /// The path of one DRAW: the template with its placeholders replaced.
+    fn drawn(&self) -> String {
+        let mut drawn = String::with_capacity(self.placeholders);
+        let mut generator = ::rand::rng();
+        for _ in 0..self.placeholders {
+            let index = ::rand::Rng::random_range(&mut generator, 0..NAME_ALPHABET.len());
+            drawn.push(char::from(NAME_ALPHABET[index]));
+        }
+        format!("{}{drawn}{}", self.head, self.tail)
+    }
+}
+
+/// `template` split at the run of placeholders it carries: what comes before them, how many
+/// there are, and what comes after.
+///
+/// The run is the LAST one the template holds, so the text after it is a suffix the name keeps
+/// (`mktemp fooXXXXXX.log` names a file ending in `.log`), and a template with none at all is
+/// split with a count of zero — which is the template the utility refuses.
+fn split_placeholders(template: &str) -> (String, usize, String) {
+    let Some(end) = template.rfind(PLACEHOLDER).map(|at| at + PLACEHOLDER.len_utf8()) else {
+        return (template.to_string(), 0, String::new());
+    };
+    let start = template[..end]
+        .trim_end_matches(PLACEHOLDER)
+        .len();
+    (
+        template[..start].to_string(),
+        template[start..end].chars().count(),
+        template[end..].to_string(),
+    )
+}
+
+/// `mktemp [-d] [-u] [-q] [-p DIR] [-t] [--suffix=SUFF] [TEMPLATE]`: an entry made under a
+/// name nothing else holds, whose path is written on standard output.
+///
+/// The name is DRAWN for each placeholder of the template, and a name the files already hold
+/// is drawn again, so two invocations of the same template name two entries. The entry is
+/// MADE before the name is written — an empty file, or a directory for `-d` — which is what
+/// makes the name one the commands after it can write to; `-u` writes the name and makes
+/// nothing, as the utility's own dry run does.
+///
+/// A template carrying too few placeholders, and a name the utility could not make an entry
+/// under, are the utility's own failures: each is reported on standard error in its own
+/// wording — unless `-q` suppresses the latter — and the command answers failure without
+/// writing a name nothing stands behind.
+fn make_temporary(
+    arguments: &[String],
+    files: &mut dyn ShellFiles,
+) -> Option<FileCommandOutcome> {
+    let request = TemporaryRequest::read(arguments)?;
+    let mut outcome = FileCommandOutcome::succeeding();
+    if request.placeholders < FEWEST_PLACEHOLDERS || request.tail.contains('/') {
+        outcome.failed_with(&format!(
+            "mktemp: too few X's in template '{}'\n",
+            request.written
+        ));
+        return Some(outcome);
+    }
+    for _ in 0..MOST_DRAWS {
+        let path = request.drawn();
+        if files.exists(&path) {
+            continue;
+        }
+        let made = if request.dry_run {
+            Ok(())
+        } else if request.directory {
+            files.make_directories(&path)
+        } else {
+            files.write(&path, "", false)
+        };
+        match made {
+            Ok(()) => {
+                outcome.output = format!("{path}\n");
+                return Some(outcome);
+            }
+            Err(refusal) => {
+                if !request.quiet {
+                    outcome.failed_with(&format!(
+                        "mktemp: failed to create {} via template '{}{}{}': {}\n",
+                        request.entry(),
+                        request.head,
+                        PLACEHOLDER.to_string().repeat(request.placeholders),
+                        request.tail,
+                        refusal.message()
+                    ));
+                } else {
+                    outcome.succeeded = false;
+                }
+                return Some(outcome);
+            }
+        }
+    }
+    // Every name drawn was already held, which is the one failure that is not the files'
+    // refusal: there is nothing left to try under this template.
+    if !request.quiet {
+        outcome.failed_with(&format!(
+            "mktemp: failed to create {} via template '{}{}{}': {}\n",
+            request.entry(),
+            request.head,
+            PLACEHOLDER.to_string().repeat(request.placeholders),
+            request.tail,
+            FileRefusal::AlreadyExists.message()
+        ));
+    } else {
+        outcome.succeeded = false;
+    }
+    Some(outcome)
 }
 
 /// The option letters a `cp` invocation here may carry, as the effect each one asks for.

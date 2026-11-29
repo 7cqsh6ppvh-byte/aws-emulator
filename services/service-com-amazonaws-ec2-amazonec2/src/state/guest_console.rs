@@ -80,6 +80,15 @@ pub const GUEST_UPTIME_PATH: &str = "/proc/uptime";
 /// The path cloud-init publishes the instance's own id to its guest at.
 pub const GUEST_INSTANCE_ID_PATH: &str = "/var/lib/cloud/data/instance-id";
 
+/// The path the init system CAPTURES the output of each boot's own program at: the
+/// `cloud-init-output.log` file, which "captures the output of each stage of cloud-init" —
+/// including what the instance's user-data program wrote to its two streams.
+///
+/// It is where a client reads back what that program produced: the console carries the same
+/// lines ([`GUEST_CONSOLE_DEVICE`]), but a console is a fixed-size buffer of the LAST boot,
+/// while this file is on the machine's own storage and is appended to by every boot.
+pub const GUEST_CLOUD_INIT_OUTPUT_LOG: &str = "/var/log/cloud-init-output.log";
+
 /// The directories a guest of this platform already has, so a program that writes into one
 /// of them does not have to make it first.
 pub const GUEST_DIRECTORIES: &[&str] = &[
@@ -762,10 +771,18 @@ fn cloud_init_line(machine: &GuestMachine, number: u32, text: &str) -> String {
 /// the machine and the boot rather than taken from a request: the same boot of the same
 /// instance always reports the same one, and two boots report different ones.
 fn cloud_init_pid(machine: &GuestMachine, number: u32) -> u32 {
-    let mixed = ::service_common::stable_hex_id(&[
-        machine.instance_id.as_str(),
-        number.to_string().as_str(),
-    ]);
+    guest_process_id(&[machine.instance_id.as_str(), number.to_string().as_str()])
+}
+
+/// The process id a program of a guest runs as, derived from `parts`.
+///
+/// The ONE derivation of a guest's process ids, so everything that reports one — the lines
+/// cloud-init writes about its own stages, and the process the machine names for a socket it is
+/// listening on ([`super::guest_sockets`]) — answers out of one rule rather than two copies of
+/// it: a guest's process ids are the guest's own, so they are derived from what the parts name
+/// rather than taken from a request, and the same parts always answer the same id.
+pub(super) fn guest_process_id(parts: &[&str]) -> u32 {
+    let mixed = ::service_common::stable_hex_id(parts);
     // Read out of the mixed hex without indexing it: the mixer's width is not this
     // function's to assume, so a shorter value answers the lowest pid rather than panicking.
     let value = mixed
@@ -773,8 +790,13 @@ fn cloud_init_pid(machine: &GuestMachine, number: u32) -> u32 {
         .and_then(|head| u32::from_str_radix(head, 16).ok())
         .unwrap_or(0);
     // The init system holds the low pids, so a guest's own services run above them.
-    1_000 + value % 30_000
+    LOWEST_GUEST_PID + value % GUEST_PID_RANGE
 }
+
+/// The lowest process id a program of a guest runs as — the init system holds the ones below it
+/// — and how many ids they are derived across.
+const LOWEST_GUEST_PID: u32 = 1_000;
+const GUEST_PID_RANGE: u32 = 30_000;
 
 /// The command line the kernel of this guest reports being booted with.
 fn guest_command_line(machine: &GuestMachine) -> String {
@@ -946,8 +968,18 @@ fn run_guest_program(
     // The programs this machine has installed in it, which a boot script reads the
     // instance's own facts with ([`super::guest_metadata`]) and installs and starts its
     // services with ([`super::guest_services`]).
+    //
+    // The initialisation of this boot has NOT finished while this program is being performed:
+    // the user-data program IS a step of it, so what it is told about it is that it is still
+    // running ([`super::guest_cloud_init`]).
     .with_environment_programs(super::guest_services::installed_programs(
-        machine, services, disks,
+        machine,
+        services,
+        disks,
+        super::guest_cloud_init::BootStage {
+            booted_at,
+            finished: false,
+        },
     ));
     // The instant the boot happened is the console's, and it is also what the kernel counts
     // this boot's uptime from ([`GUEST_UPTIME_PATH`]), which the tree above publishes.
@@ -963,7 +995,18 @@ fn run_guest_program(
     // ([`super::guest_services::GuestRuntime::unperformed_program`]).
     services.note_unresolved_commands(session.unresolved_commands());
     let logged: Vec<String> = session.output().to_vec();
-    let volume = session.into_volume().unwrap_or_default();
+    let mut volume = session.into_volume().unwrap_or_default();
+    // What the program wrote is also CAPTURED on the machine's own storage, where the init
+    // system puts it ([`GUEST_CLOUD_INIT_OUTPUT_LOG`]): that file is how a client reads back
+    // what the instance's own program produced, long after the boot that produced it, and a
+    // later boot APPENDS to what an earlier one left there — which is what makes the file the
+    // record of every boot of the machine rather than of the last one.
+    if !logged.is_empty() {
+        let captured: String = logged.iter().map(|line| format!("{line}\n")).collect();
+        // A machine whose storage will hold no more keeps what it already holds, exactly as it
+        // does for a file the program itself writes.
+        volume.write(GUEST_CLOUD_INIT_OUTPUT_LOG, &captured, true);
+    }
     let mut written: Vec<GuestOutput> = volume
         .device_lines(GUEST_CONSOLE_DEVICE)
         .iter()

@@ -190,6 +190,16 @@ pub struct GuestRuntime {
     /// filesystem holds against that file, which is what `fallocate` takes and what the
     /// filesystem reports in use from then on.
     pub reserved: BTreeMap<String, i64>,
+    /// The units the machine's IMAGE ships enabled ([`super::guest_sockets::SSH_DAEMON`]) that a
+    /// program of this guest has STOPPED.
+    ///
+    /// Such a unit is running from the moment the init system of the machine comes up, so what
+    /// a reader of the machine has to be told is which of them something has since stopped,
+    /// rather than which of them are running.
+    ///
+    /// A fact of the BOOT, so it does not survive one ([`Self::restarted`]): the init system
+    /// starts the units the image enables again on every boot.
+    pub stopped: BTreeSet<String>,
     /// Whether this boot's own program asked for a command this emulator performs NOTHING of
     /// — a program name nothing of the guest resolved
     /// (`::service_common::posix_shell_session::ShellSession::unresolved_commands`).
@@ -230,6 +240,9 @@ impl GuestRuntime {
             // The space a file holds on the filesystem is on the machine's storage, so it
             // survives a boot exactly as the file it was reserved for does.
             reserved: self.reserved.clone(),
+            // ... and a unit of the IMAGE that a program of the earlier boot stopped is running
+            // again: the init system starts the units the image enables on every boot.
+            stopped: BTreeSet::new(),
             // What a program of the EARLIER boot asked for is not what this machine runs now:
             // the servers it has are the ones the init system started again, which this
             // emulator holds — so what it listens on is known again until this boot's own
@@ -475,6 +488,11 @@ impl GuestServices {
         if let Some(agent) = super::guest_agents::agent_unit_named(unit) {
             return self.control_agent(verb, agent, unit, now, host, files);
         }
+        // The unit the machine's IMAGE ships enabled, which the init system of this machine has
+        // started before anything of the guest's own ran ([`super::guest_sockets`]).
+        if unit == super::guest_sockets::SSH_DAEMON {
+            return self.control_image_unit(verb, unit);
+        }
         let known = package_named(unit);
         let answered = |status: i32, line: String| {
             Some(ProgramOutcome {
@@ -555,6 +573,52 @@ impl GuestServices {
                 status: SUCCESS,
                 output: Vec::new(),
             }),
+            // Every other verb is one this guest's control program performs nothing of.
+            _ => None,
+        }
+    }
+
+    /// Perform one verb of the init system's control program on a unit the machine's IMAGE ships
+    /// ENABLED ([`super::guest_sockets::SSH_DAEMON`]).
+    ///
+    /// Such a unit is active from the moment the init system of the machine came up, so it is
+    /// ACTIVE unless a program of this guest stopped it ([`GuestRuntime::stopped`]) — which is
+    /// also what decides whether the socket it listens on is one the machine reports
+    /// ([`super::guest_sockets::listening_sockets`]) — and it is ENABLED, because the image
+    /// ships it so.
+    ///
+    /// Disabling it changes which units the init system starts at the NEXT boot, which a machine
+    /// of this emulator takes from its image: it changes nothing of this boot, and the unit keeps
+    /// running, exactly as a disable of a running unit does on a machine.
+    fn control_image_unit(&self, verb: &str, unit: &str) -> Option<ProgramOutcome> {
+        let changed = Some(ProgramOutcome {
+            status: SUCCESS,
+            output: Vec::new(),
+        });
+        let answered = |status: i32, line: &str| {
+            Some(ProgramOutcome {
+                status,
+                output: vec![line.to_string()],
+            })
+        };
+        match verb {
+            "start" | "restart" | "reload-or-restart" | "try-restart" | "reload" => {
+                self.held().stopped.remove(unit);
+                changed
+            }
+            "stop" => {
+                self.held().stopped.insert(unit.to_string());
+                changed
+            }
+            "enable" | "disable" => changed,
+            "is-active" | "status" => {
+                if self.held().stopped.contains(unit) {
+                    answered(UNIT_INACTIVE, "inactive")
+                } else {
+                    answered(SUCCESS, "active")
+                }
+            }
+            "is-enabled" => answered(SUCCESS, "enabled"),
             // Every other verb is one this guest's control program performs nothing of.
             _ => None,
         }
@@ -835,8 +899,10 @@ impl ::service_common::posix_shell_volume::DatagramSink for GuestServices {
 /// that lists its block devices ([`super::guest_block_devices`]), the ones that perform I/O
 /// THROUGH one ([`super::guest_disk_io`], which change `disks`), the one that reads the clock
 /// ([`super::guest_clock`]), the ones that report its own root FILESYSTEM
-/// ([`super::guest_filesystem`]) and the ones that report what is MOUNTED into it
-/// ([`super::guest_mounts`]).
+/// ([`super::guest_filesystem`]), the ones that report what is MOUNTED into it
+/// ([`super::guest_mounts`]), the one that reports the SOCKETS it is listening on
+/// ([`super::guest_sockets`]) and the one that reports the INITIALISATION of the boot `stage`
+/// is of ([`super::guest_cloud_init`]).
 ///
 /// The ONE construction of them, so the boot's own user-data program and a command something
 /// later sends the guest have the same programs over the same machine.
@@ -845,6 +911,7 @@ pub fn installed_programs(
     machine: &GuestMachine,
     services: &GuestServices,
     disks: &super::guest_disk_io::GuestDisks,
+    stage: super::guest_cloud_init::BootStage,
 ) -> Box<dyn EnvironmentPrograms> {
     let own: Box<dyn EnvironmentPrograms> = Box::new(GuestEnvironment {
         metadata: super::guest_metadata::guest_programs(machine),
@@ -903,10 +970,25 @@ pub fn installed_programs(
         None => own,
     };
     // ... and the ones that report the filesystems mounted into it, which every machine has
-    // (what they answer is what the session's own mount table holds), asked last for the same
-    // reason — which is also what lets the FILESYSTEM form of `stat` reach that module once the
-    // file form above has performed nothing of it.
-    ::service_common::posix_shell_session::layered(own, super::guest_mounts::mount_programs())
+    // (what they answer is what the session's own mount table holds), asked after the programs
+    // above for the same reason — which is also what lets the FILESYSTEM form of `stat` reach
+    // that module once the file form above has performed nothing of it.
+    let own =
+        ::service_common::posix_shell_session::layered(own, super::guest_mounts::mount_programs());
+    // ... and the one that reports the SOCKETS this machine is listening on
+    // ([`super::guest_sockets`]), which answers out of the services it is running at the instant
+    // the program runs, asked after the programs above for the same reason.
+    let own = ::service_common::posix_shell_session::layered(
+        own,
+        super::guest_sockets::socket_programs(machine, services),
+    );
+    // ... and the one that reports the INITIALISATION of this boot
+    // ([`super::guest_cloud_init`]), which every machine of this emulator is brought up by,
+    // asked last for the same reason.
+    ::service_common::posix_shell_session::layered(
+        own,
+        super::guest_cloud_init::cloud_init_programs(stage),
+    )
 }
 
 /// Everything one guest has installed, as one environment.

@@ -428,7 +428,18 @@ impl ComAmazonawsEc2Amazonec2State {
         // services with ([`super::guest_services`]) — the same programs the boot's own
         // program has — and, under them, the ones the caller installed.
         .with_environment_programs({
-            let own = super::guest_services::installed_programs(&machine, &services, &disks);
+            let own = super::guest_services::installed_programs(
+                &machine,
+                &services,
+                &disks,
+                // The boot this machine is up on has been materialised, so the
+                // initialisation of it has finished: a program delivered to the guest
+                // afterwards is told so ([`super::guest_cloud_init`]).
+                super::guest_cloud_init::BootStage {
+                    booted_at,
+                    finished: true,
+                },
+            );
             match supplied {
                 Some(supplied) => layered(own, supplied),
                 None => own,

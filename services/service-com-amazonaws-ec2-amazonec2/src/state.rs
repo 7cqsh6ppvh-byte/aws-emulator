@@ -2905,6 +2905,17 @@ pub mod volume_telemetry;
 /// for the same reason.
 pub mod guest_clock;
 
+/// The SOCKETS one instance's guest is LISTENING on — the daemon its image ships enabled, the
+/// servers its own program started and the listener of its agent — and the program it reports
+/// them with. A SUBMODULE for the same reason [`image_usage_reports`] is one, and re-exported
+/// the way [`guest_memory`] is and for the same reason.
+pub mod guest_sockets;
+
+/// What one instance's GUEST reports about the INITIALISATION of its own boot, and the program
+/// it reports it with. A SUBMODULE for the same reason [`image_usage_reports`] is one, and
+/// re-exported the way [`guest_memory`] is and for the same reason.
+pub mod guest_cloud_init;
+
 /// The BYTES one EBS volume holds for the guests it is attached to, as the device's own blocks —
 /// sparse, so a large device costs what was written. A SUBMODULE for the same reason
 /// [`image_usage_reports`] is one, and reached through its own module the way [`guest_memory`] is.

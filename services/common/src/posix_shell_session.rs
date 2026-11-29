@@ -283,6 +283,7 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     BREAK_COMMAND,
     CONTINUE_COMMAND,
     SEQUENCE_COMMAND,
+    EXPRESSION_COMMAND,
 ];
 
 /// The built-ins that leave the enclosing LOOP: `break` — "exit from the smallest enclosing
@@ -299,6 +300,23 @@ const CONTINUE_COMMAND: &str = "continue";
 /// (`for i in $(seq 6)`). Its whole effect is the lines it writes, which is why every session
 /// performs it ([`ShellSession::run_sequence`]).
 const SEQUENCE_COMMAND: &str = "seq";
+
+/// The utility that writes the VALUE of the expression its ARGUMENTS make: "expr — evaluate
+/// arguments as an expression", which is how a program written for a shell with no arithmetic
+/// expansion of its own computes one (`total=$(expr $total + $i)`). Its whole effect is the
+/// line it writes and the status it answers, which is why every session performs it
+/// ([`ShellSession::run_expression`]).
+const EXPRESSION_COMMAND: &str = "expr";
+
+/// The words of that expression which are OPERATORS rather than values: the arithmetic ones and
+/// the grouping a program writes around them.
+///
+/// Every other word of the expression has to be an integer: a word that is neither is an
+/// expression this utility does not evaluate — its STRING operators (`:` and the ones that
+/// compare or join strings) are forms whose value does not follow from arithmetic at all — so
+/// the invocation answers the status the utility answers for one rather than a number read out
+/// of a word that is not one.
+const EXPRESSION_OPERATORS: &[&str] = &["+", "-", "*", "/", "%", "(", ")"];
 
 /// The built-in utility that changes the OPTIONS the shell performs the rest of the program
 /// under ([`ShellOption`]), which is what a script's own first line does.
@@ -625,7 +643,9 @@ pub trait ProgramFiles {
 /// path, which is how a machine's init system runs one line and how a script left in the
 /// tree is run — `.` (with its bash `source` spelling) performs the commands of a file the
 /// tree holds in this same session, which is how a program reads a file of assignments the
-/// environment published to it, and `sleep` states the TIME the program took
+/// environment published to it, `mktemp` makes an entry of the tree under a name nothing else
+/// holds and writes that name ([`posix_shell_files::TEMPORARY_COMMAND`]), and `sleep` states
+/// the TIME the program took
 /// ([`ShellSession::slept`]). A session given neither tree provides none of them: a
 /// directory, a removal, a nested program and a file to read commands from are what an
 /// environment with storage of its own has, and such a session's tree is only the files its
@@ -652,6 +672,7 @@ pub const VOLUME_COMMANDS: &[&str] = &[
     ".",
     "source",
     "sleep",
+    posix_shell_files::TEMPORARY_COMMAND,
 ];
 
 /// The command of [`VOLUME_COMMANDS`] that FLUSHES what was written to the tree, performed by
@@ -704,6 +725,83 @@ const LIST_COMMAND: &str = "ls";
 /// process build is bounded here rather than by the numbers it was given. Far above the few a
 /// retry loop iterates over and far below what would cost this process anything noticeable.
 const MAX_SEQUENCE_NUMBERS: usize = 4_096;
+
+/// The variable a shell publishes the FIELD SEPARATORS in, which is what the result of an
+/// expansion performed on an unquoted word is split on.
+const FIELD_SEPARATOR_VARIABLE: &str = "IFS";
+
+/// The separators a word's expansions are split on when the session publishes none of its own:
+/// "if IFS is not set, the shell shall behave as if the value of IFS is <space>, <tab> and
+/// <newline>" (POSIX, IFS).
+const DEFAULT_FIELD_SEPARATORS: &str = " \t\n";
+
+/// What the expression `arguments` make comes to, or `None` for one [`EXPRESSION_COMMAND`] does
+/// not evaluate ([`EXPRESSION_OPERATORS`]).
+///
+/// The words are JOINED and read by the grammar this workspace reads an arithmetic expansion
+/// with, so one evaluator answers both — and the joined text is held to `bounds` first
+/// ([`within_parse_bounds`]), which is what keeps the grammar's own recursion in range over text
+/// a program's expansions materialised. The expression carries no variable: a program's own
+/// values reach this utility already expanded, and a word that is not an integer is refused
+/// above rather than read as a name.
+fn expression_value(arguments: &[String], bounds: &Bounds) -> Option<i64> {
+    if arguments.is_empty() {
+        return None;
+    }
+    for word in arguments {
+        if !EXPRESSION_OPERATORS.contains(&word.as_str()) && word.parse::<i64>().is_err() {
+            return None;
+        }
+    }
+    let written = arguments.join(" ");
+    if !within_parse_bounds(&written, bounds) {
+        return None;
+    }
+    let expression = ::brush_parser::arithmetic::parse(&written).ok()?;
+    posix_shell_arithmetic::evaluate(&expression, MOST_ARITHMETIC_DEPTH, &mut NoVariables)
+}
+
+/// The variables an [`EXPRESSION_COMMAND`] expression reads, which are none: its words reach it
+/// already expanded by the shell that ran it.
+#[derive(Debug)]
+struct NoVariables;
+
+impl ArithmeticVariables for NoVariables {
+    fn arithmetic_value(&self, _name: &str) -> Option<String> {
+        None
+    }
+
+    fn set_arithmetic_value(&mut self, _name: &str, _value: i64) -> bool {
+        false
+    }
+}
+
+/// Whether the result of expanding `text` is SPLIT into fields: a word is split when it carries
+/// an expansion and none of that expansion is quoted.
+///
+/// "The shell shall … treat as a field … the results of expansions", and a quoted expansion
+/// is one field however many separators its value carries — which is what `"$held"` is written
+/// for. A word carrying no expansion at all is one field too: the grammar has already split the
+/// line into words, so the separators inside such a word were quoted when it was read. The test
+/// is therefore made on the word AS WRITTEN, before anything of it is expanded, and it is
+/// deliberately conservative: a word mixing a quoted piece with an unquoted expansion is left as
+/// the one field it is today rather than split on a guess about which of its bytes came from
+/// which piece.
+fn splits_into_fields(text: &str) -> bool {
+    text.contains(['$', '`']) && !text.contains(['"', '\''])
+}
+
+/// How deeply ONE arithmetic expansion's expression is walked.
+///
+/// Not the depth a WORD's pieces are walked to ([`Bounds::word_depth`]): an expression a program
+/// BUILDS out of a column of values carries one term per value — summing what `seq` wrote is a
+/// hundred of them (`$(( $(seq 1 100 | tr '\n' +)0 ))`) — and evaluating it costs a level of
+/// recursion per operator, so what it needs is a bound on the EXPRESSION rather than on the
+/// nesting of a quoted word. The EMULATOR's own number, far above the terms such an expression
+/// carries and far below what the stack a session's run is performed on holds; the TEXT the
+/// expression is read out of is bounded before it is parsed at all
+/// ([`within_parse_bounds`]).
+const MOST_ARITHMETIC_DEPTH: usize = 1_024;
 
 /// The commands that only change HOW the command after them is run, and are therefore not
 /// commands of their own: `nohup` — "invoke a utility immune to hangups", whose operands are
@@ -2248,20 +2346,29 @@ impl ShellSession {
         self.config.statuses.success
     }
 
-    /// `for NAME in WORD…; do LIST; done`: the body once per word, with the loop's variable
-    /// holding that word. A `for` with no word list at all iterates over nothing here —
-    /// there are no positional parameters for it to take.
+    /// `for NAME in WORD…; do LIST; done`: the body once per FIELD its words come to, with the
+    /// loop's variable holding that field. A `for` with no word list at all iterates over
+    /// nothing here — there are no positional parameters for it to take.
+    ///
+    /// The fields are not the words as written: an unquoted expansion is SPLIT
+    /// ([`Self::expanded_fields`]), so `for i in $(seq 1 100)` iterates once per number that
+    /// command wrote, and a word whose expansion came to nothing contributes no iteration at
+    /// all.
     fn run_for_clause(&mut self, clause: &::brush_parser::ast::ForClauseCommand) -> i32 {
         let mut status = self.config.statuses.success;
         let Some(values) = clause.values.as_ref() else {
             return status;
         };
         self.loop_depth = self.loop_depth.saturating_add(1);
+        let mut fields: Vec<String> = Vec::new();
         for word in values {
-            let Some(value) = self.expand_word(&word.value) else {
+            let Some(expanded) = self.expanded_fields(&word.value) else {
                 self.loop_depth = self.loop_depth.saturating_sub(1);
                 return self.config.statuses.could_not_run;
             };
+            fields.extend(expanded);
+        }
+        for value in fields {
             if !self.set_variable(clause.variable_name.clone(), value) {
                 self.loop_depth = self.loop_depth.saturating_sub(1);
                 return self.config.statuses.could_not_run;
@@ -2283,6 +2390,39 @@ impl ShellSession {
         }
         self.loop_depth = self.loop_depth.saturating_sub(1);
         status
+    }
+
+    /// The FIELDS one word of a command line comes to: what it expands to, SPLIT the way a
+    /// shell splits the result of an expansion it performed on an unquoted word — "the shell
+    /// shall treat as a field … the results of expansions" (POSIX, Field Splitting).
+    ///
+    /// A word carrying no expansion at all is one field: the grammar has already split the line
+    /// into words, so the blanks inside such a word are quoted ones. A word whose expansion is
+    /// QUOTED is one field too — "the result shall be one field" — which is what `"$held"` is
+    /// written for. The separators are the ones the session publishes
+    /// ([`FIELD_SEPARATOR_VARIABLE`]), and the blanks a shell starts with where it publishes
+    /// none: a run of them is one separator and leading or trailing ones leave no field, which
+    /// is how a shell splits on blanks — so an expansion that came to nothing, or to blanks
+    /// alone, contributes no field.
+    fn expanded_fields(&mut self, text: &str) -> Option<Vec<String>> {
+        let expanded = self.expand_word(text)?;
+        if !splits_into_fields(text) {
+            return Some(vec![expanded]);
+        }
+        let separators = self
+            .variable(FIELD_SEPARATOR_VARIABLE)
+            .map_or_else(|| DEFAULT_FIELD_SEPARATORS.to_string(), str::to_string);
+        // "If the value of IFS is null, no field splitting shall be performed."
+        if separators.is_empty() {
+            return Some(vec![expanded]);
+        }
+        Some(
+            expanded
+                .split(|character| separators.contains(character))
+                .filter(|field| !field.is_empty())
+                .map(str::to_string)
+                .collect(),
+        )
     }
 
     /// Perform a simple command: its variable assignments and its redirections, then the
@@ -2323,10 +2463,10 @@ impl ShellSession {
         for item in prefix.into_iter().flatten() {
             match item {
                 ::brush_parser::ast::CommandPrefixOrSuffixItem::Word(word) => {
-                    let Some(expanded) = self.expand_word(&word.value) else {
+                    let Some(expanded) = self.expanded_fields(&word.value) else {
                         return self.config.statuses.could_not_run;
                     };
-                    words.push(expanded);
+                    words.extend(expanded);
                 }
                 ::brush_parser::ast::CommandPrefixOrSuffixItem::AssignmentWord(assignment, _) => {
                     let Some(pair) = self.assignment_of(assignment) else {
@@ -2351,8 +2491,16 @@ impl ShellSession {
         // a variable this session sets.
         for item in suffix.into_iter().flatten() {
             match item {
-                ::brush_parser::ast::CommandPrefixOrSuffixItem::Word(word)
-                | ::brush_parser::ast::CommandPrefixOrSuffixItem::AssignmentWord(_, word) => {
+                ::brush_parser::ast::CommandPrefixOrSuffixItem::Word(word) => {
+                    let Some(expanded) = self.expanded_fields(&word.value) else {
+                        return self.config.statuses.could_not_run;
+                    };
+                    words.extend(expanded);
+                }
+                // An ASSIGNMENT-form word is not split: "the fields … that are the result of
+                // expansions in an assignment are not field split", which is what makes
+                // `export NAME="$(…)"` and `export NAME=$(…)` the one value they both are.
+                ::brush_parser::ast::CommandPrefixOrSuffixItem::AssignmentWord(_, word) => {
                     let Some(expanded) = self.expand_word(&word.value) else {
                         return self.config.statuses.could_not_run;
                     };
@@ -2367,8 +2515,27 @@ impl ShellSession {
             }
         }
         let name = match simple.word_or_name.as_ref() {
-            Some(word) => match self.expand_word(&word.value) {
-                Some(expanded) => Some(expanded),
+            Some(word) => match self.expanded_fields(&word.value) {
+                // A name word that splits into several fields is the command its FIRST field
+                // names, with the fields after it as that command's own first words — which is
+                // what a program held in a variable (`$held --now`) is run as.
+                Some(mut fields) if !fields.is_empty() => {
+                    let named = fields.remove(0);
+                    for (at, field) in fields.into_iter().enumerate() {
+                        words.insert(at, field);
+                    }
+                    Some(named)
+                }
+                // A name whose expansion came to no field at all leaves the command's own
+                // first WORD as its name, the way a shell runs `$empty --now`: the words of a
+                // command line are its fields, and the first of them is the command.
+                Some(_) => {
+                    if words.is_empty() {
+                        None
+                    } else {
+                        Some(words.remove(0))
+                    }
+                }
                 None => return self.config.statuses.could_not_run,
             },
             None => None,
@@ -3405,8 +3572,38 @@ impl ShellSession {
             SET_COMMAND => self.run_set(arguments, redirections),
             BREAK_COMMAND | CONTINUE_COMMAND => self.run_loop_control(name, arguments),
             SEQUENCE_COMMAND => self.run_sequence(arguments, redirections),
+            EXPRESSION_COMMAND => self.run_expression(arguments, redirections),
             _ => self.config.statuses.could_not_run,
         }
+    }
+
+    /// Perform `expr`: write the VALUE of the expression its arguments make.
+    ///
+    /// The words are the expression — the shell has already expanded and split them — and what
+    /// they come to is computed by the one evaluator this workspace has for such an expression
+    /// ([`super::posix_shell_arithmetic`]), whose operators and integer semantics are this
+    /// utility's own. The value is written on one line, and the status is the utility's: "0 if
+    /// the expression is neither null nor 0", 1 when it is, and the status it answers an
+    /// expression it cannot evaluate with ("2 — invalid expression") — a word that is neither an
+    /// integer nor one of [`EXPRESSION_OPERATORS`], an expression past the bounds a program's
+    /// text is read under, one the grammar does not read, and one with no value at all, a
+    /// division by zero among them.
+    ///
+    /// The words are a program's own text, so the text they make is held to the SAME bounds a
+    /// line of that program is read under ([`within_parse_bounds`]) before anything parses it:
+    /// reading an expression costs the grammar a level of recursion per group it nests, and that
+    /// recursion is what those bounds keep in range.
+    fn run_expression(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
+        let Some(value) = expression_value(arguments, &self.config.bounds) else {
+            return self.config.statuses.syntax_error;
+        };
+        if !self.write_stdout(&format!("{value}\n"), redirections) {
+            return self.config.statuses.failure;
+        }
+        if value == 0 {
+            return self.config.statuses.failure;
+        }
+        self.config.statuses.success
     }
 
     /// Perform `set`: turn the shell OPTIONS its words name on (`-`) or off (`+`), for the
@@ -4259,8 +4456,8 @@ impl ShellSession {
             return None;
         }
         let expression = ::brush_parser::arithmetic::parse(&resolved).ok()?;
-        let depth = self.config.bounds.word_depth;
-        let value = posix_shell_arithmetic::evaluate(&expression, depth, self)?;
+        let value =
+            posix_shell_arithmetic::evaluate(&expression, MOST_ARITHMETIC_DEPTH, self)?;
         Some(value.to_string())
     }
 
