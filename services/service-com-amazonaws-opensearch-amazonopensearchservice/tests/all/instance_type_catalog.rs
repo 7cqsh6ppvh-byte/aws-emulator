@@ -106,11 +106,12 @@ const PREVIOUS_GENERATION_FAMILIES: [&str; 8] = ["c4", "d2", "i2", "m3", "m4", "
 /// hot-tier families.
 const WARM_FAMILY: &str = "ultrawarm1";
 
-/// The previous-generation BURSTABLE instance types, which the catalog offers on the
-/// ELASTICSEARCH line alone: the `t3` family succeeded them, and the OpenSearch line carries
-/// that one instead, so no OpenSearch release offers these. Read off the published catalog by
-/// [`the_previous_generation_burstable_family_is_offered_on_the_elasticsearch_line_alone`]
-/// rather than asserted against the service's own table.
+/// The previous-generation BURSTABLE instance types, which the catalog offers on every
+/// release it publishes: the `t3` family succeeded them, and the service still publishes
+/// this one beside it, with no engine prerequisite of its own — so both engine lines offer
+/// them. Read off the published catalog by
+/// [`the_previous_generation_burstable_family_is_offered_on_every_release`] rather than
+/// asserted against the service's own table.
 pub(crate) const PREVIOUS_GENERATION_BURSTABLE: [&str; 3] =
     ["t2.micro.search", "t2.small.search", "t2.medium.search"];
 
@@ -410,9 +411,8 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
     // The catalog is the SERVICE's and not the modelled value set: that set is an older
     // SNAPSHOT of this catalog — it declares neither the families the service has
     // published since nor their sizes — so it bounds what a REQUEST may carry rather than
-    // what a listing reports. A release's listing therefore carries types outside it, and
-    // is still narrower than the whole catalog, because a listing is the types one RELEASE
-    // offers. A listing read off the enum could not answer this.
+    // what a listing reports. A release's listing therefore carries types outside it. A
+    // listing read off the enum could not answer this.
     for version in ["OpenSearch_2.15", "OpenSearch_2.19", "Elasticsearch_7.10"] {
         let reported = instance_types(&whole_listing(&emulator, version, "").await);
         assert!(
@@ -424,6 +424,14 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
              does not declare, got {} entries",
             reported.len()
         );
+    }
+
+    // A listing is the types ONE release offers, so a release that predates a generation
+    // the catalog carries publishes less than the whole of it — on either engine line.
+    // (A release that predates none of them offers the catalog whole, which is why the
+    // claim is made about releases that do.)
+    for version in ["OpenSearch_2.15", "Elasticsearch_7.10"] {
+        let reported = instance_types(&whole_listing(&emulator, version, "").await);
         assert!(
             reported.len() < published_instance_types().len(),
             "case {version}: expected one release's catalog to be narrower than the whole \
@@ -432,6 +440,30 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
             published_instance_types().len()
         );
     }
+
+    // ... while a release that predates NONE of those prerequisites offers the catalog
+    // whole: a family is gated on the release it arrived in and on nothing else — no family
+    // is scoped to an engine LINE — so a current release loses nothing to the gates. The
+    // release asked is the newest of the version table rather than a name written here, so
+    // the case states the rule rather than one release.
+    let newest_release = *VERSIONS
+        .iter()
+        .max_by_key(|version| (is_opensearch(version), parse(version).1, parse(version).2))
+        .expect("the version table is not empty");
+    let whole: BTreeSet<String> = published_instance_types()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let newest: BTreeSet<String> =
+        instance_types(&whole_listing(&emulator, newest_release, "").await)
+            .into_iter()
+            .collect();
+    let withheld: Vec<&String> = whole.difference(&newest).collect();
+    assert!(
+        withheld.is_empty(),
+        "case {newest_release}: expected a release past every published prerequisite to \
+         offer the whole catalog, withheld {withheld:?}"
+    );
 
     // Nor is the ORDER that set's, which is sorted: the catalog is published family by
     // family, and its groups are not in name order.
@@ -471,11 +503,16 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
     }
 
     // The catalog is not filtered by instance GENERATION: a previous-generation family
-    // is published for a current release too, after the current generations — every one of
-    // them except the burstable previous generation, which the OpenSearch line does not
-    // carry at all ([`PREVIOUS_GENERATION_BURSTABLE`]).
+    // is published for a current release too, after the current generations — the burstable
+    // previous generation ([`PREVIOUS_GENERATION_BURSTABLE`]) among them, since none of them
+    // carries an engine prerequisite.
     let current = instance_types(&whole_listing(&emulator, "OpenSearch_2.19", "").await);
-    for previous_generation in ["c4.4xlarge.search", "m4.large.search", "r4.2xlarge.search"] {
+    for previous_generation in [
+        "c4.4xlarge.search",
+        "m4.large.search",
+        "r4.2xlarge.search",
+        "t2.small.search",
+    ] {
         assert!(
             current.contains(&previous_generation.to_string()),
             "case {previous_generation} on OpenSearch_2.19: expected the catalog to carry \
@@ -483,7 +520,8 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
             current.len()
         );
     }
-    // And the Elasticsearch line carries the burstable one, which is where it is published.
+    // And the Elasticsearch line carries them as well, so the generation is not keyed on
+    // the engine line either.
     let legacy = instance_types(&whole_listing(&emulator, "Elasticsearch_7.10", "").await);
     assert!(
         legacy.contains(&"t2.small.search".to_string()),
@@ -539,16 +577,10 @@ async fn the_listing_is_the_catalog_the_named_release_offers() {
         );
     }
 
-    // A release offers at least what an earlier release of the SAME LINE offers: a family is
+    // A release offers at least what an earlier release of the succession offers: a family is
     // introduced for a release and is offered from it onwards, so the catalog grows along the
-    // succession and loses nothing. Across the FORK the rule is weaker, because one family did
-    // not cross it: the burstable previous generation the OpenSearch line does not carry
-    // ([`PREVIOUS_GENERATION_BURSTABLE`]), which is the only thing an OpenSearch release may
-    // have lost from an Elasticsearch one.
-    let crosses_the_fork: BTreeSet<String> = PREVIOUS_GENERATION_BURSTABLE
-        .iter()
-        .map(|instance_type| (*instance_type).to_string())
-        .collect();
+    // succession and loses nothing — across the engine-line FORK as well, since a family is
+    // gated on the release it arrived in and on nothing else.
     for earlier in VERSIONS {
         for later in VERSIONS {
             let same_line = parse(earlier).0 == parse(later).0;
@@ -568,10 +600,7 @@ async fn the_listing_is_the_catalog_the_named_release_offers() {
                 instance_types(&whole_listing(&emulator, later, "").await)
                     .into_iter()
                     .collect();
-            let lost: Vec<&String> = earlier_types
-                .difference(&later_types)
-                .filter(|instance_type| same_line || !crosses_the_fork.contains(*instance_type))
-                .collect();
+            let lost: Vec<&String> = earlier_types.difference(&later_types).collect();
             assert!(
                 lost.is_empty(),
                 "case {earlier} -> {later}: expected a release to offer every instance \
@@ -582,21 +611,20 @@ async fn the_listing_is_the_catalog_the_named_release_offers() {
 }
 
 #[tokio::test]
-async fn the_previous_generation_burstable_family_is_offered_on_the_elasticsearch_line_alone() {
+async fn the_previous_generation_burstable_family_is_offered_on_every_release() {
     let emulator = Emulator::new();
 
     // Every release of the version table, so the rule is read off the published catalog on
-    // both engine lines: the burstable previous generation is offered on every Elasticsearch
-    // release, however early or late, and on no OpenSearch release — the T3 family succeeded
-    // it there, so a domain of an OpenSearch release cannot be provisioned on one.
+    // both engine lines: the burstable previous generation carries no engine prerequisite, so
+    // it is offered on every release the service publishes — however early or late, and on
+    // the OpenSearch line as much as on the Elasticsearch one.
     for version in VERSIONS {
         let offered = instance_types(&whole_listing(&emulator, version, "").await);
         for instance_type in PREVIOUS_GENERATION_BURSTABLE {
-            assert_eq!(
+            assert!(
                 offered.contains(&instance_type.to_string()),
-                !is_opensearch(version),
                 "case {instance_type} on {version}: expected the burstable previous generation \
-                 to be offered on the Elasticsearch line alone, got {} entries",
+                 to be offered on every release, got {} entries",
                 offered.len()
             );
         }
@@ -796,16 +824,10 @@ async fn a_feature_available_on_one_release_stays_available_on_a_later_one() {
                 let instance_type = instance_types(std::slice::from_ref(entry))
                     .pop()
                     .expect("one entry has one InstanceType");
-                // A family the later release's engine offers no entry of carries no
-                // feature forward: every type an earlier listing published is in the later
-                // one, EXCEPT across the fork, where the burstable previous generation did
-                // not cross ([`PREVIOUS_GENERATION_BURSTABLE`]).
+                // Every type an earlier listing published is in the later one, across the
+                // engine-line fork as well, so each of them has a successor entry whose
+                // features can be compared with the earlier one's.
                 let case = format!("{instance_type}: {earlier} -> {later}");
-                if earlier_engine != later_engine
-                    && PREVIOUS_GENERATION_BURSTABLE.contains(&instance_type.as_str())
-                {
-                    continue;
-                }
                 let successor = later_listing
                     .iter()
                     .find(|candidate| candidate["InstanceType"].as_str() == Some(&instance_type))

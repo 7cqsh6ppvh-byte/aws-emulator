@@ -262,7 +262,8 @@ async fn a_published_type_the_release_does_not_offer_is_answered_rather_than_ref
     // the read is taken for, so asking for its zones on a release that does not offer it is
     // not the zone refusal: the listing it narrows simply reports no entry.
     for (instance_type, version) in [
-        ("t2.micro.search", "OpenSearch_2.11"),
+        ("t4g.small.search", "Elasticsearch_7.8"),
+        ("ultrawarm1.medium.search", "Elasticsearch_6.7"),
         ("or1.medium.search", "Elasticsearch_7.10"),
         ("c6g.8xlarge.search", "Elasticsearch_7.8"),
     ] {

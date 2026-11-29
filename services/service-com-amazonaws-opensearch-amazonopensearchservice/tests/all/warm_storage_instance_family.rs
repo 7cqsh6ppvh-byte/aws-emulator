@@ -61,16 +61,19 @@ fn unavailable_message(requested_type: &str) -> String {
 /// the listing release offers, at the sizes the published catalog offers them in
 /// (`smithy_query(query="shape",shape="OpenSearchPartitionInstanceType")` lists them, and
 /// `ListInstanceTypeDetails` reports `WarmEnabled` false for each — which is the same
-/// capability this rule reads). The burstable family the service offers on the
-/// Elasticsearch line alone is not among them, since this suite reads ONE OpenSearch
-/// release.
-const WITHOUT_WARM_STORAGE: [&str; 6] = [
+/// capability this rule reads). The burstable PREVIOUS generation is among them: it is
+/// offered on this release as every other previous generation is, and the warm tier is no
+/// more available on it than on the burstable families that succeeded it.
+const WITHOUT_WARM_STORAGE: [&str; 9] = [
     "t3.nano.search",
     "t3.micro.search",
     "t3.small.search",
     "t3.medium.search",
     "t3.large.search",
     "t4g.small.search",
+    "t2.micro.search",
+    "t2.small.search",
+    "t2.medium.search",
 ];
 
 /// Hot-tier instance types warm storage IS offered for, one per family group the catalog
