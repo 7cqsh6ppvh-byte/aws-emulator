@@ -625,9 +625,15 @@ fn argument_refusal(
         CIDR_OPERATOR => match argument.as_str() {
             // The block is read by the tree's IP-network parser — the same one the
             // matching compares an address with — so a condition this emulator could
-            // never match an address against is one it does not store.
-            Some(block) if block.parse::<::ipnet::IpNet>().is_ok() => None,
-            _ => bad("an IPv4 or IPv6 CIDR block"),
+            // never match an address against is one it does not store. A block whose
+            // prefix covers the WHOLE address names one address rather than a network
+            // ([`names_a_network`]), which is not a block this operand takes either, so
+            // the two are the same condition and state the same sentence.
+            Some(block) => match block.parse::<::ipnet::IpNet>() {
+                Ok(network) if names_a_network(&network) => None,
+                _ => bad("an IPv4 or IPv6 CIDR block"),
+            },
+            None => bad("an IPv4 or IPv6 CIDR block"),
         },
         // The negated form takes a value, a list of values, or one nested string
         // operator — the one place the grammar admits an operator inside an operator.
@@ -709,6 +715,19 @@ fn argument_refusal(
         }
         _ => None,
     }
+}
+
+/// Whether the CIDR block `network` names a network of several addresses rather than one
+/// address.
+///
+/// "IP address matching" matches an address against a BLOCK (Amazon SNS Developer Guide,
+/// "Amazon SNS subscription filter policy"), so the prefix has to leave the block wider
+/// than a single address: a prefix as long as the address width (`/32` for IPv4, `/128` for
+/// IPv6) names one host, which is an equality rather than a network, and SNS takes no such
+/// operand. The width comes from the parsed network's own address family, so the rule holds
+/// for either IP version without naming either bound here.
+fn names_a_network(network: &::ipnet::IpNet) -> bool {
+    network.prefix_len() < network.max_prefix_len()
 }
 
 /// How many COMBINATIONS of values this policy comes to: the product of the conditions
@@ -860,20 +879,104 @@ impl Source<'_> {
         }
     }
 
-    /// The source a NESTED policy is applied on: the object the property `name` holds,
-    /// or `None` when the property is absent or is not an object.
+    /// The NODES a nested policy is applied to: the object the property `name` holds, or —
+    /// where that property holds a LIST of objects — every object in that list, any of which
+    /// satisfying the nested policy satisfies the property.
+    ///
+    /// "a policy path that traverses an array of objects matches when any element
+    /// satisfies it": the canonical body filter names a key inside such an array (an event
+    /// notification's `Records`), so a property holding a list of objects is as nested as
+    /// one holding a single object. A property that is absent, or that holds neither, nests
+    /// nothing and so satisfies no nested policy. At most [`MAX_VALUES_PER_PROPERTY`]
+    /// elements are read, so a caller's list cannot grow the matching without limit, and the
+    /// nodes are handed back BORROWED: the caller copies only the node it is about to match,
+    /// so a long list costs one copy rather than one per element.
     ///
     /// Only a policy applied on the message body nests — a message attribute is a flat
     /// name and value, which is why a nested policy scoped to the attributes is refused
     /// when it is written.
-    fn nested(&self, name: &str) -> Option<Source<'static>> {
-        match self {
-            Source::Body(Value::Object(members)) => match members.get(name) {
-                Some(held @ Value::Object(_)) => Some(Source::Body(held.clone())),
-                _ => None,
-            },
-            _ => None,
+    fn nested(&self, name: &str) -> Vec<&Value> {
+        let Source::Body(Value::Object(members)) = self else {
+            return Vec::new();
+        };
+        match members.get(name) {
+            Some(held @ Value::Object(_)) => vec![held],
+            Some(Value::Array(items)) => items
+                .iter()
+                .take(MAX_VALUES_PER_PROPERTY)
+                .filter(|item| item.is_object())
+                .collect(),
+            _ => Vec::new(),
         }
+    }
+
+    /// What `{"exists": …}` finds of the property `name` in this source ([`Presence`]).
+    fn presence(&self, name: &str) -> Presence {
+        match self {
+            Source::Attributes(attributes) => {
+                if attributes.is_empty() {
+                    // A message published with NO attributes at all carries nothing of the
+                    // part this policy reads, so neither flag holds of any property of it.
+                    return Presence::Unreadable;
+                }
+                if attributes.contains_key(name) {
+                    Presence::Present
+                } else {
+                    Presence::Absent
+                }
+            }
+            Source::Body(Value::Object(members)) => {
+                if members.is_empty() {
+                    return Presence::Unreadable;
+                }
+                match members.get(name) {
+                    // A key present with a LEAF value is what `exists` reads; one holding a
+                    // composite is an intermediate node, which the operator does not read
+                    // — and which is not absent either.
+                    Some(value) if holds_a_leaf(value) => Presence::Present,
+                    Some(_) => Presence::Unreadable,
+                    None => Presence::Absent,
+                }
+            }
+            // A body that is not a JSON object holds no property to read.
+            Source::Body(_) => Presence::Unreadable,
+        }
+    }
+}
+
+/// What the `exists` operator finds of ONE property in the part of the message a policy is
+/// applied on.
+///
+/// The operator asks about the PROPERTY rather than about a value, and the question has
+/// three answers rather than two: a message carrying nothing of the part the policy reads,
+/// and a body key that is an intermediate node rather than a leaf, satisfy NEITHER flag —
+/// `{"exists": false}` matches a message that carries the part and not the property, not
+/// one that carries nothing at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Presence {
+    /// The property is there with a value `exists` reads.
+    Present,
+    /// The part of the message carries properties, and this is not one of them.
+    Absent,
+    /// Neither flag holds: there is nothing of that part of the message to read, or the
+    /// property is there as an intermediate node rather than as a leaf.
+    Unreadable,
+}
+
+/// Whether `value` carries a LEAF — a scalar, or a list holding one.
+///
+/// `exists` reads leaf values: a key whose value is an object names a node on the way to
+/// the leaves rather than one, and a list is read element by element, so a list holding a
+/// scalar holds a leaf and one of objects alone does not. At most
+/// [`MAX_VALUES_PER_PROPERTY`] elements are read, as everywhere a caller's list is walked.
+fn holds_a_leaf(value: &Value) -> bool {
+    match value {
+        Value::Object(_) => false,
+        Value::Array(items) => items
+            .iter()
+            .take(MAX_VALUES_PER_PROPERTY)
+            .any(|item| !matches!(item, Value::Object(_) | Value::Array(_))),
+        _ => true,
     }
 }
 
@@ -944,16 +1047,26 @@ fn matches_policy(
             };
         }
         match conditions {
-            // A property whose value is an object is a NESTED policy, matched against
-            // the object that property holds.
-            Value::Object(_) => source
-                .nested(name)
-                .is_some_and(|nested| matches_policy(conditions, &nested, depth + 1, budget)),
+            // A property whose value is an object is a NESTED policy, matched against the
+            // object that property holds — or, where it holds a list of objects, against
+            // any element of that list ([`Source::nested`]). Each element judged is a
+            // comparison of its own, so each is charged, and only the element being
+            // matched is copied.
+            Value::Object(_) => source.nested(name).into_iter().any(|node| {
+                budget.charge(1)
+                    && matches_policy(
+                        conditions,
+                        &Source::Body(node.clone()),
+                        depth + 1,
+                        budget,
+                    )
+            }),
             Value::Array(conditions) => {
                 let held = source.property(name);
-                conditions
-                    .iter()
-                    .any(|condition| matches_condition(condition, held.as_deref(), budget))
+                let presence = source.presence(name);
+                conditions.iter().any(|condition| {
+                    matches_condition(condition, held.as_deref(), presence, budget)
+                })
             }
             // Anything else names no condition list, so nothing satisfies it.
             _ => false,
@@ -963,9 +1076,13 @@ fn matches_policy(
 
 /// Whether one condition of a policy property holds for the values that property holds
 /// (`None` when the source does not carry the property at all).
+///
+/// `presence` is what the source says about the property itself, which is the question
+/// `exists` asks and no value answers ([`Presence`]).
 fn matches_condition(
     condition: &Value,
     held: Option<&[Value]>,
+    presence: Presence,
     budget: &mut MatchBudget,
 ) -> bool {
     // What VISITING this condition costs the request: one comparison per value it is
@@ -977,7 +1094,7 @@ fn matches_condition(
         return false;
     }
     if let Value::Object(operator) = condition {
-        return matches_operator(operator, held, budget);
+        return matches_operator(operator, held, presence, budget);
     }
     // A bare value is an exact match of the property's value.
     held.is_some_and(|values| values.iter().any(|value| equals(value, condition)))
@@ -993,6 +1110,7 @@ fn matches_condition(
 fn matches_operator(
     operator: &serde_json::Map<String, Value>,
     held: Option<&[Value]>,
+    presence: Presence,
     budget: &mut MatchBudget,
 ) -> bool {
     let Some((name, argument)) = operator.iter().next() else {
@@ -1003,10 +1121,13 @@ fn matches_operator(
         return false;
     }
     if name == EXISTS_OPERATOR {
-        // "exists" asks about the PROPERTY, not about its value: a property the message
-        // carries satisfies `true`, and one it does not carry satisfies `false`.
+        // "exists" asks about the PROPERTY, not about its value, and what the source says
+        // about it is what decides the flag: a property the message carries with a value
+        // the operator reads satisfies `true`, and a property the message does not carry —
+        // of a part of the message it DOES carry — satisfies `false` ([`Presence`]).
         return match argument {
-            Value::Bool(expected) => held.is_some() == *expected,
+            Value::Bool(true) => presence == Presence::Present,
+            Value::Bool(false) => presence == Presence::Absent,
             _ => false,
         };
     }
@@ -1068,7 +1189,15 @@ fn matches_any(wanted: &Value, value: &Value, budget: &mut MatchBudget) -> bool 
             .iter()
             .any(|option| budget.charge(1) && equals(value, option)),
         Value::Object(operator) => {
-            matches_operator(operator, Some(std::slice::from_ref(value)), budget)
+            // The one value being judged is the property's own, which is there: a nested
+            // operator reads a VALUE, and `exists` is not one the grammar admits inside a
+            // negation ([`NEGATABLE_OPERATORS`]).
+            matches_operator(
+                operator,
+                Some(std::slice::from_ref(value)),
+                Presence::Present,
+                budget,
+            )
         }
         option => budget.charge(1) && equals(value, option),
     }

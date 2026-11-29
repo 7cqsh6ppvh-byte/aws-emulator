@@ -1136,7 +1136,7 @@ async fn a_refused_attribute_is_named_by_the_shape_its_query_code_is_bound_to() 
             error: "SNS.InvalidParameterValueException",
             code: "ParameterValueInvalid",
             sentence: "The message attribute 'flag' has an invalid message attribute \
-                       type, the set of supported type prefixes is Binary, Number and \
+                       type, the set of supported type prefixes is Binary, Number, and \
                        String.",
         },
         Rejected {

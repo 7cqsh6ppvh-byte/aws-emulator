@@ -1100,6 +1100,11 @@ async fn a_filter_policy_is_refused_outside_the_grammar_and_the_published_limits
             r#"{"source":[{"cidr":"10.0.0.0/33"}]}"#,
             "source: cidr takes an IPv4 or IPv6 CIDR block\n at [Source: (String)\"{\"source\":[{\"cidr\":\"10.0.0.0/33\"}]}\"; line: 1, column: 21]",
         ),
+        (
+            "a condition whose block covers one address alone",
+            r#"{"source":[{"cidr":"10.0.0.1/32"}]}"#,
+            "source: cidr takes an IPv4 or IPv6 CIDR block\n at [Source: (String)\"{\"source\":[{\"cidr\":\"10.0.0.1/32\"}]}\"; line: 1, column: 21]",
+        ),
     ];
     for (case, policy, reason) in other_faults {
         let answer = sns
@@ -1424,7 +1429,7 @@ async fn a_message_attribute_is_refused_outside_the_rules_its_parts_carry() {
             Some((
                 "ParameterValueInvalid",
                 "has an invalid message attribute type, the set of supported type \
-                 prefixes is Binary, Number and String.",
+                 prefixes is Binary, Number, and String.",
             )),
         ),
         (

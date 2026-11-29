@@ -2200,16 +2200,29 @@ async fn the_attribute_maps_are_a_closed_set_and_bounded_in_bytes() {
     }
 }
 
-/// A topic's `MaximumMessageSize` may only LOWER the ceiling: the documented default
-/// is the emulator's hard limit, so a caller cannot buy a bigger per-message payload.
+/// A topic's `MaximumMessageSize` is the per-message ceiling, raised or lowered: "the
+/// maximum size, in bytes, of a message that can be published to the topic. Valid values
+/// are 1024 to 1048576 (1 MiB). The default is 262144 (256 KiB)"
+/// (`SetTopicAttributesInput$AttributeName` doc), so what the topic holds for the attribute
+/// is what a publish is judged against — in either direction — and a topic that holds none
+/// is judged against the documented default.
+///
+/// The rows differ along what the rule generalises over: whether the topic configures the
+/// attribute at all, whether the value it configures is above or below the default, and how
+/// the published message compares to the ceiling in force (at it, one byte past it, and
+/// inside it).
 #[tokio::test]
-async fn the_maximum_message_size_attribute_can_only_lower_the_ceiling() {
+async fn the_maximum_message_size_attribute_moves_the_ceiling_in_both_directions() {
     let sns = Sns::new();
     // (case, configured MaximumMessageSize, message bytes, accepted)
     let cases: &[(&str, Option<&str>, usize, bool)] = &[
         ("default ceiling, at the bound", None, 262_144, true),
         ("default ceiling, one past the bound", None, 262_145, false),
-        ("raised ceiling is not honoured", Some("1048576"), 300_000, false),
+        // The documented ceiling of the attribute's range, which is the largest message a
+        // topic can be configured to carry.
+        ("raised ceiling, past the default", Some("1048576"), 300_000, true),
+        ("raised ceiling, at the bound", Some("1048576"), 1_048_576, true),
+        ("raised ceiling, one past the bound", Some("1048576"), 1_048_577, false),
         ("raised ceiling still accepts the default", Some("1048576"), 262_144, true),
         // The documented floor of the attribute's range, which is also the smallest
         // ceiling a topic can be given.

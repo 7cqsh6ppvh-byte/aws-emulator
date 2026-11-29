@@ -74,9 +74,17 @@ use super::types::*;
 use crate::state;
 
 /// The topic attributes `SetTopicAttributes` does NOT set, though they are attributes
-/// of a topic: a topic's kind is decided by `CreateTopic` and cannot be changed, so
-/// `FifoTopic` is refused here the way an undocumented name is.
+/// of a topic: a topic's TYPE is decided by `CreateTopic` and cannot be changed afterwards,
+/// so a write of `FifoTopic` is refused as the modification SNS does not perform rather
+/// than as an attribute it does not define ([`immutable_attribute_refusal`]).
 const CREATE_ONLY_ATTRIBUTES: &[&str] = &[state::FIFO_TOPIC_ATTRIBUTE];
+
+/// The sentence a write of a create-only attribute is refused with: the attribute, and the
+/// change SNS does not perform. Fixed text around the attribute's own name — nothing of the
+/// request is echoed, the value included, because no value of it is accepted.
+fn immutable_attribute_refusal(name: &str) -> String {
+    format!("Invalid parameter: {name}: Modifying topic type is not supported")
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -187,10 +195,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(invalid_parameter(message));
         }
-        // SNS defines a closed set of topic attribute names and refuses any other.
-        if !state::is_topic_attribute(&input.attribute_name)
-            || CREATE_ONLY_ATTRIBUTES.contains(&input.attribute_name.as_str())
-        {
+        // SNS defines a closed set of topic attribute names and refuses any other; one it
+        // defines but does not SET is refused as the change it will not make, so a client
+        // can tell an attribute that does not exist from one that cannot be modified.
+        if CREATE_ONLY_ATTRIBUTES.contains(&input.attribute_name.as_str()) {
+            return Err(invalid_parameter(immutable_attribute_refusal(
+                &input.attribute_name,
+            )));
+        }
+        if !state::is_topic_attribute(&input.attribute_name) {
             return Err(invalid_parameter(
                 state::INVALID_ATTRIBUTE_NAME_REFUSAL.to_string(),
             ));

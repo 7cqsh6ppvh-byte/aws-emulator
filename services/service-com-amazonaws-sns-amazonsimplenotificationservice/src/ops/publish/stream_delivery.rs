@@ -84,9 +84,12 @@ pub(super) struct StreamDelivery {
     /// subscription renders it, or `None` when the subscription asks for no redrive.
     dead_letter: Option<(QueueLocation, ::std::sync::Arc<str>)>,
     /// The ordering members of the published message, carried only so a dead-letter copy
-    /// reaches a FIFO queue, which takes no message without a group.
+    /// reaches a FIFO queue, which takes no message without a group — and the kind of topic
+    /// the message was published to, which is what decides whether a group is carried at all
+    /// ([`super::QueueDelivery::fifo_topic`]).
     message_group_id: Option<String>,
     message_deduplication_id: Option<String>,
+    fifo_topic: bool,
     /// What the TOPIC asks to have logged about this delivery, and `None` when it asks for
     /// nothing ([`crate::state::delivery_status`]).
     logged: Option<state::delivery_status::Logged>,
@@ -158,6 +161,7 @@ impl StreamDelivery {
             dead_letter,
             message_group_id: published.message_group_id.clone(),
             message_deduplication_id: published.message_deduplication_id.clone(),
+            fifo_topic: published.is_fifo_topic(),
             logged,
         })
     }
@@ -219,6 +223,7 @@ impl StreamDelivery {
             attributes: Vec::new(),
             message_group_id: self.message_group_id.clone(),
             message_deduplication_id: self.message_deduplication_id.clone(),
+            fifo_topic: self.fifo_topic,
             dead_letter: None,
             // The delivery this copy stands in for has already been reported, so the copy
             // asks for no record of its own.

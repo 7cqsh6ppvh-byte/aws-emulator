@@ -29,7 +29,8 @@ use super::state;
 /// envelope lays them out. `Subject` is present only when the publish carried one, and
 /// `SequenceNumber` only for a message published to a FIFO topic; a member the notification
 /// does not carry is simply absent, which is what makes this one order serve every
-/// notification.
+/// notification. The replay marker ([`super::REPLAYED_MEMBER`]) stands further down, with
+/// the delivery's own metadata.
 const LEADING_MEMBERS: &[&str] = &[
     "Type",
     "MessageId",
@@ -61,6 +62,9 @@ pub(super) fn in_canonical_order(
         state::notification_signature::SIGNATURE_MEMBER,
         certificate_member,
         unsubscribe_member,
+        // The replay marker stands with the delivery's own metadata, after the link that
+        // cancels the subscription and before the published attributes.
+        super::REPLAYED_MEMBER,
         MESSAGE_ATTRIBUTES_MEMBER,
     ]);
     let mut held: Vec<(String, ::serde_json::Value)> = envelope.into_iter().collect();

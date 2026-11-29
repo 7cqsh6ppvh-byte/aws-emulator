@@ -13,10 +13,12 @@
 //! subscription's scope names.
 //!
 //! The rows differ along what the rule generalises over: the IP version of the address and of
-//! the block, the prefix length, an address on each edge of the block and one past it, the
+//! the block, the prefix length (the widest block, the narrowest one the operand takes, and
+//! lengths between), an address on each edge of the block and one past it, the
 //! scope the policy is matched under, and the values that name no address and the blocks that
 //! name no network. (A network is not one of the patterns `anything-but` negates — the write
-//! path refuses that condition, see `filter_policy_grammar_refusals`.) Every row is
+//! path refuses that condition, and so is a block whose prefix covers the whole address, see
+//! `filter_policy_grammar_refusals`.) Every row is
 //! asserted where a client observes the decision: on the subscribed queue.
 
 use serde_json::{json, Value};
@@ -125,16 +127,23 @@ async fn an_address_condition_delivers_exactly_the_addresses_inside_its_network(
             delivered: false,
         },
         Row {
-            case: "a single-address block matching its one address",
+            case: "the narrowest block matching the first address of its pair",
             scope: None,
-            policy: json!({"source": [{"cidr": "192.168.4.9/32"}]}),
+            policy: json!({"source": [{"cidr": "192.168.4.8/31"}]}),
+            value: "192.168.4.8",
+            delivered: true,
+        },
+        Row {
+            case: "the narrowest block matching the second address of its pair",
+            scope: None,
+            policy: json!({"source": [{"cidr": "192.168.4.8/31"}]}),
             value: "192.168.4.9",
             delivered: true,
         },
         Row {
-            case: "a single-address block against its neighbour",
+            case: "the narrowest block against the address past its pair",
             scope: None,
-            policy: json!({"source": [{"cidr": "192.168.4.9/32"}]}),
+            policy: json!({"source": [{"cidr": "192.168.4.8/31"}]}),
             value: "192.168.4.10",
             delivered: false,
         },

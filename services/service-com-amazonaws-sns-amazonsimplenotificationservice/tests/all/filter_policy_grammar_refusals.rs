@@ -267,6 +267,28 @@ async fn a_subscription_attribute_refusal_is_framed_by_the_member_it_arrived_in(
             ),
         ),
         (
+            // A prefix as long as the address names ONE host rather than a block, which
+            // the operand does not take — on either IP version.
+            "a condition whose block covers one IPv4 address alone",
+            "FilterPolicy",
+            r#"{"source":[{"cidr":"10.0.0.1/32"}]}"#,
+            reader_sentence(
+                r#"{"source":[{"cidr":"10.0.0.1/32"}]}"#,
+                "source: cidr takes an IPv4 or IPv6 CIDR block",
+                r#""10.0.0.1/32""#,
+            ),
+        ),
+        (
+            "a condition whose block covers one IPv6 address alone",
+            "FilterPolicy",
+            r#"{"source":[{"cidr":"2001:db8::1/128"}]}"#,
+            reader_sentence(
+                r#"{"source":[{"cidr":"2001:db8::1/128"}]}"#,
+                "source: cidr takes an IPv4 or IPv6 CIDR block",
+                r#""2001:db8::1/128""#,
+            ),
+        ),
+        (
             "a policy one key past the published limit",
             "FilterPolicy",
             six_keys,

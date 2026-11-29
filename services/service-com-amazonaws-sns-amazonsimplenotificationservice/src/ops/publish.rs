@@ -598,6 +598,7 @@ fn publish_into_store(
         message_deduplication_id,
         sequence_number: sequence_number.clone(),
         published_at: std::time::SystemTime::now(),
+        replayed: false,
     });
 
     // SNS "delivers the message to each endpoint that is subscribed to the topic"
@@ -795,11 +796,15 @@ pub struct QueueDelivery {
     /// The message attributes the queue receives, set only on a RAW delivery: without the
     /// notification envelope that carries them, they are the only place they survive.
     attributes: Vec<(String, MessageAttributeValue)>,
-    /// The group the published message belongs to, passed on to the queue: "For standard
-    /// topics: The MessageGroupId is … forwarded only to Amazon SQS standard
-    /// subscriptions to activate fair queues" (`PublishInput$MessageGroupId` doc), and a
-    /// FIFO queue orders by it — and cannot take a message without one.
+    /// The group the published message belongs to, passed on to the queue that has a use
+    /// for it: a FIFO queue orders by it — and cannot take a message without one — and a
+    /// STANDARD queue is forwarded it only for a standard topic's publish, "to activate
+    /// fair queues" (`PublishInput$MessageGroupId` doc).
     message_group_id: Option<String>,
+    /// Whether the message was published to a FIFO topic, where `MessageGroupId` is the
+    /// ordering tag rather than the fair-queues hint: a notification of such a publish
+    /// carries no group to a standard queue, which has nothing to order by it.
+    fifo_topic: bool,
     /// The token the published message is deduplicated under, passed on to a FIFO queue,
     /// which deduplicates on it in turn. A standard queue takes no such token.
     message_deduplication_id: Option<String>,
@@ -1061,6 +1066,10 @@ pub(crate) fn subscription_deliveries(
                         Vec::new()
                     },
                     message_group_id: published.message_group_id.clone(),
+                    // Which kind of topic this notification is the fan-out of, read off the
+                    // published record's own marker
+                    // ([`crate::state::PublishedMessage::is_fifo_topic`]).
+                    fifo_topic: published.is_fifo_topic(),
                     message_deduplication_id: published.message_deduplication_id.clone(),
                     dead_letter: target.dead_letter,
                     logged,
@@ -1196,6 +1205,11 @@ pub(crate) fn replay_deliveries(
     let mut deliveries = Deliveries::default();
     let recipients = [subscription.clone()];
     for message in archived {
+        // What a REPLAY offers is the archived message marked as replayed, so every
+        // notification of it carries the member that tells a subscriber so
+        // ([`state::PublishedMessage::replayed_copy`]); the archive keeps the record the
+        // publish wrote, which the live fan-out of that publish shares.
+        let message = ::std::sync::Arc::new(message.replayed_copy());
         if let state::filter_policy::Filtering::Withholds(reason) =
             state::filter_policy::filtering(&subscription, &message, &mut matching)
         {
@@ -1925,11 +1939,18 @@ impl<'ctx, 'op> Queues<'ctx, 'op> {
             .send_message()
             .queue_url(&queue.queue_url)
             .message_body(&*delivery.body);
-        // The ordering members of the published message, passed on to the queue: a FIFO
-        // queue orders and deduplicates by them, and takes no message without a group.
-        // A STANDARD queue takes a group ("In standard queues, using MessageGroupId
-        // enables fair queues") but no deduplication token, which is a FIFO member.
-        if let Some(group) = delivery.message_group_id.as_deref() {
+        // The ordering members of the published message, passed on only to a queue that has
+        // a use for them. `MessageGroupId` is a FIFO concept: a FIFO queue orders and
+        // deduplicates by it and takes no message without a group, and "for standard topics
+        // … the MessageGroupId is … forwarded only to Amazon SQS standard subscriptions to
+        // activate fair queues" (`PublishInput$MessageGroupId` doc) — so a FIFO topic's
+        // notification reaches a STANDARD queue with no group at all, and the deduplication
+        // token, which is a FIFO member only, reaches a FIFO queue alone.
+        if let Some(group) = delivery
+            .message_group_id
+            .as_deref()
+            .filter(|_| queue.is_fifo() || !delivery.fifo_topic)
+        {
             request = request.message_group_id(group);
         }
         if let Some(token) = delivery
@@ -2348,6 +2369,13 @@ pub(super) fn notification_document(
 /// ([`function_delivery`]).
 const UNSUBSCRIBE_URL_MEMBER: &str = "UnsubscribeURL";
 
+/// The member a notification redelivered by a message REPLAY carries, and the value it
+/// carries there — a flag, as every textual member of the envelope is text.
+///
+/// `pub(super)` with [`envelope_layout`], which is where the member stands in the document.
+pub(super) const REPLAYED_MEMBER: &str = "Replayed";
+pub(super) const REPLAYED: &str = "true";
+
 /// The members every notification of `published` carries, whichever subscriber receives it:
 /// its type, id, topic, subject, body, sequence number, attributes and the instant it was
 /// published.
@@ -2392,6 +2420,15 @@ fn notification_members(
         envelope.insert(
             "SequenceNumber".to_string(),
             serde_json::Value::from(sequence_number),
+        );
+    }
+    // A notification a REPLAY redelivered says so, and a live one carries no such member:
+    // it is the one thing that tells a subscriber a message it may already have handled
+    // from one it has not ([`state::PublishedMessage::replayed`]).
+    if published.replayed {
+        envelope.insert(
+            REPLAYED_MEMBER.to_string(),
+            serde_json::Value::from(REPLAYED),
         );
     }
     if !published.message_attributes.is_empty() {

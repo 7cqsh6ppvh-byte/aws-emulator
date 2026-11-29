@@ -199,8 +199,10 @@ fn attribute_value_refusal(
     let data_type = attribute_data_type(value);
     if !DATA_TYPE_PREFIXES.contains(&data_type) {
         return Some(MessageAttributeRefusal::ParameterValue(format!(
+            // The list SNS states carries the serial comma before `and`, which is part of
+            // the fixed text: only the attribute's name comes from the request.
             "The message attribute '{name}' has an invalid message attribute type, the \
-             set of supported type prefixes is {}, {} and {}.",
+             set of supported type prefixes is {}, {}, and {}.",
             BINARY_DATA_TYPE, NUMBER_DATA_TYPE, STRING_DATA_TYPE
         )));
     }

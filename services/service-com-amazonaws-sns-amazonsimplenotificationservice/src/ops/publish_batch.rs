@@ -598,6 +598,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message_deduplication_id,
                     sequence_number: sequence_number.clone(),
                     published_at: std::time::SystemTime::now(),
+                    replayed: false,
                 });
                 // The deliveries this entry owes to the endpoints subscribed to the topic,
                 // built through `Publish`'s one definition of the envelope, within the
