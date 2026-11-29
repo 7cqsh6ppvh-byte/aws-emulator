@@ -77,15 +77,24 @@ const INVOKE_ACTION: &str = "lambda:InvokeFunction";
 /// own documentation names ("when the invalidation batch is finished, the status is
 /// `Completed`") and the one a batch that has not finished carries.
 const IN_PROGRESS: &str = "InProgress";
-const COMPLETED: &str = "Completed";
+/// See [`IN_PROGRESS`]. `pub(crate)` so the sibling suite that watches the same chain from a
+/// SOCKET dialled at the published address
+/// ([`super::cloudfront_dialled_published_address_refreshed_by_an_object_created_chain`]) reads
+/// the terminal status from here rather than spelling it again.
+pub(crate) const COMPLETED: &str = "Completed";
 
 /// The AWS-managed cache policy `Managed-CachingOptimized`, whose `DefaultTTL` is a day: a
 /// behaviour under it HOLDS what it fetched, so only an invalidation can refresh it.
-const CACHING_OPTIMIZED: &str = "658327ea-f89d-4fab-a63d-7e88639e58f6";
+///
+/// `pub(crate)` for the reason [`COMPLETED`] is.
+pub(crate) const CACHING_OPTIMIZED: &str = "658327ea-f89d-4fab-a63d-7e88639e58f6";
 
 /// `X-Cache` for an answer the edge cache held, and for one the origin produced.
-const HIT: &str = "Hit from cloudfront";
-const MISS: &str = "Miss from cloudfront";
+///
+/// `pub(crate)` for the reason [`COMPLETED`] is.
+pub(crate) const HIT: &str = "Hit from cloudfront";
+/// See [`HIT`].
+pub(crate) const MISS: &str = "Miss from cloudfront";
 
 /// How long a chain's observable end state is waited for before the suite gives up on it,
 /// and how often it is looked at. Generous: no row measures the deadline, only the outcome.
@@ -98,8 +107,10 @@ const QUIET_BUDGET: Duration = Duration::from_secs(5);
 /// The path prefix the PERMITTED target's handler invalidates the written key under — the
 /// one a client's own invalidation Lambda would use — and the one the UN-permitted sibling
 /// would use, which is what makes a handover that must not happen observable if it did.
-const PERMITTED_PREFIX: &str = "/";
-const BLOCKED_PREFIX: &str = "/blocked/";
+/// `pub(crate)` for the reason [`COMPLETED`] is.
+pub(crate) const PERMITTED_PREFIX: &str = "/";
+/// See [`PERMITTED_PREFIX`].
+pub(crate) const BLOCKED_PREFIX: &str = "/blocked/";
 
 /// The handler both declared functions run: it reads the object's key out of the event it was
 /// handed and submits an invalidation for the path its own prefix makes of it, through the AWS
@@ -137,7 +148,7 @@ fn handler_source(distribution: &str, prefix: &str, label: &str) -> String {
 /// The emulator as it is ASSEMBLED, on `engine`: a handler's own SDK call is dispatched back
 /// into this same router, so the distribution it invalidates and the bucket that published the
 /// event are the ones this suite created.
-fn setup_router(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
+pub(crate) fn setup_router(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
     let mut router = aws_emulator_router::build_router(Arc::clone(engine));
     // The suite exercises the services, not SigV4: each setup call carries a credential scope
     // so the router can name the target service, without a computed signature.
@@ -248,7 +259,7 @@ async fn lambda_get(router: &MultiServiceRouter, uri: &str) -> Value {
 
 /// `PUT /<bucket>?notification` with an `EventBridgeConfiguration` and nothing else, which is
 /// what "enables delivery of events to Amazon EventBridge" for that bucket.
-async fn enable_event_bridge(router: &MultiServiceRouter, case: &str, bucket: &str) {
+pub(crate) async fn enable_event_bridge(router: &MultiServiceRouter, case: &str, bucket: &str) {
     let body = format!(
         "<NotificationConfiguration xmlns=\"{S3_XMLNS}\">\
          <EventBridgeConfiguration></EventBridgeConfiguration>\
@@ -412,7 +423,7 @@ fn chain_stack(stack: &str, bucket: &str, distribution: &str) -> String {
 
 /// Deploy `stack` and wait for `CREATE_COMPLETE`, answering the names of the two functions it
 /// declares.
-async fn deploy_chain(
+pub(crate) async fn deploy_chain(
     router: &MultiServiceRouter,
     case: &str,
     stack: &str,
@@ -496,10 +507,10 @@ async fn wait_until_deployed(router: &MultiServiceRouter, case: &str, id: &str) 
 /// One invalidation as a client reads it: the id its SUMMARY carries in the list, and the id,
 /// status and batch paths `GetInvalidation` reports for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Invalidation {
+pub(crate) struct Invalidation {
     listed_id: String,
-    read_id: String,
-    status: String,
+    pub(crate) read_id: String,
+    pub(crate) status: String,
     paths: Vec<String>,
 }
 
@@ -549,7 +560,7 @@ async fn invalidations(
 
 /// Wait for the invalidation whose batch names exactly `paths` to appear on `distribution`,
 /// answering it and every invalidation seen alongside it.
-async fn wait_for_invalidation(
+pub(crate) async fn wait_for_invalidation(
     router: &MultiServiceRouter,
     case: &str,
     distribution: &str,
@@ -570,7 +581,7 @@ async fn wait_for_invalidation(
 
 /// Keep looking for an invalidation whose batch names exactly `paths` for as long as
 /// [`QUIET_BUDGET`], answering the first one seen — `None` when none ever is.
-async fn stayed_absent(
+pub(crate) async fn stayed_absent(
     router: &MultiServiceRouter,
     case: &str,
     distribution: &str,
@@ -589,7 +600,11 @@ async fn stayed_absent(
 
 /// Poll `GetInvalidation` until the batch `id` reports `Completed`, answering the last status
 /// read.
-async fn wait_until_completed(router: &MultiServiceRouter, distribution: &str, id: &str) -> String {
+pub(crate) async fn wait_until_completed(
+    router: &MultiServiceRouter,
+    distribution: &str,
+    id: &str,
+) -> String {
     let deadline = Instant::now() + DELIVERY_BUDGET;
     let mut last = String::new();
     while Instant::now() < deadline {
