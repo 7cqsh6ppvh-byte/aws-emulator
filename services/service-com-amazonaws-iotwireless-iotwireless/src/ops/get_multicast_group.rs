@@ -178,7 +178,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             number_of_devices_requested: Some(requested),
             number_of_devices_in_group: Some(in_group),
             participating_gateways: group.lorawan.participating_gateways.clone(),
-            default_session_parameters: group.lorawan.default_session_parameters.clone(),
+            // The group's own session plan while no session is scheduled, and the
+            // scheduled session's channel while one is: the parameters a caller polling
+            // the group reads are the ones its next downlink session carries, which a
+            // cancelled session hands back to the group's own.
+            default_session_parameters: group.reported_session_parameters(),
         };
         Ok(GetMulticastGroupOutput {
             arn: Some(group.arn.clone()),

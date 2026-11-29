@@ -806,3 +806,668 @@ async fn the_multicast_group_store_is_bounded() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// The multicast SESSION a group carries: `StartMulticastGroupSession` schedules it,
+// `GetMulticastGroup` reports it, `CancelMulticastGroupSession` drops it.
+//
+// The rules under test, each asserted over a SET of inputs:
+//
+// * `LoRaWANMulticastSession$SessionStartTime` carries `@timestampFormat("date-time")`, so
+//   its wire form is an RFC-3339 STRING — in every form RFC 3339 writes one — and never an
+//   epoch number; a timestamp member the model annotates with NO format keeps the
+//   protocol's epoch-number default, which `CreatedAt` is asserted on in the same breath;
+// * the service requires the whole downlink session plan and refuses an absent member of
+//   it by name, in its own constraint sentence;
+// * a start time is schedulable only inside the published window, at both bounds;
+// * a group the store does not hold is a 404 carrying the resource kind and the requested
+//   id;
+// * an accepted session shadows the group's own session parameters and moves its status,
+//   and a cancel hands both back.
+// ---------------------------------------------------------------------------------------
+
+/// The group lifecycle tokens and the schedule window the service publishes, so these
+/// cases assert what the implementation declares rather than tokens copied by hand.
+use service_com_amazonaws_iotwireless_iotwireless::state::{
+    MULTICAST_GROUP_STATUS_PENDING, MULTICAST_GROUP_STATUS_SESSION_WAITING,
+    MULTICAST_SESSION_MAX_LEAD, MULTICAST_SESSION_MIN_LEAD, MULTICAST_SESSION_WINDOW_MESSAGE,
+};
+
+/// `LoRaWANMulticastSession$SessionTimeout`'s published range.
+/// Source: `smithy_query(query="shape", shape="LoRaWANMulticastSession")`.
+const SESSION_TIMEOUT_MIN: i64 = 60;
+const SESSION_TIMEOUT_MAX: i64 = 172_800;
+
+/// `LoRaWANMulticastSession$PingSlotPeriod`'s published range, from the same source.
+const PING_SLOT_PERIOD_MIN: i64 = 32;
+
+/// The shipped Smithy model, so the catalog of date-time members the service names is
+/// checked against the model itself rather than against a list copied by hand.
+const MODEL: &str = include_str!("../../smithy-model/com-amazonaws-iotwireless-iotwireless.json");
+
+/// Every timestamp member this model declares, as `(member id, the format it declares or
+/// None)` — derived from the model file itself.
+fn modelled_timestamp_members() -> Vec<(String, Option<String>)> {
+    let model: Value = serde_json::from_str(MODEL).expect("the crate's Smithy model parses");
+    let shapes = model["shapes"]
+        .as_object()
+        .expect("the model declares shapes")
+        .clone();
+    let mut members = Vec::new();
+    for (shape_id, shape) in &shapes {
+        let Some(declared) = shape.get("members").and_then(Value::as_object) else {
+            continue;
+        };
+        for (member, definition) in declared {
+            let target = definition["target"].as_str().unwrap_or_default();
+            let targets_timestamp = target == "smithy.api#Timestamp"
+                || shapes
+                    .get(target)
+                    .is_some_and(|target| target["type"] == "timestamp");
+            if !targets_timestamp {
+                continue;
+            }
+            // A member may declare the format itself; otherwise it inherits whatever its
+            // target timestamp shape declares, which is where this model puts it.
+            let format = definition
+                .get("traits")
+                .and_then(|traits| traits.get("smithy.api#timestampFormat"))
+                .or_else(|| {
+                    shapes
+                        .get(target)
+                        .and_then(|target| target.get("traits"))
+                        .and_then(|traits| traits.get("smithy.api#timestampFormat"))
+                })
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            members.push((format!("{shape_id}${member}"), format));
+        }
+    }
+    members
+}
+
+/// The service names EXACTLY the members its model declares `@timestampFormat("date-time")`
+/// on — the catalog the shared protocol correction is applied over — and names none of the
+/// timestamp members the model leaves on the protocol's own form. Derived from the model
+/// file, so a model that gains or loses such a member fails this rather than silently
+/// going onto the wire as an epoch number.
+#[test]
+fn the_service_names_exactly_the_date_time_members_its_model_declares() {
+    let members = modelled_timestamp_members();
+    let named: std::collections::BTreeSet<&str> =
+        service_com_amazonaws_iotwireless_iotwireless::ops::types::date_time_wire::DATE_TIME_MEMBERS
+            .iter()
+            .copied()
+            .collect();
+
+    let declared_date_time: std::collections::BTreeSet<&str> = members
+        .iter()
+        .filter(|(_, format)| format.as_deref() == Some("date-time"))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(
+        named, declared_date_time,
+        "case \"date-time members\": the service must name exactly the members the model \
+         declares date-time on; it names {named:?} and the model declares \
+         {declared_date_time:?}"
+    );
+
+    // This model declares both forms, so the catalog has to be selective: every other
+    // timestamp member keeps the protocol's own epoch-seconds form.
+    let other_form: std::collections::BTreeSet<&str> = members
+        .iter()
+        .filter(|(_, format)| format.as_deref() != Some("date-time"))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert!(
+        !other_form.is_empty(),
+        "case \"other members\": this model declares timestamp members with no date-time \
+         format too, so the catalog must be selective"
+    );
+    let overlap: Vec<&&str> = other_form.intersection(&named).collect();
+    assert!(
+        overlap.is_empty(),
+        "case \"other members\": a member the model does not declare date-time on must not be \
+         named by the service, found {overlap:?}"
+    );
+}
+
+/// `at` in the RFC-3339 form a `@timestampFormat("date-time")` member carries.
+///
+/// Formatted by `aws_smithy_types`, so the suite hand-writes no calendar arithmetic.
+fn date_time_string(at: std::time::SystemTime) -> String {
+    aws_smithy_types::DateTime::from(at)
+        .fmt(aws_smithy_types::date_time::Format::DateTime)
+        .expect("a representable instant")
+}
+
+/// An instant `lead` ahead of now, in that same form.
+fn date_time_in(lead: std::time::Duration) -> String {
+    date_time_string(std::time::SystemTime::now() + lead)
+}
+
+/// An instant `lead` behind now, in that same form.
+fn date_time_ago(lead: std::time::Duration) -> String {
+    date_time_string(std::time::SystemTime::now() - lead)
+}
+
+/// Seed a group whose own session plan is `dl_dr`/`dl_freq`, and return its `Id`.
+async fn seed_group(router: &MultiServiceRouter, dl_dr: i64, dl_freq: i64) -> String {
+    let (status, created) = create_group(
+        router,
+        json!({
+            "Name": "session-group",
+            "LoRaWAN": {
+                "RfRegion": "US915",
+                "DlClass": "ClassC",
+                "DefaultSessionParameters": { "DlDr": dl_dr, "DlFreq": dl_freq },
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "seeding a group: expected 201, got {status} {created}"
+    );
+    created["Id"]
+        .as_str()
+        .expect("the create mints an Id")
+        .to_string()
+}
+
+async fn start_session(
+    router: &MultiServiceRouter,
+    id: &str,
+    lorawan: Value,
+) -> (StatusCode, Value) {
+    call(
+        router,
+        Method::PUT,
+        &format!("/multicast-groups/{id}/session"),
+        Some(json!({ "LoRaWAN": lorawan })),
+    )
+    .await
+}
+
+async fn cancel_session(router: &MultiServiceRouter, id: &str) -> (StatusCode, Value) {
+    call(
+        router,
+        Method::DELETE,
+        &format!("/multicast-groups/{id}/session"),
+        None,
+    )
+    .await
+}
+
+/// The group's reported session plan and lifecycle status, from its reader.
+async fn reported_plan(router: &MultiServiceRouter, id: &str) -> (String, Value) {
+    let (status, fetched) = get_group(router, id).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "reading group {id}: expected 200, got {status} {fetched}"
+    );
+    (
+        fetched["Status"].as_str().unwrap_or_default().to_string(),
+        fetched["LoRaWAN"]["DefaultSessionParameters"].clone(),
+    )
+}
+
+/// A session start time is an RFC-3339 STRING on the wire, in every form RFC 3339 writes
+/// one, and an accepted session is reported by the group — over a table spanning the
+/// published ranges of the plan's members and both presence states of the class-B one.
+#[tokio::test]
+async fn a_date_time_session_start_time_is_accepted_and_reported() {
+    let router = router();
+
+    // (case, the SessionStartTime as it goes on the wire, the session plan around it)
+    let cases: Vec<(&str, String, Value)> = vec![
+        (
+            "a whole-second UTC instant inside the window",
+            date_time_string(
+                std::time::SystemTime::UNIX_EPOCH
+                    + std::time::Duration::from_secs(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                            .expect("a clock after the epoch")
+                            .as_secs()
+                            + 600,
+                    ),
+            ),
+            json!({ "DlDr": 8, "DlFreq": 923_300_000_i64, "SessionTimeout": SESSION_TIMEOUT_MIN }),
+        ),
+        (
+            "a sub-second instant, which the form carries as a fraction",
+            date_time_in(std::time::Duration::from_secs(45 * 60)),
+            json!({
+                "DlDr": DL_DR_MIN,
+                "DlFreq": DL_FREQ_MIN,
+                "SessionTimeout": SESSION_TIMEOUT_MAX,
+            }),
+        ),
+        (
+            "a long lead inside the window, with the class-B ping slot",
+            date_time_string(
+                std::time::SystemTime::now() + std::time::Duration::from_secs(47 * 60 * 60),
+            ),
+            json!({
+                "DlDr": DL_DR_MAX,
+                "DlFreq": DL_FREQ_MAX,
+                "SessionTimeout": 3_600,
+                "PingSlotPeriod": PING_SLOT_PERIOD_MIN,
+            }),
+        ),
+    ];
+
+    for (case, start_time, plan) in cases {
+        // Each case gets its own group, whose own plan differs from the session's, so a
+        // reported value can only have come from the session.
+        let id = seed_group(&router, 9, 925_100_000).await;
+        let mut lorawan = plan.clone();
+        lorawan["SessionStartTime"] = json!(start_time);
+
+        let (status, body) = start_session(&router, &id, lorawan).await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "case {case:?}: expected 204 for start time {start_time:?}, got {status} {body}"
+        );
+
+        let (reported_status, parameters) = reported_plan(&router, &id).await;
+        assert_eq!(
+            reported_status, MULTICAST_GROUP_STATUS_SESSION_WAITING,
+            "case {case:?}: expected the group to report a session waiting, got \
+             {reported_status:?}"
+        );
+        for member in ["DlDr", "DlFreq"] {
+            assert_eq!(
+                parameters[member],
+                plan[member],
+                "case {case:?}: expected the accepted session's {member} = {:?}, got {:?}",
+                plan[member],
+                parameters[member]
+            );
+        }
+
+        // The group's `CreatedAt` carries no `@timestampFormat`, so it keeps the
+        // protocol's epoch-NUMBER default, at the whole-second precision this service
+        // stamps a creation time with — the control that says the date-time form reached
+        // the members the model annotates and no others.
+        let (_, fetched) = get_group(&router, &id).await;
+        let created_at = fetched["CreatedAt"].clone();
+        assert!(
+            created_at.is_number(),
+            "case {case:?}: expected CreatedAt as an epoch number, got {created_at}"
+        );
+        assert_eq!(
+            created_at.as_f64().map(f64::fract),
+            Some(0.0),
+            "case {case:?}: expected a whole-second CreatedAt, got {created_at}"
+        );
+    }
+}
+
+/// A body whose `SessionStartTime` is no instant at all is a bad request, and schedules
+/// nothing.
+///
+/// The rows are forms NO date-time production reads — a date without a time of day, and a
+/// string that is not a timestamp — so the case does not pin how any one parser treats a
+/// spelling AWS may well accept (a zero UTC offset, say); what it pins is that an
+/// unreadable instant is refused and nothing is scheduled.
+///
+/// Such a body is refused by the front door, before any handler runs, so it is answered in
+/// the envelope the stack fronting this resource tree uses — the generic one, whose text
+/// travels in `message` with the rejected value quoted, which is what
+/// `src/service/refusal_envelope.rs` states (and what the corpus records for the two
+/// creates of this same tree). A refusal a HANDLER words, by contrast, carries the
+/// modelled `Message` member; the two classes are asserted side by side so the split
+/// cannot drift.
+#[tokio::test]
+async fn a_start_time_that_is_not_an_instant_is_refused() {
+    let router = router();
+
+    // (case, the SessionStartTime as it goes on the wire)
+    let cases: Vec<(&str, String)> = vec![
+        ("a date with no time of day", "2026-11-29".to_string()),
+        ("a string that is no instant at all", "not-a-timestamp".to_string()),
+        ("an empty string", String::new()),
+    ];
+
+    for (case, start_time) in cases {
+        let id = seed_group(&router, 9, 925_100_000).await;
+        let (status, body) = start_session(
+            &router,
+            &id,
+            json!({
+                "DlDr": 8,
+                "DlFreq": 923_300_000_i64,
+                "SessionStartTime": start_time,
+                "SessionTimeout": 120,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "case {case:?}: expected 400 for {start_time:?}, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected a ValidationException, got {body}"
+        );
+        // The front door's own envelope on this resource tree: the text in `message`, and
+        // no modelled `Message` member, which is the half of the split this class carries.
+        assert!(
+            body.get("message").and_then(Value::as_str).is_some(),
+            "case {case:?}: expected the front door's own envelope on this tree, got {body}"
+        );
+        let (reported_status, _) = reported_plan(&router, &id).await;
+        assert_eq!(
+            reported_status, MULTICAST_GROUP_STATUS_PENDING,
+            "case {case:?}: a refused body must schedule nothing, got {reported_status:?}"
+        );
+    }
+}
+
+/// Every member of the downlink session plan must carry a value: the service refuses an
+/// absent one by name, in its own constraint sentence, and schedules nothing.
+#[tokio::test]
+async fn every_member_of_the_session_plan_must_have_a_value() {
+    let router = router();
+    let full = json!({
+        "DlDr": 8,
+        "DlFreq": 923_300_000_i64,
+        "SessionStartTime": date_time_in(std::time::Duration::from_secs(600)),
+        "SessionTimeout": 120,
+    });
+
+    // Every member of the plan, as the model spells it — the name the refusal must carry.
+    for omitted in ["DlDr", "DlFreq", "SessionStartTime", "SessionTimeout"] {
+        let id = seed_group(&router, 9, 925_100_000).await;
+        let mut lorawan = full.clone();
+        lorawan
+            .as_object_mut()
+            .expect("the plan is an object")
+            .remove(omitted);
+
+        let (status, body) = start_session(&router, &id, lorawan).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "case {omitted:?}: expected 400 for a plan without it, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {omitted:?}: expected a ValidationException, got {body}"
+        );
+        assert_eq!(
+            body["Message"],
+            json!(format!(
+                "1 validation error detected: Value '{omitted}' at 'null' failed to satisfy \
+                 constraint: Member must have non-null and nonempty value"
+            )),
+            "case {omitted:?}: expected the service's own missing-member sentence, got {:?}",
+            body["Message"]
+        );
+
+        // Nothing was scheduled: the group still reports its own plan and the status of a
+        // group with no session.
+        let (reported_status, parameters) = reported_plan(&router, &id).await;
+        assert_eq!(
+            reported_status, MULTICAST_GROUP_STATUS_PENDING,
+            "case {omitted:?}: a refused start must schedule nothing, got {reported_status:?}"
+        );
+        assert_eq!(
+            parameters["DlDr"],
+            json!(9),
+            "case {omitted:?}: a refused start must leave the group's own plan, got {parameters}"
+        );
+    }
+}
+
+/// A session may be scheduled only inside the published window — no sooner than its floor
+/// and no later than its ceiling — asserted at both bounds and on either side of each.
+#[tokio::test]
+async fn a_session_start_time_outside_the_schedule_window_is_refused() {
+    let router = router();
+    // The margin either side of a bound. The bound itself is what each of those two cases
+    // tests, so it is the one value held tight; everything else is far from any bound.
+    let margin = std::time::Duration::from_secs(5);
+
+    // (case, the SessionStartTime, whether the service schedules it)
+    let cases: Vec<(&str, String, bool)> = vec![
+        (
+            "an hour in the past",
+            date_time_ago(std::time::Duration::from_secs(3_600)),
+            false,
+        ),
+        ("just gone", date_time_ago(margin), false),
+        (
+            "just below the floor",
+            date_time_in(MULTICAST_SESSION_MIN_LEAD - margin),
+            false,
+        ),
+        (
+            "just above the floor",
+            date_time_in(MULTICAST_SESSION_MIN_LEAD + margin),
+            true,
+        ),
+        (
+            "well inside the window",
+            date_time_in(std::time::Duration::from_secs(10 * 60)),
+            true,
+        ),
+        (
+            "just below the ceiling",
+            date_time_in(MULTICAST_SESSION_MAX_LEAD - margin),
+            true,
+        ),
+        (
+            "just above the ceiling",
+            date_time_in(MULTICAST_SESSION_MAX_LEAD + margin),
+            false,
+        ),
+        (
+            "a week out",
+            date_time_in(std::time::Duration::from_secs(7 * 24 * 60 * 60)),
+            false,
+        ),
+    ];
+
+    for (case, start_time, schedulable) in cases {
+        let id = seed_group(&router, 9, 925_100_000).await;
+        let (status, body) = start_session(
+            &router,
+            &id,
+            json!({
+                "DlDr": 8,
+                "DlFreq": 923_300_000_i64,
+                "SessionStartTime": start_time,
+                "SessionTimeout": 120,
+            }),
+        )
+        .await;
+
+        if schedulable {
+            assert_eq!(
+                status,
+                StatusCode::NO_CONTENT,
+                "case {case:?}: expected 204 for {start_time:?}, got {status} {body}"
+            );
+            let (reported_status, _) = reported_plan(&router, &id).await;
+            assert_eq!(
+                reported_status, MULTICAST_GROUP_STATUS_SESSION_WAITING,
+                "case {case:?}: expected the group to report a session waiting, got \
+                 {reported_status:?}"
+            );
+        } else {
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "case {case:?}: expected 400 for {start_time:?}, got {status} {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?}: expected a ValidationException, got {body}"
+            );
+            assert_eq!(
+                body["Message"],
+                json!(MULTICAST_SESSION_WINDOW_MESSAGE),
+                "case {case:?}: expected the window sentence, got {:?}",
+                body["Message"]
+            );
+            let (reported_status, _) = reported_plan(&router, &id).await;
+            assert_eq!(
+                reported_status, MULTICAST_GROUP_STATUS_PENDING,
+                "case {case:?}: a refused start must schedule nothing, got {reported_status:?}"
+            );
+        }
+    }
+}
+
+/// Starting or cancelling a session on a group the store does not hold is the modelled
+/// 404, carrying the resource kind and the id the request addressed — for an id that was
+/// never minted, one whose group was deleted, and one that is not a group id at all.
+#[tokio::test]
+async fn a_session_call_on_a_group_the_store_does_not_hold_is_a_404() {
+    let router = router();
+
+    let deleted = seed_group(&router, 9, 925_100_000).await;
+    let (status, body) = call(
+        &router,
+        Method::DELETE,
+        &format!("/multicast-groups/{deleted}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "deleting the group: expected 204, got {status} {body}"
+    );
+
+    // (case, the id the request addresses)
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "an id no create ever minted",
+            "d84bf2fb-23ff-4ab2-b695-107000e318dd".to_string(),
+        ),
+        ("the id of a deleted group", deleted),
+        ("an id that is not a group id", "not-a-group".to_string()),
+    ];
+
+    for (case, id) in cases {
+        for (operation, answer) in [
+            (
+                "StartMulticastGroupSession",
+                start_session(
+                    &router,
+                    &id,
+                    json!({
+                        "DlDr": 8,
+                        "DlFreq": 923_300_000_i64,
+                        "SessionStartTime": date_time_in(std::time::Duration::from_secs(600)),
+                        "SessionTimeout": 120,
+                    }),
+                )
+                .await,
+            ),
+            ("CancelMulticastGroupSession", cancel_session(&router, &id).await),
+        ] {
+            let (status, body) = answer;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "case {case:?} on {operation}: expected 404, got {status} {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ResourceNotFoundException",
+                "case {case:?} on {operation}: expected a ResourceNotFoundException, got {body}"
+            );
+            assert_eq!(
+                body["ResourceType"],
+                json!("MulticastGroup"),
+                "case {case:?} on {operation}: expected the resource kind, got {body}"
+            );
+            assert_eq!(
+                body["ResourceId"],
+                json!(id),
+                "case {case:?} on {operation}: expected the addressed id, got {body}"
+            );
+            assert_eq!(
+                body["Message"],
+                json!(format!(
+                    "Cannot complete the step because resource is not found, with resource type \
+                     MulticastGroup, resource Id {id}"
+                )),
+                "case {case:?} on {operation}: expected the not-found sentence, got {:?}",
+                body["Message"]
+            );
+        }
+    }
+}
+
+/// A scheduled session SHADOWS the group's own session plan; cancelling it hands the plan
+/// and the status back, whether or not there was a session to cancel.
+#[tokio::test]
+async fn a_cancelled_session_hands_the_group_back_its_own_plan() {
+    let router = router();
+    let id = seed_group(&router, 9, 925_100_000).await;
+
+    // (case, what the step does, the status and DlDr the group must report after it)
+    let own_plan = json!(9);
+    let session_plan = json!(8);
+
+    let (status, body) = start_session(
+        &router,
+        &id,
+        json!({
+            "DlDr": 8,
+            "DlFreq": 923_300_000_i64,
+            "SessionStartTime": date_time_in(std::time::Duration::from_secs(600)),
+            "SessionTimeout": 120,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "scheduling a session: expected 204, got {status} {body}"
+    );
+    let (reported_status, parameters) = reported_plan(&router, &id).await;
+    assert_eq!(
+        reported_status, MULTICAST_GROUP_STATUS_SESSION_WAITING,
+        "a scheduled session must move the group's status, got {reported_status:?}"
+    );
+    assert_eq!(
+        parameters["DlDr"], session_plan,
+        "a scheduled session must shadow the group's own plan, got {parameters}"
+    );
+
+    // Cancelling twice: the group ends in the same state both times, because the state a
+    // cancel asks for is the state a group with no session is in.
+    for attempt in ["the first cancel", "a second cancel"] {
+        let (status, body) = cancel_session(&router, &id).await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "case {attempt:?}: expected 204, got {status} {body}"
+        );
+        let (reported_status, parameters) = reported_plan(&router, &id).await;
+        assert_eq!(
+            reported_status, MULTICAST_GROUP_STATUS_PENDING,
+            "case {attempt:?}: a cancelled session must hand the status back, got \
+             {reported_status:?}"
+        );
+        assert_eq!(
+            parameters["DlDr"], own_plan,
+            "case {attempt:?}: a cancelled session must hand the group's own plan back, got \
+             {parameters}"
+        );
+    }
+}

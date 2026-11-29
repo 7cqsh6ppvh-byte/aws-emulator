@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             wireless_gateway_id: input.id.clone(),
             wireless_gateway_task_definition_id: input.wireless_gateway_task_definition_id.clone(),
             status: crate::state::WIRELESS_GATEWAY_TASK_STATUS_PENDING.to_string(),
-            created_at: ::std::time::SystemTime::now(),
+            created_at: crate::state::creation_instant(),
         };
         let output = CreateWirelessGatewayTaskOutput {
             wireless_gateway_task_definition_id: Some(

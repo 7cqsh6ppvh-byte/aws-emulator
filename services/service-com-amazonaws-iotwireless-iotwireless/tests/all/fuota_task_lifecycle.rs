@@ -693,3 +693,381 @@ async fn the_fuota_task_store_is_bounded() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Starting a task's FUOTA session.
+//
+// The rules under test, each asserted over a SET of inputs:
+//
+// * `LoRaWANStartFuotaTask$StartTime` and `LoRaWANFuotaTaskGetInfo$StartTime` both carry
+//   `@timestampFormat("date-time")`, so the instant is an RFC-3339 STRING in both
+//   directions — read from the request body and written back by the task's reader;
+// * a start time must be ahead of now, and the service refuses one that is not in its own
+//   fixed sentence;
+// * an accepted start is persisted: the task reports the instant its session opens and
+//   the status of a task whose session is waiting;
+// * a task's session is started once, so a second start is the modelled conflict;
+// * a task the store does not hold is the modelled 404.
+// ---------------------------------------------------------------------------------------
+
+/// The task lifecycle token a started task carries and the sentence the service refuses a
+/// start time that is not ahead of now with, so these cases assert what the implementation
+/// declares rather than text copied by hand.
+use service_com_amazonaws_iotwireless_iotwireless::state::{
+    FUOTA_START_TIME_NOT_IN_FUTURE_MESSAGE, FUOTA_TASK_STATUS_SESSION_WAITING,
+};
+
+/// `at` in the RFC-3339 form a `@timestampFormat("date-time")` member carries, formatted
+/// by `aws_smithy_types` so the suite hand-writes no calendar arithmetic.
+fn date_time_string(at: std::time::SystemTime) -> String {
+    aws_smithy_types::DateTime::from(at)
+        .fmt(aws_smithy_types::date_time::Format::DateTime)
+        .expect("a representable instant")
+}
+
+/// `candidate` read back as an instant, parsed as the same form.
+fn parse_date_time(candidate: &str) -> Option<std::time::SystemTime> {
+    aws_smithy_types::DateTime::from_str(candidate, aws_smithy_types::date_time::Format::DateTime)
+        .ok()
+        .and_then(|parsed| std::time::SystemTime::try_from(parsed).ok())
+}
+
+/// Now, truncated to the whole second — the reading a case uses when it wants a form that
+/// carries no fraction, and a lower bound on the clock the call will read.
+fn whole_second_now() -> std::time::SystemTime {
+    let since_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .expect("a clock after the epoch");
+    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(since_epoch.as_secs())
+}
+
+/// An instant `lead` ahead of now, in that same form.
+fn date_time_in(lead: std::time::Duration) -> String {
+    date_time_string(std::time::SystemTime::now() + lead)
+}
+
+/// An instant `lead` behind now, in that same form.
+fn date_time_ago(lead: std::time::Duration) -> String {
+    date_time_string(std::time::SystemTime::now() - lead)
+}
+
+/// Seed one task and return the `Id` the create minted.
+async fn seed_task(router: &MultiServiceRouter) -> String {
+    let (status, created) = create_task(
+        router,
+        json!({
+            "Name": "start-task",
+            "LoRaWAN": { "RfRegion": "US915" },
+            "FirmwareUpdateImage": IMAGE,
+            "FirmwareUpdateRole": ROLE,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "seeding a task: expected 201, got {status} {created}"
+    );
+    created["Id"].as_str().expect("an Id").to_string()
+}
+
+async fn start_task(
+    router: &MultiServiceRouter,
+    id: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    call(router, Method::PUT, &format!("/fuota-tasks/{id}"), body).await
+}
+
+/// A start time ahead of now is accepted, persisted, and reported back as the RFC-3339
+/// STRING its member's format names — over the forms that member admits and over a
+/// request that names no start time at all.
+#[tokio::test]
+async fn a_started_fuota_task_reports_its_start_time_as_a_date_time_string() {
+    let router = router();
+
+    // (case, the body the start carries, the instant it asks for)
+    let cases: Vec<(&str, Option<Value>, Option<String>)> = vec![
+        {
+            let at = date_time_string(whole_second_now() + std::time::Duration::from_secs(45 * 60));
+            (
+                "a whole-second instant three quarters of an hour out",
+                Some(json!({ "LoRaWAN": { "StartTime": at.clone() } })),
+                Some(at),
+            )
+        },
+        {
+            let at = date_time_in(std::time::Duration::from_secs(5));
+            (
+                "a sub-second instant, which the form carries as a fraction",
+                Some(json!({ "LoRaWAN": { "StartTime": at.clone() } })),
+                Some(at),
+            )
+        },
+        {
+            let at = date_time_in(std::time::Duration::from_secs(30 * 24 * 60 * 60));
+            (
+                "a month out",
+                Some(json!({ "LoRaWAN": { "StartTime": at.clone() } })),
+                Some(at),
+            )
+        },
+        (
+            "no LoRaWAN block at all, so the session opens now",
+            None,
+            None,
+        ),
+        (
+            "a LoRaWAN block that names no start time",
+            Some(json!({ "LoRaWAN": {} })),
+            None,
+        ),
+    ];
+
+    for (case, body, requested) in cases {
+        let id = seed_task(&router).await;
+        let before = whole_second_now();
+
+        let (status, answer) = start_task(&router, &id, body).await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "case {case:?}: expected 204, got {status} {answer}"
+        );
+
+        let (status, fetched) = get_task(&router, &id).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "case {case:?}: expected 200 from GetFuotaTask, got {status} {fetched}"
+        );
+        assert_eq!(
+            fetched["Status"],
+            json!(FUOTA_TASK_STATUS_SESSION_WAITING),
+            "case {case:?}: expected the status of a task whose session is waiting, got {:?}",
+            fetched["Status"]
+        );
+
+        // The reported instant is a STRING, which is what the member's date-time format
+        // means on this wire — never the epoch number the protocol defaults to.
+        let reported = fetched["LoRaWAN"]["StartTime"].clone();
+        let reported = reported
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a date-time string, got {reported}"));
+        let reported_instant = parse_date_time(reported)
+            .unwrap_or_else(|| panic!("case {case:?}: {reported:?} is not an RFC-3339 instant"));
+        match requested {
+            // The instant the request asked for, read back as the same instant.
+            Some(at) => {
+                let asked = parse_date_time(&at)
+                    .unwrap_or_else(|| panic!("case {case:?}: {at:?} is not an RFC-3339 instant"));
+                assert_eq!(
+                    reported_instant, asked,
+                    "case {case:?}: expected the requested instant {at:?} back, got {reported:?}"
+                );
+            }
+            // A start that named no instant opens the session at the call's own clock
+            // reading, so the reported instant is no earlier than the call.
+            None => assert!(
+                reported_instant >= before,
+                "case {case:?}: expected an instant at or after the call ({before:?}), got \
+                 {reported:?}"
+            ),
+        }
+    }
+}
+
+/// A start time that is not ahead of now is refused in the service's own sentence, and
+/// nothing about the task moves.
+#[tokio::test]
+async fn a_fuota_start_time_must_be_in_the_future() {
+    let router = router();
+
+    // (case, the StartTime the request carries)
+    let cases: Vec<(&str, String)> = vec![
+        ("an hour gone", date_time_ago(std::time::Duration::from_secs(3_600))),
+        ("ten minutes gone", date_time_ago(std::time::Duration::from_secs(600))),
+        ("a day gone", date_time_ago(std::time::Duration::from_secs(24 * 60 * 60))),
+        ("the epoch itself", date_time_string(std::time::SystemTime::UNIX_EPOCH)),
+    ];
+
+    for (case, start_time) in cases {
+        let id = seed_task(&router).await;
+        let (status, body) = start_task(
+            &router,
+            &id,
+            Some(json!({ "LoRaWAN": { "StartTime": start_time } })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "case {case:?}: expected 400 for {start_time:?}, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected a ValidationException, got {body}"
+        );
+        assert_eq!(
+            body["Message"],
+            json!(FUOTA_START_TIME_NOT_IN_FUTURE_MESSAGE),
+            "case {case:?}: expected the service's own sentence, got {:?}",
+            body["Message"]
+        );
+
+        // A refused start schedules nothing: the task keeps the status a created task
+        // carries and reports no session start time.
+        let (_, fetched) = get_task(&router, &id).await;
+        assert_eq!(
+            fetched["Status"],
+            json!(FUOTA_TASK_STATUS_PENDING),
+            "case {case:?}: a refused start must leave the status alone, got {:?}",
+            fetched["Status"]
+        );
+        assert!(
+            fetched["LoRaWAN"].get("StartTime").is_none(),
+            "case {case:?}: a refused start must leave no start time, got {:?}",
+            fetched["LoRaWAN"]
+        );
+    }
+}
+
+/// A task's session is started once: a second start conflicts with the start time already
+/// set, whatever instant it names, and leaves the first schedule standing.
+#[tokio::test]
+async fn a_second_fuota_start_conflicts_with_the_start_time_already_set() {
+    let router = router();
+    let id = seed_task(&router).await;
+    let first = date_time_in(std::time::Duration::from_secs(30 * 60));
+
+    let (status, body) = start_task(
+        &router,
+        &id,
+        Some(json!({ "LoRaWAN": { "StartTime": first.clone() } })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "the first start: expected 204, got {status} {body}"
+    );
+
+    // (case, the body the second start carries)
+    let cases: Vec<(&str, Option<Value>)> = vec![
+        (
+            "another instant",
+            Some(json!({
+                "LoRaWAN": { "StartTime": date_time_in(std::time::Duration::from_secs(7_200)) }
+            })),
+        ),
+        (
+            "the same instant again",
+            Some(json!({ "LoRaWAN": { "StartTime": first.clone() } })),
+        ),
+        ("no instant at all", None),
+    ];
+
+    for (case, second) in cases {
+        let (status, body) = start_task(&router, &id, second).await;
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "case {case:?}: expected 409, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ConflictException",
+            "case {case:?}: expected a ConflictException, got {body}"
+        );
+        assert_eq!(
+            body["Message"],
+            json!(format!(
+                "Can not complete step because startTime is already set for resource type \
+                 FuotaTask, resource Id {id}"
+            )),
+            "case {case:?}: expected the service's own sentence, got {:?}",
+            body["Message"]
+        );
+        assert_eq!(
+            body["ResourceId"],
+            json!(id),
+            "case {case:?}: expected the addressed id on the conflict, got {body}"
+        );
+
+        // The first schedule still stands.
+        let (_, fetched) = get_task(&router, &id).await;
+        assert_eq!(
+            fetched["LoRaWAN"]["StartTime"]
+                .as_str()
+                .and_then(parse_date_time),
+            parse_date_time(&first),
+            "case {case:?}: expected the first start time to stand, got {:?}",
+            fetched["LoRaWAN"]["StartTime"]
+        );
+    }
+}
+
+/// Starting a task the store does not hold is the modelled 404, carrying the resource kind
+/// and the id the request addressed — whatever that id looks like.
+#[tokio::test]
+async fn starting_a_task_the_store_does_not_hold_is_a_404() {
+    let router = router();
+    let deleted = seed_task(&router).await;
+    let (status, body) = call(
+        &router,
+        Method::DELETE,
+        &format!("/fuota-tasks/{deleted}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "deleting the task: expected 204, got {status} {body}"
+    );
+
+    for (case, id) in [
+        ("an id no create ever minted", "00000000-0000-4000-8000-000000000000"),
+        ("the id of a deleted task", deleted.as_str()),
+        ("an id that is not a task id", "not-a-task"),
+    ] {
+        let (status, body) = start_task(
+            &router,
+            id,
+            Some(json!({
+                "LoRaWAN": { "StartTime": date_time_in(std::time::Duration::from_secs(600)) }
+            })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "case {case:?}: expected 404, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: expected a ResourceNotFoundException, got {body}"
+        );
+        assert_eq!(
+            body["ResourceType"],
+            json!("FuotaTask"),
+            "case {case:?}: expected the resource kind, got {body}"
+        );
+        assert_eq!(
+            body["ResourceId"],
+            json!(id),
+            "case {case:?}: expected the addressed id, got {body}"
+        );
+        assert_eq!(
+            body["Message"],
+            json!(format!(
+                "Cannot complete the step because resource is not found, with resource type \
+                 FuotaTask, resource Id {id}"
+            )),
+            "case {case:?}: expected the not-found sentence, got {:?}",
+            body["Message"]
+        );
+    }
+}

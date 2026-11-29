@@ -234,9 +234,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // operation takes no `Status` member, so the group is stamped with the state a
             // group that has no multicast session yet is in, and its reader reports it.
             status: crate::state::MULTICAST_GROUP_STATUS_PENDING.to_string(),
-            created_at: ::std::time::SystemTime::now(),
+            created_at: crate::state::creation_instant(),
             // Nothing has asked for a membership in a group this call is minting.
             requested_devices: ::std::collections::BTreeSet::new(),
+            // No multicast session is scheduled on a group this call is minting; one is
+            // written only by `StartMulticastGroupSession`, which is what moves the
+            // status above too.
+            session: None,
         };
         let output = CreateMulticastGroupOutput {
             arn: Some(group.arn.clone()),

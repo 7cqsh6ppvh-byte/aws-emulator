@@ -261,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A created task is waiting for its session to be asked for; it leaves this
             // status when an operation moves it, never because time passed.
             status: crate::state::FUOTA_TASK_STATUS_PENDING.to_string(),
-            created_at: ::std::time::SystemTime::now(),
+            created_at: crate::state::creation_instant(),
             // No session has started, so the task has no start time to report.
             start_time: None,
         };

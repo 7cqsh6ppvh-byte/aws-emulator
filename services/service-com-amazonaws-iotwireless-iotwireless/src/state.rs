@@ -6,18 +6,28 @@
 //! handlers reach this store through [`service_state`] and nothing else.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     ApplicationConfig, ConflictException, ConnectionStatusEventConfiguration,
-    DeviceRegistrationStateEventConfiguration, FPorts, JoinEventConfiguration, LoRaWANDevice,
-    LoRaWANDeviceProfile, LoRaWANFuotaTask, LoRaWANGateway, LoRaWANGetServiceProfileInfo,
-    LoRaWANConnectionStatusEventNotificationConfigurations,
+    DefaultSessionParametersMulticast, DeviceRegistrationStateEventConfiguration, FPorts,
+    JoinEventConfiguration, LoRaWANDevice, LoRaWANDeviceProfile, LoRaWANFuotaTask, LoRaWANGateway,
+    LoRaWANGetServiceProfileInfo, LoRaWANConnectionStatusEventNotificationConfigurations,
     LoRaWANJoinEventNotificationConfigurations, LoRaWANMulticast, LoRaWANServiceProfile,
     MessageDeliveryStatusEventConfiguration, Positioning, ProximityEventConfiguration,
     ResourceNotFoundException, SidewalkDevice, SidewalkEventNotificationConfigurations,
     SidewalkPositioning, Tag, TraceContent, UpdateWirelessGatewayTaskCreate, ValidationException,
 };
+
+/// The session a multicast group or a FUOTA task schedules: the record, the lifecycle
+/// status it moves to, the window it may open in, and the sentences a start is refused
+/// with. One concern, so the records below hold the resource and that module holds what
+/// scheduling one is.
+mod sessions;
+/// The instants this service stamps a resource with, and the form it renders one in.
+mod instants;
+pub use instants::*;
+pub use sessions::*;
 
 /// The ARN service namespace (`arn:aws:iotwireless:...`) and the SigV4 signing name
 /// this service publishes.
@@ -1171,18 +1181,6 @@ pub fn wireless_gateway_not_found() -> ResourceNotFoundException {
     }
 }
 
-/// A stored instant as the `ISODateTimeString` this service's string date-time members
-/// carry (`GetWirelessGatewayTask`'s `TaskCreatedAt` among them).
-///
-/// `aws_smithy_types` formats it, so the emulator hand-writes no calendar arithmetic;
-/// `Format::DateTime` is the RFC-3339 form the modelled `ISODateTimeString` pattern
-/// admits. `None` only for an instant that format cannot represent.
-pub fn iso_date_time(at: SystemTime) -> Option<String> {
-    ::aws_smithy_types::DateTime::from(at)
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .ok()
-}
-
 /// A multicast group: the LoRaWAN downlink settings a set of wireless devices shares.
 ///
 /// The CURRENT membership lives on the devices (`WirelessDevice::multicast_group_id`),
@@ -1217,6 +1215,10 @@ pub struct MulticastGroup {
     /// `forget_multicast_group_requests_for`, so nothing counts a device the store no
     /// longer holds, and the set stays bounded by the device store.
     pub requested_devices: BTreeSet<String>,
+    /// The multicast session scheduled on this group, written by
+    /// `StartMulticastGroupSession` and reported by `GetMulticastGroupSession`. `None`
+    /// until a session is accepted, which is also what [`Self::status`] reports.
+    pub session: Option<MulticastSession>,
 }
 
 /// The `MulticastGroupStatus` a created multicast group carries: the group exists, and
@@ -1225,9 +1227,9 @@ pub struct MulticastGroup {
 /// `MulticastGroupStatus` is a plain string in the model
 /// (`smithy_query(query="shape", shape="MulticastGroupStatus")` lists no enum values),
 /// so the token is this service's own name for that initial lifecycle state. A group
-/// leaves it only when a session is scheduled on it, which the session operations do;
-/// they are still scaffolded, so a stored group keeps reporting this and nothing invents
-/// progress no session made.
+/// leaves it only when a session is scheduled on it
+/// ([`MULTICAST_GROUP_STATUS_SESSION_WAITING`]), so a stored group keeps reporting this
+/// and nothing invents progress no session made.
 pub const MULTICAST_GROUP_STATUS_PENDING: &str = "Pending";
 
 /// The downlink channel each LoRaWAN regional plan reserves for class B/C downlinks, as
@@ -1439,9 +1441,9 @@ pub struct FuotaTask {
     pub status: String,
     /// When the task was created, reported as `GetFuotaTask`'s `CreatedAt`.
     pub created_at: SystemTime,
-    /// When the FUOTA session started, reported as `GetFuotaTask`'s `LoRaWAN.StartTime`.
-    /// A session starts only on `StartFuotaTask`, which is still scaffolded, so a task
-    /// created today has none.
+    /// When the FUOTA session is to start, reported as `GetFuotaTask`'s
+    /// `LoRaWAN.StartTime` and written by `StartFuotaTask`. `None` until a start is
+    /// accepted, which is also what [`Self::status`] reports.
     pub start_time: Option<SystemTime>,
 }
 
@@ -1449,8 +1451,8 @@ pub struct FuotaTask {
 /// session yet, so it is waiting to be started.
 ///
 /// One of the modelled values [`crate::ops::types::FUOTA_TASK_STATUS_VALUES`] lists;
-/// the task leaves it only when an operation moves it (the session operations are still
-/// scaffolded).
+/// the task leaves it only when an operation moves it — `StartFuotaTask`, which
+/// schedules its session ([`FUOTA_TASK_STATUS_SESSION_WAITING`]).
 pub const FUOTA_TASK_STATUS_PENDING: &str = "Pending";
 
 /// The `RedundancyPercent` a FUOTA task is created with when the request names none:

@@ -343,7 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // so, so a created device publishes to none.
             event_configuration: crate::state::ResourceEventConfiguration::default(),
             tags: input.tags.clone().unwrap_or_default(),
-            created_at: ::std::time::SystemTime::now(),
+            created_at: crate::state::creation_instant(),
             last_uplink_received_at: None,
         };
         let output = CreateWirelessDeviceOutput {
