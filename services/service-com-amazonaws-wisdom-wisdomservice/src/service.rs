@@ -71,6 +71,10 @@ use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
+/// The layer ahead of this endpoint's handlers that validates a request's JSON body, and
+/// the table of operations served behind it.
+pub mod body_door;
+
 /// `refusal` with every enumerated type's value set listed in LEXICOGRAPHIC order, and any
 /// refusal that carries no violation returned as it came.
 ///
@@ -176,6 +180,15 @@ fn claims_own_registration_key(parts: &http::request::Parts) -> bool {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same modelled operations the generated table holds, each served behind the layer
+    /// that validates a request's BODY against the operation's input schema ([`body_door`]),
+    /// so a body outside a modelled `@length` or enumerated set is refused by that layer, in
+    /// its words, before the operation runs.
+    ///
+    /// Keyed by the routing key the protocol resolves — the key the generated table uses —
+    /// and built from the SAME shared engine, so a wrapped operation reads and writes the one
+    /// store.
+    body_door: ::smithy_server_runtime::OperationRoutingTable,
     /// The data plane that serves a request FOLLOWING one of the URLs this service hands
     /// out — an upload destination or a content asset — named by
     /// [`Service::override_operation`] so the emulator's front door holds that request to
@@ -195,6 +208,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            body_door: body_door::table(&engine),
             content_plane: ContentPlane { engine },
         }
     }
@@ -501,7 +515,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         {
             return Some(&self.content_plane);
         }
-        None
+        // Every other request is the operation its own routing key names, served behind the
+        // layer that validates the request's BODY ([`body_door`]) — NOT a re-route: the key
+        // is the one the generated table's own protocol resolves, and the door is keyed by
+        // that same key, so a key this model does not name resolves to `None` here exactly as
+        // it does in the generated table and the router's routing-error path is unchanged.
+        // That layer is the only place its rule can live: the refusal seam below is handed
+        // the violations with no operation, so it cannot tell a body member from one bound to
+        // the URI.
+        let routing_key = self.definition().protocol().routing_key(req).ok()?;
+        self.body_door.get(routing_key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -511,7 +534,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // which is also what this service's model declares for a constraint it
         // validates itself, so every other class is left alone).
         //
-        // EVERY modelled input constraint this model declares is refused the one way: 400
+        // Every modelled input constraint that reaches HERE is refused the one way: 400
         // with the error code the operation declares for input it will not accept
         // (`ValidationException`), carrying AWS's constraint-violation sentence, which names
         // the violation count, the member the request carried the offending value at and the
@@ -520,6 +543,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // absent `@required` member) and wherever the value travelled (the body, a path
         // label or the query string): the member path and the requirement are properties of
         // the model, not of which part of the request carried the value.
+        //
+        // What does NOT reach here is the body this endpoint refuses AHEAD of the service: a
+        // value the request carries in its BODY that is outside a `@length` bound or an
+        // enumerated type's value set is answered by the layer in front of the handlers,
+        // with the code and the fixed sentence that layer states ([`body_door`]). This seam
+        // is handed the violations alone, with no operation, so it could not place such a
+        // value in the body in the first place.
         //
         // The sentence is stated by the workspace's ONE renderer of an AWS constraint
         // refusal, `service_common::aws_validation_refusal`: it keeps the framework's

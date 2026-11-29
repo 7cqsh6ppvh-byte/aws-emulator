@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a destination asking for an interval at the CEILING of the published range gets: the
-//! window it asked for is neither collapsed into its own put nor shortened.
+//! window it asked for is not collapsed into its own put.
 //!
 //! The rule under test: `BufferingHints$IntervalInSeconds` is how long a destination's records
 //! are held before they are written — "buffer incoming data for the specified period of time,
 //! in seconds, before delivering it to the destination" — so the interval a destination
-//! configures is the wait its records get, and only the OTHER buffering condition can flush a
-//! buffer earlier ("Firehose buffers data up to 5 MB or for 5 minutes, whichever condition is
-//! satisfied first" — `CreateDeliveryStream`). So a destination asking for tens of seconds
-//! holds its records at the reading taken right after the put and delivers them as one object
-//! once that interval has elapsed, and one asking for minutes is still holding them after that
-//! delivery has happened. How a configuration is SPELLED makes no difference to any of it —
-//! the documented default interval stated explicitly is the same configuration as the member
-//! left out — and neither does a tag mutation on the stream, because `TagDeliveryStream` /
-//! `UntagDeliveryStream` carry no delivery semantics.
+//! configures is the wait its records get, up to the longest window this endpoint holds a
+//! buffer for (`state::delivery::MAX_BUFFER_WINDOW`, which an interval longer than it is
+//! shortened to, because the two hints are "treated as hints" the service may deviate from).
+//! Only the OTHER buffering condition can flush a buffer earlier ("Firehose buffers data up to
+//! 5 MB or for 5 minutes, whichever condition is satisfied first" — `CreateDeliveryStream`).
+//! So a destination asking for tens of seconds holds its records at the reading taken right
+//! after the put and delivers them as one object once that interval has elapsed, and one asking
+//! for minutes is still holding them after that delivery has happened. How a configuration is
+//! SPELLED makes no difference to any of it — the documented default interval stated explicitly
+//! is the same configuration as the member left out — and neither does a tag mutation on the
+//! stream, because `TagDeliveryStream` / `UntagDeliveryStream` carry no delivery semantics.
 //!
 //! The parent suite [`crate::buffering_hints`] pins the same rule on the windows a row asks
 //! for, from the published minimum up. What this child adds is the TOP of the published range
@@ -24,9 +26,10 @@
 //! be waiting for. What the destination's own listing then reports about the object is the
 //! sibling suite [`super::delivered_listing_entry`].
 //!
-//! No case here reads the wall clock: every destination is read right after its own put, where
-//! a row whose window is still running must hold nothing, and is then polled until it holds its
-//! object.
+//! No case here reads the wall clock or waits out the ceiling: every destination is read right
+//! after its own put, where a row whose window is still running must hold nothing, and is then
+//! polled until it holds its object. Where the ceiling itself lands is the window rule's own
+//! unit test, beside the function that decides it.
 
 use std::time::{Duration, Instant};
 

@@ -6,13 +6,14 @@
 //! The two rules under test, each asserted over a TABLE of inputs rather than one
 //! recorded request:
 //!
-//! * a value a modelled enumeration does not declare is refused by the validating walk,
-//!   before any handler runs, with HTTP 400, the modelled error code
-//!   `ValidationException` and AWS's constraint-violation sentence: the violation count,
-//!   the value the request submitted, the member path it sat at and the admissible value
-//!   set, listed in sorted order. Nothing is persisted by a request refused there. Every
-//!   other refusal class carries the same modelled code with the sentence AWS words that
-//!   constraint with;
+//! * a value the request carries in its BODY that a modelled enumeration does not declare
+//!   is refused by the layer AHEAD of the handlers, before any of them runs, with HTTP 400,
+//!   the error code [`BAD_REQUEST`] — a shape no operation of this model declares — and one
+//!   fixed sentence ([`INVALID_REQUEST_BODY`]) that names neither the member, the value nor
+//!   the admissible set. Nothing is persisted by a request refused there. Every refusal that
+//!   layer does not answer for keeps the modelled code with the sentence AWS words that
+//!   constraint with: an absent `@required` member, a `@pattern`, a `@range`, and a body
+//!   whose faults span both sides, which is left whole to the service;
 //! * the TAGGING surface answers a `resourceArn` that names no resource of this account
 //!   with HTTP 404, the error code [`TAGGING_NOT_FOUND_CODE`] and one fixed sentence
 //!   ([`state::MESSAGE_TAGGING_RESOURCE_NOT_FOUND`]), for every one of its three
@@ -42,17 +43,24 @@ use super::resource_tags::{
     TAGGING_NOT_FOUND_CODE,
 };
 
-/// The error code every constraint class of this model is refused with — the one its
-/// operations declare for input they will not accept
+/// The error code the SERVICE itself refuses input with — the one its operations declare
+/// for input they will not accept
 /// (`smithy_query(query="operation",operation="CreateAssistant")` declares
 /// `AccessDeniedException`, `ConflictException`, `ServiceQuotaExceededException` and
 /// `ValidationException`, and no `BadRequestException` anywhere in this model).
 const VALIDATION: &str = "ValidationException";
 
-/// The clause a refusal of a value outside an enumeration states: the value the request
-/// submitted, the member path it sat at, and the admissible set in sorted order. The member
-/// path is left out of the first half and matched separately, so a row names the set it is
-/// about without restating how the walk spells a nested position.
+/// The error code the layer AHEAD of the handlers refuses a request BODY with, and the one
+/// sentence it states. It is in no model of this endpoint: the layer that refuses a body is
+/// not the service, which is what tells a client that no modelled shape stands behind the
+/// code it got.
+const BAD_REQUEST: &str = "BadRequestException";
+const INVALID_REQUEST_BODY: &str = "Invalid request body";
+
+/// The clause the SERVICE's own refusal of a value outside an enumeration states: the value
+/// the request submitted, the member path it sat at, and the admissible set in sorted order.
+/// The member path is left out of the first half and matched separately, so a row names the
+/// set it is about without restating how the walk spells a nested position.
 fn enum_clause_halves(value: &str, permitted: &str) -> (String, String) {
     (
         format!("Value '{value}' at '"),
@@ -83,15 +91,16 @@ type EnumRow = (
 );
 
 #[tokio::test]
-async fn a_value_outside_a_modelled_enum_is_refused_with_the_enum_value_set_clause() {
+async fn a_body_value_outside_a_modelled_enum_is_refused_by_the_layer_ahead_of_the_handlers() {
     let emulator = Emulator::new();
 
     // The value sets are the model's own (`smithy_query(query="shape",shape=…)`):
     // `AssistantType` [AGENT]; `KnowledgeBaseType` [EXTERNAL, CUSTOM, QUICK_RESPONSES];
     // `AssociationType` [KNOWLEDGE_BASE]; `FilterField` [NAME]; `FilterOperator` [EQUALS];
-    // `QuickResponseFilterOperator` [EQUALS, PREFIX]; `Order` [ASC, DESC]. Each is stated
-    // below in the sorted order this endpoint lists a value set in, whatever order the
-    // model declares it in.
+    // `QuickResponseFilterOperator` [EQUALS, PREFIX]; `Order` [ASC, DESC]. None of them is
+    // stated in the refusal — the layer that refuses the body names neither the set, the
+    // member nor the value — which each row asserts of the value it submitted and of the set
+    // its member admits.
     let rows: Vec<EnumRow> = vec![
         (
             "CreateAssistant with a type outside AssistantType (one-value enum)",
@@ -184,9 +193,9 @@ async fn a_value_outside_a_modelled_enum_is_refused_with_the_enum_value_set_clau
             "ASC, DESC",
         ),
         (
-            // The refused value travels back only as the clause's quoted value half: a
-            // value carrying the error envelope's own metacharacters still comes back as a
-            // well-formed body whose code is the modelled one.
+            // The refused value travels back in NOTHING the refusal states: a value carrying
+            // the error envelope's own metacharacters gets the same fixed sentence as every
+            // other body this layer turns away.
             "CreateAssistant with a type that carries JSON envelope metacharacters",
             "POST",
             "/assistants".to_string(),
@@ -197,35 +206,27 @@ async fn a_value_outside_a_modelled_enum_is_refused_with_the_enum_value_set_clau
             "\"}, \"__type\": \"Spoofed\", \"x\": \"",
             "AGENT",
         ),
-        (
-            // A request that ALSO breaks a constraint on another member is stated as two
-            // validation errors, one clause each, and the enumeration's clause is one of
-            // them.
-            "CreateAssistant breaking BOTH the enum and the modelled Name pattern",
-            "POST",
-            "/assistants".to_string(),
-            json!({ "name": "!!!", "type": "NOT_A_REAL_ASSISTANT_TYPE" }),
-            "NOT_A_REAL_ASSISTANT_TYPE",
-            "AGENT",
-        ),
     ];
 
     for (case, method, uri, body, value, permitted) in rows {
         let reply = emulator.send(method, &uri, Some(body)).await;
         assert_eq!(
             (reply.status, reply.error_type.as_str()),
-            (400, VALIDATION),
-            "case {case:?}: expected HTTP 400 {VALIDATION}, got {} {:?} with {}",
+            (400, BAD_REQUEST),
+            "case {case:?}: expected HTTP 400 {BAD_REQUEST}, got {} {:?} with {}",
             reply.status,
             reply.error_type,
             reply.body
         );
         let message = reply.string("/message");
-        let (quoted_value, requirement) = enum_clause_halves(value, permitted);
+        assert_eq!(
+            message, INVALID_REQUEST_BODY,
+            "case {case:?}: expected the sentence {INVALID_REQUEST_BODY:?}, got {message:?}"
+        );
         assert!(
-            message.contains(&quoted_value) && message.contains(&requirement),
-            "case {case:?}: expected the refusal to state {quoted_value:?} and \
-             {requirement:?}, got {message:?}"
+            !message.contains(value) && !message.contains(permitted),
+            "case {case:?}: the body refusal states neither the rejected value {value:?} nor \
+             the set [{permitted}], got {message:?}"
         );
     }
 }
@@ -235,8 +236,9 @@ async fn every_other_constraint_class_keeps_the_modelled_error() {
     let emulator = Emulator::new();
 
     // The controls for the rule above: a body the schema admits is not refused at all, and
-    // every other refusal class — an absent `@required` member, a `@pattern`, a `@range` —
-    // carries the same modelled code and a message that STATES the constraint.
+    // every refusal the body layer does not answer for — an absent `@required` member, a
+    // `@pattern`, and a body whose faults span both sides — carries the modelled code and a
+    // message that STATES the constraint.
     let rows: Vec<RefusalRow> = vec![
         (
             "CreateAssistant with the AssistantType value the model declares",
@@ -275,6 +277,17 @@ async fn every_other_constraint_class_keeps_the_modelled_error() {
             json!({ "name": "control-row-5" }),
             VALIDATION,
         ),
+        (
+            // A body that breaks a class from EACH side — the enumeration the body layer
+            // answers for, and the `@pattern` it does not — is left whole to the service, so
+            // it is stated as two validation errors, one clause each, rather than half in
+            // each voice.
+            "CreateAssistant breaking BOTH the enum and the modelled Name pattern",
+            "POST",
+            "/assistants".to_string(),
+            json!({ "name": "!!!", "type": "NOT_A_REAL_ASSISTANT_TYPE" }),
+            VALIDATION,
+        ),
     ];
 
     for (case, method, uri, body, expected_code) in rows {
@@ -296,6 +309,30 @@ async fn every_other_constraint_class_keeps_the_modelled_error() {
             reply.body
         );
     }
+
+    // And the mixed body states BOTH clauses, the enumeration's among them, under the
+    // envelope's own plural count.
+    let case = "CreateAssistant breaking BOTH the enum and the modelled Name pattern";
+    let reply = emulator
+        .send(
+            "POST",
+            "/assistants",
+            Some(json!({ "name": "!!!", "type": "NOT_A_REAL_ASSISTANT_TYPE" })),
+        )
+        .await;
+    let message = reply.string("/message");
+    let (quoted_value, requirement) = enum_clause_halves("NOT_A_REAL_ASSISTANT_TYPE", "AGENT");
+    for fragment in [
+        "2 validation errors detected: ",
+        quoted_value.as_str(),
+        requirement.as_str(),
+        "failed to satisfy constraint: Member must satisfy regular expression pattern: ",
+    ] {
+        assert!(
+            message.contains(fragment),
+            "case {case:?}: expected the refusal to state {fragment:?}, got {message:?}"
+        );
+    }
 }
 
 /// A request a constraint refusal turns away PERSISTS nothing: the name it carried is still
@@ -314,8 +351,8 @@ async fn a_refused_create_persists_nothing() {
         .await;
     assert_eq!(
         (refused.status, refused.error_type.as_str()),
-        (400, VALIDATION),
-        "case \"a refused create\": expected HTTP 400 {VALIDATION}, got {} {:?} with {}",
+        (400, BAD_REQUEST),
+        "case \"a refused create\": expected HTTP 400 {BAD_REQUEST}, got {} {:?} with {}",
         refused.status,
         refused.error_type,
         refused.body

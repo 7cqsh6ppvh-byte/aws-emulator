@@ -11,7 +11,8 @@
 //! whatever shape that value takes, while a request naming the revision the record does
 //! carry is applied and moves the content to a new one. A value outside the member's
 //! modelled length is not a precondition at all: it is refused where the constraint is
-//! checked, and also writes nothing.
+//! checked — the layer ahead of the handlers, which answers a BODY outside a modelled
+//! `@length` bound with [`BAD_REQUEST`] — and also writes nothing.
 //!
 //! Asserted over a TABLE of `revisionId` values spanning the class — a superseded
 //! revision, an id form this service mints that names nothing, and the member's own
@@ -53,7 +54,10 @@ const REVISION_LEN_MAX: usize = 4096;
 
 /// The two refusal classes this suite distinguishes.
 const PRECONDITION_FAILED: &str = "PreconditionFailedException";
-const VALIDATION: &str = "ValidationException";
+/// The code the layer ahead of the handlers refuses a request BODY outside a modelled
+/// `@length` bound with (see `src/service/body_door.rs`), which is NOT this model's
+/// `ValidationException`: that layer validated the body, not the revision.
+const BAD_REQUEST: &str = "BadRequestException";
 
 /// The code a scaffolded operation answers with, which an implemented one never reaches:
 /// no request in this suite may be answered by it.
@@ -327,7 +331,7 @@ async fn a_failed_precondition_is_refused_across_every_revision_form_and_writes_
             case: "one character past the member's longest admitted value",
             revision: "x".repeat(REVISION_LEN_MAX + 1),
             status: 400,
-            code: VALIDATION,
+            code: BAD_REQUEST,
         },
     ];
 

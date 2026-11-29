@@ -1053,10 +1053,11 @@ async fn a_query_past_what_the_endpoint_searches_over_is_refused() {
             .join(" ")
     };
     // Each published bound, and one past it. A query past the model's CHARACTER ceiling is
-    // refused by the walk against the operation's modelled `@length` bound, with the
-    // modelled `ValidationException` and AWS's constraint sentence (see `src/service.rs`); a
-    // query past this operation's TERM ceiling is the operation's own modelled
-    // `ValidationException` too.
+    // outside the operation's modelled `@length` bound in the request BODY, so it is refused
+    // by the layer ahead of the handlers, with `BadRequestException` and its one fixed
+    // sentence (see `src/service/body_door.rs`); a query past this operation's TERM ceiling
+    // is no modelled bound at all, so it is the operation's own modelled
+    // `ValidationException`.
     let cases: Vec<(&str, String, u16, Option<&str>)> = vec![
         (
             "a query at the character ceiling",
@@ -1068,7 +1069,7 @@ async fn a_query_past_what_the_endpoint_searches_over_is_refused() {
             "a query one character past it",
             "a".repeat(MAX_QUERY_TEXT_CHARS + 1),
             400,
-            Some("ValidationException"),
+            Some("BadRequestException"),
         ),
         (
             "a query at the term ceiling",

@@ -105,36 +105,60 @@ fn every_data_plane_path_is_served_through_the_seam_the_router_authenticates() {
 #[test]
 fn a_path_that_is_not_a_data_plane_path_is_left_to_the_routing_table() {
     let service = service();
-    // One row per way a path can miss: a modelled route, the modelled route one segment
-    // ABOVE each plane (which the planes must not swallow), and a path of neither shape.
-    let rows: Vec<(&str, &str, String)> = vec![
-        ("the modelled assistant listing", "GET", "/assistants".to_string()),
+    // One row per way a path can miss a plane: a modelled route, the modelled route one
+    // segment ABOVE each plane (which the planes must not swallow), and a path of neither
+    // shape. A modelled route resolves to the operation its own routing key names — served
+    // behind the layer that validates the request's body, which is keyed by that same key —
+    // and a path of no shape at all resolves to nothing.
+    let rows: Vec<(&str, &str, String, bool)> = vec![
+        ("the modelled assistant listing", "GET", "/assistants".to_string(), true),
         (
             "the modelled read of a content",
             "GET",
             format!("/knowledgeBases/{KNOWLEDGE_BASE_ID}/contents/{RESOURCE_ID}"),
+            true,
         ),
         (
             "the modelled read of an attachment's template",
             "GET",
             format!("/knowledgeBases/{KNOWLEDGE_BASE_ID}/messageTemplates/{RESOURCE_ID}"),
+            true,
         ),
         (
             "the modelled start of an upload",
             "POST",
             format!("/knowledgeBases/{KNOWLEDGE_BASE_ID}/upload"),
+            true,
         ),
         (
             "a path of no shape this service publishes",
             "GET",
             format!("/knowledgeBases/{KNOWLEDGE_BASE_ID}/uploads/{RESOURCE_ID}/extra"),
+            false,
         ),
     ];
-    for (case, method, path) in rows {
+    for (case, method, path, modelled) in rows {
         let req = request(method, &path);
-        assert!(
-            service.override_operation(&req).is_none(),
-            "case {case:?}: the data plane must not claim {method} {path}"
+        let key = service
+            .definition()
+            .protocol()
+            .routing_key(&req)
+            .ok()
+            .map(str::to_string);
+        let named = key
+            .as_deref()
+            .and_then(|key| service.definition().routing_table().get(key))
+            .is_some();
+        assert_eq!(
+            named, modelled,
+            "case {case:?}: expected {method} {path} to name a modelled operation: \
+             {modelled}, got {named} (routing key {key:?})"
+        );
+        assert_eq!(
+            service.override_operation(&req).is_some(),
+            modelled,
+            "case {case:?}: a modelled route is served behind the body door and nothing \
+             else is claimed, so {method} {path} must resolve to an operation: {modelled}"
         );
         assert!(
             service.override_routing_error(&req).is_none(),

@@ -3,26 +3,30 @@
 //! How this endpoint refuses a request that breaks a constraint its model declares, over
 //! the wire, for requests signed for the `wisdom` endpoint identity this model serves.
 //!
-//! The rule under test: a value outside a constraint the model declares for an input member
-//! is refused HTTP 400 with the error code the operation declares for input it will not
-//! accept (`ValidationException` — the only constraint-refusal code any operation of this
-//! model declares; `smithy_query(query="operation",operation="Retrieve,SendMessage,ListMessages")`
-//! lists no `BadRequestException` anywhere), carrying AWS's constraint-violation sentence:
-//! the violation count, the member path the request carried the offending value at, and the
-//! requirement that value broke. It holds
+//! Two layers refuse, and which one answers depends on WHERE the offending value travelled
+//! and WHICH constraint it broke:
 //!
-//! * whichever constraint was broken — a `@length` maximum or minimum, a `@range`, an
-//!   enumerated type's value set;
-//! * wherever the value travelled — the request body, a nested structure or union inside
-//!   it, or the query string;
-//! * whether the operation behind it is implemented or still scaffolded, because the walk
-//!   refuses the request before any handler runs.
+//! * a value the request carries in its BODY that is outside a `@length` bound or an
+//!   enumerated type's value set is refused by the layer ahead of the handlers, with HTTP
+//!   400, `BadRequestException` — a shape no operation of this model declares;
+//!   `smithy_query(query="operation",operation="Retrieve,SendMessage,ListMessages")` lists
+//!   none — and one fixed sentence that names neither the member nor the value (see
+//!   `src/service/body_door.rs`);
+//! * every other refusal is the service's own, HTTP 400 with the error code its operations
+//!   declare for input they will not accept (`ValidationException`), carrying AWS's
+//!   constraint-violation sentence: the violation count, the member path the request carried
+//!   the offending value at, and the requirement that value broke. That is what a value
+//!   outside a `@range` gets, and what a `@length` or enumerated-set refusal of a value
+//!   carried OUTSIDE the body (the query string) gets, whichever operation it was bound for
+//!   and whether that operation is implemented or still scaffolded — the walk refuses the
+//!   request before any handler runs.
 //!
-//! A member the model marks `@sensitive` is the one clause that states NO value: its
-//! requirement and member path are reported and the bytes the caller sent are not, so a
-//! refused retrieval query or message never travels back in an error body.
+//! Neither layer discloses a value the model marks `@sensitive`: the body layer states no
+//! value at all, and the service's own clause reports the requirement and the member path
+//! and withholds the bytes the caller sent — so a refused retrieval query or message never
+//! travels back in an error body.
 //!
-//! The rows differ along what the rule generalises over: the operation, the constraint kind,
+//! The rows differ along what the rules generalise over: the operation, the constraint kind,
 //! the bound's direction, where the member sits (top level, nested inside a structure and a
 //! union, the query string), the FORM of the rejected value (an unknown token, a declared
 //! value in the wrong case, a long run) and whether the member's value is withheld.
@@ -52,6 +56,11 @@ const ID: &str = "11111111-1111-1111-1111-111111111111";
 /// The error code every operation of this model declares for input it will not accept, and
 /// the only constraint-refusal code any of them declares.
 const VALIDATION: &str = "ValidationException";
+
+/// The error code the layer ahead of the handlers refuses a request BODY with, and the one
+/// sentence it states — which names neither the member, the value nor the bound.
+const BAD_REQUEST: &str = "BadRequestException";
+const INVALID_REQUEST_BODY: &str = "Invalid request body";
 
 /// The published bounds this suite's rows sit on, each read off the model:
 /// `Retrieve.retrievalQuery` targets `NonEmptySensitiveString` (`len 1..4096`, `@sensitive`),
@@ -143,21 +152,31 @@ fn text_message(value: &str) -> Value {
 /// One expectation row: the case, the request, and the WHOLE message the refusal states.
 type RefusalRow = (&'static str, &'static str, String, Option<Value>, String);
 
-/// One withholding row: the case, the request, the clause fragments the message has to
-/// carry, and whether the submitted value may be quoted back at all.
-type WithholdingRow = (
+/// One body-refusal row: the case, the request, and the request's own strings — the member
+/// path, the bound, the rejected value — which the refusal states nothing of.
+type BodyRefusalRow = (
     &'static str,
     &'static str,
     String,
     Option<Value>,
     Vec<String>,
+);
+
+/// One withholding row: the case, the request, the code the refusal carries, and whether the
+/// submitted value may be quoted back in the message at all.
+type WithholdingRow = (
+    &'static str,
+    &'static str,
+    String,
+    Option<Value>,
+    &'static str,
     bool,
 );
 
-/// RULE: a value outside a constraint this model declares for an input member is refused 400
-/// `ValidationException` with AWS's constraint-violation sentence — the violation count, the
-/// member path from the request and the requirement the value broke — whichever constraint
-/// it broke and wherever in the request the value travelled.
+/// RULE: a value outside a constraint this model declares that the SERVICE itself refuses —
+/// a `@range`, and a `@length` or enumerated-set violation of a value carried outside the
+/// body — is refused 400 `ValidationException` with AWS's constraint-violation sentence: the
+/// violation count, the member path from the request and the requirement the value broke.
 #[tokio::test]
 async fn a_constraint_violation_is_refused_with_the_aws_constraint_sentence() {
     let router = router();
@@ -166,75 +185,13 @@ async fn a_constraint_violation_is_refused_with_the_aws_constraint_sentence() {
     // (`smithy_query(query="shape",shape="MessageType,MessageFilterType")`: `MessageType`
     // declares TEXT, TOOL_USE_RESULT, DATA and `MessageFilterType` declares ALL, TEXT_ONLY),
     // listed in the sorted order this endpoint states a value set in.
-    let message_types = "[DATA, TEXT, TOOL_USE_RESULT]";
     let filter_types = "[ALL, TEXT_ONLY]";
 
     let rows: Vec<RefusalRow> = vec![
         (
-            "Retrieve with a retrievalQuery one character past its maximum (@sensitive, so \
-             no value is stated)",
-            "POST",
-            format!("/assistants/{ID}/retrieve"),
-            Some(json!({
-                "retrievalQuery": "q".repeat(RETRIEVAL_QUERY_MAX + 1),
-                "retrievalConfiguration": retrieval_configuration(),
-            })),
-            format!(
-                "1 validation error detected: Value at 'retrievalQuery' failed to satisfy \
-                 constraint: Member must have length less than or equal to \
-                 {RETRIEVAL_QUERY_MAX}"
-            ),
-        ),
-        (
-            "Retrieve with a retrievalQuery under its minimum",
-            "POST",
-            format!("/assistants/{ID}/retrieve"),
-            Some(json!({
-                "retrievalQuery": "",
-                "retrievalConfiguration": retrieval_configuration(),
-            })),
-            format!(
-                "1 validation error detected: Value at 'retrievalQuery' failed to satisfy \
-                 constraint: Member must have length greater than or equal to \
-                 {RETRIEVAL_QUERY_MIN}"
-            ),
-        ),
-        (
-            "SendMessage with a type outside MessageType",
-            "POST",
-            format!("/assistants/{ID}/sessions/{ID}/message"),
-            Some(json!({"type": "VOICE", "message": text_message("hello")})),
-            format!(
-                "1 validation error detected: Value 'VOICE' at 'type' failed to satisfy \
-                 constraint: Member must satisfy enum value set: {message_types}"
-            ),
-        ),
-        (
-            "SendMessage with a declared MessageType value in the wrong case",
-            "POST",
-            format!("/assistants/{ID}/sessions/{ID}/message"),
-            Some(json!({"type": "text", "message": text_message("hello")})),
-            format!(
-                "1 validation error detected: Value 'text' at 'type' failed to satisfy \
-                 constraint: Member must satisfy enum value set: {message_types}"
-            ),
-        ),
-        (
-            "SendMessage with a clientToken under its minimum",
-            "POST",
-            format!("/assistants/{ID}/sessions/{ID}/message"),
-            Some(json!({
-                "type": "TEXT",
-                "message": text_message("hello"),
-                "clientToken": "",
-            })),
-            "1 validation error detected: Value '' at 'clientToken' failed to satisfy \
-             constraint: Member must have length greater than or equal to 1"
-                .to_string(),
-        ),
-        (
             // The offending value arrives in the QUERY STRING, not in a body this GET does
-            // not have, and the clause still names the member the model binds there.
+            // not have, so the service states it: the clause names the member the model
+            // binds there.
             "ListMessages with a filter outside MessageFilterType",
             "GET",
             format!("/assistants/{ID}/sessions/{ID}/messages?filter=VOICE_ONLY"),
@@ -284,10 +241,112 @@ async fn a_constraint_violation_is_refused_with_the_aws_constraint_sentence() {
     }
 }
 
-/// RULE: the clause names the member and the requirement, and never discloses a value the
-/// model marks `@sensitive` — not at the top level and not nested inside a structure or a
-/// union — while a member it does not mark is echoed back under the framework's own bound on
-/// how much of one value a message carries.
+/// RULE: a value the request carries in its BODY that is outside a `@length` bound or an
+/// enumerated type's value set is refused by the layer ahead of the handlers — 400
+/// `BadRequestException` with its one fixed sentence, which states nothing of the request:
+/// not the member path, not the bound, not the value.
+///
+/// The rows differ along what the rule generalises over: the operation, the class broken (a
+/// `@length` maximum, a `@length` minimum, an enumerated set), the FORM of the rejected
+/// value (an unknown token, a declared value in the wrong case, a long run), and where the
+/// member sits (the body's top level, and nested inside a structure and a union).
+#[tokio::test]
+async fn a_body_value_outside_a_modelled_bound_is_refused_by_the_layer_ahead_of_the_handlers() {
+    let router = router();
+
+    let long_query = "q".repeat(RETRIEVAL_QUERY_MAX + 1);
+    let long_text = "t".repeat(TEXT_MESSAGE_MAX + 1);
+
+    // (case, method, uri, body, the request's own strings the refusal states nothing of)
+    let rows: Vec<BodyRefusalRow> = vec![
+        (
+            "Retrieve with a retrievalQuery one character past its maximum",
+            "POST",
+            format!("/assistants/{ID}/retrieve"),
+            Some(json!({
+                "retrievalQuery": long_query.clone(),
+                "retrievalConfiguration": retrieval_configuration(),
+            })),
+            vec![
+                "retrievalQuery".to_string(),
+                RETRIEVAL_QUERY_MAX.to_string(),
+            ],
+        ),
+        (
+            "Retrieve with a retrievalQuery under its minimum",
+            "POST",
+            format!("/assistants/{ID}/retrieve"),
+            Some(json!({
+                "retrievalQuery": "",
+                "retrievalConfiguration": retrieval_configuration(),
+            })),
+            vec!["retrievalQuery".to_string()],
+        ),
+        (
+            "SendMessage with a type outside MessageType",
+            "POST",
+            format!("/assistants/{ID}/sessions/{ID}/message"),
+            Some(json!({"type": "VOICE", "message": text_message("hello")})),
+            vec!["VOICE".to_string(), "TOOL_USE_RESULT".to_string()],
+        ),
+        (
+            "SendMessage with a declared MessageType value in the wrong case",
+            "POST",
+            format!("/assistants/{ID}/sessions/{ID}/message"),
+            Some(json!({"type": "text", "message": text_message("hello")})),
+            vec!["TEXT".to_string()],
+        ),
+        (
+            "SendMessage with a clientToken under its minimum",
+            "POST",
+            format!("/assistants/{ID}/sessions/{ID}/message"),
+            Some(json!({
+                "type": "TEXT",
+                "message": text_message("hello"),
+                "clientToken": "",
+            })),
+            vec!["clientToken".to_string()],
+        ),
+        (
+            "SendMessage with a text value past its maximum, nested inside a structure and \
+             a union",
+            "POST",
+            format!("/assistants/{ID}/sessions/{ID}/message"),
+            Some(json!({"type": "TEXT", "message": text_message(&long_text)})),
+            vec![
+                "message.value.text.value".to_string(),
+                TEXT_MESSAGE_MAX.to_string(),
+            ],
+        ),
+    ];
+
+    for (case, method, uri, body, unstated) in rows {
+        let (status, code, message, parsed) = call(&router, method, &uri, body.as_ref()).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, BAD_REQUEST),
+            "case {case:?}: expected HTTP 400 {BAD_REQUEST:?}, got {status} {code:?} ({parsed})"
+        );
+        assert_eq!(
+            message, INVALID_REQUEST_BODY,
+            "case {case:?}: expected the sentence {INVALID_REQUEST_BODY:?}, got {message:?}"
+        );
+        for fragment in &unstated {
+            assert!(
+                !message.contains(fragment.as_str()),
+                "case {case:?}: the body refusal states nothing of the request, got \
+                 {fragment:?} in {message:?}"
+            );
+        }
+    }
+}
+
+/// RULE: no refusal discloses a value the model marks `@sensitive` — not at the top level
+/// and not nested inside a structure or a union — whichever layer answers it: the layer
+/// ahead of the handlers states no value at all, and the service's own clause reports the
+/// member and the requirement and withholds the bytes. A member the model does NOT mark is
+/// echoed back by that clause, under the framework's own bound on how much of one value a
+/// message carries.
 #[tokio::test]
 async fn a_sensitive_member_is_refused_without_its_value() {
     let router = router();
@@ -296,8 +355,8 @@ async fn a_sensitive_member_is_refused_without_its_value() {
     let long_text = "t".repeat(TEXT_MESSAGE_MAX + 1);
     let long_token = "n".repeat(NEXT_TOKEN_MAX + 1);
 
-    // (case, method, uri, body, the clause fragments the message must carry, whether the
-    // submitted value may appear in the message at all)
+    // (case, method, uri, body, the code the refusal carries, whether the submitted value
+    // may appear in the message at all)
     let rows: Vec<WithholdingRow> = vec![
         (
             "Retrieve's @sensitive retrievalQuery",
@@ -307,10 +366,7 @@ async fn a_sensitive_member_is_refused_without_its_value() {
                 "retrievalQuery": long_query.clone(),
                 "retrievalConfiguration": retrieval_configuration(),
             })),
-            vec![
-                "Value at 'retrievalQuery' failed to satisfy constraint:".to_string(),
-                format!("Member must have length less than or equal to {RETRIEVAL_QUERY_MAX}"),
-            ],
+            BAD_REQUEST,
             false,
         ),
         (
@@ -318,43 +374,31 @@ async fn a_sensitive_member_is_refused_without_its_value() {
             "POST",
             format!("/assistants/{ID}/sessions/{ID}/message"),
             Some(json!({"type": "TEXT", "message": text_message(&long_text)})),
-            vec![
-                "failed to satisfy constraint: Member must have length less than or equal to \
-                 25000"
-                    .to_string(),
-                "'message.value.text.value'".to_string(),
-            ],
+            BAD_REQUEST,
             false,
         ),
         (
-            "ListMessages' nextToken, which the model does not mark @sensitive",
+            "ListMessages' nextToken, which the model does not mark @sensitive and which\
+             travels in the query string",
             "GET",
             format!(
                 "/assistants/{ID}/sessions/{ID}/messages?nextToken={}",
                 long_token.clone()
             ),
             None,
-            vec![
-                "at 'nextToken' failed to satisfy constraint:".to_string(),
-                format!("Member must have length less than or equal to {NEXT_TOKEN_MAX}"),
-            ],
+            VALIDATION,
             true,
         ),
     ];
 
-    for (case, method, uri, body, fragments, echoes_value) in rows {
+    for (case, method, uri, body, expected_code, echoes_value) in rows {
         let (status, code, message, parsed) = call(&router, method, &uri, body.as_ref()).await;
         assert_eq!(
             (status, code.as_str()),
-            (400, VALIDATION),
-            "case {case:?}: expected HTTP 400 {VALIDATION:?}, got {status} {code:?} ({parsed})"
+            (400, expected_code),
+            "case {case:?}: expected HTTP 400 {expected_code:?}, got {status} {code:?} \
+             ({parsed})"
         );
-        for fragment in &fragments {
-            assert!(
-                message.contains(fragment.as_str()),
-                "case {case:?}: expected the message to carry {fragment:?}, got {message:?}"
-            );
-        }
         // Whether the submitted value may be quoted at all: a withheld member states none of
         // it, and an echoed one is bounded by the framework rather than by the request, so
         // neither carries the whole run the caller sent.

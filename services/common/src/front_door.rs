@@ -83,7 +83,7 @@ use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation, OperationContext,
     OperationRoutingTable, Refused, ServerHttpProtocol, Service, ServiceIdentity, Violation,
-    WireProtocol,
+    ViolationKind, WireProtocol,
 };
 
 use crate::validation::SubmittedEcho;
@@ -222,6 +222,36 @@ pub const INVALID_REQUEST_BODY: &str = "Invalid request body";
 /// a clause that quotes one needs this — and answers the code and the message together,
 /// or `None` to leave the request to the layers behind the door.
 pub type BodyWording = fn(&[(Violation, SubmittedEcho)]) -> Option<Refused>;
+
+/// The [`BodyWording`] of a front door that answers for TWO constraint classes and leaves
+/// every other to the service behind it: a value outside a `@length` bound, and a value
+/// outside an enumerated type's value set, refused with [`BAD_REQUEST_EXCEPTION`] and
+/// [`INVALID_REQUEST_BODY`].
+///
+/// For a service whose recordings show the fixed sentence for those two classes while
+/// showing the service's OWN modelled validation error — the member, the requirement and the
+/// value — for another class (a `@pattern` quoted back with the value it refused). A refusal
+/// carrying any other class is declined whole, so a body that breaks one class from each
+/// side is stated by the service rather than half in each voice.
+///
+/// Shared so that an endpoint served by SEVERAL registered models words it identically by
+/// construction: each view supplies its own table of operations and passes this.
+#[must_use]
+pub fn length_or_enum_body(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
+    let answered = !refused.is_empty()
+        && refused.iter().all(|(violation, _)| {
+            matches!(
+                violation.kind,
+                ViolationKind::MinLength(_)
+                    | ViolationKind::MaxLength(_)
+                    | ViolationKind::EnumValue(_)
+            )
+        });
+    answered.then(|| Refused {
+        code: BAD_REQUEST_EXCEPTION.to_string(),
+        message: INVALID_REQUEST_BODY.to_string(),
+    })
+}
 
 /// How ONE operation words a refusal of a value its request carries outside the body (an
 /// `@httpLabel` path segment, an `@httpQuery` parameter).
@@ -548,7 +578,7 @@ impl Default for FrontDoorTable {
 #[cfg(test)]
 mod tests {
     //! Where a member travels, read off one input schema that binds members every
-    //! way a REST protocol can.
+    //! way a REST protocol can, and which refusals the shared narrowed wording answers for.
 
     use super::*;
     use aws_smithy_schema::{ShapeId, ShapeType};
@@ -616,6 +646,102 @@ mod tests {
                 "case {case:?} ({violation_path}): expected binds_to_body == {expected}, \
                  got {actual}"
             );
+        }
+    }
+
+    /// One violation of `kind`, as the walk hands it over with the value the caller sent.
+    fn violation(kind: ViolationKind) -> (Violation, SubmittedEcho) {
+        (
+            Violation {
+                path: "name".to_string(),
+                kind,
+                value: Some("submitted".to_string()),
+                sensitive: false,
+            },
+            SubmittedEcho::Rendered("submitted".to_string()),
+        )
+    }
+
+    /// One row of the wording table: the case, the violations one request broke, and whether
+    /// this wording answers the refusal.
+    type WordingRow = (&'static str, Vec<(Violation, SubmittedEcho)>, bool);
+
+    /// [`length_or_enum_body`] answers for a `@length` bound and an enumerated value set,
+    /// declines every other class, and declines a set that MIXES a class it answers for with
+    /// one it does not — so such a request is left whole to the service behind the door.
+    #[test]
+    fn the_narrowed_wording_answers_for_length_and_enum_alone() {
+        // (case, the violations one request broke, whether this wording answers it)
+        let rows: Vec<WordingRow> = vec![
+            ("no violation at all", vec![], false),
+            (
+                "a value under a @length minimum",
+                vec![violation(ViolationKind::MinLength(1))],
+                true,
+            ),
+            (
+                "a value past a @length maximum",
+                vec![violation(ViolationKind::MaxLength(255))],
+                true,
+            ),
+            (
+                "a value outside an enumerated type's value set",
+                vec![violation(ViolationKind::EnumValue(vec!["AGENT".to_string()]))],
+                true,
+            ),
+            (
+                "both classes at once",
+                vec![
+                    violation(ViolationKind::MaxLength(255)),
+                    violation(ViolationKind::EnumValue(vec!["AGENT".to_string()])),
+                ],
+                true,
+            ),
+            (
+                "a value outside a @pattern",
+                vec![violation(ViolationKind::Pattern("^[a-z]+$".to_string()))],
+                false,
+            ),
+            (
+                "an absent @required member",
+                vec![violation(ViolationKind::MissingRequiredMember)],
+                false,
+            ),
+            (
+                "a value past a @range maximum",
+                vec![violation(ViolationKind::MaxValue("100".to_string()))],
+                false,
+            ),
+            (
+                "a repeated element of a @uniqueItems list",
+                vec![violation(ViolationKind::UniqueItems)],
+                false,
+            ),
+            (
+                "a @length bound AND a @pattern, one class from each side",
+                vec![
+                    violation(ViolationKind::MinLength(1)),
+                    violation(ViolationKind::Pattern("^[a-z]+$".to_string())),
+                ],
+                false,
+            ),
+        ];
+
+        for (case, refused, answered) in rows {
+            let actual = length_or_enum_body(&refused);
+            assert_eq!(
+                actual.is_some(),
+                answered,
+                "case {case:?}: expected this wording to answer the refusal: {answered}, got \
+                 {actual:?}"
+            );
+            if let Some(chosen) = actual {
+                assert_eq!(
+                    (chosen.code.as_str(), chosen.message.as_str()),
+                    (BAD_REQUEST_EXCEPTION, INVALID_REQUEST_BODY),
+                    "case {case:?}: expected the front door's own code and sentence"
+                );
+            }
         }
     }
 }

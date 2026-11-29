@@ -60,8 +60,16 @@ const UNAUTHORIZED: &str = "UnauthorizedException";
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The modelled error every constraint this model declares is refused with, whichever
-/// constraint was broken and wherever in the request the offending value travelled.
+/// constraint was broken and wherever in the request the offending value travelled —
+/// except the two classes the layer ahead of the handlers refuses a BODY for, which carry
+/// its own [`BAD_REQUEST`].
 const VALIDATION: &str = "ValidationException";
+
+/// The code the layer ahead of this endpoint's handlers refuses a request BODY with when a
+/// value it carries is outside a modelled `@length` bound or an enumerated type's value
+/// set: a shape no operation of this model declares (the `enum_value_refusal` suite states
+/// the whole rule and its evidence).
+const BAD_REQUEST: &str = "BadRequestException";
 
 /// One wire answer, reduced to what a client branches on.
 #[derive(Debug)]
@@ -228,7 +236,10 @@ fn absent_labels() -> Vec<(&'static str, String)> {
 /// len 1..255 with the same pattern; `contactArn` len 1..2048 pattern
 /// `^arn:[a-z-]+?:[a-z-]+?:[a-z0-9-]*?:([0-9]{12})?:[a-zA-Z0-9-:/]+$`;
 /// `clientToken` len 1..4096), with the code an AUTHORIZED caller gets for each: the
-/// modelled `ValidationException`, for every constraint class alike.
+/// modelled `ValidationException`, except for the one body value whose ONLY fault is a
+/// `@length` bound, which the layer ahead of the handlers refuses with [`BAD_REQUEST`].
+/// (An empty `description` breaks that member's `@pattern` as well, so the refusal of that
+/// row is the service's own.)
 fn create_session_bodies() -> Vec<(&'static str, Value, &'static str)> {
     vec![
         ("a body the model accepts", json!({ "name": "a-session" }), ""),
@@ -251,7 +262,7 @@ fn create_session_bodies() -> Vec<(&'static str, Value, &'static str)> {
         (
             "a clientToken under the ClientToken minimum length",
             json!({ "name": "a-session", "clientToken": "" }),
-            VALIDATION,
+            BAD_REQUEST,
         ),
     ]
 }

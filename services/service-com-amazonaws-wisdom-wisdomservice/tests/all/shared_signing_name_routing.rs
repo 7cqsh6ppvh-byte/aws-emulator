@@ -414,18 +414,22 @@ async fn every_modelled_route_is_answered_by_the_service_and_never_by_a_routing_
 }
 
 #[tokio::test]
-async fn a_value_outside_a_modelled_enum_is_refused_with_the_modelled_error() {
+async fn a_body_value_outside_a_modelled_enum_is_refused_by_the_layer_ahead_of_the_handlers() {
     let router = router();
 
     // (case, method, uri, body, expected status, expected error code)
     //
     // One row per enumeration the model declares on an INPUT member, spanning both an
-    // implemented operation and a still-scaffolded one (the validating walk refuses the
-    // request before any handler runs, so the scaffold's 501 never gets the chance to
-    // answer), a member on the request's top level and one nested inside a structure, and —
-    // as controls — the same operations with a value the enum does declare, plus a
-    // violation of another constraint class, which carries the same modelled
-    // `ValidationException`.
+    // implemented operation and a still-scaffolded one (the refusal happens before any
+    // handler runs, so the scaffold's 501 never gets the chance to answer), a member on the
+    // request's top level and one nested inside a structure, and — as controls — the same
+    // operations with a value the enum does declare, plus a violation of another constraint
+    // class, which the service itself states in the modelled `ValidationException`.
+    //
+    // Every one of these values travels in the request BODY, so the layer ahead of the
+    // handlers refuses it with `BadRequestException` and its one fixed sentence (see
+    // `src/service/body_door.rs`) — except the last row, which breaks a `@pattern` as well
+    // and is therefore left whole to the service.
     //
     // The value sets are the model's own: `AssistantType` [AGENT], `AssociationType`
     // [KNOWLEDGE_BASE], `KnowledgeBaseType` [CUSTOM, EXTERNAL, QUICK_RESPONSES],
@@ -439,7 +443,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_with_the_modelled_error() {
             "/assistants".to_string(),
             json!({"name": "enum-row-1", "type": "NOT_A_REAL_ASSISTANT_TYPE"}),
             400,
-            "ValidationException",
+            "BadRequestException",
         ),
         (
             "CreateAssistant with a lowercased AssistantType value",
@@ -447,7 +451,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_with_the_modelled_error() {
             "/assistants".to_string(),
             json!({"name": "enum-row-2", "type": "agent"}),
             400,
-            "ValidationException",
+            "BadRequestException",
         ),
         (
             "CreateKnowledgeBase with a knowledgeBaseType outside KnowledgeBaseType",
@@ -455,7 +459,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_with_the_modelled_error() {
             "/knowledgeBases".to_string(),
             json!({"name": "enum-row-3", "knowledgeBaseType": "NOT_A_KNOWLEDGE_BASE_TYPE"}),
             400,
-            "ValidationException",
+            "BadRequestException",
         ),
         (
             "CreateAssistantAssociation with an associationType outside AssociationType",
@@ -466,7 +470,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_with_the_modelled_error() {
                 "association": {"knowledgeBaseId": ID}
             }),
             400,
-            "ValidationException",
+            "BadRequestException",
         ),
         (
             "StartImportJob with an importJobType outside ImportJobType",
@@ -474,7 +478,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_with_the_modelled_error() {
             format!("/knowledgeBases/{ID}/importJobs"),
             json!({"importJobType": "NOT_AN_IMPORT_JOB_TYPE", "uploadId": "upload-1"}),
             400,
-            "ValidationException",
+            "BadRequestException",
         ),
         (
             "SearchContent with a nested filter field outside FilterField",
@@ -488,7 +492,7 @@ async fn a_value_outside_a_modelled_enum_is_refused_with_the_modelled_error() {
                 }
             }),
             400,
-            "ValidationException",
+            "BadRequestException",
         ),
         (
             "SearchContent with a nested filter operator outside FilterOperator",
@@ -502,19 +506,18 @@ async fn a_value_outside_a_modelled_enum_is_refused_with_the_modelled_error() {
                 }
             }),
             400,
-            "ValidationException",
+            "BadRequestException",
         ),
-        // The refused value is echoed into the message, so a value carrying the error
-        // envelope's own metacharacters must come back as a well-formed JSON body with the
-        // code still readable — the row fails if the body cannot be parsed at all, because
-        // the code is then read as empty.
+        // A value carrying the error envelope's own metacharacters must come back as a
+        // well-formed JSON body with the code still readable — the row fails if the body
+        // cannot be parsed at all, because the code is then read as empty.
         (
             "CreateAssistant with a type that carries JSON envelope metacharacters",
             "POST",
             "/assistants".to_string(),
             json!({"name": "enum-row-8", "type": "\"}, \"__type\": \"Spoofed\", \"x\": \""}),
             400,
-            "ValidationException",
+            "BadRequestException",
         ),
         (
             "CreateAssistant with a type that carries a backslash, a newline and markup",
@@ -522,9 +525,11 @@ async fn a_value_outside_a_modelled_enum_is_refused_with_the_modelled_error() {
             "/assistants".to_string(),
             json!({"name": "enum-row-9", "type": "A\\B\nC</script>"}),
             400,
-            "ValidationException",
+            "BadRequestException",
         ),
         (
+            // One class from each side: the enumeration the body layer answers for and the
+            // `@pattern` it does not, so the service states the refusal whole.
             "CreateAssistant breaking BOTH the enum and the Name pattern",
             "POST",
             "/assistants".to_string(),

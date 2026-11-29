@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The layer ahead of this endpoint's handlers that validates a request's JSON BODY, and
+//! what it answers for a body it will not accept.
+//!
+//! This endpoint does not state every constraint refusal in its modelled wording. A value
+//! the request carries in its BODY that is outside a bound the operation's input schema
+//! carries — a string or collection `@length`, or an enumerated type's value set — is
+//! refused by the layer AHEAD of the service: HTTP 400 with the error code
+//! [`BAD_REQUEST_EXCEPTION`], a shape no operation of either model of this endpoint
+//! declares, and the fixed sentence [`INVALID_REQUEST_BODY`], which names neither the
+//! member nor the value nor the bound. That is the recorded answer to a create whose name
+//! is past its `@length` maximum and to a search whose nested filter field is outside its
+//! enumerated type.
+//!
+//! Everything else stays with the service, which states it in the modelled
+//! `ValidationException` with AWS's constraint-violation sentence
+//! (`crate::service::EmulatedService::override_refusal`): a value outside a declared
+//! `@pattern` — the recorded refusal of an unsupported content media type quotes the
+//! expression and the value, so that class is the service's own — an absent `@required`
+//! member, a `@range`, and every value the request carries OUTSIDE its body (a path label,
+//! a query parameter) whatever bound it broke. A request that breaks a class from each side
+//! is left whole to the service, so no message is half in one voice and half in the other.
+//!
+//! The rule, the violations it reads, the envelope it answers in and the WORDING are the
+//! shared ones ([`::service_common::front_door`]), which is also the only layer that can
+//! place a violation: the refusal seam is handed the violations alone, with no operation, so
+//! it cannot tell a body member from one bound to the URI, while a door wrapped around ONE
+//! operation reads each violated member's binding off that operation's own input schema.
+//! This module holds only the per-service half — the table of operations served behind the
+//! door.
+//!
+//! The legacy Amazon Connect Wisdom view of this SAME endpoint
+//! (`services/service-com-amazonaws-wisdom-wisdomservice`) serves its operations behind its
+//! own table and the SAME shared wording: the two are one endpoint, so a client cannot get a
+//! different code or sentence for the same body depending on which key it addressed.
+
+use ::service_common::front_door::{length_or_enum_body, FrontDoorTable};
+use ::smithy_server_runtime::OperationRoutingTable;
+use ::std::sync::Arc;
+
+/// Every modelled operation of this service, each wrapped in the shared front door and
+/// keyed by its own modelled name (which [`FrontDoorTable`] reads off the operation), so the
+/// rule is applied by ONE code path rather than per operation.
+///
+/// The WORDING is the shared one too
+/// ([`::service_common::front_door::length_or_enum_body`]): it answers for the two classes
+/// the recorded body validator refuses — a `@length` bound and an enumerated type's value
+/// set — with the code and the sentence that layer states, and declines every other class
+/// (a `@pattern`, an absent `@required` member, a `@range`) so such a refusal is left whole
+/// to the service behind the door. Both views of this one endpoint pass it, which is what
+/// makes them word a refused body identically by construction.
+///
+/// An operation that binds nothing to the body — a read whose only member is its path label
+/// — simply never has a body violation to find, which the door reads off its input schema,
+/// so it is served here too and nothing has to decide which operations to list.
+pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
+    let mut door = FrontDoorTable::worded(length_or_enum_body);
+    door.serve(crate::ops::activate_message_template::ActivateMessageTemplate::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::create_ai_agent::CreateAIAgent::new(Arc::clone(engine)))
+    .serve(crate::ops::create_ai_agent_version::CreateAIAgentVersion::new(Arc::clone(engine)))
+    .serve(crate::ops::create_ai_guardrail::CreateAIGuardrail::new(Arc::clone(engine)))
+    .serve(crate::ops::create_ai_guardrail_version::CreateAIGuardrailVersion::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::create_ai_prompt::CreateAIPrompt::new(Arc::clone(engine)))
+    .serve(crate::ops::create_ai_prompt_version::CreateAIPromptVersion::new(Arc::clone(engine)))
+    .serve(crate::ops::create_assistant::CreateAssistant::new(Arc::clone(engine)))
+    .serve(crate::ops::create_assistant_association::CreateAssistantAssociation::new(
+        Arc::clone(engine),
+    ))
+    .serve(crate::ops::create_content::CreateContent::new(Arc::clone(engine)))
+    .serve(crate::ops::create_content_association::CreateContentAssociation::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::create_knowledge_base::CreateKnowledgeBase::new(Arc::clone(engine)))
+    .serve(crate::ops::create_message_template::CreateMessageTemplate::new(Arc::clone(engine)))
+    .serve(crate::ops::create_message_template_attachment::CreateMessageTemplateAttachment::new(
+        Arc::clone(engine),
+    ))
+    .serve(crate::ops::create_message_template_version::CreateMessageTemplateVersion::new(
+        Arc::clone(engine),
+    ))
+    .serve(crate::ops::create_quick_response::CreateQuickResponse::new(Arc::clone(engine)))
+    .serve(crate::ops::create_session::CreateSession::new(Arc::clone(engine)))
+    .serve(crate::ops::deactivate_message_template::DeactivateMessageTemplate::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::delete_ai_agent::DeleteAIAgent::new(Arc::clone(engine)))
+    .serve(crate::ops::delete_ai_agent_version::DeleteAIAgentVersion::new(Arc::clone(engine)))
+    .serve(crate::ops::delete_ai_guardrail::DeleteAIGuardrail::new(Arc::clone(engine)))
+    .serve(crate::ops::delete_ai_guardrail_version::DeleteAIGuardrailVersion::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::delete_ai_prompt::DeleteAIPrompt::new(Arc::clone(engine)))
+    .serve(crate::ops::delete_ai_prompt_version::DeleteAIPromptVersion::new(Arc::clone(engine)))
+    .serve(crate::ops::delete_assistant::DeleteAssistant::new(Arc::clone(engine)))
+    .serve(crate::ops::delete_assistant_association::DeleteAssistantAssociation::new(
+        Arc::clone(engine),
+    ))
+    .serve(crate::ops::delete_content::DeleteContent::new(Arc::clone(engine)))
+    .serve(crate::ops::delete_content_association::DeleteContentAssociation::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::delete_import_job::DeleteImportJob::new(Arc::clone(engine)))
+    .serve(crate::ops::delete_knowledge_base::DeleteKnowledgeBase::new(Arc::clone(engine)))
+    .serve(crate::ops::delete_message_template::DeleteMessageTemplate::new(Arc::clone(engine)))
+    .serve(crate::ops::delete_message_template_attachment::DeleteMessageTemplateAttachment::new(
+        Arc::clone(engine),
+    ))
+    .serve(crate::ops::delete_quick_response::DeleteQuickResponse::new(Arc::clone(engine)))
+    .serve(crate::ops::get_ai_agent::GetAIAgent::new(Arc::clone(engine)))
+    .serve(crate::ops::get_ai_guardrail::GetAIGuardrail::new(Arc::clone(engine)))
+    .serve(crate::ops::get_ai_prompt::GetAIPrompt::new(Arc::clone(engine)))
+    .serve(crate::ops::get_assistant::GetAssistant::new(Arc::clone(engine)))
+    .serve(crate::ops::get_assistant_association::GetAssistantAssociation::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::get_content::GetContent::new(Arc::clone(engine)))
+    .serve(crate::ops::get_content_association::GetContentAssociation::new(Arc::clone(engine)))
+    .serve(crate::ops::get_content_summary::GetContentSummary::new(Arc::clone(engine)))
+    .serve(crate::ops::get_import_job::GetImportJob::new(Arc::clone(engine)))
+    .serve(crate::ops::get_knowledge_base::GetKnowledgeBase::new(Arc::clone(engine)))
+    .serve(crate::ops::get_message_template::GetMessageTemplate::new(Arc::clone(engine)))
+    .serve(crate::ops::get_next_message::GetNextMessage::new(Arc::clone(engine)))
+    .serve(crate::ops::get_quick_response::GetQuickResponse::new(Arc::clone(engine)))
+    .serve(crate::ops::get_recommendations::GetRecommendations::new(Arc::clone(engine)))
+    .serve(crate::ops::get_session::GetSession::new(Arc::clone(engine)))
+    .serve(crate::ops::list_ai_agent_versions::ListAIAgentVersions::new(Arc::clone(engine)))
+    .serve(crate::ops::list_ai_agents::ListAIAgents::new(Arc::clone(engine)))
+    .serve(crate::ops::list_ai_guardrail_versions::ListAIGuardrailVersions::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::list_ai_guardrails::ListAIGuardrails::new(Arc::clone(engine)))
+    .serve(crate::ops::list_ai_prompt_versions::ListAIPromptVersions::new(Arc::clone(engine)))
+    .serve(crate::ops::list_ai_prompts::ListAIPrompts::new(Arc::clone(engine)))
+    .serve(crate::ops::list_assistant_associations::ListAssistantAssociations::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::list_assistants::ListAssistants::new(Arc::clone(engine)))
+    .serve(crate::ops::list_content_associations::ListContentAssociations::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::list_contents::ListContents::new(Arc::clone(engine)))
+    .serve(crate::ops::list_import_jobs::ListImportJobs::new(Arc::clone(engine)))
+    .serve(crate::ops::list_knowledge_bases::ListKnowledgeBases::new(Arc::clone(engine)))
+    .serve(crate::ops::list_message_template_versions::ListMessageTemplateVersions::new(
+        Arc::clone(engine),
+    ))
+    .serve(crate::ops::list_message_templates::ListMessageTemplates::new(Arc::clone(engine)))
+    .serve(crate::ops::list_messages::ListMessages::new(Arc::clone(engine)))
+    .serve(crate::ops::list_models::ListModels::new(Arc::clone(engine)))
+    .serve(crate::ops::list_quick_responses::ListQuickResponses::new(Arc::clone(engine)))
+    .serve(crate::ops::list_spans::ListSpans::new(Arc::clone(engine)))
+    .serve(crate::ops::list_tags_for_resource::ListTagsForResource::new(Arc::clone(engine)))
+    .serve(crate::ops::notify_recommendations_received::NotifyRecommendationsReceived::new(
+        Arc::clone(engine),
+    ))
+    .serve(crate::ops::put_feedback::PutFeedback::new(Arc::clone(engine)))
+    .serve(crate::ops::query_assistant::QueryAssistant::new(Arc::clone(engine)))
+    .serve(crate::ops::register_assistant_replica_key::RegisterAssistantReplicaKey::new(
+        Arc::clone(engine),
+    ))
+    .serve(crate::ops::register_knowledge_base_replica_key::RegisterKnowledgeBaseReplicaKey::new(
+        Arc::clone(engine),
+    ))
+    .serve(crate::ops::remove_assistant_ai_agent::RemoveAssistantAIAgent::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::remove_knowledge_base_template_uri::RemoveKnowledgeBaseTemplateUri::new(
+        Arc::clone(engine),
+    ))
+    .serve(crate::ops::render_message_template::RenderMessageTemplate::new(Arc::clone(engine)))
+    .serve(crate::ops::retrieve::Retrieve::new(Arc::clone(engine)))
+    .serve(crate::ops::search_content::SearchContent::new(Arc::clone(engine)))
+    .serve(crate::ops::search_message_templates::SearchMessageTemplates::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::search_quick_responses::SearchQuickResponses::new(Arc::clone(engine)))
+    .serve(crate::ops::search_sessions::SearchSessions::new(Arc::clone(engine)))
+    .serve(crate::ops::send_message::SendMessage::new(Arc::clone(engine)))
+    .serve(crate::ops::start_content_upload::StartContentUpload::new(Arc::clone(engine)))
+    .serve(crate::ops::start_import_job::StartImportJob::new(Arc::clone(engine)))
+    .serve(crate::ops::tag_resource::TagResource::new(Arc::clone(engine)))
+    .serve(crate::ops::untag_resource::UntagResource::new(Arc::clone(engine)))
+    .serve(crate::ops::update_ai_agent::UpdateAIAgent::new(Arc::clone(engine)))
+    .serve(crate::ops::update_ai_guardrail::UpdateAIGuardrail::new(Arc::clone(engine)))
+    .serve(crate::ops::update_ai_prompt::UpdateAIPrompt::new(Arc::clone(engine)))
+    .serve(crate::ops::update_assistant_ai_agent::UpdateAssistantAIAgent::new(Arc::clone(
+        engine,
+    )))
+    .serve(crate::ops::update_content::UpdateContent::new(Arc::clone(engine)))
+    .serve(crate::ops::update_knowledge_base_template_uri::UpdateKnowledgeBaseTemplateUri::new(
+        Arc::clone(engine),
+    ))
+    .serve(crate::ops::update_message_template::UpdateMessageTemplate::new(Arc::clone(engine)))
+    .serve(crate::ops::update_message_template_metadata::UpdateMessageTemplateMetadata::new(
+        Arc::clone(engine),
+    ))
+    .serve(crate::ops::update_quick_response::UpdateQuickResponse::new(Arc::clone(engine)))
+    .serve(crate::ops::update_session::UpdateSession::new(Arc::clone(engine)))
+    .serve(crate::ops::update_session_data::UpdateSessionData::new(Arc::clone(engine)));
+    door.finish()
+}

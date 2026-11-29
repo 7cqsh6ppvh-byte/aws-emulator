@@ -6,10 +6,12 @@
 //!
 //! The rule under test: Firehose holds the records a put accepted for the interval the
 //! destination's `BufferingHints` state — "buffer incoming data for the specified period of
-//! time, in seconds, before delivering it to the destination", the documented default of 300
-//! standing where the configuration names none — counted from the instant that buffer opened,
-//! and writes them no earlier; only the other condition of the same hints can flush a buffer
-//! sooner, "Firehose buffers data up to 5 MB or for 5 minutes, whichever condition is satisfied
+//! time, in seconds, before delivering it to the destination" — counted from the instant that
+//! buffer opened, up to the longest window this endpoint holds a buffer for
+//! (`state::delivery::MAX_BUFFER_WINDOW`, the ceiling an interval longer than it is shortened
+//! to, because the two hints are "treated as hints" the service may deviate from), and writes
+//! them no earlier; only the other condition of the same hints can flush a buffer sooner,
+//! "Firehose buffers data up to 5 MB or for 5 minutes, whichever condition is satisfied
 //! first" (`CreateDeliveryStream`).
 //!
 //! What this child adds to the parent suite [`crate::buffering_hints`], which pins that rule
@@ -52,6 +54,7 @@ const FEW_SECONDS: i64 = 4;
 const MINUTES: i64 = 120;
 
 /// `BufferingHints$IntervalInSeconds` where the member is left out: "The default value is 300."
+/// Longer than the window ceiling, so such a row is still buffering while the case runs.
 const DEFAULT_INTERVAL: i64 = 300;
 
 /// Which of the destination's two buffering conditions a row's flush is owed to.
