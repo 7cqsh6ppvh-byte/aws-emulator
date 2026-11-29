@@ -27,7 +27,7 @@ use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
     DescribeGatewayAlbConfiguration, DescribeGatewayConfiguration, Gateway, GatewayConfiguration,
-    GatewayElbNetworkConfiguration, HostSharedAlbConfiguration, Tag,
+    GatewayElbNetworkConfiguration, GatewaySummary, HostSharedAlbConfiguration, Tag,
 };
 
 use super::{
@@ -45,6 +45,16 @@ pub const GATEWAY_NAME_MEMBER: &str = "name";
 /// How many gateways this emulator holds. EMULATOR-CHOSEN, so a caller cannot grow the
 /// in-memory store without limit — the figure [`super::MAX_CLUSTERS`] is chosen for.
 pub const MAX_GATEWAYS: usize = 64;
+
+/// How many gateway names ONE listing may filter by — `ListGatewaysRequest$names`: "You can
+/// specify up to 10 names."
+pub const MAX_LIST_GATEWAY_NAMES: usize = 10;
+
+/// How Amazon ECS names that filter in the refusal of a request carrying more names than the
+/// member documents ([`super::at_most_items_message`]): the entries the member's own doc calls
+/// them ("The gateway names to filter the results by"), as every other caller-sized list of
+/// names of this API is named in its own refusal.
+pub const GATEWAY_NAMES_FILTER: &str = "gateway names";
 
 /// `GatewayStatus` of a gateway that is there and serving: "CreateGateway is a synchronous
 /// operation and the gateway is returned with a status of ACTIVE."
@@ -286,6 +296,19 @@ impl GatewayRecord {
             tags: Some(self.tags.clone()),
             created_at: Some(self.created_at),
             updated_at: Some(self.updated_at),
+        }
+    }
+
+    /// The `GatewaySummary` a gateway LISTING reports this record through — "a summary of a
+    /// gateway that is returned by the `ListGateways` operation": the gateway's identity, the
+    /// status it is in and the instant it was created, each read off the stored record so a
+    /// summary and the [`Self::view`] beside it can never disagree about one gateway.
+    pub fn summary(&self) -> GatewaySummary {
+        GatewaySummary {
+            gateway_arn: Some(self.arn.clone()),
+            name: Some(self.name.clone()),
+            status: Some(self.status.clone()),
+            created_at: Some(self.created_at),
         }
     }
 }
