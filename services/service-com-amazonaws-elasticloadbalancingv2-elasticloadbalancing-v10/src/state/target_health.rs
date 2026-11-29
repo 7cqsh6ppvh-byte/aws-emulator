@@ -31,10 +31,12 @@
 //! failed without reaching that threshold. `healthy` is a finding of the checks, so a
 //! registration none of them has been made of is one whose health the load balancer has not
 //! determined yet, and one whose checks are failing is never reported healthy on the way to its
-//! verdict. The first check is owed at the instant checking begins and every later one comes one
-//! `HealthCheckIntervalSeconds` after the last ([`health_check_interval`]) where a caller asked
-//! for that cadence, and otherwise one span of this emulator's own transitions after it, so a
-//! verdict is reached no sooner than the schedule the caller asked for could have decided it and
+//! verdict. The first check is owed one `HealthCheckIntervalSeconds` after checking begins
+//! ([`first_check_due_at`]) and every later one comes one after the last
+//! ([`health_check_interval`]) where a caller asked for that cadence, and otherwise one span of
+//! this emulator's own transitions after it, so the run of consecutive checks a verdict takes
+//! takes that many spans and a verdict is reached no sooner than the schedule the caller asked
+//! for could have decided it, while
 //! a group nobody configured a cadence for settles like every other clock-owed step of this
 //! emulator — except that no run of failing checks holds its `unhealthy` verdict back longer
 //! than [`VERDICT_WITHIN`], the span this emulator keeps a verdict observable in, which is what
@@ -190,6 +192,27 @@ pub fn health_check_interval(group: &TargetGroupRecord) -> Duration {
 fn verdict_spacing(group: &TargetGroupRecord) -> Duration {
     let checks = group.health_check.unhealthy_threshold.max(1).unsigned_abs();
     VERDICT_WITHIN / checks
+}
+
+/// When the FIRST health check of a registration whose health checking begins at `now` comes
+/// due: one spacing of this group's checks after it ([`health_check_interval`]).
+///
+/// A registration is no FINDING about itself. `UnhealthyThresholdCount` is "the number of
+/// consecutive health check failures required before considering a target unhealthy",
+/// `HealthyThresholdCount` the consecutive successes its counterpart takes, and
+/// `HealthCheckIntervalSeconds` "the approximate amount of time, in seconds, between health
+/// checks of an individual target" — so the Nth check of a registration is N of those spans into
+/// its checking, and a verdict either threshold takes is reached no earlier than that many spans
+/// after checking on it began. Owing the first check at the instant checking begins instead would
+/// put the whole run one span early and report a verdict in less time than the checks it is
+/// counted from could have been made in.
+///
+/// Until a check has been made the state is the `initial` the model words as the load balancer
+/// still sending "the minimum number of health checks required to determine its health status"
+/// ([`INITIAL_HEALTH_CHECKING`]), which is what a registration is reported in while that run is
+/// being made.
+pub fn first_check_due_at(group: &TargetGroupRecord, now: SystemTime) -> SystemTime {
+    due_at(now, health_check_interval(group))
 }
 
 /// How long the run of consecutive failing checks that decides an `unhealthy` verdict may hold
@@ -791,7 +814,7 @@ impl RegisteredTarget {
 impl TargetGroupRecord {
     /// Health checking on this group's registrations BEGINS now: every registration it
     /// already holds owes its move out of `initial` a settling span from this instant, and
-    /// its FIRST check is owed at it.
+    /// its FIRST check is owed one of this group's check intervals into it.
     ///
     /// Called where a target group becomes one a load balancer forwards to, which is what
     /// starts the health checks: before that nothing is checking these targets, so their
@@ -799,19 +822,18 @@ impl TargetGroupRecord {
     /// check runs under has not started. A registration that is DRAINING is not checked
     /// again — it is leaving the group — so its spans are left alone.
     ///
-    /// The first check is owed at the instant checking begins rather than one interval later:
-    /// `HealthCheckIntervalSeconds` is "the approximate amount of time, in seconds, between
-    /// health checks of an individual target", the span between two of them, and a load
-    /// balancer begins sending a registration checks as soon as it begins checking it — which
-    /// is the very `initial` `TargetHealth$Reason` words as it sending "the minimum number of
-    /// health checks required to determine its health status". So a registration does not wait
-    /// a whole cadence for the first finding about it, and every later check comes one
-    /// interval after the last ([`Self::observed_check`]).
+    /// The first check is owed one of those intervals into the checking
+    /// ([`first_check_due_at`]) and every later one comes one interval after the last
+    /// ([`Self::observed_check`]): a verdict is a RUN of consecutive checks, so the run that
+    /// decides one takes as many intervals as it takes checks. Until that run is in, the
+    /// registration is in the `initial` `TargetHealth$Reason` words as the load balancer still
+    /// sending "the minimum number of health checks required to determine its health status".
     pub fn begin_health_checking(&mut self, now: SystemTime) {
+        let first_check = first_check_due_at(self, now);
         for target in self.targets.values_mut() {
             if target.draining_until.is_none() {
                 target.healthy_at = due_at(now, SETTLE_AFTER);
-                target.checks_due_at = now;
+                target.checks_due_at = first_check;
             }
         }
     }
@@ -988,6 +1010,9 @@ impl TargetGroupRecord {
             declared.availability_zone.clone(),
             None,
         );
+        // And when the first check of it comes due, read off the group the same way
+        // ([`first_check_due_at`]).
+        let first_check = first_check_due_at(self, now);
         self.targets.insert(
             key.clone(),
             RegisteredTarget {
@@ -1000,10 +1025,11 @@ impl TargetGroupRecord {
                 // deregistered is no longer in a drain and no longer leaves the group when
                 // that drain runs out.
                 draining_until: None,
-                // The first check of it is owed at once — a load balancer begins sending a
-                // registration checks as soon as it is registered — and every later one comes
-                // one health-check interval after the last.
-                checks_due_at: now,
+                // The first check of it is owed one health-check interval into its checking
+                // ([`first_check_due_at`]), and every later one comes one interval after the
+                // last — so the run of consecutive checks a verdict takes takes that many
+                // intervals.
+                checks_due_at: first_check,
                 probe: TargetProbe::default(),
                 registered_for: Some(declared.workload.clone()),
                 serves_ports: ServedPorts::clone(&declared.serves_ports),
@@ -1804,6 +1830,120 @@ mod tests {
                          {state:?}"
                     );
                 }
+            }
+        }
+    }
+
+    /// One row of the schedule table: the case, whether a cadence was asked for, the stored
+    /// cadence and the stored `UnhealthyThresholdCount`.
+    type ScheduleCase = (&'static str, bool, i32, i32);
+
+    /// RULE: the Nth health check of a registration falls N check spacings after health
+    /// checking on it began ([`first_check_due_at`], [`health_check_interval`]), so the run of
+    /// consecutive checks a verdict takes — `UnhealthyThresholdCount` failures, and the
+    /// passes `HealthyThresholdCount` takes alike — is in no earlier than that many spacings
+    /// after checking began, and the registration is reported in one of the model's two
+    /// `initial` reasons for the whole of it.
+    ///
+    /// The rows span what the rule generalises over: the cadence the group carries (the
+    /// recorded one, each published bound of the member, one no caller asked for) crossed with
+    /// how many consecutive failing checks the threshold makes the run (the fewest the member
+    /// admits, the most, and a count no write could have stored).
+    #[test]
+    fn a_verdict_is_reached_no_earlier_than_the_run_of_checks_it_takes() {
+        let rows: [ScheduleCase; 6] = [
+            ("a ten-second cadence and two failing checks", true, 10, 2),
+            ("the shortest cadence the member admits", true, 5, 2),
+            ("the longest cadence the member admits", true, 300, 2),
+            (
+                "the most consecutive failures the threshold admits",
+                true,
+                30,
+                MAX_HEALTH_CHECK_THRESHOLD_COUNT,
+            ),
+            ("a cadence no caller asked for", false, 0, 2),
+            ("a threshold no write could have stored", true, 10, 0),
+        ];
+        // What one check of these groups is answered with: a status the group's `Matcher` does
+        // not accept, which is the model's own `Target.ResponseCodeMismatch`.
+        let failed = Observed::Failed(CheckFailure::ResponseCode(404));
+        for (case, asked_for, cadence, unhealthy) in rows {
+            let mut group = group_with(None);
+            group.health_check.enabled = true;
+            group.health_check.interval_configured = asked_for;
+            group.health_check.interval_seconds = cadence;
+            group.health_check.healthy_threshold = 2;
+            group.health_check.unhealthy_threshold = unhealthy;
+            let begun = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let key: TargetKey = ("10.0.0.9".to_string(), Some(80));
+            group.targets.insert(
+                key.clone(),
+                RegisteredTarget {
+                    id: key.0.clone(),
+                    port: key.1,
+                    availability_zone: None,
+                    registered_at: begun,
+                    healthy_at: begun,
+                    draining_until: None,
+                    checks_due_at: begun,
+                    probe: TargetProbe::default(),
+                    registered_for: None,
+                    serves_ports: Vec::new().into(),
+                    guarded_by: Vec::new().into(),
+                },
+            );
+            // Health checking BEGINS here, which is what schedules the first check of it.
+            group.begin_health_checking(begun);
+            let spacing = health_check_interval(&group);
+            let first = group
+                .targets
+                .get(&key)
+                .expect("the registration is held")
+                .checks_due_at;
+            assert_eq!(
+                first,
+                due_at(begun, spacing),
+                "case {case:?}: expected the first check one spacing of {spacing:?} into the \
+                 checking, got it {:?} in",
+                first.duration_since(begun).unwrap_or_default()
+            );
+            // Every check the run takes, folded at the instant the schedule owes it, with a
+            // LOOK at the registration halfway to it that counts toward no verdict.
+            let checks = unhealthy.max(1).unsigned_abs();
+            for taken in 1..=checks {
+                let at = due_at(begun, spacing * taken);
+                let between = at - spacing / 2;
+                group.observed_check(&key, Some(failed), between);
+                let target = group.targets.get(&key).expect("the registration is held");
+                let before = group.health_of(target, between);
+                assert_eq!(
+                    before.state.as_deref(),
+                    Some(INITIAL_STATE),
+                    "case {case:?}: with {} of the {checks} checks the verdict takes in, the \
+                     registration is still one the load balancer is determining the health of, \
+                     got {before:?}",
+                    taken - 1
+                );
+                assert!(
+                    before.reason.as_deref() == Some(INITIAL.1)
+                        || before.reason.as_deref() == Some(INITIAL_HEALTH_CHECKING.1),
+                    "case {case:?}: an undecided registration carries one of the model's two \
+                     initial reasons, got {before:?}"
+                );
+                group.observed_check(&key, Some(failed), at);
+                let target = group.targets.get(&key).expect("the registration is held");
+                let reported = group.health_of(target, at);
+                let pair = (reported.state.as_deref(), reported.reason.as_deref());
+                let expected = if taken < checks {
+                    (Some(INITIAL_STATE), Some(INITIAL_HEALTH_CHECKING.1))
+                } else {
+                    (Some(UNHEALTHY_STATE), Some(RESPONSE_CODE_MISMATCH_REASON))
+                };
+                assert_eq!(
+                    pair, expected,
+                    "case {case:?}: with {taken} of the {checks} checks the verdict takes in, \
+                     expected {expected:?}, got {pair:?}"
+                );
             }
         }
     }

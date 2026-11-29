@@ -143,14 +143,23 @@ impl Emulator {
         router.set_request_authentication(false);
         Self {
             router,
-            // Timers enabled, as the emulator's own boot path builds its runtime
+            // Timers and IO enabled, as the emulator's own boot path builds its runtime
             // (`core/router/src/main.rs`): the services this suite drives own clock-owed work
-            // that wakes on a timer.
+            // that wakes on a timer, and the in-process servers some of it stands up are
+            // reached over a loopback connection.
             runtime: tokio::runtime::Builder::new_current_thread()
-                .enable_time()
+                .enable_all()
                 .build()
                 .expect("a current-thread runtime"),
         }
+    }
+
+    /// Wait `span` ON THE RUNTIME this emulator's requests are blocked on, so the in-process
+    /// work the services own — a load balancer's own health-check clock among it — runs while
+    /// a row waits for what that work decides.
+    fn rest(&self, span: Duration) {
+        self.runtime
+            .block_on(async move { ::tokio::time::sleep(span).await });
     }
 
     /// One request at `signing_name`'s endpoint, as `(status, body)`.
@@ -704,7 +713,10 @@ fn settled_health(
             "case {case:?}: expected {wanted} registration(s) of {arn} to reach {HEALTHY}, got \
              {found:?}"
         );
-        std::thread::sleep(POLL_INTERVAL);
+        // Waited ON THE RUNTIME: the health check whose finding this waits for is made by the
+        // load balancer's own in-process clock — a registration's first check comes one check
+        // interval into its checking — and that task only runs while the runtime is driven.
+        emulator.rest(POLL_INTERVAL);
     }
 }
 

@@ -134,7 +134,7 @@
 //! waits for the next due check. Nothing here is on a READ path, and nothing it publishes
 //! depends on who called: the checks it materialises are the ones the stored due instants
 //! have already made due. [`check_registrations`] is the one entry point another emulated
-//! service's scheduler reaches, for the first check of a registration it has just created:
+//! service's scheduler reaches, for a first LOOK at a registration it has just created:
 //! it observes those registrations and nothing else, and publishes no datapoint, so it moves
 //! no other registration's probe and no series' schedule.
 
@@ -429,11 +429,14 @@ type Observation = Option<bool>;
 ///
 /// What [`drive_host_count_metrics`] does on the writes this service's OWN API makes, for a
 /// registration ANOTHER emulated service's scheduler has just created through the state seam
-/// (`super::TargetGroupRecord::register_for`): the first check of a registration is owed by
-/// the write that created it, so the verdict its checks reach does not wait for a clock
-/// wake-up and a registration whose checks fail is never reported healthy on the way to one.
-/// The periodic checking is the clock's, which the create of the listener that routes to the
-/// group started.
+/// (`super::TargetGroupRecord::register_for`): the condition such a registration is in is
+/// observed by the write that created it, so the verdict its checks later reach is worded by
+/// what was found rather than defaulted. It is a LOOK and not a check: the first check of a
+/// registration comes one health-check interval into its checking
+/// (`super::target_health::first_check_due_at`), so a look taken before it counts toward no
+/// verdict and a registration is never reported healthy or unhealthy sooner than the run of
+/// checks that decides it could have been made. The periodic checking is the clock's, which the
+/// create of the listener that routes to the group started.
 ///
 /// NOTHING else is touched: no other registration is observed, no series is opened or closed
 /// and no datapoint is published, so a call made while materialising one new registration

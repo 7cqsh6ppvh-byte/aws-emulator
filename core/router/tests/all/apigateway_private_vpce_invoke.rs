@@ -157,8 +157,15 @@ fn invoke(
 ///
 /// This is the client-side half of the rule under test: nothing in the chain is nudged
 /// between reads, so a value that only ever changes because somebody called again never
-/// satisfies the predicate here either.
-fn poll_until<R>(case: &str, mut read: impl FnMut() -> R, settled: impl Fn(&R) -> bool) -> R
+/// satisfies the predicate here either. The wait between two reads is taken ON `runtime`,
+/// because the in-process work the services own — a load balancer's own health-check clock
+/// among it — runs only while that runtime is being driven; it is still no call.
+fn poll_until<R>(
+    case: &str,
+    runtime: &tokio::runtime::Runtime,
+    mut read: impl FnMut() -> R,
+    settled: impl Fn(&R) -> bool,
+) -> R
 where
     R: std::fmt::Debug,
 {
@@ -172,7 +179,7 @@ where
             Instant::now() < deadline,
             "case {case:?}: the clock owed this move and it never came; last read {answer:?}"
         );
-        std::thread::sleep(POLL_INTERVAL);
+        runtime.block_on(async { ::tokio::time::sleep(POLL_INTERVAL).await });
     }
 }
 
@@ -337,6 +344,7 @@ fn a_private_api_is_reached_through_the_endpoint_its_policy_names() {
             };
             let (state, described) = poll_until(
                 "the endpoint reaches available with nobody calling in between",
+                &runtime,
                 describe_endpoint,
                 |(state, _)| state == "available",
             );
@@ -488,6 +496,7 @@ fn a_private_api_is_reached_through_the_endpoint_its_policy_names() {
             };
             let states = poll_until(
                 "both endpoint targets become healthy with nobody calling in between",
+                &runtime,
                 describe_health,
                 |states| states.iter().all(|state| state == "healthy"),
             );
@@ -535,6 +544,7 @@ fn a_private_api_is_reached_through_the_endpoint_its_policy_names() {
             };
             let link_status = poll_until(
                 "the VPC link reaches AVAILABLE with nobody calling in between",
+                &runtime,
                 read_link,
                 |status| status == "AVAILABLE" || status == "FAILED",
             );

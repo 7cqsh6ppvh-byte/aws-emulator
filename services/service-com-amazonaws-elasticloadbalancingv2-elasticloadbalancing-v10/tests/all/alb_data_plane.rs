@@ -58,6 +58,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ::service_com_amazonaws_ec2_amazonec2::ops::types as ec2_types;
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
+use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state as elb;
 use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State as ElbState;
 use smithy_server_runtime::MultiServiceRouter;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -475,19 +476,33 @@ async fn deployment() -> Deployment {
     }
 }
 
-/// Place the instant the load balancer's move to `active` and every registration's move to
-/// `healthy` are owed at, so a case reads either side of it without sleeping.
+/// Place the instant the load balancer's move to `active` and every registration's move out
+/// of `initial` are owed at, and TAKE the first health check that placement makes due — so a
+/// case reads either side of it without sleeping.
+///
+/// The check is taken here because a registration's health is the finding of a CHECK the load
+/// balancer makes of it, one check spacing into its checking
+/// (`state::first_check_due_at`): placing the instants alone leaves a registration whose
+/// health nothing has determined yet. This is the same observation the clock's own pass makes
+/// (`state::check_registrations`), so what a case then reads is the finding of a check and not
+/// a health anything defaulted to.
 pub(crate) fn settle(engine: &Arc<engine::InMemoryEngine>, lb_arn: &str, at: SystemTime) {
     let state = engine.state::<ElbState>();
-    let mut store = state.lock();
-    if let Some(record) = store.load_balancers.get_mut(lb_arn) {
-        record.active_at = at;
-    }
-    for group in store.target_groups.values_mut() {
-        for target in group.targets.values_mut() {
-            target.healthy_at = at;
+    let mut registrations: Vec<(String, elb::TargetKey)> = Vec::new();
+    {
+        let mut store = state.lock();
+        if let Some(record) = store.load_balancers.get_mut(lb_arn) {
+            record.active_at = at;
+        }
+        for (arn, group) in store.target_groups.iter_mut() {
+            for (key, target) in group.targets.iter_mut() {
+                target.healthy_at = at;
+                target.checks_due_at = at;
+                registrations.push((arn.clone(), key.clone()));
+            }
         }
     }
+    elb::check_registrations(&**engine, &registrations);
 }
 
 /// Every rule of the listener, as `DescribeRules` reports them: the read a data-plane

@@ -17,9 +17,9 @@
 //! * THE SETTLING SPAN. Health checking on a registration BEGINS when the registration is
 //!   made or when the target group first becomes one a load balancer forwards to,
 //!   whichever is later — so the first state reported after the attach is `initial`
-//!   (reason `Elb.RegistrationInProgress`) and only then `healthy`. Before any load
-//!   balancer forwards to the group nothing is checking its targets at all, which is
-//!   `unused`/`Target.NotInUse`.
+//!   (reason `Elb.RegistrationInProgress`) and only once a check of it has found it is it
+//!   `healthy`. Before any load balancer forwards to the group nothing is checking its
+//!   targets at all, which is `unused`/`Target.NotInUse`.
 //!
 //! The rows differ along what those rules generalise over: the configured delay (the
 //! documented default, an hour, a minute, a second, none at all, and a value no
@@ -28,8 +28,9 @@
 //! registrations the group holds, and how many deregistrations one registration gets.
 //!
 //! The spans are the service's own: the deregistration delay is the value the attribute
-//! carries, and the settling span is `state::SETTLE_AFTER` — read from the crate rather
-//! than restated, so these rows cannot drift from the handler.
+//! carries, so these rows cannot drift from the handler. The health a check decides is
+//! polled for rather than waited out, because the check that decides it is the clock's own
+//! pass to make (`state::first_check_due_at`).
 
 use crate::listener_rules::{
     add_rule, create_listener, create_load_balancer, forward_to, host_header,
@@ -37,11 +38,14 @@ use crate::listener_rules::{
 use crate::provisioning_loop::{
     action, call, create_http_target_group, emulator, first_text, health_block, members, p, Reply,
 };
+use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state as elb;
 use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::{
-    DEREGISTRATION_DELAY_ATTRIBUTE, SETTLE_AFTER,
+    ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State as ElbState,
+    DEREGISTRATION_DELAY_ATTRIBUTE,
 };
 use smithy_server_runtime::MultiServiceRouter;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Long enough past a span for the clock to owe the transition, whatever scheduling the
 /// test run sees.
@@ -51,6 +55,68 @@ const SLACK: Duration = Duration::from_millis(400);
 /// crate's suites do; nothing else is pending on this runtime.
 fn wait_out(span: Duration) {
     std::thread::sleep(span + SLACK);
+}
+
+/// How long a leg waits for the finding a registration's own health checks make, and how
+/// often it looks. Generous on purpose: the deadline is only here so a failure is a failure
+/// rather than a hang, and nothing below asserts on elapsed time.
+const DEADLINE: Duration = Duration::from_secs(60);
+const POLL: Duration = Duration::from_millis(50);
+
+/// Look at the registration `id` of `arn` until it reports `wanted`, and answer the pair it
+/// is then reported as.
+///
+/// Polls the CONDITION rather than a span: a registration's health is the finding of a check
+/// the load balancer makes of it one check spacing into its checking
+/// (`state::first_check_due_at`), which the clock's own pass makes.
+async fn reaching(
+    router: &MultiServiceRouter,
+    case: &str,
+    arn: &str,
+    id: &str,
+    wanted: &str,
+) -> (String, String) {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let reported = health_of(router, case, arn, id).await;
+        if reported.0 == wanted {
+            return reported;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected {id} to reach {wanted}, got {reported:?}"
+        );
+        ::tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Place every registration's clock-owed instants `by` in the PAST, the way this crate places
+/// an instant a suite needs behind it rather than waiting for it.
+fn rewind_spans(engine: &Arc<engine::InMemoryEngine>, by: Duration) {
+    let state = engine.state::<ElbState>();
+    let mut store = state.lock();
+    for group in store.target_groups.values_mut() {
+        for target in group.targets.values_mut() {
+            target.healthy_at -= by;
+            target.checks_due_at -= by;
+        }
+    }
+}
+
+/// The instant the store says the registration `id` of `arn` leaves the target group, and
+/// `None` for one that is in no drain at all.
+fn draining_until(engine: &Arc<engine::InMemoryEngine>, arn: &str, id: &str) -> Option<SystemTime> {
+    let state = elb::service_state(&**engine).expect("the shared engine holds the ELBv2 store");
+    let store = state.lock();
+    store
+        .target_groups
+        .get(arn)
+        .expect("the store holds the target group")
+        .targets
+        .values()
+        .find(|target| target.id == id)
+        .expect("the group holds the registration")
+        .draining_until
 }
 
 /// Register `ids` with the target group `arn` names, each on the group's own port.
@@ -339,7 +405,7 @@ async fn a_drain_ends_by_the_clock_and_a_second_deregistration_does_not_restart_
 /// is checked from the new registration rather than removed when the old drain runs out.
 #[tokio::test]
 async fn nothing_to_drain_releases_at_once_and_re_registering_returns_a_target_to_service() {
-    let (router, _engine) = emulator();
+    let (router, engine) = emulator();
 
     // No load balancer forwards to this group, and its delay is the published maximum.
     let detached = create_http_target_group(&router, "detached-tg").await;
@@ -411,10 +477,22 @@ async fn nothing_to_drain_releases_at_once_and_re_registering_returns_a_target_t
         ("initial".to_string(), "Elb.RegistrationInProgress".to_string()),
         "case a draining target registered again: the new registration is coming up, got {back:?}"
     );
-    // Past the drain the OLD deregistration owed, the registration is still there: the
-    // new registration is not removed by the drain it replaced.
-    wait_out(Duration::from_secs(1));
-    let settled = health_of(&router, "a draining target registered again", &group, DRAINED).await;
+    // The new registration is in NO DRAIN at all — the drain the old deregistration owed was
+    // cancelled rather than left to remove it — and it reaches the finding its own checks make.
+    assert_eq!(
+        draining_until(&engine, &group, DRAINED),
+        None,
+        "case a draining target registered again: the registration this call made is in no \
+         drain, so the old deregistration cannot remove it"
+    );
+    let settled = reaching(
+        &router,
+        "a draining target registered again",
+        &group,
+        DRAINED,
+        "healthy",
+    )
+    .await;
     assert_eq!(
         settled,
         ("healthy".to_string(), String::new()),
@@ -442,12 +520,13 @@ async fn health_checking_begins_when_a_load_balancer_first_forwards_to_the_group
     .into_iter()
     .enumerate()
     {
-        let (router, _engine) = emulator();
+        let (router, engine) = emulator();
         let group = create_http_target_group(&router, &format!("attach-tg-{index}")).await;
         register(&router, case, &group, &[DRAINED, KEPT]).await;
 
         // Nothing forwards to the group yet, so nothing is checking its targets — and the
-        // registration's own settling span passes while that is still true.
+        // registration's own settling span is placed BEHIND it while that is still true, so
+        // what the attach re-bases is a registration whose span had otherwise run out.
         let detached = health(&router, case, &group).await;
         for (id, state, reason) in &detached {
             assert_eq!(
@@ -457,7 +536,7 @@ async fn health_checking_begins_when_a_load_balancer_first_forwards_to_the_group
                  {state:?}/{reason:?}"
             );
         }
-        wait_out(SETTLE_AFTER);
+        rewind_spans(&engine, Duration::from_secs(1));
 
         // The attach is what starts the health checks.
         let lb = create_load_balancer(&router, &format!("attach-alb-{index}")).await;
@@ -489,16 +568,14 @@ async fn health_checking_begins_when_a_load_balancer_first_forwards_to_the_group
             );
         }
 
-        // Once the span has passed, a read materializes the move without anything having
-        // written.
-        wait_out(SETTLE_AFTER);
-        let settled = health(&router, case, &group).await;
-        for (id, state, reason) in &settled {
+        // Health checking having begun at the attach, each registration then reaches the
+        // finding its own checks make — polled for rather than slept through.
+        for id in [DRAINED, KEPT] {
+            let settled = reaching(&router, case, &group, id, "healthy").await;
             assert_eq!(
-                (state.as_str(), reason.as_str()),
-                ("healthy", ""),
-                "case {case:?}: past the settling span {id} is in service, got \
-                 {state:?}/{reason:?}"
+                settled,
+                ("healthy".to_string(), String::new()),
+                "case {case:?}: past its first check {id} is in service, got {settled:?}"
             );
         }
 

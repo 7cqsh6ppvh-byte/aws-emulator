@@ -266,6 +266,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are resolved, so another request may have filled the group in between, and the
         // bound is on what is stored rather than on what was stored when this one started.
         check_quota(group, &requested)?;
+        // When the first check of each registration this request makes comes due, read off
+        // the group before it is written to ([`crate::state::first_check_due_at`]).
+        let first_check = crate::state::first_check_due_at(group, now);
 
         for ((target, (id, port)), zone) in input.targets.iter().zip(requested).zip(zones) {
             group.targets.insert(
@@ -290,11 +293,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // target that was draining returns it to service: it is checked from
                     // now rather than removed when the drain it was in runs out.
                     draining_until: None,
-                    // The first check of it is owed at once — a load balancer begins sending
-                    // a registration checks as soon as it is registered, which is the
-                    // `initial` it reports while it is still determining its health — and
-                    // every later one comes one health-check interval after the last.
-                    checks_due_at: now,
+                    // The first check of it is owed one health-check interval into its
+                    // checking, and every later one comes one interval after the last — so
+                    // the run of consecutive checks a verdict takes takes that many
+                    // intervals, and the `initial` it reports while the load balancer is
+                    // still determining its health lasts for the whole of that run.
+                    checks_due_at: first_check,
                     // No check has observed this registration yet, so it starts with the
                     // verdict the clock owes it ([`crate::state::target_health`]).
                     probe: crate::state::TargetProbe::default(),

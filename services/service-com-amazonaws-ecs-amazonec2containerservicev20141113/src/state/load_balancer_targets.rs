@@ -600,13 +600,15 @@ pub fn reconcile_target_group_registrations<Eng: Send + Sync + 'static>(
             }
         }
     }
-    // The registrations this reconcile made are CHECKED at once, the way the Elastic Load
-    // Balancing v2 write that registers a caller's own targets checks them: a task whose
-    // containers do not listen on the group's health-check port answers no check, and the
-    // state it is reported in must follow those checks from the moment it is registered
-    // rather than wait for a clock wake-up. Only the registrations this call added, so a
-    // reconcile that moved nothing checks nothing and no other registration is touched; with
-    // the guard this reconcile held RELEASED, so the check takes the store's lock itself.
+    // The registrations this reconcile made are LOOKED AT at once, the way the Elastic Load
+    // Balancing v2 write that registers a caller's own targets looks at them: a task whose
+    // containers do not listen on the group's health-check port answers nothing, and the
+    // condition that look finds is what the verdict its health checks later reach is worded
+    // by. The checks themselves are the load balancer's own schedule, one health-check
+    // interval apart, so the look decides no health. Only the registrations this call added,
+    // so a reconcile that moved nothing looks at nothing and no other registration is
+    // touched; with the guard this reconcile held RELEASED, so it takes the store's lock
+    // itself.
     drop(store);
     record_placed_registrations(engine, placed);
     ::service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::check_registrations(

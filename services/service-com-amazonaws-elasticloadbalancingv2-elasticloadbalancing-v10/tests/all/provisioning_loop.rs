@@ -20,7 +20,7 @@ use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state
 use smithy_server_runtime::MultiServiceRouter;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The region every request below is signed for; the ARNs and DNS names the service
 /// mints belong to it.
@@ -687,31 +687,37 @@ async fn the_provisioning_loop_is_persisted_and_read_back() {
         health.body
     );
 
-    // The clock owes the load balancer its move out of `provisioning` and each
-    // registration its move out of `initial`; once the span has passed, a read
-    // materializes both without anything having written. The workspace's `tokio`
-    // carries no `time` feature, so this waits on the std clock rather than
-    // `tokio::time::sleep`; nothing else is pending on this runtime.
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    let mut form = action("DescribeLoadBalancers");
-    form.push(p("LoadBalancerArns.member.1", &lb_arn));
-    let settled = call(&router, &form).await;
-    assert_eq!(
-        settled.text("Code").as_deref(),
-        Some("active"),
-        "case settled state: expected active once the provisioning span has passed, got {}",
-        settled.body
-    );
-    let mut form = action("DescribeTargetHealth");
-    form.push(p("TargetGroupArn", &tg_arn));
-    let health = call(&router, &form).await;
-    for description in members(&health.body, "TargetHealthDescriptions") {
-        assert_eq!(
-            first_text(&description, "State").as_deref(),
-            Some("healthy"),
-            "case settled health: expected healthy once the registration span has passed, got {}",
-            health.body
+    // The clock owes the load balancer its move out of `provisioning`, and each registration
+    // the finding of the first health check of it — one check spacing into its checking. Both
+    // are POLLED for rather than slept through: a read materialises what the clock already
+    // owes, and the check is the clock's own pass to make.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut form = action("DescribeLoadBalancers");
+        form.push(p("LoadBalancerArns.member.1", &lb_arn));
+        let settled = call(&router, &form).await;
+        let mut form = action("DescribeTargetHealth");
+        form.push(p("TargetGroupArn", &tg_arn));
+        let health = call(&router, &form).await;
+        let states: Vec<Option<String>> = members(&health.body, "TargetHealthDescriptions")
+            .iter()
+            .map(|description| first_text(description, "State"))
+            .collect();
+        let reached = settled.text("Code").as_deref() == Some("active")
+            && !states.is_empty()
+            && states
+                .iter()
+                .all(|state| state.as_deref() == Some("healthy"));
+        if reached {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case settled: expected the load balancer active and every registration healthy \
+             once the clock owed both, got {:?} and {states:?}",
+            settled.text("Code")
         );
+        ::tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
     // Teardown: the delete is observable, and the target group survives it.

@@ -469,7 +469,11 @@ fn a_load_balancer_answers_with_its_instance_targets_own_response() {
                         row.case,
                         health.text
                     );
-                    std::thread::sleep(POLL_INTERVAL);
+                    // Waited ON THE RUNTIME, because the health check whose finding this
+                    // waits for is made by the load balancer's own clock: a registration's
+                    // first check comes one check interval into its checking, and that
+                    // in-process task only runs while the runtime is being driven.
+                    runtime.block_on(async { ::tokio::time::sleep(POLL_INTERVAL).await });
                 }
                 // And the answer the client gets, over BOTH the ways a client reaches the
                 // address this load balancer published: the request this emulator carries to
