@@ -271,19 +271,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // account's `Address` records, which the release below clears. Taken out
                 // of the record here so no reader is told the VLAN holds an address that
                 // nothing is associated with any more.
-                for association in std::mem::take(&mut vlan.eip_associations) {
-                    // The association this deletion ends is one this VLAN HELD, so a
-                    // disassociate addressed to it afterwards resolves to a removal this
-                    // service already carried out rather than to no association at all.
-                    if let Some(association_id) = association.association_id.as_deref() {
-                        vlan.note_eip_association_removed(association_id);
-                    }
-                    if let (Some(allocation_id), Some(association_id)) =
-                        (association.allocation_id, association.association_id)
-                    {
-                        released_eips.push((allocation_id, association_id));
-                    }
-                }
+                //
+                // Through the ONE removal step the VLAN record owns
+                // ([`crate::state::StoredVlan::end_eip_associations`]), the same
+                // `DisassociateEipFromVlan` calls for the single association it is
+                // addressed by: each association this deletion ends is one this VLAN
+                // HELD, so a disassociate addressed to it afterwards resolves to a
+                // removal this service already carried out rather than to no association
+                // at all, and the pair it consumed is given back to Amazon EC2 below.
+                released_eips.extend(
+                    vlan.end_eip_associations(crate::state::EipRemoval::All)
+                        .released,
+                );
             }
             let deletion = crate::state::PendingTransition::starting_now(
                 crate::state::STATE_DELETED,

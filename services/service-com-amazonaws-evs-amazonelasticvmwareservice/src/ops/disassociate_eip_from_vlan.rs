@@ -262,26 +262,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        let before = vlan.eip_associations.len();
-        let mut released: Vec<(String, String)> = Vec::new();
-        vlan.eip_associations.retain(|association| {
-            let named =
-                association.association_id.as_deref() == Some(input.association_id.as_str());
-            if named {
-                if let (Some(allocation_id), Some(association_id)) = (
-                    association.allocation_id.clone(),
-                    association.association_id.clone(),
-                ) {
-                    released.push((allocation_id, association_id));
-                }
-            }
-            !named
-        });
-        let removed = vlan.eip_associations.len() != before;
+        // The ONE rule every path that takes an Elastic IP association off a VLAN
+        // applies, stated once on the record it changes
+        // ([`crate::state::StoredVlan::end_eip_associations`]): the association is
+        // dropped, the removal is remembered so the `@idempotent` repeat above resolves
+        // to it instead of to no association at all, and the pair it consumed is answered
+        // for the EC2 release below. `DeleteEnvironment` calls the same step for every
+        // association of a VLAN whose subnet it deletes.
+        let ended =
+            vlan.end_eip_associations(crate::state::EipRemoval::Named(&input.association_id));
+        let removed = ended.any_ended();
         if removed {
-            // Remembered as a removal of THIS VLAN, so the idempotent repeat of this
-            // call resolves to it instead of to no association at all.
-            vlan.note_eip_association_removed(&input.association_id);
             // The VLAN's own stamp goes through the same guard the environment's does
             // below, so neither can move backwards past a transition the clock had
             // already made due.
@@ -293,7 +284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The EC2 store is written while this service's lock is held, the same order
         // `CreateEnvironment` and `DeleteEnvironment` take the two locks in.
-        crate::state::ec2_resources::release_elastic_ips(&*self.engine, &released);
+        crate::state::ec2_resources::release_elastic_ips(&*self.engine, &ended.released);
         Ok(DisassociateEipFromVlanOutput { vlan: Some(vlan) })
     }
 }

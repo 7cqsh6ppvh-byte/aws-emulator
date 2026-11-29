@@ -1461,6 +1461,41 @@ pub enum EipAssociationHandle {
     Unknown,
 }
 
+/// Which Elastic IP associations of a VLAN a removal ends
+/// ([`StoredVlan::end_eip_associations`]).
+///
+/// The two shapes the ONE removal rule is asked for: the association a request names,
+/// and every association the VLAN holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EipRemoval<'a> {
+    /// The ONE association of that id, as `DisassociateEipFromVlan` addresses it. An id
+    /// the VLAN is not carrying ends nothing.
+    Named(&'a str),
+    /// Every association the VLAN holds, as the deletion of the VLAN subnet they were
+    /// bound to ends them.
+    All,
+}
+
+/// What a removal ([`StoredVlan::end_eip_associations`]) ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EndedEipAssociations {
+    /// How many associations the VLAN stopped holding — zero for a removal that named
+    /// one the VLAN was no longer carrying, which changes nothing and re-stamps nothing.
+    pub ended: usize,
+    /// The `(allocation id, association id)` pairs the ended associations consumed, to
+    /// give back to the account's own Amazon EC2 `Address` records
+    /// ([`ec2_resources::release_elastic_ips`]).
+    pub released: Vec<(String, String)>,
+}
+
+impl EndedEipAssociations {
+    /// Whether the removal really ended an association of the VLAN — what tells a
+    /// handler that the record changed, and so that it is re-stamped.
+    pub fn any_ended(&self) -> bool {
+        self.ended > 0
+    }
+}
+
 /// Which of the two Elastic IP operations is asking, for the refusals
 /// [`StoredEnvironment::addressed_public_hcx_vlan`] words.
 ///
@@ -1575,6 +1610,46 @@ impl StoredVlan {
         if over > 0 {
             self.removed_eip_association_ids.drain(..over);
         }
+    }
+
+    /// End the Elastic IP associations of this VLAN the removal covers, and answer what
+    /// it ended.
+    ///
+    /// The ONE rule every path that takes an Elastic IP association off a VLAN applies,
+    /// in one place, because its three steps are inseparable: the association is dropped
+    /// from [`Self::eip_associations`], the removal is remembered through
+    /// [`Self::note_eip_association_removed`] — so an `@idempotent` repeat of
+    /// `DisassociateEipFromVlan` resolves to [`EipAssociationHandle::Removed`] rather
+    /// than to no association at all — and the `(allocation id, association id)` pair the
+    /// association consumed is answered, so no pair is given back to Amazon EC2 without
+    /// being noted as removed and none is noted without being given back.
+    ///
+    /// The EC2 release itself stays with the caller, which is what holds the engine the
+    /// account's own `Address` records live on ([`ec2_resources::release_elastic_ips`]).
+    pub fn end_eip_associations(&mut self, removal: EipRemoval<'_>) -> EndedEipAssociations {
+        let mut outcome = EndedEipAssociations::default();
+        for association in std::mem::take(&mut self.eip_associations) {
+            let covered = match removal {
+                EipRemoval::All => true,
+                EipRemoval::Named(association_id) => {
+                    association.association_id.as_deref() == Some(association_id)
+                }
+            };
+            if !covered {
+                self.eip_associations.push(association);
+                continue;
+            }
+            outcome.ended += 1;
+            if let Some(association_id) = association.association_id.as_deref() {
+                self.note_eip_association_removed(association_id);
+            }
+            if let (Some(allocation_id), Some(association_id)) =
+                (association.allocation_id, association.association_id)
+            {
+                outcome.released.push((allocation_id, association_id));
+            }
+        }
+        outcome
     }
 
     /// This VLAN as the modelled `Vlan` shape.
