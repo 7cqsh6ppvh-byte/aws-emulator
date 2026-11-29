@@ -726,25 +726,36 @@ fn backfill_limit_message() -> String {
 }
 
 /// The wording ECR uses when no backfill of this registry answers to an id: the kind of
-/// thing that is missing, the id the request named it by, and the registry it was looked for
-/// in — the construction [`super::repository_not_found_message`] follows.
+/// thing that is missing, the id the request named it by — under the LOWERCASE label of the
+/// member it was named by, as the registry it was looked for in is named by its own — and
+/// that registry; the construction [`super::repository_not_found_message`] follows.
 fn backfill_not_found_message(id: &str) -> String {
     format!(
-        "The replication backfill with ID '{id}' does not exist in the registry with id \
+        "The replication backfill with id '{id}' does not exist in the registry with id \
          '{}'",
         super::registry_id()
     )
 }
 
-/// The wording ECR uses when a backfill's status does not admit the operation asked of it —
-/// the state `ReplicationBackfillInvalidStatusException` documents, phrased from the
-/// request: the backfill that was addressed, the status it is in, and where to read that
-/// status.
+/// The wording ECR uses when a backfill's status does not admit the stop asked of it — the
+/// state `ReplicationBackfillInvalidStatusException` documents ("you can't stop a
+/// replication backfill that has already reached a terminal status") — phrased from the
+/// request like [`backfill_not_found_message`]: the backfill that was addressed, the
+/// registry it belongs to, and the condition that refuses the stop rather than the internal
+/// status value behind it.
 fn backfill_invalid_status_message(id: &str, status: &str) -> String {
+    // A backfill already stopping has NOT ended: the replications in flight "continue to
+    // completion", so what refuses a second stop is the stop already asked for rather than
+    // an end the backfill has not reached yet.
+    let refusal = if status == BACKFILL_STATUS_STOPPING {
+        "is already stopping"
+    } else {
+        "has already ended"
+    };
     format!(
-        "The replication backfill with ID '{id}' is in status '{status}' and cannot be \
-         stopped. Use the DescribeReplicationBackfillResults operation to check the \
-         current status before retrying."
+        "The replication backfill with id '{id}' in the registry with id '{}' {refusal} and \
+         cannot be stopped",
+        super::registry_id()
     )
 }
 

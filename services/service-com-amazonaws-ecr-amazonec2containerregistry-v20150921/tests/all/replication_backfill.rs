@@ -688,7 +688,7 @@ async fn a_stop_ends_the_backfill_stopped() {
     assert_eq!(
         at(&missing, "/message"),
         json!(format!(
-            "The replication backfill with ID '{UNKNOWN_BACKFILL_ID}' does not exist in the \
+            "The replication backfill with id '{UNKNOWN_BACKFILL_ID}' does not exist in the \
              registry with id '{REGISTRY_ID}'"
         )),
         "case \"a stop of an id no backfill answers to\": expected the registry's not-found \
@@ -712,7 +712,7 @@ async fn a_describe_of_an_unknown_backfill_is_refused() {
     assert_eq!(
         at(&missing, "/message"),
         json!(format!(
-            "The replication backfill with ID '{UNKNOWN_BACKFILL_ID}' does not exist in the \
+            "The replication backfill with id '{UNKNOWN_BACKFILL_ID}' does not exist in the \
              registry with id '{REGISTRY_ID}'"
         )),
         "case {case:?}: expected the registry's not-found wording, got {missing:?}"
