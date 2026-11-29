@@ -62,6 +62,7 @@ use crate::private_workflow_runs::{
     assert_absent, assert_arn, assert_members, assert_timestamp, call, error_code, POLL_INTERVAL,
     REGION, SETTLE_DEADLINE,
 };
+use crate::sequence_store_s3_access_alias::assert_s3_access_point_alias;
 
 /// Every value the modelled `ReadSetPartSource` enum admits.
 /// Source: `smithy_query(query="shape",shape="ReadSetPartSource")` -> SOURCE1 | SOURCE2.
@@ -1469,10 +1470,10 @@ fn file_member(part_source: &str) -> &'static str {
 /// the store's access point alias as the bucket, and then the account, the store, the read
 /// set, the read set's name, which source file it is and the format's extension.
 ///
-/// The alias is environment-specific — S3 assigns the unique part of an access point
-/// alias — so what is asserted about it is its SHAPE (`<store id>-<discriminator>-s3alias`
-/// with a non-empty discriminator); every other segment is the one the request and the
-/// state name.
+/// The alias's service-assigned segments are environment-specific — S3 assigns them — so
+/// what is asserted about the bucket here is the access point alias form every sequence
+/// store's alias carries ([`assert_s3_access_point_alias`]); every other segment is the one
+/// the request and the state name.
 pub(crate) fn assert_read_set_file_s3_uri(
     case: &str,
     s3_uri: &str,
@@ -1488,19 +1489,7 @@ pub(crate) fn assert_read_set_file_s3_uri(
     let (bucket, key) = address.split_once('/').unwrap_or_else(|| {
         panic!("case {case:?}: expected a bucket and a key in {s3_uri:?}")
     });
-    let discriminator = bucket
-        .strip_prefix(&format!("{sequence_store_id}-"))
-        .and_then(|rest| rest.strip_suffix("-s3alias"))
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: expected the store's access point alias as the bucket, \
-                 got {bucket:?} in {s3_uri:?}"
-            )
-        });
-    assert!(
-        !discriminator.is_empty() && discriminator.bytes().all(|b| b.is_ascii_alphanumeric()),
-        "case {case:?}: expected an alphanumeric alias discriminator, got {discriminator:?}"
-    );
+    assert_s3_access_point_alias(case, bucket);
     let source = file_member(part_source);
     let expected_key = format!(
         "{}/sequenceStore/{sequence_store_id}/readSet/{read_set_id}/\

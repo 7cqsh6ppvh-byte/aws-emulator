@@ -202,6 +202,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
         let e_tag_algorithm_family = store.e_tag_algorithm_family.clone();
+        // The bucket every file of this read set is addressed under: the alias of the
+        // store's own S3 access point, assigned when the store was created.
+        let bucket_alias = store.s3_access_point_alias.clone();
 
         let Some(upload) =
             registry.multipart_read_set_upload(&input.sequence_store_id, &input.upload_id)
@@ -434,6 +437,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             file.e_tag = crate::state::e_tag_digest(&e_tag_algorithm_family, &sequence_data)
                 .unwrap_or_default();
             file.s3_uri = crate::state::read_set_file_s3_uri(
+                &bucket_alias,
                 &upload.sequence_store_id,
                 &read_set_id,
                 &upload.name,

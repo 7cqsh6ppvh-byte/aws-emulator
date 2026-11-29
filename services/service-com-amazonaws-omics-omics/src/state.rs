@@ -799,6 +799,11 @@ pub struct SequenceStore {
     /// `s3AccessConfig$accessLogLocation` the create named, reported back as part of
     /// `s3Access`.
     pub access_log_location: Option<String>,
+    /// The alias of the S3 access point this store's read set files are addressed
+    /// through, from [`sequence_store_bucket_alias`]: assigned ONCE, when the store is
+    /// created, so every read set file of this store reports the same bucket and no later
+    /// read re-derives one.
+    pub s3_access_point_alias: String,
     pub status: String,
     pub status_message: Option<String>,
     pub creation_time_ms: i64,

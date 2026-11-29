@@ -304,6 +304,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             access_log_location: input
                 .s3_access_config
                 .and_then(|config| config.access_log_location),
+            // The store is fronted by an S3 access point from the moment it exists, and
+            // its alias is what every read set file of this store is addressed under, so
+            // it is assigned here, once, and read off the record from then on.
+            s3_access_point_alias: crate::state::sequence_store_bucket_alias(&id),
             // A newly created store is not usable yet, so it starts in the modelled
             // non-terminal `CREATING` and owes the clock its move to `ACTIVE`; a caller
             // that reads it straight away still observes `CREATING`.
