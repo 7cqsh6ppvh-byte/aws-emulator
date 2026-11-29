@@ -219,15 +219,14 @@ pub struct ScalingPolicyRecord {
     pub alarms: Vec<Alarm>,
     pub creation_time: SystemTime,
     /// The alarm action invocations this policy has already been EXECUTED for: the instant, in
-    /// epoch seconds, of the last invocation of each alarm this service performed an execution
-    /// for, by alarm name.
+    /// epoch seconds, of the transition that raised the last invocation of each alarm this
+    /// service performed an execution for, by alarm name.
     ///
     /// One invocation fires one execution, so this is what makes a breach idempotent: a later
     /// pass performs an alarm's invocation only when it is newer than the one recorded here. An
-    /// alarm that STAYS in `ALARM` goes on invoking the actions that state names, so a breach
-    /// that does not let up is decided again every invocation period — and what keeps it from
-    /// moving the target once per pass is the policy's cooldown rather than this memory (see
-    /// [`policy_execution`]).
+    /// alarm executes the actions its state names when it TRANSITIONS into that state, so an
+    /// alarm that STAYS in `ALARM` raised one invocation and a breach that does not let up is
+    /// decided once, however many passes read it (see [`policy_execution`]).
     pub executed_invocations: BTreeMap<String, f64>,
     /// When the movement this policy's `Cooldown` is a wait on was made, which is the instant
     /// that wait is measured from.
