@@ -206,25 +206,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Indicates that the TrackingOptions object you specified does not
         // exist": this operation MODIFIES an existing association, so a set that
         // carries none is refused rather than silently gaining one — that is what
-        // `CreateConfigurationSetTrackingOptions` is for.
+        // `CreateConfigurationSetTrackingOptions` is for. One sentence and one
+        // `Error.Code` for this error class, both shared with
+        // `DeleteConfigurationSetTrackingOptions`: the same absence, reported in the
+        // same words and under the code the service answers it with.
         if configuration_set.custom_redirect_domain.is_none() {
-            return Err(
+            return Err(crate::scaffolded::Scaffolded::modeled_with_query_code(
                 UpdateConfigurationSetTrackingOptionsErrorModeled::TrackingOptionsDoesNotExistException(
                     TrackingOptionsDoesNotExistException {
                         configuration_set_name: Some(name.clone()),
-                        // One sentence for this error class, shared with
-                        // `DeleteConfigurationSetTrackingOptions`: the same
-                        // absence, reported in the same words, naming the set it
-                        // is about.
                         message: Some(
                             crate::ops::delete_configuration_set_tracking_options::no_tracking_options_message(
                                 &name,
                             ),
                         ),
                     },
-                )
-                .into(),
-            );
+                ),
+                crate::ops::delete_configuration_set_tracking_options::TRACKING_OPTIONS_DOES_NOT_EXIST_CODE,
+            ));
         }
         configuration_set.custom_redirect_domain = Some(domain);
         // The set's tracking options belong to the ACCOUNT's set, so the change is published

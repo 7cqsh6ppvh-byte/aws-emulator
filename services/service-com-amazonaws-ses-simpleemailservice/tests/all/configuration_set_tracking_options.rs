@@ -162,14 +162,14 @@ type Sentence = fn(&str) -> String;
 /// The refusal a tracking-options operation that needs an existing association
 /// answers for a set carrying none: the modelled
 /// `TrackingOptionsDoesNotExistException`, rendered on the query wire under the
-/// `awsQueryError` code its model annotation carries
-/// (`smithy_query(query="shape", shape="TrackingOptionsDoesNotExistException")`),
-/// which keeps the trailing `Exception` most codes of this surface drop, and the
-/// one sentence it reports that absence with, naming the set the request
-/// supplied.
+/// `Error.Code` Amazon SES answers it with — `TrackingOptionsDoesNotExist`, the
+/// error name those operations' own API reference publishes, which is the shape
+/// name with the trailing `Exception` dropped as every other refusal of this
+/// surface is coded — and the one sentence it reports that absence with, naming
+/// the set the request supplied.
 fn no_such_association(name: &str) -> (Option<String>, Option<String>) {
     (
-        Some("TrackingOptionsDoesNotExistException".to_string()),
+        Some("TrackingOptionsDoesNotExist".to_string()),
         Some(format!(
             "There are no tracking options for configuration set <{name}>"
         )),
@@ -178,13 +178,13 @@ fn no_such_association(name: &str) -> (Option<String>, Option<String>) {
 
 /// The refusal a create answers for a set that ALREADY carries an association:
 /// the modelled `TrackingOptionsAlreadyExistsException`, rendered on the query
-/// wire under the `awsQueryError` code its model annotation carries
-/// (`smithy_query(query="shape", shape="TrackingOptionsAlreadyExistsException")`),
-/// the suffix kept, and the one sentence it reports the conflict with, naming the
-/// set the request supplied.
+/// wire under the `Error.Code` Amazon SES answers it with —
+/// `TrackingOptionsAlreadyExists`, the error name that operation's own API
+/// reference publishes, in the same form — and the one sentence it reports the
+/// conflict with, naming the set the request supplied.
 fn already_an_association(name: &str) -> (Option<String>, Option<String>) {
     (
-        Some("TrackingOptionsAlreadyExistsException".to_string()),
+        Some("TrackingOptionsAlreadyExists".to_string()),
         Some(format!(
             "There is already a tracking options for configuration set <{name}>"
         )),

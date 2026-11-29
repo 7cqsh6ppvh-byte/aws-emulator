@@ -201,11 +201,13 @@ pub(super) fn offering_id(instance_type: &str, duration: i32, payment_option: &s
 /// payment option.
 ///
 /// The three price members hold together the way a reservation is billed: the upfront
-/// charge is `FixedPrice`, the rest of the term is a recurring hourly charge, and
-/// `UsagePrice` — the rate charged for USING the reserved capacity — is zero, because
-/// the reservation has already paid for the hours. So `ALL_UPFRONT` carries the whole
-/// term as a fixed price and nothing hourly, `NO_UPFRONT` everything hourly and no
-/// fixed price, and `PARTIAL_UPFRONT` half the term each way.
+/// charge is `FixedPrice`, and the rest of the term is charged per hour the reserved
+/// capacity runs — `UsagePrice`, "the rate you are charged for each hour the domain that
+/// is using the offering is running", which is the same hourly rate the offering's
+/// `RecurringCharges` entry bills. So `ALL_UPFRONT` carries the whole term as a fixed
+/// price and nothing hourly, `NO_UPFRONT` everything hourly and no fixed price, and
+/// `PARTIAL_UPFRONT` half the term each way: only a term paid up front leaves nothing to
+/// charge per hour, so only its usage rate is zero.
 ///
 /// `RecurringCharges` carries ONE entry whatever the payment option: "the recurring
 /// charge to your account" is billed per hour of the term for every offering, so an
@@ -238,7 +240,9 @@ pub(super) fn reserved_instance_offering(
         instance_type: Some(instance_type.to_string()),
         duration,
         fixed_price: Some(cents(fixed_price)),
-        usage_price: Some(0.0),
+        // The rate charged for each running hour, which is the hourly charge this
+        // payment option bills: zero only where the term is prepaid.
+        usage_price: Some(hourly(recurring_hourly)),
         currency_code: Some(RESERVED_INSTANCE_CURRENCY_CODE.to_string()),
         payment_option: Some(payment_option.to_string()),
         recurring_charges: Some(recurring_charges),

@@ -15,8 +15,9 @@
 //!
 //! So a record put into a destination configured with a minutes-long interval is in NO
 //! member's bucket at the reading taken right after that put, however the destination was
-//! spelled, and reaches every one of them once the span this emulator holds a buffer for has
-//! passed — the hints being hints the service may improve on.
+//! spelled, and is in none of them later either, while the members configured with a short
+//! interval have delivered theirs — the interval a destination asks for being the window its
+//! records are held for.
 
 use crate::buffering_hints::{
     assert_window_rule, Due, Member, Put, Row, BIG_RECORD_BYTES, LONG_INTERVAL, SHORT_INTERVAL,
@@ -44,7 +45,7 @@ fn rows() -> Vec<Row> {
             hints: Some((128, LONG_INTERVAL)),
             records: (1, 0),
             put: Put::OneCallEach,
-            due: Due::AtTheCeiling,
+            due: Due::StillBuffering,
         },
         Row {
             case: "the plain Amazon S3 member with no BufferingHints at all, so the \
@@ -53,7 +54,7 @@ fn rows() -> Vec<Row> {
             hints: None,
             records: (2, 0),
             put: Put::OneBatch,
-            due: Due::AtTheCeiling,
+            due: Due::StillBuffering,
         },
         Row {
             case: "the plain Amazon S3 member at a short interval, with a payload far below \
@@ -88,7 +89,7 @@ fn rows() -> Vec<Row> {
             hints: Some((128, LONG_INTERVAL)),
             records: (1, 0),
             put: Put::OneCallEach,
-            due: Due::AtTheCeiling,
+            due: Due::StillBuffering,
         },
         Row {
             case: "an Amazon Redshift destination's S3 configuration at a minutes-long \
@@ -97,7 +98,7 @@ fn rows() -> Vec<Row> {
             hints: Some((128, LONG_INTERVAL)),
             records: (1, 0),
             put: Put::OneBatch,
-            due: Due::AtTheCeiling,
+            due: Due::StillBuffering,
         },
         Row {
             case: "an Amazon Redshift destination's S3 configuration at a short interval",

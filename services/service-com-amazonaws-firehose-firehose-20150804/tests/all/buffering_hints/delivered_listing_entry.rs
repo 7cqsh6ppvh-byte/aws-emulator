@@ -4,15 +4,13 @@
 //! delivered — the ENTRY, not just the key.
 //!
 //! The rule under test: the records a put accepted into a `DirectPut` stream become exactly one
-//! object at the Amazon S3 location the destination names, within the span this emulator holds
-//! data for, whatever `BufferingHints` the destination carries, however those hints are SPELLED
-//! — "these options are treated as hints, and therefore Firehose might choose to use different
-//! values when it is optimal", with "the default value is 5" / "the default value is 300", so
-//! the documented defaults stated explicitly are the same configuration as the member left out,
-//! and an interval longer than that span is improved on rather than waited out — and whatever
-//! has since happened to the stream's TAGS, because `TagDeliveryStream` and
-//! `UntagDeliveryStream` say nothing about delivery. Nothing a put accepted is therefore held
-//! forever. The delivered object is then an ordinary object of that bucket, so the bucket's
+//! object at the Amazon S3 location the destination names, once the first of the destination's
+//! two `BufferingHints` conditions is met — the configured `IntervalInSeconds` after the buffer
+//! opened, or as soon as it holds `SizeInMBs` — however those hints are SPELLED ("the default
+//! value is 5" / "the default value is 300", so the documented defaults stated explicitly are
+//! the same configuration as the member left out) and whatever has since happened to the
+//! stream's TAGS, because `TagDeliveryStream` and `UntagDeliveryStream` say nothing about
+//! delivery. The delivered object is then an ordinary object of that bucket, so the bucket's
 //! `ListObjectsV2` DESCRIBES it: it is counted in `KeyCount`, the page is not truncated, and
 //! one `Contents` entry carries its `Key` under the automatic `YYYY/MM/DD/HH` prefix, its
 //! `Size` (the bytes the buffer delivered), its `ETag`, its `LastModified`, the `StorageClass`
@@ -22,13 +20,18 @@
 //! destination service's own wire.
 //!
 //! The sibling suite [`super::hint_ceiling`] pins the other half of the same rule — an interval
-//! of minutes is not collapsed into the put that opened the buffer, so its rows hold their
-//! records at the reading taken right after that put — and the parent suite
-//! [`crate::buffering_hints`] that an interval inside the span is honoured to the second. This
-//! one pins the END of the window: that every one of those configurations is delivered, and
-//! WHAT the destination's listing then says about the object, which is the only thing such a
-//! client can see. The destination builder, the wait for `ACTIVE`, the tag mutation and the
-//! listing read are those suites' own, so there is one of each between them.
+//! of minutes is not collapsed into the put that opened the buffer, and is not shortened either
+//! — and the parent suite [`crate::buffering_hints`] that an interval is honoured to the
+//! second. This one pins the END of the window: that a buffer whose window has elapsed is
+//! delivered, and WHAT the destination's listing then says about the object, which is the only
+//! thing such a client can see. So the rows here are the configurations whose window a case can
+//! wait out, and the minutes-long spellings are the sibling's. The destination builder, the
+//! wait for `ACTIVE`, the tag mutation and the listing read are those suites' own, so there is
+//! one of each between them.
+//!
+//! No case here sleeps a window out or reads the wall clock: the destinations whose records are
+//! held are read right after their own put, where they must hold nothing, and then polled until
+//! the listing describes their object.
 //!
 //! No case here sleeps a window out or reads the wall clock: the destinations whose records are
 //! held are read right after their own put, where they must hold nothing, and then polled until
@@ -37,14 +40,21 @@
 use std::time::{Duration, Instant};
 
 use super::hint_ceiling::{change_and_remove_tags, Tagging};
-use super::{await_active, destination, Member};
+use super::{await_active, destination, Member, BIG_RECORD_BYTES, SHORT_INTERVAL};
 use crate::destination_delivery::{carries_time_prefix, Emulator};
+
+/// Bytes in one MiB: `BufferingHints$SizeInMBs` buffers "to the specified size, in MiBs".
+const BYTES_PER_MIB: usize = 1024 * 1024;
+
+/// `BufferingHints` where the member is left out, as `(SizeInMBs, IntervalInSeconds)`: the
+/// documented defaults, "The default value is 5" and "The default value is 300".
+const DEFAULT_HINTS: (i64, i64) = (5, 300);
 
 /// How long a row's delivery is waited for before the case fails.
 ///
-/// Generous beside the span this emulator holds data for, so a loaded machine does not fail a
-/// case the clock would have served; it bounds nothing the case measures.
-const DELIVERY_DEADLINE: Duration = Duration::from_secs(240);
+/// Generous beside the longest window a row here configures, so a loaded machine does not fail
+/// a case the clock would have served; it bounds nothing the case measures.
+const DELIVERY_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How often a destination is polled while waiting for its object.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -68,62 +78,69 @@ struct Row {
     tagging: Tagging,
     /// The records put, one `PutRecord` each, in arrival order.
     records: &'static [&'static str],
+    /// How many filler bytes each of those records carries beyond its own text, which is what
+    /// makes a row's buffer cross its `SizeInMBs`.
+    filler: usize,
 }
 
 /// The cases.
 ///
 /// The rows differ along what the rule generalises over: how the `BufferingHints` are spelled
-/// (the documented defaults stated explicitly, the member left out so those defaults stand
-/// unstated, and each published bound stated explicitly), what the stream's tags were made to
-/// do beforehand (nothing, or changed and then removed), and how many records of what lengths
-/// one buffer holds — which is what the entry's `Size` is read against. The published ranges
-/// are `SizeInMBs` 1..128 and `IntervalInSeconds` 0..900, and the defaults are `BufferingHints`'
-/// own, "The default value is 5" and "The default value is 300"
-/// (`smithy_query(query="shape", shape="BufferingHints,SizeInMBs,IntervalInSeconds")`).
+/// (both members stated explicitly at a window the case waits out, and the published minima
+/// stated explicitly), WHICH of the two conditions flushes the buffer (the interval, and a
+/// `SizeInMBs` the records cross inside the longest interval the member admits), what the
+/// stream's tags were made to do beforehand (nothing, or changed and then removed), and how
+/// many records of what lengths one buffer holds — which is what the entry's `Size` is read
+/// against. The published ranges are `SizeInMBs` 1..128 and `IntervalInSeconds` 0..900, and the
+/// defaults are `BufferingHints`' own, "The default value is 5" and "The default value is 300"
+/// (`smithy_query(query="shape", shape="BufferingHints,SizeInMBs,IntervalInSeconds")`). The
+/// spellings whose window is minutes long — the documented defaults, the member left out — are
+/// the sibling suite's, which reads what such a destination holds while its window runs.
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "the documented defaults stated explicitly, with the tags changed and then \
-                   removed",
-            hints: Some((5, 300)),
+            case: "a window of seconds under the documented default size, with the tags \
+                   changed and then removed",
+            hints: Some((5, SHORT_INTERVAL)),
             tagging: Tagging::ChangedAndRemoved,
             records: &["one record a producer put"],
+            filler: 0,
         },
         Row {
-            case: "the same defaults stated explicitly, never tagged, two records of \
-                   different lengths",
-            hints: Some((5, 300)),
+            case: "the same window under the largest size the member admits, never tagged, \
+                   two records of different lengths",
+            hints: Some((128, SHORT_INTERVAL)),
             tagging: Tagging::Untouched,
             records: &["short", "a considerably longer record than the first"],
+            filler: 0,
         },
         Row {
-            case: "no BufferingHints member at all, with a tag added and then removed",
-            hints: None,
-            tagging: Tagging::ChangedAndRemoved,
-            records: &["the defaults left unstated"],
-        },
-        Row {
-            case: "the published maxima of both hints, stated explicitly",
-            hints: Some((128, 900)),
+            case: "records crossing the smallest size the member admits, inside the longest \
+                   interval it admits",
+            hints: Some((1, 900)),
             tagging: Tagging::Untouched,
-            records: &["the longest window the member admits"],
+            records: &["the size condition fires first", "and takes this record with it"],
+            filler: BIG_RECORD_BYTES,
         },
         Row {
             case: "the published minima of both hints, with the tags changed and then removed",
             hints: Some((1, 0)),
             tagging: Tagging::ChangedAndRemoved,
             records: &["a", "bb", "ccc"],
+            filler: 0,
         },
     ]
 }
 
 /// Whether a row's records are HELD past its own put: a destination asking for any interval at
-/// all is still inside its window when the put returns, while one asking for the shortest
-/// interval the member admits is not. Read off the row's `hints` — the member left out is the
-/// documented default interval — so a row added to the table cannot disagree with the window
-/// rule.
-fn held(hints: Option<(i64, i64)>) -> bool {
-    hints.is_none_or(|(_, interval)| interval > 0)
+/// all is still inside its window when the put returns, unless the records that put accepted
+/// have already crossed its `SizeInMBs`. Read off the row's `hints` and the bytes it put — the
+/// member left out is the documented defaults — so a row added to the table cannot disagree
+/// with the window rule.
+fn held(hints: Option<(i64, i64)>, buffered: usize) -> bool {
+    let (size_in_mi_b, interval) = hints.unwrap_or(DEFAULT_HINTS);
+    let size = usize::try_from(size_in_mi_b).unwrap_or_default() * BYTES_PER_MIB;
+    interval > 0 && buffered < size
 }
 
 /// One row under test: its stream, the bucket it delivers into, and what its producer put.
@@ -171,18 +188,24 @@ async fn the_destination_listing_describes_the_object_a_delivered_buffer_became(
                 }),
             )
             .await;
+        let records: Vec<Vec<u8>> = row
+            .records
+            .iter()
+            .map(|record| {
+                let mut data = record.as_bytes().to_vec();
+                data.extend(std::iter::repeat_n(b'x', row.filler));
+                data
+            })
+            .collect();
+        let buffered: usize = records.iter().map(Vec::len).sum();
         legs.push(Leg {
             case: row.case,
             stream,
             bucket,
             prefix,
-            records: row
-                .records
-                .iter()
-                .map(|record| record.as_bytes().to_vec())
-                .collect(),
+            records,
             tagging: row.tagging,
-            held: held(row.hints),
+            held: held(row.hints, buffered),
         });
     }
     for leg in &legs {

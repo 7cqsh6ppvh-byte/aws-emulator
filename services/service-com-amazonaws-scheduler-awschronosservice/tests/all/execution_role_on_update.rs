@@ -6,14 +6,15 @@
 //! and `DeleteRole` wrote.
 //!
 //! RULE: `Target.RoleArn` is "the IAM role that EventBridge Scheduler will use for this
-//! target when the schedule is invoked", so the reference is resolved WHERE IT IS TAKEN
-//! UP — when the schedule is CREATED, which is refused with 400 `ValidationException` and
-//! the fixed sentence [`EXECUTION_ROLE_REFUSAL`] unless this account holds the role and
-//! its trust policy admits the scheduler service principal, and again at each occurrence.
-//! An UPDATE does not resolve it: it states the schedule's whole configuration and is
-//! applied with the role it carries, whether or not that role can be assumed, which is
-//! what leaves a schedule whose role has gone the only recovery a client has — re-pointing
-//! it at a live one.
+//! target when the schedule is invoked", and EventBridge Scheduler resolves it on EVERY
+//! write that states one — a create and a full-replace update alike — so a write naming a
+//! role this account does not hold, or one whose trust policy does not admit the scheduler
+//! service principal, is refused with 400 `ValidationException` and the fixed sentence
+//! [`EXECUTION_ROLE_REFUSAL`]; the role is taken up again at each occurrence. A refused
+//! update changes nothing: the schedule keeps the whole configuration the last ACCEPTED
+//! write left on it. And the recovery for a schedule whose role has gone is still open,
+//! because an update naming a role the scheduler CAN assume is served: that is the write
+//! that re-points it at a live role.
 //!
 //! The rows span the class rather than one recorded case: they differ along WHY the role
 //! an update states cannot be assumed — this account holds no such role, holds none under
@@ -91,7 +92,7 @@ enum Role {
 }
 
 /// One row: the role the update states, and whether EventBridge Scheduler could assume
-/// it — which decides nothing about the update and everything about the create.
+/// it — which decides whether the write is served, on the update exactly as on the create.
 struct Row {
     case: &'static str,
     role: Role,
@@ -131,11 +132,12 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// Every row: the update is served and APPLIED — the schedule reports the description and
-/// state it stated and the very role it carried — whether or not that role can be assumed,
-/// and the schedule stays ordinarily updatable afterwards.
+/// Every row: the update is REFUSED where the role it states cannot be assumed — with the
+/// modelled `ValidationException` and the fixed sentence, leaving the schedule exactly as
+/// the create left it — and served where it can, and a schedule left on a role that has
+/// gone can still be re-pointed at a live one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_update_applies_the_role_it_states_without_resolving_it() {
+async fn an_update_resolves_the_role_it_states_and_is_refused_where_it_cannot_be_assumed() {
     let emulator = emulator();
     let (_, target_arn) = given_queue(&emulator, "the suite", "update-role-target").await;
     // The role every row's schedule is CREATED with, except the row whose own role is
@@ -195,39 +197,67 @@ async fn an_update_applies_the_role_it_states_without_resolving_it() {
             Some(schedule_body(&target_arn, &stated, &description, "ENABLED")),
         )
         .await;
+        if row.assumable {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the update to be served, got {status} {answered}"
+            );
+            // What the update APPLIED is what a read reports: the role it stated beside the
+            // rest of the configuration it carried.
+            let (status, read) = schedule_read(&emulator, DEFAULT_GROUP, &name).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: GetSchedule answered {status} {read}"
+            );
+            assert_eq!(
+                (
+                    read["Target"]["RoleArn"].as_str(),
+                    read["Description"].as_str(),
+                    read["State"].as_str(),
+                ),
+                (
+                    Some(stated.as_str()),
+                    Some(description.as_str()),
+                    Some("ENABLED"),
+                ),
+                "case {case:?}: expected the update's own configuration, got {read}"
+            );
+            continue;
+        }
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected the update to be served, got {status} {answered}"
+            (status, error_code(&answered).as_str()),
+            (400, VALIDATION_EXCEPTION),
+            "case {case:?}: expected the modelled refusal, got {status} {answered}"
+        );
+        assert_eq!(
+            error_message(&answered),
+            EXECUTION_ROLE_REFUSAL,
+            "case {case:?}: expected the execution-role sentence, got {answered}"
         );
 
-        // What the update APPLIED is what a read reports: the role it stated, dangling or
-        // not, beside the rest of the configuration it carried.
+        // A refused write changes nothing: the schedule still carries what the create left
+        // on it, down to the state and the description the update would have replaced.
         let (status, read) = schedule_read(&emulator, DEFAULT_GROUP, &name).await;
         assert_eq!(
             status, 200,
             "case {case:?}: GetSchedule answered {status} {read}"
         );
         assert_eq!(
-            read["Target"]["RoleArn"].as_str(),
-            Some(stated.as_str()),
-            "case {case:?}: expected the stored role {stated:?}, got {read}"
-        );
-        assert_eq!(
-            read["Description"].as_str(),
-            Some(description.as_str()),
-            "case {case:?}: expected the stored description {description:?}, got {read}"
-        );
-        assert_eq!(
-            read["State"].as_str(),
-            Some("ENABLED"),
-            "case {case:?}: expected the update's state to be applied, got {read}"
+            (
+                read["Target"]["RoleArn"].as_str(),
+                read["Description"].as_str(),
+                read["State"].as_str(),
+            ),
+            (
+                Some(created_with.as_str()),
+                Some(ORIGINAL_DESCRIPTION),
+                Some("DISABLED"),
+            ),
+            "case {case:?}: expected the configuration the create left, got {read}"
         );
 
-        if row.assumable {
-            continue;
-        }
-        // A schedule left on a role that cannot be assumed is still ordinarily
-        // updatable: the update that re-points it at a live role is served too.
+        // And the recovery is open: the update that re-points the schedule at a live role
+        // is served, whatever became of the role it was created with.
         let repointed = format!("repointed-desc-{index}");
         let (status, answered) = scheduler(
             &emulator,
@@ -257,12 +287,11 @@ async fn an_update_applies_the_role_it_states_without_resolving_it() {
     }
 }
 
-/// The other half of the same rule: the CREATE does resolve the role, so each role an
-/// update applies untouched is refused by a create with 400 `ValidationException` and the
-/// fixed sentence. Without this the update's acceptance would say nothing — it is the
-/// asymmetry that is the behaviour.
+/// The other half of the same rule: the CREATE resolves the role the same way, so every
+/// role an update is refused for is refused by a create too, with the same modelled
+/// refusal and the same fixed sentence — one rule for every write that states a role.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_create_resolves_the_role_an_update_leaves_alone() {
+async fn a_create_resolves_the_role_the_same_way_an_update_does() {
     let emulator = emulator();
     let (_, target_arn) = given_queue(&emulator, "the suite", "create-role-target").await;
 

@@ -3,22 +3,25 @@
 //! The `Error.Code` a refusal of this service carries on the awsQuery wire, end
 //! to end over `MultiServiceRouter::dispatch`.
 //!
-//! The rule this suite pins: a refused request is answered under the
-//! `awsQueryError` code the model annotates the refusal's error shape with —
-//! never the error shape's Rust name, and never a code a handler states for
-//! itself. Most shapes of this model are annotated with their name minus the
-//! trailing `Exception`, and a few keep the suffix, so the annotation is the only
-//! thing a client's branch can be read off.
+//! The rule this suite pins: a refused request is answered under the `Error.Code`
+//! Amazon SES itself answers it with — never the error shape's Rust name, and
+//! never a code a handler invents. Across this whole surface that code is the
+//! error name each operation's own API reference publishes, which is the shape
+//! name with the trailing `Exception` dropped (`ConfigurationSetDoesNotExist`,
+//! `InvalidTrackingOptions`, `TemplateDoesNotExist`, `AlreadyExists`). The
+//! model's `awsQueryError` annotation carries that code for most shapes and keeps
+//! the suffix for a few, so the annotation alone is not what a client's branch can
+//! be read off.
 //!
 //! The table spans what the rule generalises over: the plane the refusal comes
 //! from (configuration set, its tracking options, its event destinations, the
 //! template plane, the receipt-rule plane), the kind of refusal (a resource that
 //! is absent, a sub-resource that is absent, a sub-resource that already exists,
-//! a value the service will not take) and — the axis this rule is about —
-//! whether the annotated code keeps the `Exception` suffix or drops it.
+//! a value the service will not take) and — the axis this rule is about — whether
+//! the shape's own annotation agrees with the published code or keeps the
+//! `Exception` suffix it drops.
 //!
-//! Every expected code below is the `code` of the shape's `awsQueryError` trait,
-//! read with
+//! Each shape's annotation is read with
 //! `smithy_query(query="shape", shape="<Shape>", model_path="services/service-com-amazonaws-ses-simpleemailservice/smithy-model/com-amazonaws-ses-simpleemailservice.json")`.
 
 use crate::harness::{call, emulator_and_engine, error_envelope, field, settle_verifications, Field};
@@ -91,14 +94,14 @@ struct Row {
     /// The request's form fields.
     params: Vec<Field>,
     /// The error shape the refusal is, as the model names it — carried so a
-    /// failure says which annotation the expected code was read from.
+    /// failure says which shape the expected code belongs to.
     shape: &'static str,
-    /// That shape's `awsQueryError` code.
+    /// The `Error.Code` the service answers that shape's refusal under.
     code: &'static str,
 }
 
 #[tokio::test]
-async fn every_refusal_carries_the_query_code_its_error_shape_is_annotated_with() {
+async fn every_refusal_carries_the_query_code_the_service_answers_it_under() {
     let (router, engine) = emulator_and_engine();
     given_verified_domain(&router, &engine, "example.com").await;
     given_configuration_set(&router, "configured-set").await;
@@ -107,17 +110,17 @@ async fn every_refusal_carries_the_query_code_its_error_shape_is_annotated_with(
     given_receipt_rule_set(&router, "held-rule-set").await;
 
     let rows = vec![
-        // ---- the suffix the tracking-options pair KEEPS -----------------------
+        // ---- the pair whose own annotation keeps the suffix the service drops --
         Row {
             case: "tracking options deleted from a set that carries none",
             action: "DeleteConfigurationSetTrackingOptions",
             params: vec![field("ConfigurationSetName", "bare-set")],
             shape: "TrackingOptionsDoesNotExistException",
-            code: "TrackingOptionsDoesNotExistException",
+            code: "TrackingOptionsDoesNotExist",
         },
         Row {
             // The same absence reached through the other operation that needs the
-            // association, so the code is the shape's and not one handler's.
+            // association, so the code is the service's and not one handler's.
             case: "tracking options updated on a set that carries none",
             action: "UpdateConfigurationSetTrackingOptions",
             params: vec![
@@ -125,7 +128,7 @@ async fn every_refusal_carries_the_query_code_its_error_shape_is_annotated_with(
                 field("TrackingOptions.CustomRedirectDomain", "click.example.com"),
             ],
             shape: "TrackingOptionsDoesNotExistException",
-            code: "TrackingOptionsDoesNotExistException",
+            code: "TrackingOptionsDoesNotExist",
         },
         Row {
             case: "tracking options created on a set that already carries them",
@@ -135,9 +138,9 @@ async fn every_refusal_carries_the_query_code_its_error_shape_is_annotated_with(
                 field("TrackingOptions.CustomRedirectDomain", "track.example.com"),
             ],
             shape: "TrackingOptionsAlreadyExistsException",
-            code: "TrackingOptionsAlreadyExistsException",
+            code: "TrackingOptionsAlreadyExists",
         },
-        // ---- the suffix every other shape of this surface DROPS ---------------
+        // ---- the shapes whose annotation already drops it ----------------------
         Row {
             case: "tracking options created on a set the account does not hold",
             action: "CreateConfigurationSetTrackingOptions",
@@ -204,7 +207,8 @@ async fn every_refusal_carries_the_query_code_its_error_shape_is_annotated_with(
         assert_eq!(
             code.as_deref(),
             Some(row.code),
-            "case {case:?}: expected the code {shape} is annotated with, got {code:?} in {body}",
+            "case {case:?}: expected the code the service answers a {shape} refusal under, \
+             got {code:?} in {body}",
             case = row.case,
             shape = row.shape
         );

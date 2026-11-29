@@ -281,12 +281,16 @@ async fn the_catalog_carries_one_offering_per_type_term_and_payment_option() {
                     RESERVED_INSTANCE_CURRENCY_CODE,
                     "case {case}: expected the catalog's currency, got {published:?}"
                 );
-                // `UsagePrice` is the hourly rate charged for USING the reserved
-                // capacity, which a reservation has already paid for: its hourly
-                // charge is its recurring charge.
+                // `UsagePrice` is the rate charged for each hour the reserved capacity
+                // runs, which is the hourly charge the payment option bills: the same
+                // amount as the offering's recurring charge, so only a term paid up front
+                // leaves it at zero.
+                let usage_price = number(published, "UsagePrice", &case);
+                let hourly = recurring_charge(published, &case);
                 assert!(
-                    number(published, "UsagePrice", &case).abs() < EPSILON,
-                    "case {case}: expected a zero UsagePrice, got {published:?}"
+                    hourly.is_some_and(|amount| (usage_price - amount).abs() < EPSILON),
+                    "case {case}: expected UsagePrice to be the hourly charge {hourly:?}, got \
+                     {usage_price}"
                 );
                 let fixed_price = number(published, "FixedPrice", &case);
                 let recurring = recurring_charge(published, &case);

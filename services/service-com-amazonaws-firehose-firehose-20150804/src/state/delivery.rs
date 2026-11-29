@@ -15,13 +15,12 @@
 //! sends every later delivery to the new bucket):
 //!
 //! * WHEN — `BufferingHints`, whose `SizeInMBs` and `IntervalInSeconds` decide when a
-//!   buffer is flushed ([`delivery_window`]): the interval is the stream's own flush
-//!   cadence, so each turn of it writes every record accepted since the previous turn
-//!   ([`next_flush_at`]). The interval a destination asks for is the wait it gets while
-//!   that interval is inside [`MAX_BUFFER_HOLD`]; a longer one is improved on, as the hints
-//!   the model declares them allow. A buffer that has reached `SizeInMBs` is flushed before
-//!   the interval it is still inside, because the first of the two conditions satisfied is
-//!   what flushes a buffer.
+//!   buffer is flushed ([`delivery_window`]): the interval a destination asks for is the
+//!   wait its records get, counted from the instant the buffer opened, and a record that
+//!   arrives while the buffer is already filling rides the flush that buffer is waiting for
+//!   ([`due_at`]). A buffer that has reached `SizeInMBs` is flushed before the interval it
+//!   is still inside, because the first of the two conditions satisfied is what flushes a
+//!   buffer.
 //! * WHERE — the bucket of `BucketARN`, under `Prefix` with the automatic
 //!   `YYYY/MM/DD/HH` expansion ("The \"YYYY/MM/DD/HH\" time format prefix is
 //!   automatically used for delivered Amazon S3 files" — `Prefix`), or under the prefix
@@ -235,33 +234,6 @@ const DEFAULT_BUFFER_SIZE_IN_MIB: usize = 5;
 /// `BufferingHints$IntervalInSeconds` when the configuration names none: "The default
 /// value is 300."
 const DEFAULT_BUFFER_INTERVAL: Duration = Duration::from_secs(300);
-
-/// The longest this emulator holds a buffer, whatever interval the destination's hints ask
-/// for.
-///
-/// The buffering parameters are documented as hints rather than as a contract: "These
-/// options are treated as hints, and therefore Firehose might choose to use different
-/// values when it is optimal" (`BufferingHints`). `IntervalInSeconds` is therefore the
-/// longest a producer ASKS for its data to be held — an upper bound on the wait, which the
-/// service may improve on — and not a wait the service owes. An interval up to this span is
-/// honoured to the second; one longer than it is improved on, and the buffer is flushed at
-/// this span instead, so nothing a put accepted is held forever and a producer that writes
-/// through a stream and then reads the destination back to verify its own delivery finds its
-/// data there.
-///
-/// A CHOSEN span, and the one this emulator gives every other piece of work the clock owes,
-/// because the window inside the hints is the SERVICE's to pick: a buffer's records are
-/// observable only once they are AT the destination, so a producer that puts a record and then
-/// polls the destination — and every pipeline whose records pass through a stream on their way
-/// to the consumer that checks them, a vended-log delivery into a stream among them — has to
-/// find them there inside ONE read-back loop. A read-back that gives up before the buffer is
-/// flushed sees a destination that stays empty forever, which is the one outcome this span
-/// exists to prevent, and a ceiling as long as a consumer's whole patience prevents none of
-/// it. It stays well above [`FULL_BUFFER_DELIVERY_SPAN`], so a buffer that is held is still
-/// held: a configuration asking for a window of seconds inside this span gets exactly the
-/// batching and the latency it asked for, a reader taking its first look right after the put
-/// finds the destination still empty, and only the size condition writes a buffer sooner.
-pub const MAX_BUFFER_HOLD: Duration = Duration::from_secs(3);
 
 /// How long after a stream's buffer opens — the instant the oldest record it holds landed
 /// — the delivery comes due once the buffer holds at least `BufferingHints$SizeInMBs` of
@@ -939,22 +911,19 @@ fn buffer_limits(hints: Option<&BufferingHints>) -> (usize, Duration) {
     (size, interval)
 }
 
-/// The LONGEST a buffer holding `buffered_bytes` under these hints is held before its
-/// delivery comes due, which is the turn of the cadence [`due_at`] lays from it.
+/// How long a buffer holding `buffered_bytes` under these hints is held before its delivery
+/// comes due, counted from the instant that buffer opened ([`due_at`]).
 ///
-/// The configured `IntervalInSeconds` is the wait the producer asked for — "buffer incoming
-/// data for the specified period of time, in seconds, before delivering it to the
-/// destination" (`BufferingHints$IntervalInSeconds`) — so that is how often the stream's
-/// buffer is flushed ([`next_flush_at`]), and [`DEFAULT_BUFFER_INTERVAL`] is how often one
-/// whose configuration names no interval is. A buffer that has reached `SizeInMBs` is due at
-/// [`FULL_BUFFER_DELIVERY_SPAN`] instead, whichever interval was configured, because the
-/// first of the two conditions satisfied is what flushes a buffer. That span also floors
-/// the window: `IntervalInSeconds` admits 0, and a zero window would hand a caller a
-/// delivery its own put had not yet returned from. The one thing that shortens the window is
-/// [`MAX_BUFFER_HOLD`], which ceilings it: the hints are hints the service may improve on, so
-/// an interval inside that span is the wait its records get to the second, and a longer one is
-/// improved on rather than waited out, which is what keeps a buffer from being held past any
-/// window a producer verifying its own delivery can wait out.
+/// The configured `IntervalInSeconds` is the wait the destination asked for — "buffer
+/// incoming data for the specified period of time, in seconds, before delivering it to the
+/// destination" (`BufferingHints$IntervalInSeconds`) — so that interval is the window its
+/// records are held for, to the second, and [`DEFAULT_BUFFER_INTERVAL`] is the window of a
+/// destination whose configuration names no interval: a documented wait keeps the value the
+/// request or the model gives it, and nothing shortens it but the OTHER buffering condition.
+/// A buffer that has reached `SizeInMBs` is due at [`FULL_BUFFER_DELIVERY_SPAN`] instead,
+/// whichever interval was configured, because the first of the two conditions satisfied is
+/// what flushes a buffer. That span also floors the window: `IntervalInSeconds` admits 0,
+/// and a zero window would hand a caller a delivery its own put had not yet returned from.
 #[must_use]
 pub fn delivery_window(hints: Option<&BufferingHints>, buffered_bytes: usize) -> Duration {
     let (size, interval) = buffer_limits(hints);
@@ -963,7 +932,7 @@ pub fn delivery_window(hints: Option<&BufferingHints>, buffered_bytes: usize) ->
     } else {
         interval
     };
-    window.clamp(FULL_BUFFER_DELIVERY_SPAN, MAX_BUFFER_HOLD)
+    window.max(FULL_BUFFER_DELIVERY_SPAN)
 }
 
 /// The bucket name a `BucketARN` names, or `None` when the value carries none.
@@ -1479,9 +1448,10 @@ fn stream_icebergs(stream: &DeliveryStream) -> Vec<iceberg::IcebergTarget> {
 /// to.
 ///
 /// A buffer that has reached the destination's size threshold is due straight away; every
-/// other one is due at the next turn of the stream's own flush cadence ([`next_flush_at`]),
-/// so what the records it holds wait is what is LEFT of the interval the hints state and
-/// never more than one of them.
+/// other one is due the interval its hints state after the buffer OPENED — the instant the
+/// oldest record it holds landed — so a record that arrives while that window is running
+/// rides the flush the buffer is already waiting for, waits what is LEFT of the interval,
+/// and never a second one.
 #[must_use]
 pub fn due_at(stream: &DeliveryStream) -> Option<SystemTime> {
     let opened_at = stream.records.first()?.received_at;
@@ -1515,53 +1485,16 @@ pub fn due_at(stream: &DeliveryStream) -> Option<SystemTime> {
                 .map(|iceberg| delivery_window(iceberg.hints.as_ref(), buffered)),
         )
         .min()?;
-    let due = if window <= FULL_BUFFER_DELIVERY_SPAN {
-        // A buffer that has reached its SIZE threshold is flushed without waiting for the
-        // next turn of the cadence: "whichever condition is satisfied first"
-        // ([`FULL_BUFFER_DELIVERY_SPAN`]).
-        opened_at + window
-    } else {
-        // The next turn of the stream's cadence — and never inside
-        // [`FULL_BUFFER_DELIVERY_SPAN`] of the put that OPENED this buffer, which is the
-        // same floor that span puts under every other window: a buffer that opened just
-        // before a turn rides the one after it rather than handing a caller a delivery its
-        // own put had not yet returned from.
-        next_flush_at(stream.create_timestamp, window, opened_at)
-            .max(opened_at + FULL_BUFFER_DELIVERY_SPAN)
-    };
+    // The window runs from the instant the buffer opened, whichever of the two conditions
+    // laid it: a destination's records are held for the interval it asked for and are
+    // written no earlier, and a buffer that has reached its SIZE is flushed inside
+    // [`FULL_BUFFER_DELIVERY_SPAN`] of that instant instead ("whichever condition is
+    // satisfied first").
+    let due = opened_at + window;
     Some(match stream.delivery_retry_at {
         Some(retry_at) if retry_at > due => retry_at,
         _ => due,
     })
-}
-
-/// The turn of the stream's buffering cadence that flushes a buffer which became non-empty
-/// at `opened_at`: the first instant on the `cycle` grid laid from `anchor` that is strictly
-/// later than it.
-///
-/// `IntervalInSeconds` is how long data is buffered BEFORE it is delivered ("buffer incoming
-/// data for the specified period of time, in seconds, before delivering it to the
-/// destination" — `BufferingHints$IntervalInSeconds`), and "Firehose buffers data up to 5 MB
-/// or for 5 minutes, whichever condition is satisfied first" (`CreateDeliveryStream`) states
-/// it as an UPPER bound on that wait rather than a delay each record is held for: the
-/// interval belongs to the STREAM's flush cadence, which turns that often for as long as the
-/// stream exists, and each turn writes every record accepted since the previous one. So a
-/// record that arrives while the buffer is already filling rides the flush that buffer is
-/// already waiting for — it waits what is LEFT of the interval, never a second one — and the
-/// longest any record waits is one whole interval, which is the bound the hint states.
-///
-/// Anchoring that cadence to the stream rather than to an arrival is what makes the wait a
-/// property of the stream: the phase of the grid is the stream's own, so a producer putting
-/// records at a steady spacing does not keep re-arming a timer with its own puts and thereby
-/// hold every record for the same, maximal, share of the interval.
-fn next_flush_at(anchor: SystemTime, cycle: Duration, opened_at: SystemTime) -> SystemTime {
-    let cycle_nanos = cycle.as_nanos().max(1);
-    let elapsed = opened_at
-        .duration_since(anchor)
-        .unwrap_or_default()
-        .as_nanos();
-    let offset = (elapsed / cycle_nanos + 1).saturating_mul(cycle_nanos);
-    anchor + Duration::from_nanos(u64::try_from(offset).unwrap_or(u64::MAX))
 }
 
 /// The earliest instant this store owes a delivery at, if any.
@@ -4331,92 +4264,68 @@ fn next_due_or_poll(
 #[cfg(test)]
 mod tests {
     //! Two things decided without a destination to deliver to: WHEN a buffer is flushed
-    //! ([`next_flush_at`], [`delivery_window`]), and the text accounting a client-supplied
+    //! ([`delivery_window`]), and the text accounting a client-supplied
     //! `MetadataExtractionQuery` has to pass before any engine sees it — what
     //! [`admissible_program`] admits, and what it refuses so that the memory and step bound
     //! that function documents actually holds.
 
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
 
     use super::{
-        admissible_program, delivery_window, hadoop_snappy, next_flush_at, snappy,
-        BufferingHints, BYTES_PER_MIB, DEFAULT_BUFFER_SIZE_IN_MIB, FULL_BUFFER_DELIVERY_SPAN,
-        MAX_BUFFER_HOLD, MAX_PROGRAM_CONSTRUCTIONS, MAX_PROGRAM_ITERATIONS,
+        admissible_program, delivery_window, hadoop_snappy, snappy, BufferingHints,
+        BYTES_PER_MIB, DEFAULT_BUFFER_INTERVAL, DEFAULT_BUFFER_SIZE_IN_MIB,
+        FULL_BUFFER_DELIVERY_SPAN, MAX_PROGRAM_CONSTRUCTIONS, MAX_PROGRAM_ITERATIONS,
         SNAPPY_STREAM_BLOCK_BYTES, SNAPPY_STREAM_MAGIC,
     };
 
-    /// RULE: the window a buffer is held for is the `IntervalInSeconds` its hints ask for, up
-    /// to the ceiling every buffer of this emulator is held to and down to the span a buffer
-    /// that has reached its size is delivered in — and a buffer holding at least `SizeInMBs`
-    /// is due in that span whatever interval was asked for, because the first of the two
+    /// RULE: the window a buffer is held for is the `IntervalInSeconds` its hints ask for, to
+    /// the second, and the documented default where they name none — down to the span a
+    /// buffer that has reached its size is delivered in, which is also the floor the
+    /// shortest interval the member admits gets. A buffer holding at least `SizeInMBs` is
+    /// due in that span whatever interval was asked for, because the first of the two
     /// conditions satisfied is what flushes a buffer.
     #[test]
-    fn the_window_is_the_asked_for_interval_inside_the_ceiling_this_emulator_holds() {
+    fn the_window_is_the_interval_the_hints_ask_for() {
         // (case, the interval the hints ask for in seconds, the bytes the buffer holds, the
         // window the rule gives it). The rows span what the rule generalises over: no hints
-        // at all, an interval at each end of the modelled `@range` 0..900, the ceiling
-        // itself and the values either side of it, and a buffer at and past the size
-        // threshold.
-        let ceiling = MAX_BUFFER_HOLD.as_secs();
+        // at all, an interval at each end of the modelled `@range` 0..900 and values across
+        // it, and a buffer at and past the size threshold.
         let full = DEFAULT_BUFFER_SIZE_IN_MIB * BYTES_PER_MIB;
         let rows: Vec<(&str, Option<i32>, usize, Duration)> = vec![
             (
-                "no hints at all: the documented default, held to the ceiling",
+                "no hints at all: the documented default interval",
                 None,
                 1,
-                MAX_BUFFER_HOLD,
+                DEFAULT_BUFFER_INTERVAL,
             ),
             (
-                "the shortest interval the member admits",
+                "the shortest interval the member admits, floored at the delivery span",
                 Some(0),
                 1,
                 FULL_BUFFER_DELIVERY_SPAN,
             ),
             ("one second", Some(1), 1, Duration::from_secs(1)),
+            ("a minute", Some(60), 1, Duration::from_secs(60)),
             (
-                "a minute, which is past the ceiling and so improved on",
-                Some(60),
-                1,
-                MAX_BUFFER_HOLD,
-            ),
-            (
-                "one second below the ceiling",
-                Some(i32::try_from(ceiling).expect("the ceiling fits the member") - 1),
-                1,
-                MAX_BUFFER_HOLD - Duration::from_secs(1),
-            ),
-            (
-                "the ceiling itself",
-                Some(i32::try_from(ceiling).expect("the ceiling fits the member")),
-                1,
-                MAX_BUFFER_HOLD,
-            ),
-            (
-                "one second past the ceiling",
-                Some(i32::try_from(ceiling).expect("the ceiling fits the member") + 1),
-                1,
-                MAX_BUFFER_HOLD,
-            ),
-            (
-                "the documented default interval",
+                "the documented default interval stated explicitly",
                 Some(300),
                 1,
-                MAX_BUFFER_HOLD,
+                DEFAULT_BUFFER_INTERVAL,
             ),
             (
                 "the longest interval the member admits",
                 Some(900),
                 1,
-                MAX_BUFFER_HOLD,
+                Duration::from_secs(900),
             ),
             (
-                "a buffer at the size threshold, past the ceiling's interval",
+                "a buffer at the size threshold, inside the longest interval",
                 Some(900),
                 full,
                 FULL_BUFFER_DELIVERY_SPAN,
             ),
             (
-                "a buffer past the size threshold, inside the ceiling",
+                "a buffer past the size threshold, inside a minute",
                 Some(60),
                 full + 1,
                 FULL_BUFFER_DELIVERY_SPAN,
@@ -4434,74 +4343,10 @@ mod tests {
                 "case {case:?}: expected the window {expected:?}, got {window:?}"
             );
             assert!(
-                window >= FULL_BUFFER_DELIVERY_SPAN && window <= MAX_BUFFER_HOLD,
-                "case {case:?}: every window lies between the two spans, got {window:?}"
+                window >= FULL_BUFFER_DELIVERY_SPAN,
+                "case {case:?}: no window is shorter than the delivery span, got {window:?}"
             );
         }
-    }
-
-    /// RULE: the interval is the STREAM's flush cadence rather than a delay each record is
-    /// held for, so a buffer is flushed at the first turn of that cadence after it became
-    /// non-empty — and two buffers that opened in the same turn come due together, which is
-    /// what lets a record that arrived while the interval was running ride the flush that
-    /// buffer is already waiting for.
-    #[test]
-    fn a_buffer_is_due_at_the_next_turn_of_the_streams_cadence() {
-        let anchor = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        let cycle = Duration::from_secs(60);
-        // (case, when the buffer became non-empty, after the anchor, and when its flush is
-        // owed, also after the anchor — in milliseconds, so a sub-second arrival is a row)
-        let rows: [(&str, i64, u64); 8] = [
-            ("a buffer that opened at the anchor", 0, 60_000),
-            ("a buffer that opened a millisecond into the cycle", 1, 60_000),
-            ("a buffer that opened halfway through the cycle", 30_000, 60_000),
-            ("a buffer that opened a millisecond before the turn", 59_999, 60_000),
-            ("a buffer that opened exactly on a turn", 60_000, 120_000),
-            ("a buffer that opened in the third cycle", 125_000, 180_000),
-            ("a buffer that opened long after the anchor", 3_601_000, 3_660_000),
-            // A record cannot land before the stream that took it was created; a clock that
-            // nevertheless reads one that way is owed the cadence's first turn.
-            ("a buffer that opened before the anchor", -5_000, 60_000),
-        ];
-
-        for (case, opened_after, due_after) in rows {
-            let opened_at = if opened_after < 0 {
-                anchor - Duration::from_millis(opened_after.unsigned_abs())
-            } else {
-                anchor + Duration::from_millis(opened_after.unsigned_abs())
-            };
-            let due = next_flush_at(anchor, cycle, opened_at);
-            let expected = anchor + Duration::from_millis(due_after);
-            assert_eq!(
-                due, expected,
-                "case {case:?}: expected the flush {due_after} ms after the anchor, got \
-                 {:?} after it",
-                due.duration_since(anchor)
-            );
-        }
-
-        // The cadence is the stream's, so every buffer that opens inside one turn is owed
-        // the SAME flush however long after the previous one it arrived.
-        let together: Vec<SystemTime> = [1_u64, 100, 30_000, 59_000]
-            .into_iter()
-            .map(|after| next_flush_at(anchor, cycle, anchor + Duration::from_millis(after)))
-            .collect();
-        assert!(
-            together.iter().all(|due| *due == together[0]),
-            "case \"four arrivals inside one turn\": expected one flush instant for all of \
-             them, got {together:?}"
-        );
-
-        // And a cadence of a quarter of a second — what a destination asking for no
-        // buffering at all is held for — turns on its own grid just the same.
-        let quarter = Duration::from_millis(250);
-        let due = next_flush_at(anchor, quarter, anchor + Duration::from_millis(1_100));
-        assert_eq!(
-            due,
-            anchor + Duration::from_millis(1_250),
-            "case \"a quarter-second cadence\": expected the turn at 1,250 ms, got {:?}",
-            due.duration_since(anchor)
-        );
     }
 
     #[test]

@@ -1,54 +1,49 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! STANDARD LOGGING v2 into a Firehose delivery destination whose stream asks to hold its
-//! records for MINUTES: the access-log record of each viewer request still reaches both
-//! destinations of the pipeline, so a consumer can join the two on the edge request id.
+//! records for MINUTES: the join a consumer makes across the pipeline's destinations survives
+//! it, because that window delays nothing but its own leg.
 //!
-//! RULE: a Firehose destination's `BufferingHints` are hints rather than a contract — "these
-//! options are treated as hints, and therefore Firehose might choose to use different values
-//! when it is optimal" (`smithy_query(query="shape",shape="BufferingHints")`) — so the window
-//! `IntervalInSeconds` asks for is an UPPER bound on the wait its records get, and a window
-//! past the span this emulator holds a buffer for is improved on rather than waited out.
-//! Everything downstream of a stream is therefore observable: a producer that writes through a
-//! stream and then reads the destination back finds its records there, whichever window the
-//! stream was configured with, and so does the consumer of a pipeline whose records pass
-//! through one. A vended-log delivery is such a pipeline — `CreateDelivery` pairs "exactly one
-//! delivery source and one delivery destination", and a delivery destination "can represent a
-//! log group in CloudWatch Logs, an Amazon S3 bucket, a delivery stream in Firehose, or X-Ray"
-//! — so every request a CloudFront distribution's edge serves becomes ONE record carrying
-//! exactly the delivery's own `recordFields` in EVERY destination of its source, and the
-//! records of one request carry the same `x-edge-request-id` ("an encrypted string that
-//! uniquely identifies a request", the value the edge handed the viewer as `X-Amz-Cf-Id`) in
-//! all of them, so the copy an S3 destination holds and the copy a Firehose destination's own
-//! stream wrote are the same record.
+//! RULE: `BufferingHints$IntervalInSeconds` is how long a destination's records are held before
+//! they are written — "buffer incoming data for the specified period of time, in seconds,
+//! before delivering it to the destination" — and a delivery destination is served
+//! INDEPENDENTLY of every other destination of the same source: `CreateDelivery` pairs "exactly
+//! one delivery source and one delivery destination", and a delivery destination "can represent
+//! a log group in CloudWatch Logs, an Amazon S3 bucket, a delivery stream in Firehose, or
+//! X-Ray". So every request a CloudFront distribution's edge serves becomes ONE record carrying
+//! exactly the delivery's own `recordFields` in each destination, written there as soon as that
+//! destination's own buffering allows and no sooner: the bucket destination holds it at once, a
+//! destination whose stream asked for a window of seconds holds it once that window has passed,
+//! and a destination whose stream asked for minutes is still buffering — which holds up neither
+//! the edge nor any other leg. The records of one request carry the same `x-edge-request-id`
+//! ("an encrypted string that uniquely identifies a request", the value the edge handed the
+//! viewer as `X-Amz-Cf-Id`) in every destination that holds them, so the copy the S3 destination
+//! holds and the copy a stream's own destination wrote are the same record.
 //!
 //! Only a cross-service suite can pin this: the sending side is CloudFront's edge over a
 //! private Amazon S3 origin, the pipeline is CloudWatch Logs' own, and the Firehose leg lands
 //! in Amazon S3 only once the stream behind it flushes, under the role IAM holds for it. The
 //! sibling suite [`super::cloudfront_logging_v2_reaches_a_buffered_firehose_destination`] drives
 //! the same pipeline over streams whose windows a case can wait out, and the firehose crate's
-//! `buffering_hints` suite pins the window rule on a producer's own puts; neither states that a
-//! record travelling a vended-log pipeline reaches a destination whose stream asked to hold it
-//! for a minute or more. The emulator, the Firehose and IAM calls, the record reader and the
+//! `buffering_hints` suite pins the window rule on a producer's own puts; neither states what
+//! becomes of the pipeline when ONE of its destinations asks to hold its records for longer than
+//! any consumer waits. The emulator, the Firehose and IAM calls, the record reader and the
 //! poll-until-held helper are that sibling's own rather than built again here.
 //!
 //! The rows span what the rule generalises over: the window the destination stream asks for —
-//! a minute, the documented default stated explicitly, the member left out so that default
-//! stands unstated, and the published maximum, all past the span this emulator holds a buffer
-//! for — beside the `SizeInMBs` next to it, none of which three small records come near (the
-//! published ranges are `SizeInMBs` 1..128 and `IntervalInSeconds` 0..900,
-//! `smithy_query(query="shape", shape="SizeInMBs,IntervalInSeconds")`) — crossed with the three
-//! ANSWERS a viewer request can get at this distribution's edge (the origin's object, the same
-//! read again which the managed caching policy answers from the edge cache, and a key the
-//! bucket does not hold, which the origin's grant does not let the edge list).
+//! windows of seconds a case waits out, a minute, the documented default stated explicitly, the
+//! member left out so that default stands unstated, and the published maximum — beside the
+//! `SizeInMBs` next to it, none of which three small records come near (the published ranges are
+//! `SizeInMBs` 1..128 and `IntervalInSeconds` 0..900, `smithy_query(query="shape",
+//! shape="SizeInMBs,IntervalInSeconds")`) — crossed with the three ANSWERS a viewer request can
+//! get at this distribution's edge (the origin's object, the same read again which the managed
+//! caching policy answers from the edge cache, and a key the bucket does not hold, which the
+//! origin's grant does not let the edge list).
 //!
-//! No case sleeps a window out or reads the wall clock. The wait for the records is the one
-//! limit these rows test, so it is bounded where the rule puts it: many times the span this
-//! emulator holds a buffer for, and far inside the shortest window any row asks its stream for,
-//! so a loaded host never fails a delivery the clock would have made and a destination that
-//! delivers only at the end of the window it asked for fails its row. Every other wait here —
-//! the stream reaching `ACTIVE`, the distribution reaching `Deployed` — is open-handed and
-//! waits on the condition.
+//! No case sleeps a window out or reads the wall clock. Every wait here is open-handed and waits
+//! on the condition: the stream reaching `ACTIVE`, the distribution reaching `Deployed`, each
+//! destination that is due holding its records. The reading that says a minutes-long window is
+//! still running is taken AFTER those records are in, which is an event and not an instant.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -83,44 +78,68 @@ const POLL: Duration = Duration::from_millis(50);
 
 /// How long a destination is polled for the records its pipeline owes before the case fails.
 ///
-/// This is the LIMIT the rows test, so it is the one wait here that is not open-handed: many
-/// times the span this emulator holds a buffer for — so a loaded host never fails a delivery
-/// the clock would have made — and far inside the shortest window any row asks its stream for,
-/// so a destination that only delivers at the end of the window it asked for fails its row
-/// instead of passing it slowly.
-const DELIVERY_DEADLINE: Duration = Duration::from_secs(20);
+/// Open-handed, like every other wait here: many times the longest window a row waits out, so a
+/// loaded host never fails a delivery the clock would have made. It bounds nothing a row
+/// measures — what says a minutes-long window is still running is the reading taken once these
+/// records are in.
+const DELIVERY_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The role every destination stream's own Amazon S3 delivery is made under.
 const ROLE: &str = "logv2-held-firehose";
 
+/// When the destination of one row holds the records its pipeline owes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    /// Once the window its stream asked for has passed, which the case waits out.
+    AfterItsWindow,
+    /// Not while the case runs: its stream asked to hold its records for minutes.
+    StillBuffering,
+}
+
 /// One Firehose delivery destination of the pipeline: the window its stream asks to hold its
-/// records for.
+/// records for, and when that window makes them readable.
 struct Row {
     case: &'static str,
     /// `BufferingHints` as `(SizeInMBs, IntervalInSeconds)`; `None` leaves the member out
     /// altogether, which is the documented defaults ("The default value is 5", "The default
     /// value is 300").
     hints: Option<(i64, i64)>,
+    due: Due,
 }
 
-/// The rows: every window a client can ask for that no consumer of the pipeline could wait out.
+/// The rows: the windows a case can wait out, beside every window a client can ask for that no
+/// consumer of the pipeline could.
 fn rows() -> Vec<Row> {
     vec![
         Row {
+            case: "a window of one second under the smallest size the member admits",
+            hints: Some((1, 1)),
+            due: Due::AfterItsWindow,
+        },
+        Row {
+            case: "a window of a few seconds under the documented default size",
+            hints: Some((5, 3)),
+            due: Due::AfterItsWindow,
+        },
+        Row {
             case: "a window of a minute under the smallest size the member admits",
             hints: Some((1, 60)),
+            due: Due::StillBuffering,
         },
         Row {
             case: "the documented defaults stated explicitly",
             hints: Some((5, 300)),
+            due: Due::StillBuffering,
         },
         Row {
             case: "no BufferingHints member at all, so the documented default stands unstated",
             hints: None,
+            due: Due::StillBuffering,
         },
         Row {
             case: "the longest window the member admits, under the largest size it admits",
             hints: Some((128, 900)),
+            due: Due::StillBuffering,
         },
     ]
 }
@@ -163,7 +182,7 @@ fn requests() -> [Request; 3] {
 }
 
 #[tokio::test]
-async fn every_served_request_reaches_both_destinations_whatever_window_its_stream_asked_for() {
+async fn a_minutes_long_window_holds_up_only_its_own_leg_of_the_pipeline() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let setup = emulator(&engine, false);
     let viewers = emulator(&engine, true);
@@ -276,7 +295,9 @@ async fn every_served_request_reaches_both_destinations_whatever_window_its_stre
         "case {case:?}: expected a cloudfront {LOG_TYPE} source over {arn:?}, got {answered}"
     );
 
-    // One delivery per leg: the bucket destination, and one Firehose destination per row.
+    // One delivery per leg: the bucket destination, and one Firehose destination per row. The
+    // legs are split by when their own buffering makes the records readable — the bucket holds
+    // them at once, so it is read beside the rows whose window the case waits out.
     let mut legs: Vec<Leg> = vec![Leg {
         case: "the destination bucket",
         bucket: VENDED_BUCKET.to_string(),
@@ -284,6 +305,7 @@ async fn every_served_request_reaches_both_destinations_whatever_window_its_stre
         prefix: format!("AWSLogs/{account}/cloudfront/"),
         gzipped: true,
     }];
+    let mut buffering: Vec<Leg> = Vec::new();
     let mut wiring: Vec<(&'static str, String, &'static str)> = vec![(
         "the destination bucket",
         format!("arn:aws:s3:::{VENDED_BUCKET}"),
@@ -329,6 +351,10 @@ async fn every_served_request_reaches_both_destinations_whatever_window_its_stre
             prefix,
             gzipped: false,
         });
+        if row.due == Due::StillBuffering {
+            let held = legs.pop().expect("the leg just pushed");
+            buffering.push(held);
+        }
     }
     for (index, (leg_case, resource, kind)) in wiring.iter().enumerate() {
         let (status, answered) = logs(
@@ -417,12 +443,13 @@ async fn every_served_request_reaches_both_destinations_whatever_window_its_stre
         "case {case:?}: expected one identifier per served request, got {request_ids:?}"
     );
 
-    // Every destination holds one record per served request — the bucket at once, and each
-    // stream's own destination once that stream's buffer is flushed, whatever window it asked
-    // to hold its records for.
+    // Every destination whose own buffering is done holds one record per served request — the
+    // bucket at once, and each stream's own destination once the window that stream asked for
+    // has passed.
     let mut joined: BTreeMap<&str, Vec<BTreeMap<String, String>>> = BTreeMap::new();
     for leg in &legs {
-        let held = records_until(&setup, leg, served.len()).await;        assert_eq!(
+        let held = records_until(&setup, leg, served.len()).await;
+        assert_eq!(
             held.len(),
             served.len(),
             "case {:?}: expected one record per served request ({}), got {held:?}",
@@ -491,6 +518,19 @@ async fn every_served_request_reaches_both_destinations_whatever_window_its_stre
                 request.case, leg.case
             );
         }
+    }
+
+    // And the destinations whose streams asked for minutes are still buffering: the records
+    // above are in, so the clock has run far past the point a shortened window would have
+    // written these — and no other leg of the pipeline waited for them.
+    for leg in &buffering {
+        let held = records(&setup, leg).await;
+        assert!(
+            held.is_empty(),
+            "case {:?}: a window of minutes is still running once every other destination of \
+             this source holds its records, got {held:?}",
+            leg.case
+        );
     }
 }
 

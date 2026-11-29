@@ -109,9 +109,10 @@ fn hourly_cost(offering: &Value, case: &str) -> f64 {
         .iter()
         .map(|charge| number_member(charge, "RecurringChargeAmount", case))
         .sum();
-    number_member(offering, "FixedPrice", case) / term_hours
-        + recurring
-        + number_member(offering, "UsagePrice", case)
+    // `UsagePrice` is that same hourly charge under the member a caller reads the rate off,
+    // so it is counted ONCE: this is the per-hour cost of holding the reservation and not a
+    // sum of the members that report it.
+    number_member(offering, "FixedPrice", case) / term_hours + recurring
 }
 
 /// The whole catalog, walked through the continuation tokens the answers hand out.
@@ -213,13 +214,6 @@ async fn catalog_spans_every_instance_type_term_and_payment_option() {
             "case {case}: expected every price quoted in \
              {RESERVED_INSTANCE_CURRENCY_CODE}, got {offering:?}"
         );
-        // The reservation pays for the hours, so there is no separate usage rate.
-        assert!(
-            (number_member(offering, "UsagePrice", &case)).abs() < f64::EPSILON,
-            "case {case}: expected UsagePrice 0, got {:?}",
-            offering["UsagePrice"]
-        );
-
         let id = string_member(offering, "ReservedInstanceOfferingId", &case);
         assert!(
             is_guid(&id),
@@ -248,6 +242,14 @@ async fn catalog_spans_every_instance_type_term_and_payment_option() {
              {charges:?}"
         );
         let recurring = number_member(&charges[0], "RecurringChargeAmount", &case);
+        // `UsagePrice` is "the rate you are charged for each hour the domain that is using
+        // the offering is running", which is that same hourly charge: a caller reading
+        // either member reads one rate, and only a term paid up front leaves it at zero.
+        let usage = number_member(offering, "UsagePrice", &case);
+        assert!(
+            (usage - recurring).abs() < f64::EPSILON,
+            "case {case}: expected UsagePrice to be the hourly charge {recurring}, got {usage}"
+        );
         match payment_option.as_str() {
             PAYMENT_OPTION_ALL_UPFRONT => {
                 assert!(

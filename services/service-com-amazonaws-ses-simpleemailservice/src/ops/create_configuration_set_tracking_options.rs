@@ -120,6 +120,21 @@ pub fn already_tracking_options_message(configuration_set_name: &str) -> String 
     format!("There is already a tracking options for configuration set <{configuration_set_name}>")
 }
 
+/// The `Error.Code` Amazon SES answers that refusal with on the query wire:
+/// `TrackingOptionsAlreadyExists`, the error name this operation's own API reference
+/// publishes for it, which is the shape name with the trailing `Exception` dropped exactly
+/// as every other refusal of this surface is coded (`ConfigurationSetDoesNotExist`,
+/// `InvalidTrackingOptions`, `TemplateDoesNotExist`).
+///
+/// Stated here because the error shape's own `awsQueryError` annotation
+/// (`smithy_query(query="shape", shape="TrackingOptionsAlreadyExistsException")`) keeps that
+/// suffix, which is not the code the service puts on the wire, so the refusal is answered
+/// under this code instead ([`crate::scaffolded::Scaffolded::modeled_with_query_code`]) — the
+/// counterpart of
+/// [`super::delete_configuration_set_tracking_options::TRACKING_OPTIONS_DOES_NOT_EXIST_CODE`],
+/// which codes the absence in the same form.
+pub const TRACKING_OPTIONS_ALREADY_EXISTS_CODE: &str = "TrackingOptionsAlreadyExists";
+
 /// Refuse the request as `InvalidTrackingOptions` (HTTP 400), the error a
 /// tracking-options write reports for a custom redirect domain Amazon SES would
 /// not redirect through — the same refusal, in the same wording, as
@@ -215,15 +230,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // TrackingOptions object": the existing association is kept, and
         // `UpdateConfigurationSetTrackingOptions` is what replaces it.
         //
-        // The `Error.Code` a query client branches on is the one the error
-        // shape's `awsQueryError` annotation carries
-        // (`smithy_query(query="shape", shape="TrackingOptionsAlreadyExistsException")`):
-        // most codes of this surface are the shape name with the trailing
-        // `Exception` dropped, and the tracking-options pair is annotated with the
-        // suffix kept, so the annotation — not the general habit — is what the
-        // refusal is coded by.
+        // The `Error.Code` a query client branches on is
+        // [`TRACKING_OPTIONS_ALREADY_EXISTS_CODE`] rather than the one the shape's own
+        // annotation carries.
         if configuration_set.custom_redirect_domain.is_some() {
-            return Err(
+            return Err(crate::scaffolded::Scaffolded::modeled_with_query_code(
                 CreateConfigurationSetTrackingOptionsErrorModeled::TrackingOptionsAlreadyExistsException(
                     TrackingOptionsAlreadyExistsException {
                         configuration_set_name: Some(name.clone()),
@@ -233,9 +244,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // restating the error shape's documentation.
                         message: Some(already_tracking_options_message(&name)),
                     },
-                )
-                .into(),
-            );
+                ),
+                TRACKING_OPTIONS_ALREADY_EXISTS_CODE,
+            ));
         }
         configuration_set.custom_redirect_domain = Some(domain);
         // The set's tracking options belong to the ACCOUNT's set, so the change is published

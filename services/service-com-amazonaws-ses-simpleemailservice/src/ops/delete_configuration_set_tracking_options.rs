@@ -115,6 +115,20 @@ pub fn no_tracking_options_message(configuration_set_name: &str) -> String {
     format!("There are no tracking options for configuration set <{configuration_set_name}>")
 }
 
+/// The `Error.Code` Amazon SES answers that absence with on the query wire:
+/// `TrackingOptionsDoesNotExist`, the error name this operation's own API reference
+/// publishes for it, which is the shape name with the trailing `Exception` dropped exactly
+/// as every other refusal of this surface is coded (`ConfigurationSetDoesNotExist`,
+/// `InvalidTrackingOptions`, `TemplateDoesNotExist`).
+///
+/// Stated here because the error shape's own `awsQueryError` annotation
+/// (`smithy_query(query="shape", shape="TrackingOptionsDoesNotExistException")`) keeps that
+/// suffix, which is not the code the service puts on the wire, so the refusal is answered
+/// under this code instead ([`crate::scaffolded::Scaffolded::modeled_with_query_code`]).
+/// Public for the same reason as the sentence above: `UpdateConfigurationSetTrackingOptions`
+/// reports the same absence and so carries the same code.
+pub const TRACKING_OPTIONS_DOES_NOT_EXIST_CODE: &str = "TrackingOptionsDoesNotExist";
+
 /// The `DeleteConfigurationSetTrackingOptions` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -190,22 +204,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // domain is the delete itself: the sub-resource exists exactly while the
         // set holds one, and nothing else on the set changes.
         //
-        // On the query wire this shape is coded by the `awsQueryError` code its
-        // model annotation carries
-        // (`smithy_query(query="shape", shape="TrackingOptionsDoesNotExistException")`),
-        // which keeps the trailing `Exception` most codes of this surface drop;
-        // the same code therefore reaches a client from
+        // The `Error.Code` a query client branches on is
+        // [`TRACKING_OPTIONS_DOES_NOT_EXIST_CODE`] rather than the one the shape's
+        // annotation carries; the same code therefore reaches a client from
         // `UpdateConfigurationSetTrackingOptions` too.
         if configuration_set.custom_redirect_domain.take().is_none() {
-            return Err(
+            return Err(crate::scaffolded::Scaffolded::modeled_with_query_code(
                 DeleteConfigurationSetTrackingOptionsErrorModeled::TrackingOptionsDoesNotExistException(
                     TrackingOptionsDoesNotExistException {
                         configuration_set_name: Some(name.clone()),
                         message: Some(no_tracking_options_message(&name)),
                     },
-                )
-                .into(),
-            );
+                ),
+                TRACKING_OPTIONS_DOES_NOT_EXIST_CODE,
+            ));
         }
         // The sub-resource was the ACCOUNT's set's, so its removal is published to the
         // account's configuration-set registry: the SES v2 surface stops reporting the custom

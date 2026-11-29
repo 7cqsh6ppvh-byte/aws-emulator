@@ -1,35 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a destination asking for an interval at the CEILING of the published range gets: the
-//! window it asked for is neither collapsed into its own put nor waited out.
+//! window it asked for is neither collapsed into its own put nor shortened.
 //!
 //! The rule under test: `BufferingHints$IntervalInSeconds` is how long a destination's records
 //! are held before they are written — "buffer incoming data for the specified period of time,
 //! in seconds, before delivering it to the destination" — so the interval a destination
-//! configures is the wait its records get while that interval is inside the span this emulator
-//! holds a buffer for, and only the OTHER buffering condition can flush a buffer earlier
-//! ("Firehose buffers data up to 5 MB or for 5 minutes, whichever condition is satisfied
-//! first" — `CreateDeliveryStream`). An interval PAST that span is improved on instead of
-//! waited out, because the parameters are hints rather than a contract — "these options are
-//! treated as hints, and therefore Firehose might choose to use different values when it is
-//! optimal" (`BufferingHints`) — so a destination asking for minutes still holds its records
-//! at the reading taken right after the put, and holds them as one object at the end of that
-//! span. How a configuration is SPELLED makes no difference to either half — the documented
-//! default interval stated explicitly is the same configuration as the member left out — and
-//! neither does a tag mutation on the stream, because `TagDeliveryStream` /
+//! configures is the wait its records get, and only the OTHER buffering condition can flush a
+//! buffer earlier ("Firehose buffers data up to 5 MB or for 5 minutes, whichever condition is
+//! satisfied first" — `CreateDeliveryStream`). So a destination asking for tens of seconds
+//! holds its records at the reading taken right after the put and delivers them as one object
+//! once that interval has elapsed, and one asking for minutes is still holding them after that
+//! delivery has happened. How a configuration is SPELLED makes no difference to any of it —
+//! the documented default interval stated explicitly is the same configuration as the member
+//! left out — and neither does a tag mutation on the stream, because `TagDeliveryStream` /
 //! `UntagDeliveryStream` carry no delivery semantics.
 //!
 //! The parent suite [`crate::buffering_hints`] pins the same rule on the windows a row asks
 //! for, from the published minimum up. What this child adds is the TOP of the published range
-//! and the SPELLINGS of a window beyond the span: every one of them is held past its own put
-//! and delivered at the end of that span, so a window of minutes is neither quietly collapsed
-//! into the put that opened the buffer nor held for the quarter of an hour its interval names.
-//! What the destination's own listing then reports about the object is the sibling suite
-//! [`super::delivered_listing_entry`].
+//! and the SPELLINGS of a minutes-long window: every one of them is still held once a window of
+//! tens of seconds has been waited out in full, so a long window is neither quietly collapsed
+//! into the put that opened the buffer nor quietly shortened to something a reader happens to
+//! be waiting for. What the destination's own listing then reports about the object is the
+//! sibling suite [`super::delivered_listing_entry`].
 //!
-//! No case here sleeps a window out or reads the wall clock: every destination is read right
-//! after its own put, where a row whose window is still running must hold nothing, and is then
-//! polled until it holds its object.
+//! No case here reads the wall clock: every destination is read right after its own put, where
+//! a row whose window is still running must hold nothing, and is then polled until it holds its
+//! object.
 
 use std::time::{Duration, Instant};
 
@@ -43,16 +40,15 @@ use crate::parquet_serializer_parameters::await_active;
 /// listing is per case.
 const BUCKET: &str = "hint-ceiling-bucket";
 
-/// An interval of tens of seconds, inside the published range of `IntervalInSeconds` (0..900):
-/// past the span this emulator holds a buffer for, like the minutes-long rows beside it, and
-/// far past the span a delivery nobody asked to wait for takes.
-const TENS_OF_SECONDS: i64 = 25;
+/// An interval of ten seconds, inside the published range of `IntervalInSeconds` (0..900):
+/// long enough that a reader taking its first look right after the put finds nothing, and
+/// short enough that the case waits the whole of it out.
+const TENS_OF_SECONDS: i64 = 10;
 
-/// How long a row whose interval is past the span this emulator holds a buffer for is polled
-/// before the case fails.
+/// How long a row whose interval is ten seconds is polled before the case fails.
 ///
-/// Many times that span, so a loaded machine does not fail a case the clock would have served;
-/// it bounds nothing the case measures.
+/// Many times that interval, so a loaded machine does not fail a case the clock would have
+/// served; it bounds nothing the case measures.
 const CEILING_DELIVERY_DEADLINE: Duration = Duration::from_secs(90);
 
 /// How long the control row's delivery — the one asking for the shortest interval its member
@@ -67,9 +63,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 enum Due {
     /// At once: the row asks for the shortest interval `IntervalInSeconds` admits.
     AtOnce,
-    /// Once the span this emulator holds a buffer for has passed: the window the row asked for
-    /// is past that span, and its records are far below its size.
-    AtTheCeiling,
+    /// Once the interval the row asked for has elapsed — tens of seconds, which the case waits
+    /// out in full.
+    AfterItsInterval,
+    /// Not while the case runs: the window the row asked for is minutes long and its records
+    /// are far below its size, so it is still buffering when the case ends.
+    StillBuffering,
 }
 
 /// What the stream's tags are made to do between the create and the put.
@@ -119,14 +118,14 @@ fn rows() -> Vec<Row> {
             hints: Some((5, 300)),
             records: 1,
             tagging: Tagging::ChangedAndRemoved,
-            due: Due::AtTheCeiling,
+            due: Due::StillBuffering,
         },
         Row {
             case: "the same defaults stated explicitly, with the stream never tagged",
             hints: Some((5, 300)),
             records: 1,
             tagging: Tagging::Untouched,
-            due: Due::AtTheCeiling,
+            due: Due::StillBuffering,
         },
         Row {
             case: "no BufferingHints member at all, so the documented default interval \
@@ -134,21 +133,21 @@ fn rows() -> Vec<Row> {
             hints: None,
             records: 2,
             tagging: Tagging::Untouched,
-            due: Due::AtTheCeiling,
+            due: Due::StillBuffering,
         },
         Row {
             case: "the longest interval the member admits, under the largest size it admits",
             hints: Some((128, 900)),
             records: 3,
             tagging: Tagging::ChangedAndRemoved,
-            due: Due::AtTheCeiling,
+            due: Due::StillBuffering,
         },
         Row {
             case: "an interval of tens of seconds, under the smallest size it admits",
             hints: Some((1, TENS_OF_SECONDS)),
             records: 2,
             tagging: Tagging::Untouched,
-            due: Due::AtTheCeiling,
+            due: Due::AfterItsInterval,
         },
         Row {
             case: "the shortest interval the member admits, as the control",
@@ -231,12 +230,12 @@ async fn an_interval_of_minutes_is_not_collapsed_into_the_put_that_opened_the_bu
                 leg.case
             );
         }
-        if leg.due == Due::AtTheCeiling {
+        if leg.due != Due::AtOnce {
             let keys = emulator.keys_under(BUCKET, &leg.prefix).await;
             assert!(
                 keys.is_empty(),
-                "case {:?}: a window past the span this emulator holds a buffer for is not \
-                 collapsed into the put that opened it, got {keys:?}",
+                "case {:?}: the window this destination asked for is not collapsed into the \
+                 put that opened its buffer, got {keys:?}",
                 leg.case
             );
         }
@@ -247,11 +246,29 @@ async fn an_interval_of_minutes_is_not_collapsed_into_the_put_that_opened_the_bu
         await_object(&emulator, leg, PROMPT_DELIVERY_DEADLINE).await;
     }
 
-    // And every row whose window is past the span this emulator holds a buffer for is
-    // delivered at the end of that span, whichever way its hints were spelled: the window it
-    // asked for is improved on rather than waited out.
-    for leg in legs.iter().filter(|leg| leg.due == Due::AtTheCeiling) {
+    // The row asking for tens of seconds is delivered once that interval has elapsed: the
+    // window it asked for is waited out and not shortened.
+    for leg in legs
+        .iter()
+        .filter(|leg| leg.due == Due::AfterItsInterval)
+    {
         await_object(&emulator, leg, CEILING_DELIVERY_DEADLINE).await;
+    }
+
+    // And every row asking for minutes is STILL holding its records, whichever way its hints
+    // were spelled: a window of tens of seconds has just been waited out beside them, so the
+    // clock has run far past the point a shortened window would have written them.
+    for leg in legs
+        .iter()
+        .filter(|leg| leg.due == Due::StillBuffering)
+    {
+        let keys = emulator.keys_under(BUCKET, &leg.prefix).await;
+        assert!(
+            keys.is_empty(),
+            "case {:?}: a minutes-long window is still running once a window of tens of \
+             seconds has elapsed, got {keys:?}",
+            leg.case
+        );
     }
 }
 
