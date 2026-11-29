@@ -6,8 +6,9 @@
 //! handlers share — the stored-record-to-modelled-shape conversion, the listing
 //! pagination rule, the documented `notifyOnCaseSeverity` consistency rule, the account
 //! a caller-supplied `channelRoleArn` must name together with which refusal the members of
-//! a channel write draw, in which order those rules are judged and the one counted envelope
-//! every clause of a single request travels in, the parts of a modelled `@pattern` the
+//! a channel write draw, in which order those rules are judged, the one counted envelope
+//! every clause of a single request travels in and the one composition each of those clauses
+//! is worded by, the parts of a modelled `@pattern` the
 //! request boundary's walk cannot apply (`channelName`'s `.`, `accountAlias`'s `\w` and the
 //! `\S` the Slack ids and the pagination token share among them),
 //! which stored Slack channel configuration a `(teamId, channelId)` pair names and how a
@@ -738,16 +739,53 @@ fn declared_pattern_refusal(path: &str, declared: &str, value: &str) -> Option<S
 /// apart from the rendering so a request whose SEVERAL members are each outside their own
 /// declared expression is refused in ONE counted envelope naming every clause, exactly as
 /// the walk refuses several violations it caught itself.
+///
+/// The expression is reported with the `^` / `$` pair this service drops from a reported
+/// expression (`src/service.rs`, `as_stated`) dropped by the same shared rendering; the rest
+/// of the clause is [`declared_constraint_violation`]'s, the one composition every constraint
+/// this module applies by hand is worded by.
 fn declared_pattern_violation(
     path: &str,
     declared: &str,
     value: &str,
 ) -> ::aws_smithy_schema_server::constraints::Violation {
-    ::aws_smithy_schema_server::constraints::Violation {
-        path: path.to_string(),
-        kind: ::aws_smithy_schema_server::constraints::ViolationKind::Pattern(
+    declared_constraint_violation(
+        path,
+        ::aws_smithy_schema_server::constraints::ViolationKind::Pattern(
             ::service_common::validation::unanchored(declared),
         ),
+        value,
+    )
+}
+
+/// The single clause a value outside a constraint its member DECLARES is refused with, as
+/// the framework's own violation: the member path the clause names, the `kind` that declared
+/// constraint states, and the rejected value.
+///
+/// This is the one composition every declared constraint this module applies by hand is
+/// worded by — whichever member drew the clause and whichever kind of constraint it broke
+/// ([`declared_pattern_violation`], [`channel_role_arn_length_violation`]) — so the rule
+/// lives in one place instead of once per member and two handler-raised refusals of this
+/// service cannot word the same class of clause differently:
+///
+/// * the value is echoed through the tree's shared
+///   [`::service_common::validation::quoted_echo`], so a handler-worded clause quotes a value
+///   under the same ceiling as one the framework's own walk restored and no message is sized
+///   by the request;
+/// * and the clause is not sensitive, because no member of this service is `@sensitive`
+///   (`smithy_query(query="shape",shape="channelName,teamId,channelId,awsAccountAlias,roleArn")`),
+///   so the rejected value is the value the caller sent rather than a redaction of it.
+///
+/// `path` is the member the clause names, in the lowerCamel spelling the validation envelope
+/// states a member with.
+fn declared_constraint_violation(
+    path: &str,
+    kind: ::aws_smithy_schema_server::constraints::ViolationKind,
+    value: &str,
+) -> ::aws_smithy_schema_server::constraints::Violation {
+    ::aws_smithy_schema_server::constraints::Violation {
+        path: path.to_string(),
+        kind,
         value: Some(::service_common::validation::quoted_echo(value).into_owned()),
         sensitive: false,
     }
@@ -948,9 +986,10 @@ const CHANNEL_ROLE_ARN_PATH: &str = "channelRoleArn";
 /// request boundary would have raised. That is what keeps this clause worded exactly as the
 /// clause every other member of this service is refused with (`accountAlias`'s length clause
 /// among them) instead of in the prose envelope this service reserves for a rule the model
-/// cannot express. The value is echoed through the tree's shared
-/// [`::service_common::validation::quoted_echo`], so a handler-worded clause quotes a value
-/// under the same ceiling as one the walk restored and no message is sized by the request.
+/// cannot express. Only the bound is this rule's: the clause itself is composed by
+/// [`declared_constraint_violation`], the one composition every declared constraint this
+/// module applies by hand is worded by, so the value is quoted under the shared echo ceiling
+/// and no message is sized by the request.
 /// Like every other constraint this module applies by hand it yields the CLAUSE and not a
 /// whole refusal, so the clauses one request draws travel in one envelope
 /// ([`channel_write_refusal`]).
@@ -960,14 +999,13 @@ fn channel_role_arn_length_violation(
     if role_arn.chars().count() <= MAX_CHANNEL_ROLE_ARN_LEN {
         return None;
     }
-    Some(::aws_smithy_schema_server::constraints::Violation {
-        path: CHANNEL_ROLE_ARN_PATH.to_string(),
-        kind: ::aws_smithy_schema_server::constraints::ViolationKind::MaxLength(
+    Some(declared_constraint_violation(
+        CHANNEL_ROLE_ARN_PATH,
+        ::aws_smithy_schema_server::constraints::ViolationKind::MaxLength(
             i64::try_from(MAX_CHANNEL_ROLE_ARN_LEN).unwrap_or(i64::MAX),
         ),
-        value: Some(::service_common::validation::quoted_echo(role_arn).into_owned()),
-        sensitive: false,
-    })
+        role_arn,
+    ))
 }
 
 /// Which refusal a `channelRoleArn` draws, as the modelled error class it is answered in
