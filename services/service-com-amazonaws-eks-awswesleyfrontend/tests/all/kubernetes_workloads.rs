@@ -170,6 +170,7 @@ async fn the_apps_group_is_advertised_and_lists_its_resources() {
     for (name, kind, short) in [
         ("deployments", "Deployment", "deploy"),
         ("daemonsets", "DaemonSet", "ds"),
+        ("replicasets", "ReplicaSet", "rs"),
     ] {
         let row = resources.body["resources"]
             .as_array()

@@ -570,6 +570,20 @@ impl Cluster {
             "kid": self.signing_key_id,
             "typ": "JWT",
         });
+        // The service account the token names, as the `kubernetes.io.serviceaccount`
+        // claim object states it: the account's NAME, and the `uid` of the stored
+        // object that name resolved to when the token was issued — which is what binds
+        // the token to one object rather than to every account that ever carried the
+        // name. A request from a caller holding no such object states no uid, so the
+        // member is left out rather than carrying a value nothing stored.
+        let mut service_account = ::serde_json::Map::new();
+        service_account.insert(
+            "name".to_string(),
+            ::serde_json::json!(request.service_account),
+        );
+        if let Some(uid) = &request.service_account_uid {
+            service_account.insert("uid".to_string(), ::serde_json::json!(uid));
+        }
         // The claims a projected service account token carries. `jti` is what makes two
         // tokens of the same service account distinct values, so a token is never
         // reissued under a record that is already there.
@@ -585,7 +599,7 @@ impl Cluster {
             "jti": random_uuid(),
             "kubernetes.io": {
                 "namespace": request.namespace,
-                "serviceaccount": { "name": request.service_account },
+                "serviceaccount": ::serde_json::Value::Object(service_account),
                 "pod": request.pod_name.as_ref().map(|name| ::serde_json::json!({
                     "name": name,
                     "uid": request.pod_uid,
@@ -1046,6 +1060,12 @@ pub struct ServiceAccountTokenRequest {
     /// carries. Descriptive only, like every other claim: who a token names comes from
     /// the issuing cluster's record.
     pub pod_uid: Option<String>,
+    /// The `metadata.uid` the API server that holds the service account stored for it,
+    /// which the `kubernetes.io.serviceaccount` claim carries beside the name — the
+    /// value that tells a token of this account from one of an account recreated under
+    /// the same name. `None` for a caller that holds no such object, whose token then
+    /// states no uid at all.
+    pub service_account_uid: Option<String>,
     pub audience: Vec<String>,
     pub issued_at: SystemTime,
     pub expires_at: SystemTime,
@@ -1062,6 +1082,7 @@ impl ServiceAccountTokenRequest {
             service_account: service_account.to_string(),
             pod_name: Some(pod_name.to_string()),
             pod_uid: None,
+            service_account_uid: None,
             audience: vec![PODS_AUDIENCE.to_string()],
             issued_at: now,
             expires_at: now + Duration::from_secs(60 * 60),
@@ -1072,6 +1093,14 @@ impl ServiceAccountTokenRequest {
     /// `TokenRequest` carrying a `boundObjectRef` naming a Pod object is issued for.
     pub fn bound_to_pod_uid(mut self, pod_uid: &str) -> Self {
         self.pod_uid = Some(pod_uid.to_string());
+        self
+    }
+
+    /// The same token, naming the stored service account object whose `metadata.uid` is
+    /// `service_account_uid` — the object the issuing API server resolved the account
+    /// name to.
+    pub fn for_service_account_uid(mut self, service_account_uid: &str) -> Self {
+        self.service_account_uid = Some(service_account_uid.to_string());
         self
     }
 

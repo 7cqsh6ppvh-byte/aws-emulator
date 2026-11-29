@@ -736,6 +736,19 @@ fn schemas_of(group: &str, version: &str) -> Vec<(String, ::serde_json::Value)> 
                 &[("spec", open_object()), ("status", open_object())],
                 &[],
             ));
+            // The limits a namespace is held to: `spec.hard` is a map of resource
+            // names to quantities, and a quantity travels as the string its suffixed
+            // form is written in ([`super::kubernetes_resource_quotas`]).
+            schemas.push(entry(
+                group,
+                version,
+                "ResourceQuota",
+                &[
+                    ("spec", open_object()),
+                    ("status", open_object()),
+                ],
+                &[],
+            ));
         }
         (RBAC_API_GROUP, _) => {
             let rule = schema_name(group, version, "PolicyRule");

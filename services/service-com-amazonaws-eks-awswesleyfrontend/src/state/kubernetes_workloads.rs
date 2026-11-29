@@ -92,22 +92,23 @@ pub(super) const DEFAULT_REPLICAS: u64 = 1;
 
 /// The label Kubernetes puts on the pods of one revision of a Deployment, which is
 /// what tells the pods of one template apart from the pods of the next.
-const POD_TEMPLATE_HASH_LABEL: &str = "pod-template-hash";
+pub(super) const POD_TEMPLATE_HASH_LABEL: &str = "pod-template-hash";
 
 /// How many characters of the template's derived hash that label carries, which is
 /// the length Kubernetes writes it in.
 const POD_TEMPLATE_HASH_LEN: usize = 10;
 
-/// The two resources the group serves.
+/// The three resources the group serves.
 ///
-/// Both live in a namespace. The discriminant is part of the key the objects are
-/// stored under, so one map holds a namespace's workloads of every resource and a
+/// All of them live in a namespace. The discriminant is part of the key the objects
+/// are stored under, so one map holds a namespace's workloads of every resource and a
 /// listing walks one resource of it in name order — the way the RBAC objects are
 /// held ([`super::kubernetes_rbac::RbacScope`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WorkloadResource {
     DaemonSets,
     Deployments,
+    ReplicaSets,
 }
 
 impl WorkloadResource {
@@ -118,6 +119,7 @@ impl WorkloadResource {
         match segment {
             "daemonsets" => Some(Self::DaemonSets),
             "deployments" => Some(Self::Deployments),
+            "replicasets" => Some(Self::ReplicaSets),
             _ => None,
         }
     }
@@ -129,6 +131,7 @@ impl WorkloadResource {
         match self {
             Self::DaemonSets => "daemonsets",
             Self::Deployments => "deployments",
+            Self::ReplicaSets => "replicasets",
         }
     }
 
@@ -138,6 +141,7 @@ impl WorkloadResource {
         match self {
             Self::DaemonSets => "DaemonSet",
             Self::Deployments => "Deployment",
+            Self::ReplicaSets => "ReplicaSet",
         }
     }
 
@@ -147,6 +151,7 @@ impl WorkloadResource {
         match self {
             Self::DaemonSets => "DaemonSetList",
             Self::Deployments => "DeploymentList",
+            Self::ReplicaSets => "ReplicaSetList",
         }
     }
 
@@ -156,6 +161,7 @@ impl WorkloadResource {
         match self {
             Self::DaemonSets => "daemonset",
             Self::Deployments => "deployment",
+            Self::ReplicaSets => "replicaset",
         }
     }
 
@@ -165,6 +171,7 @@ impl WorkloadResource {
         match self {
             Self::DaemonSets => "ds",
             Self::Deployments => "deploy",
+            Self::ReplicaSets => "rs",
         }
     }
 
@@ -176,10 +183,26 @@ impl WorkloadResource {
         matches!(self, Self::DaemonSets)
     }
 
+    /// Whether a workload of this resource runs its pods THROUGH ReplicaSets rather
+    /// than creating them itself: "a Deployment ... creates ReplicaSets", one per
+    /// revision of its pod template, and the ReplicaSets run the pods
+    /// ([`super::kubernetes_deployment_rollout`]).
+    #[must_use]
+    pub(super) fn owns_replica_sets(self) -> bool {
+        matches!(self, Self::Deployments)
+    }
+
+    /// Whether a workload of this resource creates the pods it runs itself, which is
+    /// what the convergence that brings its replicas up to count acts on.
+    #[must_use]
+    pub(super) fn runs_pods_itself(self) -> bool {
+        !self.owns_replica_sets()
+    }
+
     /// Every resource the group serves, in the order discovery reports them.
     #[must_use]
-    pub(super) fn all() -> [Self; 2] {
-        [Self::DaemonSets, Self::Deployments]
+    pub(super) fn all() -> [Self; 3] {
+        [Self::DaemonSets, Self::Deployments, Self::ReplicaSets]
     }
 }
 
@@ -215,12 +238,18 @@ pub struct WorkloadObject {
     /// created. A managed workload follows its add-on: it is installed with it,
     /// re-rolled when the add-on's version changes and removed with it.
     pub managed_by: Option<String>,
+    /// The Deployment this ReplicaSet belongs to, for a ReplicaSet the rollout of a
+    /// Deployment created ([`super::kubernetes_deployment_rollout`]), and `None` for
+    /// a workload a client created itself. An owned ReplicaSet follows its
+    /// Deployment: it is scaled by the rollout and removed with it, and it reports
+    /// that Deployment in its `metadata.ownerReferences`.
+    pub owned_by: Option<String>,
 }
 
 impl WorkloadObject {
     /// The pod template this workload runs, which is where its containers live.
     #[must_use]
-    fn template(&self) -> &::serde_json::Value {
+    pub(super) fn template(&self) -> &::serde_json::Value {
         static EMPTY: ::std::sync::OnceLock<::serde_json::Value> = ::std::sync::OnceLock::new();
         self.spec
             .get("template")
@@ -238,7 +267,7 @@ impl WorkloadObject {
     /// the `maximum` its published document declares, so this is the store's own
     /// last line and no accepted write ever reaches it.
     #[must_use]
-    fn desired_replicas(&self, resource: WorkloadResource, nodes: usize) -> usize {
+    pub(super) fn desired_replicas(&self, resource: WorkloadResource, nodes: usize) -> usize {
         if resource.runs_on_every_node() {
             return nodes;
         }
@@ -322,6 +351,12 @@ pub fn api_resource_list_document() -> ::serde_json::Value {
 /// validated by the pod admission this server already has
 /// ([`admitted_pod_spec`]), so a template that is admitted is one whose pods can be
 /// created.
+///
+/// Everything ELSE the manifest stated is kept as it was sent: the API server answers
+/// a create with the object it stored, so the selector, the rollout strategy and the
+/// revision history a client submitted read back on it — and the strategy is what the
+/// rollout of a Deployment is then taken under
+/// ([`super::kubernetes_deployment_rollout`]).
 fn admitted_workload_spec(
     resource: WorkloadResource,
     name: &str,
@@ -337,7 +372,7 @@ fn admitted_workload_spec(
         .get("spec")
         .and_then(::serde_json::Value::as_object)
         .ok_or_else(|| invalid("template: Required value"))?;
-    let mut admitted = ::serde_json::Map::new();
+    let mut admitted = spec.clone();
     let template = spec
         .get("template")
         .filter(|template| template.is_object())
@@ -361,10 +396,11 @@ fn admitted_workload_spec(
         .unwrap_or(DEFAULT_SERVICE_ACCOUNT)
         .to_string();
     template["spec"] = admitted_pod_spec(name, &template, &service_account)?;
-    if let Some(selector) = spec.get("selector") {
-        admitted.insert("selector".to_string(), selector.clone());
-    }
-    if !resource.runs_on_every_node() {
+    // A workload that runs one pod per node has no replica count at all, so a
+    // manifest stating one states a member the resource does not have.
+    if resource.runs_on_every_node() {
+        admitted.remove("replicas");
+    } else {
         let replicas = match spec.get("replicas") {
             None | Some(::serde_json::Value::Null) => DEFAULT_REPLICAS,
             Some(asked) => asked
@@ -390,7 +426,7 @@ fn admitted_workload_spec(
 /// DERIVED from the template itself through the one stable mixer of this workspace
 /// (`service_common::stable_hex_id`), so the same template always names the same
 /// revision and a changed template names a new one.
-fn pod_template_hash(template: &::serde_json::Value) -> String {
+pub(super) fn pod_template_hash(template: &::serde_json::Value) -> String {
     ::service_common::stable_hex_id(&["pod-template", &template.to_string()])
         .chars()
         .take(POD_TEMPLATE_HASH_LEN)
@@ -416,6 +452,16 @@ impl ClusterObjects {
         self.namespace(namespace)?;
         let spec = admitted_workload_spec(resource, &name, manifest)?;
         let metadata = ObjectMetadata::from_manifest(resource.kind(), &name, manifest)?;
+        self.admit_into_quotas(
+            namespace,
+            resource.resource(),
+            Some(APPS_API_GROUP),
+            &name,
+            &super::kubernetes_resource_quotas::object_usage(
+                resource.resource(),
+                APPS_API_GROUP,
+            ),
+        )?;
         let resource_version = self.versions.next();
         let held = self.namespace_for_create(namespace, resource.resource(), &name)?;
         if held.workloads.contains_key(&(resource, name.clone())) {
@@ -443,9 +489,16 @@ impl ClusterObjects {
                 spec,
                 pods: BTreeSet::new(),
                 managed_by: None,
+                owned_by: None,
             },
         );
         self.run_workload_replicas(resource, namespace, &name, now, capacity);
+        // A Deployment runs its pods through a ReplicaSet of its own template
+        // ([`super::kubernetes_deployment_rollout`]), so the create is answered with
+        // the Deployment as it stands once that ReplicaSet and its pods are there.
+        if resource.owns_replica_sets() {
+            self.reconcile_workloads(now, capacity);
+        }
         self.workload_json(resource, namespace, &name, capacity)
     }
 
@@ -464,27 +517,105 @@ impl ClusterObjects {
             .ok_or_else(|| ApiRefusal::not_found(resource.resource(), name))?;
         // What the workload RUNS, counted off the pods of this namespace: a pod
         // the store no longer holds is not a replica, and a replica is available
-        // only while its containers report ready.
-        let running: Vec<&super::kubernetes_objects::PodObject> = workload
-            .pods
-            .iter()
-            .filter_map(|pod| held.pods.get(pod))
+        // only while its containers report ready. A Deployment runs its pods through
+        // the ReplicaSets it owns, so what IT runs is the pods of those.
+        let running: Vec<&super::kubernetes_objects::PodObject> = self
+            .workload_pod_names(namespace, resource, name)
+            .into_iter()
+            .filter_map(|pod| held.pods.get(&pod))
             .collect();
         let ready = running.iter().filter(|pod| pod.is_ready()).count();
         let desired = workload.desired_replicas(resource, capacity.shared_node_count());
+        // The pods of the revision the workload's own template names, which is what a
+        // Deployment reports as updated: during a rolling update the rest are the
+        // pods of the revision it is replacing.
+        let updated = match resource.owns_replica_sets() {
+            false => running.len(),
+            true => self
+                .replica_set_pod_names(
+                    namespace,
+                    &super::kubernetes_deployment_rollout::replica_set_name(
+                        name,
+                        &pod_template_hash(workload.template()),
+                    ),
+                )
+                .len(),
+        };
+        let mut metadata = workload.metadata.render(
+            name,
+            Some(namespace),
+            &workload.uid,
+            workload.created_at,
+            workload.resource_version,
+        );
+        // The object this one BELONGS to, as Kubernetes reports it: a ReplicaSet a
+        // Deployment's rollout created names that Deployment, which is how a client
+        // reads which Deployment a ReplicaSet is a revision of.
+        if let (Some(rendered), Some(owner)) = (metadata.as_object_mut(), workload.owned_by.as_deref())
+        {
+            if let Some(deployment) = held
+                .workloads
+                .get(&(WorkloadResource::Deployments, owner.to_string()))
+            {
+                rendered.insert(
+                    "ownerReferences".to_string(),
+                    ::serde_json::json!([{
+                        "apiVersion": APPS_API_VERSION,
+                        "kind": WorkloadResource::Deployments.kind(),
+                        "name": owner,
+                        "uid": deployment.uid,
+                        "controller": true,
+                        "blockOwnerDeletion": true,
+                    }]),
+                );
+            }
+        }
         Ok(::serde_json::json!({
             "kind": resource.kind(),
             "apiVersion": APPS_API_VERSION,
-            "metadata": workload.metadata.render(
-                name,
-                Some(namespace),
-                &workload.uid,
-                workload.created_at,
-                workload.resource_version,
-            ),
+            "metadata": metadata,
             "spec": workload.spec,
-            "status": workload_status(resource, desired, running.len(), ready),
+            "status": workload_status(resource, desired, running.len(), ready, updated),
         }))
+    }
+
+    /// The pods one workload runs, by name: its own, and for a Deployment the pods of
+    /// every ReplicaSet it owns — because a Deployment runs its pods through them.
+    ///
+    /// The ONE reading of what a workload runs, so the count it reports, the pods a
+    /// delete takes with it and the replicas a rollout steps on cannot disagree.
+    #[must_use]
+    pub(super) fn workload_pod_names(
+        &self,
+        namespace: &str,
+        resource: WorkloadResource,
+        name: &str,
+    ) -> Vec<String> {
+        let Some(held) = self.namespaces.get(namespace) else {
+            return Vec::new();
+        };
+        if resource.owns_replica_sets() {
+            return held
+                .workloads
+                .iter()
+                .filter(|((held_resource, _), workload)| {
+                    *held_resource == WorkloadResource::ReplicaSets
+                        && workload.owned_by.as_deref() == Some(name)
+                })
+                .flat_map(|(_, workload)| workload.pods.iter().cloned())
+                .collect();
+        }
+        held.workloads
+            .get(&(resource, name.to_string()))
+            .map(|workload| workload.pods.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// The pods ONE ReplicaSet of `namespace` runs, by name — empty for a ReplicaSet
+    /// the namespace does not hold.
+    #[must_use]
+    pub(super) fn replica_set_pod_names(&self, namespace: &str, name: &str) -> Vec<String> {
+        self.workload_pod_names(namespace, WorkloadResource::ReplicaSets, name)
     }
 
     /// `GET /apis/apps/v1/namespaces/{namespace}/{resource}`: the namespace's
@@ -512,6 +643,9 @@ impl ClusterObjects {
     /// `DELETE /apis/apps/v1/namespaces/{namespace}/{resource}/{name}`: remove the
     /// workload and the pods it runs, which is what deleting a workload does to
     /// them.
+    ///
+    /// A Deployment takes the ReplicaSets it owns with it, and they take their pods:
+    /// "deleting a Deployment ... cleans up the ReplicaSets it created".
     pub fn delete_workload(
         &mut self,
         resource: WorkloadResource,
@@ -527,9 +661,10 @@ impl ClusterObjects {
     /// `PUT /apis/apps/v1/namespaces/{namespace}/{resource}/{name}`: replace the
     /// workload's spec, which is how a client scales it or rolls a new template out.
     ///
-    /// A replaced template is a new revision, so the pods of the old one are
-    /// replaced by pods of the new one; a replaced replica count is converged to by
-    /// creating or removing pods of the same revision.
+    /// A replaced template is a new revision: a Deployment rolls the new revision
+    /// out through a ReplicaSet of its own ([`super::kubernetes_deployment_rollout`]),
+    /// and a workload that runs its pods itself replaces them. A replaced replica
+    /// count is converged to by creating or removing pods of the same revision.
     ///
     /// A manifest carrying a `metadata.resourceVersion` asks for the write to be
     /// made only while the workload still stands at that revision
@@ -569,10 +704,15 @@ impl ClusterObjects {
             workload.resource_version = self.versions.next();
             rolled
         };
-        if rolled {
+        if rolled && resource.runs_pods_itself() {
             self.retire_workload_pods(resource, namespace, name);
         }
         self.run_workload_replicas(resource, namespace, name, now, capacity);
+        // The rollout the replacement asked for: the Deployment's new revision gets
+        // a ReplicaSet, and the one it replaces starts giving its replicas up.
+        if resource.owns_replica_sets() {
+            self.reconcile_workloads(now, capacity);
+        }
         self.workload_json(resource, namespace, name, capacity)
     }
 
@@ -581,9 +721,14 @@ impl ClusterObjects {
     ///
     /// A DaemonSet is converged against the NODES a pod can be placed on — one pod
     /// per shared node the cluster holds, so a pod on a node the cluster no longer
-    /// holds is removed and a node with no pod of it gets one — and a Deployment
+    /// holds is removed and a node with no pod of it gets one — and a ReplicaSet
     /// against its replica count. The Fargate capacity of one pod is no node a
     /// daemon runs a copy on ([`super::kubernetes_fargate`]): it runs that one pod.
+    ///
+    /// A Deployment runs NO pod of its own: its replicas are the pods of the
+    /// ReplicaSets it owns, which the rollout scales
+    /// ([`super::kubernetes_deployment_rollout`]), so there is nothing to converge
+    /// here for one.
     fn run_workload_replicas(
         &mut self,
         resource: WorkloadResource,
@@ -592,6 +737,9 @@ impl ClusterObjects {
         now: SystemTime,
         capacity: &ClusterCapacity,
     ) {
+        if resource.owns_replica_sets() {
+            return;
+        }
         let key = (resource, name.to_string());
         let Some(held) = self.namespaces.get(namespace) else {
             return;
@@ -644,7 +792,7 @@ impl ClusterObjects {
                 .desired_replicas(resource, capacity.shared_node_count())
                 .min(MAX_REPLICAS_PER_WORKLOAD_COUNT);
             for _ in running.len()..desired {
-                create.push((format!("{name}-{hash}-{}", generated_name_suffix()), None));
+                create.push((format!("{name}-{}", generated_name_suffix()), None));
             }
             for (pod, _) in running.iter().skip(desired) {
                 remove.push(pod.clone());
@@ -713,24 +861,52 @@ impl ClusterObjects {
         self.released_addresses.extend(released);
     }
 
-    /// Remove one workload and the pods it runs.
+    /// Remove one workload and the pods it runs — and, for a Deployment, the
+    /// ReplicaSets it owns, which take their own pods with them.
     fn remove_workload(&mut self, resource: WorkloadResource, namespace: &str, name: &str) {
+        if resource.owns_replica_sets() {
+            for owned in self.owned_replica_set_names(namespace, name) {
+                self.remove_workload(WorkloadResource::ReplicaSets, namespace, &owned);
+            }
+        }
         self.retire_workload_pods(resource, namespace, name);
         if let Some(held) = self.namespaces.get_mut(namespace) {
             held.workloads.remove(&(resource, name.to_string()));
         }
     }
 
-    /// Bring the pods of EVERY workload this cluster holds in line with what that
-    /// workload is to run: the replicas a Deployment asked for, and one copy per
-    /// node for a DaemonSet.
+    /// The ReplicaSets the Deployment `deployment` of `namespace` owns, by name, in
+    /// the order the namespace holds them.
+    #[must_use]
+    pub(super) fn owned_replica_set_names(&self, namespace: &str, deployment: &str) -> Vec<String> {
+        let Some(held) = self.namespaces.get(namespace) else {
+            return Vec::new();
+        };
+        held.workloads
+            .iter()
+            .filter(|((resource, _), workload)| {
+                *resource == WorkloadResource::ReplicaSets
+                    && workload.owned_by.as_deref() == Some(deployment)
+            })
+            .map(|((_, name), _)| name.clone())
+            .collect()
+    }
+
+    /// Bring the workloads of this cluster in line with what each of them is to run:
+    /// the ReplicaSets a Deployment's rollout owes
+    /// ([`super::kubernetes_deployment_rollout`]), the replicas each ReplicaSet runs,
+    /// and one copy per node for a DaemonSet.
     ///
     /// This is controller work the cluster owes continuously rather than a write a
     /// request makes — a DaemonSet gets a copy on a node that has just joined, and
-    /// loses the copy of a node that is gone, whether or not anybody called — so it
-    /// runs before any workload is reported and leaves every caller reading the
-    /// same cluster.
+    /// loses the copy of a node that is gone, and a rolling update takes its next
+    /// step once the node has taken the replicas of the new revision, whether or not
+    /// anybody called — so it runs before any workload is reported and leaves every
+    /// caller reading the same cluster.
     pub fn reconcile_workloads(&mut self, now: SystemTime, capacity: &ClusterCapacity) {
+        // The rollouts first: they decide how many replicas each ReplicaSet is to
+        // run, which is what the convergence below then creates or removes pods for.
+        self.reconcile_deployments(now);
         let held: Vec<(String, WorkloadResource, String)> = self
             .namespaces
             .iter()
@@ -819,12 +995,13 @@ impl ClusterObjects {
                             spec,
                             pods: BTreeSet::new(),
                             managed_by: Some(workload.addon.clone()),
+                            owned_by: None,
                         },
                     );
                     false
                 }
             };
-            if rolled {
+            if rolled && workload.resource.runs_pods_itself() {
                 self.retire_workload_pods(workload.resource, &workload.namespace, &workload.name);
             }
         }
@@ -880,7 +1057,7 @@ fn replica_manifest(
 }
 
 /// The `status` a workload reports: how many replicas it is to run, how many it
-/// does run, and how many of those are available.
+/// does run, how many of those are available and how many are of its own revision.
 ///
 /// Every number is COUNTED off the pods the workload runs, so a workload reports
 /// what the cluster holds for it rather than what its create asked for.
@@ -889,6 +1066,7 @@ fn workload_status(
     desired: usize,
     running: usize,
     ready: usize,
+    updated: usize,
 ) -> ::serde_json::Value {
     let unavailable = desired.saturating_sub(ready);
     // "ObservedGeneration is the most recent generation observed": a workload of
@@ -909,7 +1087,7 @@ fn workload_status(
         WorkloadResource::Deployments => ::serde_json::json!({
             "observedGeneration": observed,
             "replicas": running,
-            "updatedReplicas": running,
+            "updatedReplicas": updated,
             "readyReplicas": ready,
             "availableReplicas": ready,
             "unavailableReplicas": unavailable,
@@ -922,6 +1100,16 @@ fn workload_status(
                     "MinimumReplicasUnavailable"
                 },
             }],
+        }),
+        // SOURCE: the members `ReplicaSetStatus` declares. Every pod a ReplicaSet
+        // runs is of its own template, so the pods it runs are the fully labelled
+        // ones.
+        WorkloadResource::ReplicaSets => ::serde_json::json!({
+            "observedGeneration": observed,
+            "replicas": running,
+            "fullyLabeledReplicas": updated,
+            "readyReplicas": ready,
+            "availableReplicas": ready,
         }),
     }
 }

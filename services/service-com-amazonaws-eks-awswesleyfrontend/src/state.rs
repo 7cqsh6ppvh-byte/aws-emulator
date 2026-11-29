@@ -4671,6 +4671,7 @@ pub mod kubernetes_authentication;
 pub mod kubernetes_aws_auth;
 pub mod kubernetes_config_maps;
 pub mod kubernetes_container_run;
+pub mod kubernetes_deployment_rollout;
 pub mod kubernetes_events;
 pub mod kubernetes_fargate;
 pub mod kubernetes_fargate_logging;
@@ -4686,6 +4687,7 @@ pub mod kubernetes_pod_addressing;
 pub mod kubernetes_pod_spec;
 pub mod kubernetes_protobuf;
 pub mod kubernetes_rbac;
+pub mod kubernetes_resource_quotas;
 pub mod kubernetes_resource_versions;
 pub mod kubernetes_self_subject_review;
 pub mod kubernetes_service_account_tokens;
@@ -4739,6 +4741,9 @@ pub use kubernetes_config_maps::{ConfigMapObject, MAX_CONFIG_MAPS_PER_NAMESPACE}
 pub use kubernetes_fargate::{ClusterCapacity, FargateNode};
 pub use kubernetes_metadata::ObjectMetadata;
 pub use kubernetes_nodes::NodeInstance;
+pub use kubernetes_resource_quotas::{
+    Quantity, ResourceQuotaObject, MAX_RESOURCE_QUOTAS_PER_NAMESPACE,
+};
 pub use kubernetes_services::{
     ServiceNetwork, ServiceObject, MAX_PORTS_PER_SERVICE, MAX_SERVICES_PER_NAMESPACE,
 };

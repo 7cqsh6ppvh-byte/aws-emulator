@@ -160,6 +160,11 @@ pub(crate) const KINDS: &[(&str, &str, &str)] = &[
     ("api/v1", "Node", "io.k8s.api.core.v1.Node"),
     ("api/v1", "Service", "io.k8s.api.core.v1.Service"),
     (
+        "api/v1",
+        "ResourceQuota",
+        "io.k8s.api.core.v1.ResourceQuota",
+    ),
+    (
         "apis/rbac.authorization.k8s.io/v1",
         "Role",
         "io.k8s.api.rbac.v1.Role",
@@ -200,6 +205,11 @@ pub(crate) const KINDS: &[(&str, &str, &str)] = &[
         "io.k8s.api.apps.v1.Deployment",
     ),
     ("apis/apps/v1", "DaemonSet", "io.k8s.api.apps.v1.DaemonSet"),
+    (
+        "apis/apps/v1",
+        "ReplicaSet",
+        "io.k8s.api.apps.v1.ReplicaSet",
+    ),
 ];
 
 /// The relative URL the v3 index publishes one group version's document at, read out

@@ -42,6 +42,7 @@ use super::kubernetes_services::ServiceObject;
 use super::*;
 
 use super::kubernetes_rbac::RbacScope;
+use super::kubernetes_resource_quotas::ResourceQuotaObject;
 use super::kubernetes_workloads::WorkloadScope;
 
 /// The namespaces a cluster's API server starts with, as Kubernetes creates them
@@ -212,6 +213,10 @@ pub struct NamespaceObject {
     /// — keyed by resource and name ([`super::kubernetes_workloads`]). Bounded by
     /// [`super::kubernetes_workloads::MAX_WORKLOADS_PER_NAMESPACE`] per resource.
     pub workloads: WorkloadScope,
+    /// The ResourceQuotas of this namespace, by name — the limits the namespace is
+    /// held to ([`super::kubernetes_resource_quotas`]). Bounded by
+    /// [`super::kubernetes_resource_quotas::MAX_RESOURCE_QUOTAS_PER_NAMESPACE`].
+    pub resource_quotas: BTreeMap<String, ResourceQuotaObject>,
 }
 
 impl NamespaceObject {
@@ -246,6 +251,7 @@ impl NamespaceObject {
             events: BTreeMap::new(),
             rbac: RbacScope::new(),
             workloads: WorkloadScope::new(),
+            resource_quotas: BTreeMap::new(),
         }
     }
 }
@@ -569,6 +575,45 @@ impl PodObject {
     #[must_use]
     pub fn has_concluded(&self) -> bool {
         self.phase == POD_PHASE_FAILED || self.phase == POD_PHASE_SUCCEEDED
+    }
+
+    /// Whether the node this pod was bound to has TAKEN it and reported on its
+    /// containers, which is what a rolling update counts as one replica of the new
+    /// revision standing in for one of the old
+    /// ([`super::kubernetes_deployment_rollout`]).
+    ///
+    /// A pod whose containers report READY is the available replica Kubernetes counts
+    /// ([`Self::is_ready`]), and that is what a workload reports as ready and
+    /// available. A rollout cannot be stepped on it here: this emulator starts no
+    /// container at all ([`POD_NO_CONTAINER_RUNTIME_MESSAGE`]), so a replica running
+    /// the program of a container image never reports ready and every rolling update
+    /// would stand still with the previous revision's replicas in place. What a step
+    /// is taken on is therefore the move the node OWES the pod — the kubelet taking it
+    /// and reporting what became of its containers — which is the stored, clock-owed
+    /// instant everything else about a pod is reported from.
+    #[must_use]
+    pub fn has_been_taken(&self) -> bool {
+        self.started_at.is_some()
+    }
+
+    /// Whether this pod is charged to the quotas of its namespace
+    /// ([`super::kubernetes_resource_quotas`]).
+    ///
+    /// "Pods that have reached a terminal state are no longer charged against a
+    /// quota": a pod whose containers RAN and are done — one that completed, and one
+    /// whose program exited in failure — holds nothing any more, so the namespace is
+    /// charged for the pods it is still running. A pod that concluded WITHOUT its
+    /// containers ever having been started is not one of those: nothing of it ran, it
+    /// is still the pod the namespace holds under its name, and a quota that let it go
+    /// would be a quota this plane could never hold a namespace to.
+    #[must_use]
+    pub fn holds_quota(&self) -> bool {
+        if !self.has_concluded() {
+            return true;
+        }
+        self.run
+            .as_ref()
+            .is_none_or(|run| !run.every_container_started())
     }
 
     /// Whether every container of this pod is READY, which is what a workload
@@ -1089,6 +1134,13 @@ impl ClusterObjects {
         // namespace that does not exist.
         self.namespace(namespace)?;
         let metadata = ObjectMetadata::from_manifest("ServiceAccount", &name, manifest)?;
+        self.admit_into_quotas(
+            namespace,
+            "serviceaccounts",
+            None,
+            &name,
+            &super::kubernetes_resource_quotas::object_usage("serviceaccounts", ""),
+        )?;
         let resource_version = self.versions.next();
         let held = self.namespace_for_create(namespace, "serviceaccounts", &name)?;
         if held.service_accounts.contains_key(&name) {
@@ -1254,6 +1306,16 @@ impl ClusterObjects {
         // stored until it has been admitted, so a refused create writes nothing.
         let spec = admitted_pod_spec(&name, manifest, &service_account_name)?;
         let metadata = ObjectMetadata::from_manifest("Pod", &name, manifest)?;
+        // The quotas in force on the namespace, which decide whether there is room
+        // for what this pod asks for ([`super::kubernetes_resource_quotas`]): a pod
+        // a quota leaves no room for is refused before anything is stored.
+        self.admit_into_quotas(
+            namespace,
+            "pods",
+            None,
+            &name,
+            &super::kubernetes_resource_quotas::pod_usage(&spec),
+        )?;
         let resource_version = self.versions.next();
         let held = self.namespace_for_create(namespace, "pods", &name)?;
         if held.pods.contains_key(&name) {
@@ -1456,8 +1518,17 @@ impl ClusterObjects {
         now: SystemTime,
     ) -> Result<TokenPlan, ApiRefusal> {
         // The service account the token is issued for has to exist: that read is
-        // what makes a token name a Kubernetes identity rather than a string.
-        self.service_account_json(namespace, service_account)?;
+        // what makes a token name a Kubernetes identity rather than a string, and
+        // the object it resolves to is what the token's `serviceaccount` claim names
+        // — its stored `metadata.uid` beside its name, so the token is bound to this
+        // object rather than to the name.
+        let service_account_uid = self
+            .namespace(namespace)?
+            .service_accounts
+            .get(service_account)
+            .ok_or_else(|| ApiRefusal::not_found("serviceaccounts", service_account))?
+            .uid
+            .clone();
         let spec = request.get("spec");
         let audiences: Vec<String> = spec
             .and_then(|spec| spec.get("audiences"))
@@ -1547,6 +1618,7 @@ impl ClusterObjects {
         Ok(TokenPlan {
             namespace: namespace.to_string(),
             service_account: service_account.to_string(),
+            service_account_uid,
             pod_name,
             pod_uid,
             audiences,
@@ -1561,6 +1633,11 @@ impl ClusterObjects {
 pub struct TokenPlan {
     pub namespace: String,
     pub service_account: String,
+    /// The `metadata.uid` this API server stored for that service account, which the
+    /// token's `kubernetes.io.serviceaccount` claim carries beside its name — the same
+    /// value a read of the object reports, so a token is bound to the object the name
+    /// resolved to and not to a later account of that name.
+    pub service_account_uid: String,
     /// The pod the request bound the token to, when it bound it to one.
     pub pod_name: Option<String>,
     /// That pod's `metadata.uid`, which the token's `kubernetes.io/pod` claim

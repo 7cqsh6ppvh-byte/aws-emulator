@@ -198,7 +198,11 @@ pub fn issue_service_account_token(
         plan.pod_name.as_deref().unwrap_or(&plan.service_account),
     )
     .issued_at(plan.issued_at)
-    .expiring_at(plan.expires_at);
+    .expiring_at(plan.expires_at)
+    // The stored object the account name resolved to, which the token's
+    // `serviceaccount` claim names beside the name: the uid this API server reports
+    // when the same object is read.
+    .for_service_account_uid(&plan.service_account_uid);
     // A token the request bound to no pod is not a pod-bound token: it names the
     // service account only, which is what a `TokenRequest` with no
     // `boundObjectRef` is issued as.

@@ -1618,6 +1618,48 @@ fn route(
         {
             Ok((200, objects.event_json(namespace, name)?))
         }
+        // The QUOTAS of a namespace: the limits it is held to, which a client
+        // creates, reads and removes like any other object of the namespace
+        // ([`super::kubernetes_resource_quotas`]).
+        (method, ["namespaces", namespace, "resourcequotas"])
+            if method == ::http::Method::POST.as_str() =>
+        {
+            let document = read_manifest(content_type, body)?;
+            Ok((
+                201,
+                objects.create_resource_quota(namespace, &document, now)?,
+            ))
+        }
+        (method, ["namespaces", namespace, "resourcequotas"])
+            if method == ::http::Method::GET.as_str() =>
+        {
+            Ok((
+                200,
+                objects.resource_quota_list_json(
+                    namespace,
+                    &selected(list_request?, &NAMESPACED_FIELD_SELECTORS)?,
+                )?,
+            ))
+        }
+        (method, ["namespaces", namespace, "resourcequotas", name])
+            if method == ::http::Method::GET.as_str() =>
+        {
+            Ok((200, objects.resource_quota_json(namespace, name)?))
+        }
+        (method, ["namespaces", namespace, "resourcequotas", name])
+            if method == ::http::Method::PUT.as_str() =>
+        {
+            let document = read_manifest(content_type, body)?;
+            Ok((
+                200,
+                objects.replace_resource_quota(namespace, name, &document)?,
+            ))
+        }
+        (method, ["namespaces", namespace, "resourcequotas", name])
+            if method == ::http::Method::DELETE.as_str() =>
+        {
+            Ok((200, objects.delete_resource_quota(namespace, name)?))
+        }
         // A path this API server does serve, asked for with a method that
         // addresses nothing, is told apart from a path it does not serve at all:
         // everything under a namespace is a resource it serves.
@@ -1851,6 +1893,16 @@ fn core_api_resource_list() -> ::serde_json::Value {
                 &read_create_update_delete,
             ),
             resource("services", "Service", true, &["svc"], &read_create_delete),
+            // The limits a namespace is held to, which a client applies as part of
+            // its namespace bootstrap and maintains by replacing the object
+            // ([`super::kubernetes_resource_quotas`]).
+            resource(
+                "resourcequotas",
+                "ResourceQuota",
+                true,
+                &["quota"],
+                &read_create_update_delete,
+            ),
             // The events the cluster's own components record about its objects:
             // a client READS them, so the row names the verbs this server serves.
             resource("events", "Event", true, &["ev"], &read),

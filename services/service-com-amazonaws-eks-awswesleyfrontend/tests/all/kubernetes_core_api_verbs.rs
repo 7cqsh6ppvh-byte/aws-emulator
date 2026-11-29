@@ -150,6 +150,16 @@ fn probes() -> Vec<ResourceProbe> {
             object_path: "/api/v1/namespaces/default/services/verb-probe-service",
         },
         ResourceProbe {
+            resource: "resourcequotas",
+            create_path: "/api/v1/namespaces/default/resourcequotas",
+            manifest: json!({
+                "metadata": { "name": "verb-probe-quota" },
+                "spec": { "hard": { "pods": "4" } },
+            }),
+            list_path: "/api/v1/namespaces/default/resourcequotas",
+            object_path: "/api/v1/namespaces/default/resourcequotas/verb-probe-quota",
+        },
+        ResourceProbe {
             resource: "events",
             create_path: "/api/v1/namespaces/default/events",
             manifest: json!({ "metadata": { "name": "verb-probe-event" } }),

@@ -121,6 +121,13 @@ impl ClusterObjects {
             )));
         }
         let metadata = ObjectMetadata::from_manifest("ConfigMap", &name, manifest)?;
+        self.admit_into_quotas(
+            namespace,
+            CONFIG_MAPS_RESOURCE,
+            None,
+            &name,
+            &super::kubernetes_resource_quotas::object_usage(CONFIG_MAPS_RESOURCE, ""),
+        )?;
         let resource_version = self.versions.next();
         // The manifest is read and validated first — a refused manifest stores
         // nothing wherever it was addressed — and only then is the namespace

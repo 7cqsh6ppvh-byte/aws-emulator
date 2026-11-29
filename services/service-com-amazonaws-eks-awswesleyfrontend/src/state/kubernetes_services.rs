@@ -389,6 +389,13 @@ impl ClusterObjects {
         let declared = declared_ports(&name, spec, &service_type)?;
         let address = self.address_for(&name, spec, &service_type, network)?;
         let ports = self.allocated_ports(declared, &service_type);
+        self.admit_into_quotas(
+            namespace,
+            SERVICES_RESOURCE,
+            None,
+            &name,
+            &super::kubernetes_resource_quotas::object_usage(SERVICES_RESOURCE, ""),
+        )?;
         let resource_version = self.versions.next();
         // The manifest is read and validated first — a refused manifest stores
         // nothing wherever it was addressed — and only then is the namespace
