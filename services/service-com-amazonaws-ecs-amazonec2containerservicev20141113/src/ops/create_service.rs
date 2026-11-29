@@ -398,6 +398,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The two members that say WHERE this service's tasks may go are caller-sized too,
+        // and they are kept ON the service record, so a pass of its scheduler weighs them
+        // again and again: each is bounded at the maximum its own doc publishes, before the
+        // store is locked and before either list is read
+        // ([`crate::state::placement_policy_bound_violation`]).
+        if let Some(message) = crate::state::placement_policy_bound_violation(
+            input.placement_constraints.as_deref(),
+            input.placement_strategy.as_deref(),
+        ) {
+            return Err(
+                CreateServiceErrorModeled::InvalidParameterException(InvalidParameterException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
         // Each entry names ONE Elastic Load Balancing resource, through one of the two
         // members that say which kind: an entry that fills both, or neither, attaches to
         // nothing ([`crate::state::load_balancer_member_violation`]). A fault of the
@@ -1264,7 +1281,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             deployment_controller: controller,
             placement_constraints: input.placement_constraints.clone().unwrap_or_default(),
-            placement_strategy: input.placement_strategy.clone().unwrap_or_default(),
+            // The strategy is stored in the spelling the service REPORTS it in: a `binpack`
+            // entry's `field` names one of the two resources that strategy packs on, so what
+            // is stored for it is that resource's own name
+            // ([`crate::state::canonical_placement_strategies`]) and every other entry is
+            // stored exactly as it was given.
+            placement_strategy: crate::state::canonical_placement_strategies(
+                input.placement_strategy.as_deref().unwrap_or_default(),
+            ),
             // The members Amazon ECS materialises into the network configuration it
             // STORES (`assignPublicIp`) are rendered once, here, so every read reports
             // the same configuration.

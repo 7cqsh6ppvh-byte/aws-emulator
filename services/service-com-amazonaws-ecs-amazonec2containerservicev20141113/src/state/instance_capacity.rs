@@ -263,9 +263,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .collect()
     }
 
-    /// The `Failures` a placement of a task reserving `needs` into `cluster_name` earns when
-    /// no container instance of that cluster can take it: one per instance the placement
-    /// could otherwise have been made on, each naming the resource that ran out there.
+    /// The `Failures` a placement of a task reserving `needs` into `cluster_name` under
+    /// `policy` earns when no container instance of that cluster can take it: one per instance
+    /// the placement could otherwise have been made on, each naming WHY that host was no
+    /// candidate — the resource that ran out there ([`resource_failure_reason`]) or the
+    /// placement constraint it did not satisfy ([`MEMBER_OF_UNSATISFIED_REASON`]).
     ///
     /// Empty where the placement HAS a host to go on — one candidate that admits the task is
     /// all a placement needs — and empty for a launch type that takes no container instance
@@ -276,12 +278,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// ([`unqualified_container_instance_arn`]): a failure answers about the instance a
     /// placement was rejected on, not about the cluster the placement was made against.
     /// Ordered by that id, so two runs refused by the same cluster report the same list.
-    pub fn resource_placement_failures(
+    pub fn placement_failures(
         &self,
         region: &str,
         cluster_name: &str,
         launch_type: Option<&str>,
         needs: TaskReservation,
+        policy: &PlacementPolicy<'_>,
     ) -> Vec<Failure> {
         if !needs_registered_capacity(launch_type) {
             return Vec::new();
@@ -296,7 +299,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         candidates.sort_by(|left, right| left.instance_id.cmp(&right.instance_id));
         let mut failures = Vec::with_capacity(candidates.len());
         for instance in candidates {
-            let Some(resource) = self.instance_resource_shortfall(instance, needs) else {
+            let reason = if !self.instance_satisfies_constraints(instance, policy.query()) {
+                MEMBER_OF_UNSATISFIED_REASON.to_string()
+            } else if let Some(resource) = self.instance_resource_shortfall(instance, needs) {
+                resource_failure_reason(resource)
+            } else {
+                // A host that takes the task: the placement was not refused at all.
                 return Vec::new();
             };
             failures.push(Failure {
@@ -304,7 +312,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     region,
                     &instance.instance_id,
                 )),
-                reason: Some(resource_failure_reason(resource)),
+                reason: Some(reason),
                 detail: None,
             });
         }

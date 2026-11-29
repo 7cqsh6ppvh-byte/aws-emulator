@@ -49,6 +49,21 @@ pub const AGENT_REPORT_TASK_STATUSES: [&str; 8] = [
 /// ECS itself puts the attachment in, not one a report may name.
 pub const AGENT_REPORT_ATTACHMENT_STATUSES: [&str; 1] = [ATTACHMENT_STATUS_ATTACHED];
 
+/// The stages of [`AGENT_REPORT_TASK_STATUSES`] that are a TEARDOWN of the task: the stages
+/// the ECS task lifecycle passes through on its way OUT, after `RUNNING` and before
+/// `STOPPED`.
+///
+/// A task is in one of them only because it is being stopped, so a report naming one says the
+/// task is on its way out ([`reports_task_teardown`]).
+pub const AGENT_REPORT_TEARDOWN_STATUSES: [&str; 3] =
+    [STATUS_DEACTIVATING, "STOPPING", "DEPROVISIONING"];
+
+/// Whether a report naming `status` says the task is being TORN DOWN
+/// ([`AGENT_REPORT_TEARDOWN_STATUSES`]).
+pub fn reports_task_teardown(status: &str) -> bool {
+    AGENT_REPORT_TEARDOWN_STATUSES.contains(&status)
+}
+
 /// The member `AttachmentStateChange$status` is named by in the refusal of a value outside
 /// [`AGENT_REPORT_ATTACHMENT_STATUSES`].
 pub const AGENT_REPORT_ATTACHMENT_STATUS_MEMBER: &str = "attachmentStatus";
@@ -174,4 +189,38 @@ pub fn agent_report_attachment_status_violation<'a>(
                 &AGENT_REPORT_ATTACHMENT_STATUSES,
             )
         })
+}
+
+impl TaskRecord {
+    /// Whether an ESSENTIAL container of this task has STOPPED: the stage a container reaches
+    /// when its process is gone, whether or not an `exitCode` was reported with it — a
+    /// container that was killed stops without one, and `Container$lastStatus` is the stage
+    /// either way.
+    fn essential_container_stopped(&self) -> bool {
+        self.containers
+            .iter()
+            .any(|container| container.essential && container.last_status == STATUS_STOPPED)
+    }
+
+    /// Stop this task, as of `at`, when the report just recorded has STOPPED an essential
+    /// container of it.
+    ///
+    /// `ContainerDefinition$essential`: "If the `essential` parameter of a container is marked
+    /// as `true`, and that container fails or stops for any reason, all other containers that
+    /// are part of the task are stopped" — so the task itself is on its way out, with the
+    /// [`STOP_CODE_ESSENTIAL_CONTAINER_EXITED`] stop ("The task stopped because an essential
+    /// container exited") that end of its work earns ([`TaskRecord::finish_work`]).
+    ///
+    /// The same stop the container runs this emulator performs record for an exit they
+    /// observed ([`super::container_runtime`]): only a task something else has not already
+    /// stopped takes it ([`TaskRecord::work_is_running`]). The agent's word overtakes what the
+    /// clock still owed the task — the end of a standalone task's work was owed at an instant
+    /// of its own ([`CONTAINER_WORK_SPAN`]) and the container it was waiting on is gone — so
+    /// the stop is recorded at the instant the exit was reported, whether the task was placed
+    /// on its own or by a service's or a daemon's scheduler.
+    pub fn stop_on_reported_container_exit(&mut self, at: SystemTime) {
+        if self.essential_container_stopped() && self.work_is_running() {
+            self.finish_work(at);
+        }
+    }
 }

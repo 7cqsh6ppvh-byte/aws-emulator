@@ -485,6 +485,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
+        // The two members that say WHERE this service's tasks may go are bounded exactly as
+        // they are at create, and for the same reason: an update that set a longer list would
+        // leave every later pass of the service's scheduler weighing it
+        // ([`crate::state::placement_policy_bound_violation`]).
+        if let Some(message) = crate::state::placement_policy_bound_violation(
+            input.placement_constraints.as_deref(),
+            input.placement_strategy.as_deref(),
+        ) {
+            return Err(
+                UpdateServiceErrorModeled::InvalidParameterException(InvalidParameterException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
         let effective_load_balancers = match &input.load_balancers {
             Some(requested) => requested.clone(),
             // An update that names neither a `loadBalancers` list nor a `taskDefinition`
@@ -1388,8 +1403,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(constraints) = input.placement_constraints.clone() {
             service.placement_constraints = constraints;
         }
-        if let Some(strategy) = input.placement_strategy.clone() {
-            service.placement_strategy = strategy;
+        if let Some(strategy) = input.placement_strategy.as_deref() {
+            // Stored in the spelling the service REPORTS it in, exactly as the create stores
+            // it ([`crate::state::canonical_placement_strategies`]).
+            service.placement_strategy = crate::state::canonical_placement_strategies(strategy);
         }
         if input.platform_version.is_some() {
             service.platform_version = input.platform_version.clone();

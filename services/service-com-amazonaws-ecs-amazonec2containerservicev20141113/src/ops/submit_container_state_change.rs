@@ -329,6 +329,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // counter is incremented" — and a container of it changing is such a change.
             task.version += 1;
         }
+        // An ESSENTIAL container this report has just stopped takes the TASK with it: "if the
+        // essential parameter of a container is marked as true, and that container fails or
+        // stops for any reason, all other containers that are part of the task are stopped"
+        // ([`crate::state::TaskRecord::stop_on_reported_container_exit`], which is the same
+        // stop an exit this emulator observed itself records).
+        task.stop_on_reported_container_exit(now);
 
         Ok(SubmitContainerStateChangeOutput {
             acknowledgment: Some(crate::state::STATE_CHANGE_ACKNOWLEDGMENT.to_string()),

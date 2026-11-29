@@ -30,8 +30,11 @@
 //! `PlacementConstraint$expression` is "a cluster query language expression to apply to the
 //! constraint ... You can't specify an expression if the constraint type is
 //! `distinctInstance`", so which host a task is on is the whole question. The other
-//! constraint type, `memberOf`, is an expression over the candidates' attributes and is NOT
-//! decided here.
+//! constraint type, `memberOf`, is an expression over the candidates' attributes and is
+//! decided where every other question about which hosts a placement may use is
+//! ([`super::task_placement_policy`]) — a list stating both narrows the candidates with the
+//! expression and then caps them at one task of the group each, because a constraint list is
+//! a conjunction.
 
 use super::*;
 
@@ -115,38 +118,18 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// The container instances of `cluster_name` a placement of `launch_type` reserving
     /// `needs` could use at all, in the order the scheduler chooses them.
     ///
-    /// The same capacity and the same order [`Self::select_task_host`] picks from — an
-    /// instance a placement may be made on at all
-    /// ([`ContainerInstanceRecord::accepts_task_placement`]) that has the resources the task
-    /// reserves left ([`Self::instance_admits_task`]), fewest tasks first with the
-    /// instance's own ARN breaking the tie — so a constrained placement and an unconstrained
-    /// one choose hosts the same way.
+    /// The same capacity and the same order [`Self::select_task_host`] picks from, under the
+    /// same policy ([`Self::policy_placement_candidates`]) — so a constrained placement and
+    /// an unconstrained one choose hosts the same way, and a list that also states a
+    /// `memberOf` expression is held to it here too.
     fn placement_candidates(
         &self,
         cluster_name: &str,
         launch_type: Option<&str>,
         needs: TaskReservation,
+        policy: &PlacementPolicy<'_>,
     ) -> Vec<String> {
-        if !needs_registered_capacity(launch_type) {
-            return Vec::new();
-        }
-        let mut candidates: Vec<&ContainerInstanceRecord> = self
-            .container_instances
-            .values()
-            .filter(|instance| {
-                instance.cluster_name == cluster_name
-                    && instance.accepts_task_placement()
-                    && self.instance_admits_task(instance, needs)
-            })
-            .collect();
-        candidates.sort_by_key(|instance| {
-            let tally = self.container_instance_tally(&instance.arn);
-            (tally.running + tally.pending, instance.arn.clone())
-        });
-        candidates
-            .into_iter()
-            .map(|instance| instance.arn.clone())
-            .collect()
+        self.policy_placement_candidates(cluster_name, launch_type, needs, policy)
     }
 
     /// Whether `instance_arn` already runs a task of `group` that has not stopped, which is
@@ -179,8 +162,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         launch_type: Option<&str>,
         needs: TaskReservation,
         count: usize,
+        policy: &PlacementPolicy<'_>,
     ) -> DistinctInstancePlacement {
-        let candidates = self.placement_candidates(cluster_name, launch_type, needs);
+        let candidates = self.placement_candidates(cluster_name, launch_type, needs, policy);
         let hosts: Vec<String> = candidates
             .iter()
             .filter(|arn| !self.hosts_group_task(arn, group))
@@ -203,8 +187,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         group: &str,
         launch_type: Option<&str>,
         needs: TaskReservation,
+        policy: &PlacementPolicy<'_>,
     ) -> Option<String> {
-        self.distinct_instance_placement(cluster_name, group, launch_type, needs, 1)
+        self.distinct_instance_placement(cluster_name, group, launch_type, needs, 1, policy)
             .hosts
             .into_iter()
             .next()
@@ -220,14 +205,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         cluster_name: &str,
         group: &str,
         launch_type: Option<&str>,
-        constraints: &[PlacementConstraint],
+        policy: &PlacementPolicy<'_>,
         needs: TaskReservation,
         wanted: usize,
     ) -> usize {
-        if !caps_distinct_instances(constraints, launch_type) {
+        if !caps_distinct_instances(policy.constraints, launch_type) {
             return wanted;
         }
-        self.distinct_instance_placement(cluster_name, group, launch_type, needs, wanted)
+        self.distinct_instance_placement(cluster_name, group, launch_type, needs, wanted, policy)
             .hosts
             .len()
     }

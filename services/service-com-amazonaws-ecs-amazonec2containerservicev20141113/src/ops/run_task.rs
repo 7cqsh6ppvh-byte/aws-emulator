@@ -327,6 +327,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And the two members that say WHERE this run may go are caller-sized, so each is
+        // bounded at the maximum its own doc publishes — before the store is locked, and
+        // before either list is read: the constraints are a predicate to prepare and the
+        // strategy is a key per candidate to rank by
+        // ([`crate::state::placement_policy_bound_violation`]).
+        if let Some(message) = crate::state::placement_policy_bound_violation(
+            input.placement_constraints.as_deref(),
+            input.placement_strategy.as_deref(),
+        ) {
+            return Err(RunTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "A task can use either a launch type or a capacity provider strategy. If a
         // launchType is specified, the capacityProviderStrategy parameter must be
         // omitted."
@@ -945,20 +962,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and one whose placement is not made on the cluster's own container instances at
         // all, which is what the constraint is over ([`crate::state::caps_distinct_instances`])
         // — is placed by the scheduler's ordinary choice, one host per task
-        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::select_task_host`]).
-        let constrained = crate::state::caps_distinct_instances(
-            input.placement_constraints.as_deref().unwrap_or_default(),
-            launch_type.as_deref(),
-        )
-        .then(|| {
-            guard.distinct_instance_placement(
-                &cluster_name,
-                &group,
-                launch_type.as_deref(),
-                needs,
-                requested,
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::select_task_host_under`]).
+        //
+        // The policy BOTH halves of that choice are made under: the constraints that narrow
+        // which container instances are candidates at all — the ones this request states and
+        // the ones the revision it places carries
+        // ([`crate::state::revision_placement_constraints`]), since a constraint list is a
+        // conjunction — and the strategy that orders the candidates left
+        // ([`crate::state::PlacementPolicy`]).
+        let mut constraints = crate::state::revision_placement_constraints(
+            &definition.placement_constraints,
+        );
+        constraints.extend(input.placement_constraints.clone().unwrap_or_default());
+        // And the documented maximum is over the constraints a placement is held to
+        // ALTOGETHER — "up to 10 constraints for each task (including constraints in the task
+        // definition and those specified at runtime)" — so the combined list is weighed here
+        // too, where the revision's own entries are known, under the same sentence the
+        // request's own list is bounded by
+        // ([`crate::state::placement_policy_bound_violation`]). Nothing has been written yet:
+        // the run is refused whole.
+        if let Some(message) =
+            crate::state::placement_policy_bound_violation(Some(&constraints), None)
+        {
+            return Err(RunTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
             )
-        });
+            .into());
+        }
+        let strategies = input.placement_strategy.clone().unwrap_or_default();
+        let policy = crate::state::PlacementPolicy::of(&constraints, &strategies).for_group(&group);
+        let constrained =
+            crate::state::caps_distinct_instances(&constraints, launch_type.as_deref()).then(
+                || {
+                    guard.distinct_instance_placement(
+                        &cluster_name,
+                        &group,
+                        launch_type.as_deref(),
+                        needs,
+                        requested,
+                        &policy,
+                    )
+                },
+            );
         // A constrained run places one task per host it was given, so it may place fewer
         // tasks than were asked for; an unconstrained one places every task asked for.
         let placing = constrained
@@ -1047,19 +1094,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // task with nowhere to run is not placed at all.
             let container_instance_arn = match constrained.as_ref() {
                 Some(placement) => placement.hosts.get(placed).cloned(),
-                None => guard.select_task_host(
+                None => guard.select_task_host_under(
                     &cluster_name,
                     reported_launch_type.as_deref(),
                     needs,
+                    &policy,
                 ),
             };
-            // A task of this run that no container instance has the resources for is NOT
-            // placed: "if your cluster doesn't have any registered container instances with
-            // the required CPU units available, the task fails", and what it earns instead
-            // is what `RunTaskResponse$failures` is for — "any failures associated with the
-            // call", one entry per candidate host the task was rejected on, carrying the
-            // structured code of the resource that ran out there
-            // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::resource_placement_failures`]).
+            // A task of this run that no container instance can take is NOT placed: "if your
+            // cluster doesn't have any registered container instances with the required CPU
+            // units available, the task fails", and what it earns instead is what
+            // `RunTaskResponse$failures` is for — "any failures associated with the call", one
+            // entry per candidate host the task was rejected on, carrying WHY that host could
+            // not take it: the resource that ran out there, or the constraint it did not
+            // satisfy
+            // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::placement_failures`]).
             // Decided per TASK, because each task this run places reserves the capacity for
             // itself: a run of several against a host with room for fewer places the ones
             // that fit and reports the rest. A task PARKED on a capacity provider that still
@@ -1069,11 +1118,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 && !awaiting_capacity
                 && crate::state::needs_registered_capacity(reported_launch_type.as_deref())
             {
-                failures.extend(guard.resource_placement_failures(
+                failures.extend(guard.placement_failures(
                     &region,
                     &cluster_name,
                     reported_launch_type.as_deref(),
                     needs,
+                    &policy,
                 ));
                 continue;
             }

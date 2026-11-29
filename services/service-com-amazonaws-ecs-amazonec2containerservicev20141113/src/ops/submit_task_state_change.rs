@@ -440,17 +440,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         task.kept_running_due_at = Some(now + crate::state::TRANSITION_SPAN);
                     }
                 }
-                if reported == crate::state::STATUS_DEACTIVATING {
+                if crate::state::reports_task_teardown(reported) {
+                    // The agent's word overtakes what the clock still owed this task: a task
+                    // being torn down is not coming up, so neither its placement nor its
+                    // start falls due any more.
+                    task.pending_due_at = None;
+                    task.running_due_at = None;
                     // `Task$stoppingAt`: "the time when the task transitions from the
                     // RUNNING state to STOPPING".
                     task.stopping_at = task
                         .stopping_at
                         .or(Some(crate::state::reported_instant(now)));
+                    // A task the agent reports being TORN DOWN is not wanted running any
+                    // more: those stages are the stages of a STOP
+                    // ([`crate::state::AGENT_REPORT_TEARDOWN_STATUSES`]), which is what
+                    // `desiredStatus` — "the desired status of the task" — reports from the
+                    // instant the task enters one, and what a `ListTasks` narrowed to
+                    // stopped tasks reports it under.
+                    task.desired_status = crate::state::STATUS_STOPPED.to_string();
                 }
                 if reported == crate::state::STATUS_STOPPED {
                     task.pending_due_at = None;
                     task.running_due_at = None;
                     task.stopped_due_at = None;
+                    // A task that has STOPPED is not wanted running any more: `STOPPED` is
+                    // the end of the task lifecycle ("a task that has stopped cannot be
+                    // restarted"), so `desiredStatus` — "the desired status of the task" —
+                    // is `STOPPED` from the instant the task reaches it, which is what a
+                    // `ListTasks` narrowed to stopped tasks reports it under. The same
+                    // reading every other stop of a task leaves
+                    // ([`crate::state::TaskRecord::finish_work`]), whether the clock
+                    // materialised it, a caller asked for it or — here — the agent that ran
+                    // the task reported it.
+                    task.desired_status = crate::state::STATUS_STOPPED.to_string();
                     // `Task$stoppedAt`: "the time when the task transitioned from the
                     // RUNNING state to the STOPPED state".
                     task.stopped_at = task
@@ -587,6 +609,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if changed {
             task.version += 1;
         }
+
+        // And an ESSENTIAL container one of those entries has just stopped takes the TASK
+        // with it, exactly as it does when the agent reports that container on its own
+        // ([`crate::state::TaskRecord::stop_on_reported_container_exit`]).
+        task.stop_on_reported_container_exit(now);
 
         // The status this report put the task in is an `ECS Task State Change` on the
         // account's default event bus ([`crate::state::publish_task_state_changes`]). The

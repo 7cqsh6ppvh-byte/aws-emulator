@@ -637,6 +637,16 @@ pub use task_definition_capabilities::*;
 mod task_placement_constraints;
 pub use task_placement_constraints::*;
 
+/// The cluster query language a `memberOf` placement constraint names its candidate
+/// container instances with.
+mod cluster_query_language;
+pub use cluster_query_language::*;
+
+/// WHICH container instance a placement takes, under the constraints that narrow the
+/// candidates and the strategy that orders them.
+mod task_placement_policy;
+pub use task_placement_policy::*;
+
 /// The tasks a container instance still holds, and the deregistration of it they refuse
 /// while the call does not ask for them to be orphaned.
 mod container_instance_tasks;

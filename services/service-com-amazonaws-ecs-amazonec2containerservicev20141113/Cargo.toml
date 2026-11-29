@@ -240,6 +240,11 @@ futures-util = { version = "0.3", default-features = false }
 # the digest field the protocol puts there, and a message's own id is derived with it
 # (`src/service/exec_data_channel/agent_message.rs`).
 sha2 = { workspace = true }
+# `regex`: the PATTERN test of the cluster query language a `memberOf` placement constraint is
+# written in ("attribute:ecs.instance-type =~ t2.*") is a regular expression, read with the
+# maintained implementation rather than with a matcher of this crate's own
+# (`state::cluster_query_language`).
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

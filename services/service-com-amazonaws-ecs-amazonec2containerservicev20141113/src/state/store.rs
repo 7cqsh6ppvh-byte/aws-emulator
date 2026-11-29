@@ -2128,27 +2128,22 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// placement that is the service scheduler's default ("the default for the service
     /// scheduler is spread"). A tie is broken by the instance's own ARN, so one cluster's
     /// placements are deterministic.
+    ///
+    /// The choice a placement that states NO policy of its own makes: one stating placement
+    /// constraints or a placement strategy is held to them
+    /// ([`Self::select_task_host_under`]), which this is the empty-policy case of.
     pub fn select_task_host(
         &self,
         cluster_name: &str,
         launch_type: Option<&str>,
         needs: TaskReservation,
     ) -> Option<String> {
-        if !needs_registered_capacity(launch_type) {
-            return None;
-        }
-        self.container_instances
-            .values()
-            .filter(|instance| {
-                instance.cluster_name == cluster_name
-                    && instance.accepts_task_placement()
-                    && self.instance_admits_task(instance, needs)
-            })
-            .min_by_key(|instance| {
-                let tally = self.container_instance_tally(&instance.arn);
-                (tally.running + tally.pending, instance.arn.clone())
-            })
-            .map(|instance| instance.arn.clone())
+        self.select_task_host_under(
+            cluster_name,
+            launch_type,
+            needs,
+            &PlacementPolicy::default(),
+        )
     }
 
     /// Stop the SERVICE-managed tasks hosted on the container instance `instance_arn`,
@@ -3785,6 +3780,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         } else {
             room.placements
         };
+        // The policy every placement of this pass is made under, built ONCE: the constraints
+        // that narrow which container instances are candidates — the service's own and the
+        // ones the revision it runs carries, since a constraint list is a conjunction
+        // ([`super::revision_placement_constraints`]) — and the strategy that orders the
+        // candidates left ([`super::PlacementPolicy`], whose `memberOf` expressions are
+        // prepared when it is built, so a pass placing several tasks reads that text once).
+        let group = format!("service:{}", service.name);
+        let constraints = service_placement_constraints(&service, definition);
+        let policy =
+            PlacementPolicy::of(&constraints, &service.placement_strategy).for_group(&group);
         // What the service's own placement constraints leave room for: a service whose
         // constraints ask for distinct instances places at most one task of its group per
         // container instance, so a pass places as many as there are free hosts and the
@@ -3792,9 +3797,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // ([`Self::constrained_placement_room`]).
         let placements = self.constrained_placement_room(
             &service.cluster_name,
-            &format!("service:{}", service.name),
+            &group,
             placement.launch_type.as_deref(),
-            &service.placement_constraints,
+            &policy,
             TaskReservation::of_revision(definition),
             placements,
         );
@@ -3828,7 +3833,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     routed.capacity_provider_name =
                         Some(strategy[index].capacity_provider.clone());
                 }
-                self.place_service_task(&service, definition, &routed, region, now);
+                self.place_service_task(&service, definition, &routed, &policy, region, now);
             }
         }
         // A task whose replacement has come up is retired one step after the pass that
@@ -3916,14 +3921,20 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         live.sort();
 
         let to_place = desired.saturating_sub(live.len());
+        // The same policy the service's own scheduler places under, built ONCE for this pass
+        // ([`service_placement_constraints`], [`super::PlacementPolicy`]).
+        let group = format!("service:{}", service.name);
+        let constraints = service_placement_constraints(&service, definition);
+        let policy =
+            PlacementPolicy::of(&constraints, &service.placement_strategy).for_group(&group);
         // The same room the service's own scheduler is held to: a task set of a service
         // whose constraints ask for distinct instances places at most one task of the group
         // per container instance ([`Self::constrained_placement_room`]).
         let to_place = self.constrained_placement_room(
             &task_set.cluster_name,
-            &format!("service:{}", service.name),
+            &group,
             placement.launch_type.as_deref(),
-            &service.placement_constraints,
+            &policy,
             TaskReservation::of_revision(definition),
             to_place,
         );
@@ -3964,7 +3975,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 distribution[index] += 1;
                 routed.capacity_provider_name = Some(strategy[index].capacity_provider.clone());
             }
-            self.place_service_task(&service, definition, &routed, region, now);
+            self.place_service_task(&service, definition, &routed, &policy, region, now);
         }
         Ok(())
     }
@@ -4048,16 +4059,21 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         service.record_events([event]);
     }
 
-    /// Place ONE task of `service`, `PENDING` with its start owed by the clock
-    /// [`TRANSITION_SPAN`] from now, exactly as `RunTask` leaves a task it placed — or
-    /// parked in [`STATUS_PROVISIONING`] when the strategy's provider still has to acquire
-    /// the capacity to place it on ([`awaits_provisioned_capacity`]), or when the interface
-    /// it was allocated still has to be attached ([`placement_schedule`]).
+    /// Place ONE task of `service` under the prepared `policy`, `PENDING` with its start owed
+    /// by the clock [`TRANSITION_SPAN`] from now, exactly as `RunTask` leaves a task it placed
+    /// — or parked in [`STATUS_PROVISIONING`] when the strategy's provider still has to
+    /// acquire the capacity to place it on ([`awaits_provisioned_capacity`]), or when the
+    /// interface it was allocated still has to be attached ([`placement_schedule`]).
+    ///
+    /// The policy is the scheduler's, built once for the whole pass
+    /// ([`service_placement_constraints`]), so a pass placing several tasks reads the
+    /// expressions its constraints state once rather than per task.
     pub(super) fn place_service_task(
         &mut self,
         service: &ServiceRecord,
         definition: &TaskDefinitionRecord,
         placement: &Placement,
+        policy: &PlacementPolicy<'_>,
         region: &str,
         now: SystemTime,
     ) {
@@ -4088,21 +4104,28 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // per container instance gets one that runs no task of the group yet, and any other
         // service the scheduler's ordinary choice ([`super::caps_distinct_instances`], which
         // is what keeps a placement made on no container instance at all — Fargate, or a
-        // capacity provider — out of the cap).
+        // capacity provider — out of the cap). Either way the choice is held to the service's
+        // OWN placement policy: the `memberOf` constraints that narrow the candidates and the
+        // placement strategy that orders them ([`super::PlacementPolicy`]), so a service that
+        // binpacks fills one host before the next and one that spreads uses as many as it can.
+        // The cap is read off the SAME constraint list the policy carries — the service's own
+        // and the ones its revision states ([`service_placement_constraints`]) — so the room
+        // a pass may place and the host each placement takes are decided by one list.
         let container_instance_arn =
-            if caps_distinct_instances(&service.placement_constraints, placement.launch_type.as_deref())
-            {
+            if caps_distinct_instances(policy.constraints, placement.launch_type.as_deref()) {
                 self.select_distinct_task_host(
                     &service.cluster_name,
                     &group,
                     placement_launch_type.as_deref(),
                     needs,
+                    policy,
                 )
             } else {
-                self.select_task_host(
+                self.select_task_host_under(
                     &service.cluster_name,
                     placement_launch_type.as_deref(),
                     needs,
+                    policy,
                 )
             };
         // A placement that takes a container instance of the cluster and found none with
