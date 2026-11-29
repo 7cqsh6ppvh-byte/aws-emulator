@@ -985,19 +985,36 @@ impl TopicRecord {
 /// One day, the unit an archive policy's retention period is stated in.
 const ONE_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// The shortest retention period an archive policy may state: "you can set the message
+/// retention period to a value from 1 to 365 days" (Amazon SNS Developer Guide, "Message
+/// archiving and replay for FIFO topics"). An archive that keeps a message for no days at
+/// all archives nothing, which is what REMOVING the policy asks for.
+pub const MIN_MESSAGE_RETENTION_PERIOD_DAYS: u32 = 1;
+
+/// The longest retention period an archive policy may state, from the same sentence.
+pub const MAX_MESSAGE_RETENTION_PERIOD_DAYS: u32 = 365;
+
 /// The number of days an archive policy's retention member states, or `None` when the
-/// member is not a count of days at all.
+/// member states no retention period an archive can have.
 ///
 /// SNS writes the member as a STRING (`{"MessageRetentionPeriod":"30"}`), which is the
 /// form a caller's document carries; a JSON number says the same thing and is read too.
-fn retention_days(value: &serde_json::Value) -> Option<u32> {
-    match value {
-        serde_json::Value::String(text) => text.parse().ok(),
-        serde_json::Value::Number(number) => {
-            number.as_u64().and_then(|days| u32::try_from(days).ok())
-        }
-        _ => None,
-    }
+/// A value that is no whole count of days — text that is not a number, a fraction, a
+/// negative — and a count outside the published range
+/// ([`MIN_MESSAGE_RETENTION_PERIOD_DAYS`]..=[`MAX_MESSAGE_RETENTION_PERIOD_DAYS`]) are
+/// both no retention period, so the write paths refuse them
+/// ([`topic_attributes::topic_attribute_refusal`]) and no stored policy can hold one.
+pub fn retention_days(value: &serde_json::Value) -> Option<u32> {
+    let days: u32 = match value {
+        serde_json::Value::String(text) => text.parse().ok()?,
+        serde_json::Value::Number(number) => number
+            .as_u64()
+            .and_then(|days| u32::try_from(days).ok())?,
+        _ => return None,
+    };
+    (MIN_MESSAGE_RETENTION_PERIOD_DAYS..=MAX_MESSAGE_RETENTION_PERIOD_DAYS)
+        .contains(&days)
+        .then_some(days)
 }
 
 /// `at` as an RFC 3339 instant, the form this service writes every timestamp it reports
@@ -1730,6 +1747,81 @@ pub const REPLAY_POLICY_ATTRIBUTE: &str = "ReplayPolicy";
 /// doc).
 pub const SUBSCRIPTION_ROLE_ARN_ATTRIBUTE: &str = "SubscriptionRoleArn";
 
+/// The member of a replay policy that says HOW the window's points are named: the only
+/// kind SNS defines is a point in time, which is what a starting and an ending point are
+/// written as ([`replay_window`]).
+pub const POINT_TYPE_MEMBER: &str = "PointType";
+
+/// The point types a replay policy may name. "Timestamp" is the one SNS publishes for the
+/// archive window of a FIFO topic (Amazon SNS Developer Guide, "Replaying messages"), and a
+/// policy naming anything else names no window SNS can read.
+pub const REPLAY_POINT_TYPES: &[&str] = &["Timestamp"];
+
+/// The reason clause SNS refuses a replay policy whose [`POINT_TYPE_MEMBER`] is not one of
+/// [`REPLAY_POINT_TYPES`] with — absent counts as not one of them, there being no default
+/// point type. Fixed text: it names the attribute's member and nothing of the value.
+pub const INVALID_POINT_TYPE_REASON: &str = "Invalid PointType";
+
+/// The members a replay policy document cannot do without: the kind of point its window's
+/// ends are written as, and the point the replay starts from. "If an ending point was
+/// specified in the ReplayPolicy" (`SubscribeInput$Attributes` doc) makes the other end
+/// optional, so it is not one of them.
+pub const REQUIRED_REPLAY_POLICY_MEMBERS: &[&str] = &[POINT_TYPE_MEMBER, STARTING_POINT_MEMBER];
+
+/// The reason clause SNS refuses a replay policy document that leaves one of
+/// [`REQUIRED_REPLAY_POLICY_MEMBERS`] out with. Fixed text, naming neither the member that
+/// is missing nor anything of the value.
+pub const REPLAY_POLICY_MISSING_MEMBER_REASON: &str = "JSON is missing required fields";
+
+/// Whether this replay policy document states every member it cannot do without.
+fn states_every_required_replay_member(
+    members: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    REQUIRED_REPLAY_POLICY_MEMBERS
+        .iter()
+        .all(|required| members.contains_key(*required))
+}
+
+/// Whether this replay policy document names a point type SNS defines.
+fn names_a_replay_point_type(members: &serde_json::Map<String, serde_json::Value>) -> bool {
+    members
+        .get(POINT_TYPE_MEMBER)
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|point_type| REPLAY_POINT_TYPES.contains(&point_type))
+}
+
+/// The reason clause SNS refuses a replay policy whose `point` member states no point the
+/// replay could start or stop at with. Fixed text around the MEMBER's own name, which is
+/// what a caller has to repair; nothing of the value is in it.
+fn invalid_replay_point_reason(point: &str) -> String {
+    format!("Invalid {point} value")
+}
+
+/// The reason the window this replay policy document names cannot be read, or `None` when
+/// every point it states is readable.
+///
+/// A policy of the one point type SNS defines writes its window's ends as INSTANTS (see
+/// [`replay_window`]), so a member stating anything else — text that is no instant, a value
+/// that is no string — names no point a replay could start or stop at. The starting point is
+/// judged first: it is the end a replay must have
+/// ([`REQUIRED_REPLAY_POLICY_MEMBERS`]), where "if an ending point was specified"
+/// (`SubscribeInput$Attributes` doc) makes the other optional.
+fn unreadable_replay_point(
+    members: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    [STARTING_POINT_MEMBER, ENDING_POINT_MEMBER]
+        .into_iter()
+        .find(|point| {
+            members.get(*point).is_some_and(|stated| {
+                stated
+                    .as_str()
+                    .and_then(instant_from_rfc3339)
+                    .is_none()
+            })
+        })
+        .map(invalid_replay_point_reason)
+}
+
 /// The member of a replay policy that says where in the archive the replay starts.
 pub const STARTING_POINT_MEMBER: &str = "StartingPoint";
 
@@ -2185,15 +2277,34 @@ pub fn subscription_attribute_refusal(
                 Some(_) => None,
             },
         },
-        REPLAY_POLICY_ATTRIBUTE => json_object(value).is_none().then(|| {
-            // Not JSON at all is the parse failure every attribute's document shares;
-            // JSON that is no object is no replay policy.
-            attribute_json_parse_refusal(name, value, member).unwrap_or_else(|| {
-                attribute_reason(format!(
-                    "{name} - the value must be a replay policy document: a JSON object"
-                ))
-            })
-        }),
+        REPLAY_POLICY_ATTRIBUTE => {
+            let Some(members) = json_object(value) else {
+                // Not JSON at all is the parse failure every attribute's document shares;
+                // JSON that is no object is no replay policy.
+                return Some(
+                    attribute_json_parse_refusal(name, value, member).unwrap_or_else(|| {
+                        attribute_reason(format!(
+                            "{name} - the value must be a replay policy document: a JSON \
+                             object"
+                        ))
+                    }),
+                );
+            };
+            // The document DID parse, so what is left to judge is the window it names: it
+            // has to STATE the members a window is made of
+            // ([`REQUIRED_REPLAY_POLICY_MEMBERS`]), the kind of point its ends are written
+            // as has to be one SNS defines ([`REPLAY_POINT_TYPES`]), and each point it
+            // states has to be readable AS a point of that kind
+            // ([`unreadable_replay_point`]). A policy naming a window no replay could read
+            // is never stored, so the subscription is not created with it.
+            if !states_every_required_replay_member(&members) {
+                return Some(member.refusal(name, REPLAY_POLICY_MISSING_MEMBER_REASON));
+            }
+            if !names_a_replay_point_type(&members) {
+                return Some(member.refusal(name, INVALID_POINT_TYPE_REASON));
+            }
+            unreadable_replay_point(&members).map(|reason| member.refusal(name, &reason))
+        }
         // "The ARN of the IAM role that has …" — only the ARN's shape is judged here;
         // whether that role exists is not this service's record to check.
         SUBSCRIPTION_ROLE_ARN_ATTRIBUTE => arn_shape_reason(value)

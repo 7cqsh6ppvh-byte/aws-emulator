@@ -540,7 +540,6 @@ async fn publish_batch_fails_only_the_entry_publish_would_refuse() {
             ordering_id_refusal.as_str(),
         ),
     ];
-
     let mut delivered_bodies = 0usize;
     for (case, entry, expected) in &cases {
         let mut batch = siblings.clone();

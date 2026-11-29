@@ -14,7 +14,11 @@
 //!    keeps its value;
 //! 3. an ARN-typed input member is checked for ARN shape BEFORE the store is
 //!    consulted, so a value that is not an ARN is `400 InvalidParameter` and only an
-//!    ARN-shaped value that names nothing is a lookup miss.
+//!    ARN-shaped value that names nothing is a lookup miss;
+//! 4. a constraint clause quotes the value the request carried IN FULL, however long it
+//!    was, at the member path the constraint belongs to — the member itself for a scalar,
+//!    and the LIST member with the whole list quoted and the element shape's whole
+//!    constraint set for a constraint one of a list's elements broke.
 
 use std::collections::HashSet;
 
@@ -724,6 +728,328 @@ async fn an_arn_typed_member_is_refused_before_the_lookup() {
     assert_eq!(
         read.status, 200,
         "the topic's own ARN must still read back, got {} / {}",
+        read.status, read.body
+    );
+}
+
+/// The error code the query protocol's validation layer names a value outside a DECLARED
+/// bound with. A client branches on the code, so it is asserted beside every clause.
+const VALIDATION_ERROR: &str = "ValidationError";
+
+/// The envelope one constraint clause is stated in.
+fn one_error(clause: &str) -> String {
+    format!("1 validation error detected: {clause}")
+}
+
+/// The clause a SCALAR member's declared maximum states: the value the request carried,
+/// quoted in full, the member path, and the bound the model declares.
+fn too_long(value: &str, member: &str, max: usize) -> String {
+    one_error(&format!(
+        "Value '{value}' at '{member}' failed to satisfy constraint: Member must have \
+         length less than or equal to {max}"
+    ))
+}
+
+/// The clause a constraint one of a LIST's elements broke states: the whole list the
+/// request carried, the LIST member, and the element shape's whole declared set — both
+/// bounds, always, in the order AWS states them.
+///
+/// Source: `smithy_query(query="shape", shape="TagKeyList")` reports its member targeting
+/// `TagKey` with `length {min: 1, max: 128}`.
+fn element_set(list: &str, member: &str) -> String {
+    one_error(&format!(
+        "Value '{list}' at '{member}' failed to satisfy constraint: Member must satisfy \
+         constraint: [Member must have length less than or equal to 128, Member must have \
+         length greater than or equal to 1]"
+    ))
+}
+
+/// An ARN of `length` characters, which is an ARN in every way but its length: the
+/// resource part carries the rest of the characters.
+fn arn_of_length(length: usize) -> String {
+    let prefix = "arn:aws:sns:us-east-1:000000000000:";
+    format!("{prefix}{}", "t".repeat(length - prefix.len()))
+}
+
+/// One row of the clause table: the case, the action, the form parameters it carries, and
+/// the sentence the refusal must state.
+type ClauseCase<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>, String);
+
+/// One row of the served table: the case, the action and the form parameters it carries.
+type ServedCase<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>);
+
+/// One row of the ARN-parse table: the case, the action, the parameters beside the ARN
+/// member, that member, the value it carries, and the element count the reason names.
+type ArnParseCase<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>, &'a str, &'a str, usize);
+
+/// RULE: a constraint clause states the value the request carried IN FULL — the clause is
+/// the only place the service reports the offending input back — at the member path the
+/// constraint belongs to: the member itself for a scalar, and the LIST member (with the
+/// whole list quoted and the element shape's whole constraint set) for a constraint one of
+/// a list's elements broke.
+///
+/// The rows differ along what the rule generalises over: which operation and member carries
+/// the value, how far past the declared maximum it is, which position of a list the
+/// offending element stands in, how many elements the list holds, how many of them are
+/// offending, and which bound of the element shape they break.
+#[tokio::test]
+async fn a_constraint_clause_quotes_the_whole_submitted_value_at_its_own_member() {
+    let sns = Sns::new();
+    let topic = sns.topic("clause-rendering").await;
+
+    // `TagValue` is `@length 0..256`, `TagKey` `1..128` and `AmazonResourceName` `1..1011`
+    // (`smithy_query(query="shape", shape="TagValue,TagKey,AmazonResourceName")`).
+    let value_past_bound = "v".repeat(257);
+    let value_far_past_bound = "w".repeat(2_000);
+    let key_past_bound = "k".repeat(129);
+    let arn_past_bound = arn_of_length(1012);
+    let long_tag_key = "l".repeat(129);
+    let other_long_key = "m".repeat(200);
+
+    // (case, action, params, the message the refusal states)
+    let cases: Vec<ClauseCase<'_>> = vec![
+        (
+            "a tag value one character past its maximum",
+            "CreateTopic",
+            vec![
+                ("Name", "clause-tag-value"),
+                ("Tags.member.1.Key", "team"),
+                ("Tags.member.1.Value", value_past_bound.as_str()),
+            ],
+            too_long(&value_past_bound, "tags.1.member.value", 256),
+        ),
+        (
+            "a tag value far past its maximum",
+            "CreateTopic",
+            vec![
+                ("Name", "clause-tag-value-far"),
+                ("Tags.member.1.Key", "team"),
+                ("Tags.member.1.Value", value_far_past_bound.as_str()),
+            ],
+            too_long(&value_far_past_bound, "tags.1.member.value", 256),
+        ),
+        (
+            "a tag value past its maximum in the second position of the list",
+            "TagResource",
+            vec![
+                ("ResourceArn", topic.as_str()),
+                ("Tags.member.1.Key", "team"),
+                ("Tags.member.1.Value", "platform"),
+                ("Tags.member.2.Key", "owner"),
+                ("Tags.member.2.Value", value_past_bound.as_str()),
+            ],
+            too_long(&value_past_bound, "tags.2.member.value", 256),
+        ),
+        (
+            "a tag key past its maximum",
+            "TagResource",
+            vec![
+                ("ResourceArn", topic.as_str()),
+                ("Tags.member.1.Key", key_past_bound.as_str()),
+                ("Tags.member.1.Value", "v"),
+            ],
+            too_long(&key_past_bound, "tags.1.member.key", 128),
+        ),
+        (
+            "a resource ARN one character past its maximum",
+            "ListTagsForResource",
+            vec![("ResourceArn", arn_past_bound.as_str())],
+            too_long(&arn_past_bound, "resourceArn", 1011),
+        ),
+        (
+            "one tag key past the element maximum",
+            "UntagResource",
+            vec![
+                ("ResourceArn", topic.as_str()),
+                ("TagKeys.member.1", long_tag_key.as_str()),
+            ],
+            element_set(&format!("[{long_tag_key}]"), "tagKeys"),
+        ),
+        (
+            "a tag key past the element maximum beside an acceptable one",
+            "UntagResource",
+            vec![
+                ("ResourceArn", topic.as_str()),
+                ("TagKeys.member.1", "team"),
+                ("TagKeys.member.2", long_tag_key.as_str()),
+            ],
+            element_set(&format!("[team, {long_tag_key}]"), "tagKeys"),
+        ),
+        (
+            "two tag keys past the element maximum, which is one validation error",
+            "UntagResource",
+            vec![
+                ("ResourceArn", topic.as_str()),
+                ("TagKeys.member.1", long_tag_key.as_str()),
+                ("TagKeys.member.2", other_long_key.as_str()),
+            ],
+            element_set(&format!("[{long_tag_key}, {other_long_key}]"), "tagKeys"),
+        ),
+        (
+            "a tag key below the element minimum",
+            "UntagResource",
+            vec![("ResourceArn", topic.as_str()), ("TagKeys.member.1", "")],
+            element_set("[]", "tagKeys"),
+        ),
+    ];
+
+    for (case, action, params, message) in &cases {
+        let answer = sns.call(action, params).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: expected HTTP 400, got {} / {}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.code(),
+            VALIDATION_ERROR,
+            "case {case:?}: expected the {VALIDATION_ERROR} code, got {}",
+            answer.body
+        );
+        assert_eq!(
+            answer.element("Message").as_deref(),
+            Some(message.as_str()),
+            "case {case:?}: unexpected sentence in {}",
+            answer.body
+        );
+    }
+
+    // The accepted side, on each declared maximum itself: the clauses above are about the
+    // bound and nothing else.
+    let value_at_bound = "v".repeat(256);
+    let key_at_bound = "k".repeat(128);
+    let accepted: Vec<ServedCase<'_>> = vec![
+        (
+            "a tag value at its maximum",
+            "TagResource",
+            vec![
+                ("ResourceArn", topic.as_str()),
+                ("Tags.member.1.Key", "at-bound"),
+                ("Tags.member.1.Value", value_at_bound.as_str()),
+            ],
+        ),
+        (
+            "a tag key at its maximum",
+            "UntagResource",
+            vec![
+                ("ResourceArn", topic.as_str()),
+                ("TagKeys.member.1", key_at_bound.as_str()),
+            ],
+        ),
+    ];
+    for (case, action, params) in &accepted {
+        let answer = sns.call(action, params).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: a value at the bound must be accepted, got {} / {}",
+            answer.status, answer.body
+        );
+    }
+}
+
+/// RULE: the member that ADDRESSES the resource a call acts on is parsed as an ARN by the
+/// service itself, so a value that is not one is the modelled `InvalidParameter` naming the
+/// member and the structural reason — whichever side of the declared length bound that
+/// value falls on, and whichever operation carried it.
+///
+/// The rows differ along what the rule generalises over: the operation, the ARN member it
+/// declares, and how many colon-separated elements the submitted value has (none, one, and
+/// several below the six an ARN has).
+#[tokio::test]
+async fn an_unparseable_arn_is_refused_as_an_arn_whatever_its_length() {
+    let sns = Sns::new();
+    let topic = sns.topic("arn-parse-refusal").await;
+    let reason = |member: &str, elements: usize| {
+        format!(
+            "Invalid parameter: {member} Reason: An ARN must have at least 6 elements, not \
+             {elements}"
+        )
+    };
+
+    // (case, action, the params beside the ARN member, the ARN member, the value, the
+    // element count the reason names)
+    let cases: Vec<ArnParseCase<'_>> = vec![
+        (
+            "an empty resource ARN on a tag read",
+            "ListTagsForResource",
+            Vec::new(),
+            "ResourceArn",
+            "",
+            1,
+        ),
+        (
+            "an empty resource ARN on a tag removal",
+            "UntagResource",
+            vec![("TagKeys.member.1", "team")],
+            "ResourceArn",
+            "",
+            1,
+        ),
+        (
+            "an empty resource ARN on a tag write",
+            "TagResource",
+            vec![("Tags.member.1.Key", "team"), ("Tags.member.1.Value", "v")],
+            "ResourceArn",
+            "",
+            1,
+        ),
+        (
+            "a resource ARN of three elements",
+            "ListTagsForResource",
+            Vec::new(),
+            "ResourceArn",
+            "arn:aws:sns",
+            3,
+        ),
+        (
+            "an empty topic ARN on a read",
+            "GetTopicAttributes",
+            Vec::new(),
+            "TopicArn",
+            "",
+            1,
+        ),
+        (
+            "an empty subscription ARN",
+            "Unsubscribe",
+            Vec::new(),
+            "SubscriptionArn",
+            "",
+            1,
+        ),
+    ];
+
+    for (case, action, extra, member, value, elements) in &cases {
+        let mut params = vec![(*member, *value)];
+        params.extend(extra.iter().copied());
+        let answer = sns.call(action, &params).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: expected HTTP 400, got {} / {}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.code(),
+            "InvalidParameter",
+            "case {case:?}: expected the InvalidParameter code, got {}",
+            answer.body
+        );
+        assert_eq!(
+            answer.element("Message").as_deref(),
+            Some(reason(member, *elements).as_str()),
+            "case {case:?}: unexpected sentence in {}",
+            answer.body
+        );
+    }
+
+    // The boundary: an ARN-shaped value of this account's own topic is served, so the rows
+    // above are about the parse and nothing else.
+    let read = sns
+        .call("ListTagsForResource", &[("ResourceArn", &topic)])
+        .await;
+    assert_eq!(
+        read.status, 200,
+        "an ARN-shaped resource must still be read, got {} / {}",
         read.status, read.body
     );
 }

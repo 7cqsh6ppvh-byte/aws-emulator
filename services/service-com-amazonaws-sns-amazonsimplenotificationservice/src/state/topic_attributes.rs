@@ -307,16 +307,10 @@ fn value_refusal(
                         .map(|reason| format!("Invalid parameter: {name}: {reason}"))
                 })
         }
-        ARCHIVE_POLICY_ATTRIBUTE => json_object(value).is_none().then(|| {
-            format!(
-                "Invalid parameter: AttributeValue Reason: {name} - the value must be \
-                 an archive policy document: a JSON object"
-            )
-        }),
+        ARCHIVE_POLICY_ATTRIBUTE => archive_policy_refusal(name, value),
         MAXIMUM_MESSAGE_SIZE_ATTRIBUTE => {
             maximum_message_size_refusal(name, value, subject, member)
         }
-
         DISPLAY_NAME_ATTRIBUTE => (value.chars().count() > MAX_DISPLAY_NAME_CHARS)
             .then(|| format!("Invalid parameter: {name}")),
         TRACING_CONFIG_ATTRIBUTE => (!TRACING_CONFIG_VALUES.contains(&value)).then(|| {
@@ -429,6 +423,38 @@ fn maximum_message_size_refusal(
              is not supported for the following protocol: [{}]",
             ineligible.join(", ")
         ))
+    })
+}
+
+/// The sentence an archive policy document is refused with, or `None` when the document
+/// configures an archive SNS can keep.
+///
+/// "ArchivePolicy – The policy that sets the retention period for messages stored in the
+/// message archive of an Amazon SNS FIFO topic" (`SetTopicAttributesInput$AttributeName`
+/// doc), and that period is the document's one member: a policy whose
+/// `MessageRetentionPeriod` states no period an archive can have
+/// ([`super::retention_days`] — a value that is not a whole count of days, or one outside
+/// the published range) configures an archive that cannot exist, so it is refused and the
+/// topic keeps the policy it holds. The sentence NAMES the attribute and the member at
+/// fault and reproduces none of the value: there is one thing for the caller to fix
+/// whichever way the member was wrong.
+///
+/// A document that states NO retention period is not that fault: it is the policy a caller
+/// writes to stop archiving, which keeps no message and leaves the archive inactive
+/// ([`super::TopicRecord::archive_is_active`]).
+fn archive_policy_refusal(name: &str, value: &str) -> Option<String> {
+    let Some(members) = json_object(value) else {
+        return Some(format!(
+            "Invalid parameter: AttributeValue Reason: {name} - the value must be \
+             an archive policy document: a JSON object"
+        ));
+    };
+    let stated = members.get(super::MESSAGE_RETENTION_PERIOD_MEMBER)?;
+    super::retention_days(stated).is_none().then(|| {
+        format!(
+            "Invalid parameter: {name}: {} value is invalid",
+            super::MESSAGE_RETENTION_PERIOD_MEMBER
+        )
     })
 }
 

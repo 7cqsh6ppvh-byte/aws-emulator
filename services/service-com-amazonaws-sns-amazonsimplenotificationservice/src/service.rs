@@ -60,11 +60,17 @@
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use aws_smithy_types::body::SdkBody;
+
+/// The two halves of a constraint refusal's clause that only the REQUEST can state, and
+/// the operations served through them.
+mod constraint_refusals;
 
 /// The closing tag of the awsQuery error document, and the only marker that tells
 /// an error response apart from a success envelope (whose own request id already
@@ -134,20 +140,34 @@ fn no_value_for_required_parameter(member: &str) -> String {
     format!("Invalid parameter: {member} Reason: no value for required parameter")
 }
 
-/// The ARN member a refusal reports as absent, or `None` when no violation is an absent
-/// ARN member.
+/// The refusal this service answers a member that ADDRESSES the resource a call acts on
+/// with, or `None` when no violation is about such a member.
 ///
-/// The ARN member is the one SNS resolves BEFORE anything else about a request — it
-/// names the resource the call acts on, and the account that resource belongs to — so
-/// its absence is reported by the service itself, as the modelled `InvalidParameter`,
-/// rather than by the generic validation layer in front of it. Only such a member is
-/// resolved that early, which is why every other absence keeps the validation layer's
-/// own sentence below.
-fn absent_arn_member(violations: &[Violation]) -> Option<&'static str> {
+/// The ARN member is the one SNS resolves BEFORE anything else about a request — it names
+/// the resource the call acts on, and the account that resource belongs to — so a fault in
+/// it is reported by the service itself, as the modelled `InvalidParameter`, rather than by
+/// the generic validation layer in front of it. Two faults reach that resolution:
+///
+/// * the member carried no value at all ([`no_value_for_required_parameter`]);
+/// * the value it carried is not an ARN, which is the service's OWN parse of it
+///   ([`crate::state::arn_refusal`] — the same reading every operation that resolves an ARN
+///   performs, so an empty value and a value of too few elements are refused with the
+///   structural reason the parse gives rather than for the declared length of the member).
+///
+/// An ARN-SHAPED value is left to the declared rules of the input: it parses, so the
+/// resolution has nothing to report about it, and a value past the member's declared
+/// maximum is a constraint violation of the request like any other.
+fn addressed_member_refusal(violations: &[Violation]) -> Option<Refused> {
     violations.iter().find_map(|violation| {
-        matches!(violation.kind, ViolationKind::MissingRequiredMember)
-            .then(|| crate::state::account_resolution::arn_member_of_path(&violation.path))
-            .flatten()
+        let member = crate::state::account_resolution::arn_member_of_path(&violation.path)?;
+        let message = match violation.kind {
+            ViolationKind::MissingRequiredMember => no_value_for_required_parameter(member),
+            _ => crate::state::arn_refusal(member, violation.value.as_deref()?)?,
+        };
+        Some(Refused {
+            code: ADDRESSED_MEMBER_REFUSAL_CODE.to_string(),
+            message,
+        })
     })
 }
 
@@ -155,9 +175,9 @@ fn absent_arn_member(violations: &[Violation]) -> Option<&'static str> {
 ///
 /// Two classes, told apart by WHICH layer of SNS judges the request:
 ///
-/// 1. the member that addresses the resource is absent — resolved by the service itself,
-///    so it answers its own modelled `InvalidParameter`
-///    ([`no_value_for_required_parameter`]);
+/// 1. the member that addresses the resource is absent, or carries a value that is not an
+///    ARN — resolved by the service itself, so it answers its own modelled
+///    `InvalidParameter` ([`addressed_member_refusal`]);
 /// 2. anything else the declared rules of the input reject — a value outside a bound, a
 ///    member absent from a shape the service has no resource to resolve from — is a
 ///    constraint violation of the REQUEST, stated in the validation layer's own
@@ -167,45 +187,43 @@ fn absent_arn_member(violations: &[Violation]) -> Option<&'static str> {
 ///    (`MalformedInput`), and a request whose members were read and then judged must not
 ///    be reported as one.
 ///
-/// A `@sensitive` member's value is lifted out of the clause either way
-/// ([`without_sensitive_values`]).
-fn sns_refusal(violations: &[Violation]) -> Option<Refused> {
-    if let Some(member) = absent_arn_member(violations) {
-        return Some(Refused {
-            code: ADDRESSED_MEMBER_REFUSAL_CODE.to_string(),
-            message: no_value_for_required_parameter(member),
-        });
+/// The clauses of the second class are the framework's own, through the tree's shared
+/// renderer, with the halves a clause states ABOUT THE REQUEST decided here: a
+/// `@sensitive` member's value is lifted out of its clause ([`is_sensitive_path`]), and a
+/// constraint broken by one ELEMENT of a list is stated at the list member quoting the
+/// whole list — which only the request can answer, so `lists` carries it (keyed by the
+/// member path the clause is stated at) for the seam that HAS the request
+/// ([`constraint_refusals`]) and is empty for [`Service::override_refusal`], which does
+/// not. `input_schemas` are the operation input shapes the element constraint sets are
+/// read off, and are empty for the same reason: that seam is not told which operation the
+/// violations came from, so a grouped clause it cannot ground in the model keeps the
+/// framework's own per-element text.
+///
+/// A `@pattern` is quoted as the MODEL writes the expression, anchors included, which is
+/// what this service's recorded refusals state.
+fn stated_refusal(
+    refusal: &Refusal,
+    input_schemas: &[&'static Schema],
+    lists: &HashMap<String, String>,
+) -> Option<Refused> {
+    let Refusal::Invalid(violations) = refusal else {
+        return None;
+    };
+    if let Some(refused) = addressed_member_refusal(violations) {
+        return Some(refused);
     }
+    let stated =
+        ::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding(
+            refusal,
+            input_schemas,
+            str::to_string,
+            |member| lists.get(member).cloned(),
+            is_sensitive_path,
+        )?;
     Some(Refused {
         code: BOUND_REFUSAL_CODE.to_string(),
-        message: without_sensitive_values(violations)?,
+        message: stated.message,
     })
-}
-
-/// The validation layer's own sentence for `violations`, with no `@sensitive` member's
-/// value in it, or `None` when there is nothing to state.
-///
-/// The clause is the framework's, with any echoed sensitive value lifted out of it: the
-/// requirement a caller has to read ("Member must satisfy regular expression
-/// pattern: …") is exactly as stated for every other member, and only the
-/// `Value '<the number>' at` opening becomes `Value at`. The pattern replaced is
-/// built from the SAME two fields the renderer interpolated, so it matches the
-/// echo exactly whatever the value holds.
-fn without_sensitive_values(violations: &[Violation]) -> Option<String> {
-    let mut message = aws_smithy_schema_server::envelope(violations)?;
-    for violation in violations {
-        let Some(value) = violation.value.as_deref() else {
-            continue;
-        };
-        if !is_sensitive_path(&violation.path) {
-            continue;
-        }
-        message = message.replace(
-            &format!("Value '{value}' at '{}'", violation.path),
-            &format!("Value at '{}'", violation.path),
-        );
-    }
-    Some(message)
 }
 
 /// `resp` with the `<RequestId>` element an awsQuery error document carries, when
@@ -271,6 +289,12 @@ struct WithRequestId<Eng: Send + Sync + 'static> {
     /// budgets of [`crate::state::request_quota`] — reach this service's own store. The
     /// operations themselves reach it through the generated entry, which owns its own handle.
     engine: Arc<Eng>,
+    /// The clause halves only the request can state, held because this is the layer that
+    /// HAS the request ([`constraint_refusals`]): a request breaking a modelled constraint
+    /// is refused here, in the same envelope and under the same wording the walk behind it
+    /// would have used. Shared with the link-visit mounting, so a call a client posts and
+    /// the same call written as a link are refused identically.
+    clauses: Arc<constraint_refusals::StatedClauses>,
 }
 
 /// The answer this endpoint gives a request addressing an account it does not serve: the
@@ -351,6 +375,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for WithRequestId<Eng> {
                 return with_request_id(no_account_response());
             }
             let definition = svc.definition();
+            // A request that breaks a modelled constraint is refused BEFORE the operation
+            // reads it, as the framework's own walk would refuse it — here, because the two
+            // halves of a constraint clause that are facts about the REQUEST can only be
+            // read where the request still is ([`constraint_refusals`]).
+            if let Some(response) = self.clauses.refusal(definition, req) {
+                return with_request_id(response);
+            }
             let modeled = definition
                 .protocol()
                 .routing_key(req)
@@ -496,13 +527,17 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // The key the notifications of this service are signed with is the SERVICE's own, so
         // it is generated here rather than on the publish that first needs it.
         crate::state::notification_signature::prepare_signing_key();
+        // ONE table of the clause halves a constraint refusal reads back from the request,
+        // built once and shared by every mounting that serves a modelled call.
+        let clauses = Arc::new(constraint_refusals::stated_clauses::<Eng>());
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             with_request_id: WithRequestId {
                 engine: Arc::clone(&engine),
+                clauses: Arc::clone(&clauses),
             },
             visited_link: VisitedLink {
-                serving: WithRequestId { engine },
+                serving: WithRequestId { engine, clauses },
             },
             signing_certificate: SigningCertificate,
         }
@@ -610,11 +645,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The framework refuses a request that fails a modelled rule before any handler
         // runs; which error SNS names such a refusal by depends on which of its layers
         // judged the request, and a `@sensitive` member's value is never reproduced in
-        // the sentence. See [`sns_refusal`].
-        match refusal {
-            Refusal::Invalid(violations) => sns_refusal(violations),
-            _ => None,
-        }
+        // the sentence. See [`stated_refusal`] — this seam holds no request, so the two
+        // halves of a clause that are facts about the request are left unstated here and
+        // stated in front of the operation ([`constraint_refusals`]).
+        stated_refusal(refusal, &[], &HashMap::new())
     }
 
     fn override_routing_error(

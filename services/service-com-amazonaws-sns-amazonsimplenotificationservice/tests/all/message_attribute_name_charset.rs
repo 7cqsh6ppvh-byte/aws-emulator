@@ -181,7 +181,10 @@ fn borrowed(params: &[(String, String)]) -> Vec<(&str, &str)> {
 
 /// A name carrying a character outside the set is refused the same way by EVERY publishing
 /// call: the attribute rules judge the attribute map alone, so the batched call holds an
-/// entry's attributes to exactly the rules a single publish holds them to.
+/// entry's attributes to exactly the rules a single publish holds them to — reported as the
+/// CALL's refusal where the call published the message, and as that ENTRY's own `Failed` row
+/// where a batch entry carried it ("the result of publishing each message is reported
+/// individually in the response", the `PublishBatch` doc).
 #[tokio::test]
 async fn a_name_outside_the_character_set_is_refused_by_every_publishing_call() {
     let sns = Sns::new();

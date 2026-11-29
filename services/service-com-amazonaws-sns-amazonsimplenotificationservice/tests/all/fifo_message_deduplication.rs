@@ -619,6 +619,10 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
 
         let batched = *action == "PublishBatch";
         let answer = publishing(&sns, &topic, action, params).await;
+        // How many messages this row has refused: a single publish carries the one message
+        // the call is about, a batch the entries it did not publish.
+        let entries = params.iter().filter(|(name, _)| name.ends_with(".Id")).count();
+        let refused = if batched { entries - *published } else { 1 };
         // A batch answers 200 and partitions its entries into `Successful` and `Failed`
         // (the `PublishBatch` doc); a single publish has one message to report on, so the
         // refusal is the call's.
@@ -628,18 +632,21 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
             "case {case:?}: expected {expected_status}, got {} / {}",
             answer.status, answer.body
         );
+        let codes = answer.elements("Code");
         assert_eq!(
-            answer.code(),
-            "InvalidParameter",
-            "case {case:?}: expected the InvalidParameter code, got {}",
+            codes,
+            vec!["InvalidParameter".to_string(); refused],
+            "case {case:?}: expected the InvalidParameter code once per refused message, \
+             got {}",
             answer.body
         );
-        let message = answer.element("Message");
+        let messages = answer.elements("Message");
         assert_eq!(
-            message.as_deref(),
-            Some(NO_DEDUPLICATION_TOKEN_REFUSAL),
-            "case {case:?}: expected the message {NO_DEDUPLICATION_TOKEN_REFUSAL:?}, got \
-             {message:?}"
+            messages,
+            vec![NO_DEDUPLICATION_TOKEN_REFUSAL.to_string(); refused],
+            "case {case:?}: expected the message {NO_DEDUPLICATION_TOKEN_REFUSAL:?} once per \
+             refused message, got {}",
+            answer.body
         );
         if batched {
             // "Specifies whether the error happened due to the caller of the batch API
@@ -690,7 +697,8 @@ async fn either_way_out_the_refusal_names_makes_the_same_publish_succeed() {
         ("PublishBatchRequestEntries.member.2.MessageGroupId", "g1"),
     ];
 
-    // Neither way out taken: both paths refuse, with the one sentence.
+    // Neither way out taken: both paths refuse with the one sentence — the single publish
+    // as the call's own refusal, the batch as the entry's own `Failed` row.
     for (case, action, params) in [
         (
             "the single path before either way out",
@@ -769,8 +777,11 @@ async fn either_way_out_the_refusal_names_makes_the_same_publish_succeed() {
         "every entry of the accepted batch must be reported, got {}",
         batched.body
     );
-    // Four distinct messages were published: the one carrying the supplied id, the one the
-    // topic derived an id for, and the batch's two entries.
+    // Four distinct messages were published: the entry of the first batch that carried the
+    // supplied id, the publish carrying an explicit id, the one the topic derived an id
+    // for, and the second batch's second entry. The second batch's FIRST entry carries the
+    // id the first batch already published under, so it is deduplicated: it is reported
+    // with that message's id and delivered no second time.
     let fanned_out = delivered(&sns, &subscription);
     assert_eq!(
         fanned_out, 4,

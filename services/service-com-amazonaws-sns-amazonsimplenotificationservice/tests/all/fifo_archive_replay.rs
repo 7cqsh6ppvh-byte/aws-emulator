@@ -27,11 +27,11 @@
 
 use serde_json::json;
 use service_com_amazonaws_sns_amazonsimplenotificationservice::state::{
-    REPLAY_SETTLES_AFTER, REPLAY_STATUS_COMPLETED, REPLAY_STATUS_FAILED, REPLAY_STATUS_PENDING,
+    REPLAY_SETTLES_AFTER, REPLAY_STATUS_COMPLETED, REPLAY_STATUS_PENDING,
 };
 
 use crate::sqs_subscription_delivery::{
-    drain, element, emulator, grant_to_sns, set_queue_policy, sns, sqs, Emulator,
+    drain, element, emulator, grant_to_sns, set_queue_policy, sns, sns_call, sqs, Emulator,
 };
 
 /// A FIFO queue called `<name>.fifo` an SNS topic may deliver to, with the queue policy
@@ -356,18 +356,23 @@ fn now_rfc3339() -> String {
         .expect("the clock renders as an RFC 3339 instant")
 }
 
-/// A replay policy that names no window the service can read redelivers nothing and says
-/// so: the replay could not complete, which is what its status reports.
+/// A replay policy that names no window the service can read is refused where it is
+/// written, so no subscription of that topic holds one and nothing is redelivered.
 #[tokio::test]
-async fn a_replay_policy_naming_no_readable_window_reports_a_failed_replay() {
+async fn a_replay_policy_naming_no_readable_window_is_refused_and_redelivers_nothing() {
     let emulator = emulator();
     let (topic, _) = given_archiving_topic(&emulator, "unreadable-window", "1").await;
     publish(&emulator, &topic, "orders", "archived").await;
 
-    // (case, the policy document — each a JSON object the attribute accepts, none of them
-    //  naming an instant the replay can start from)
+    // (case, the policy document) — a JSON object the attribute parses and still no window
+    // a replay could read: no point to start from, a point that is no instant, and a point
+    // that is no string. The sentences each is refused with are the `topic_archive_window`
+    // suite's; what this suite asserts is that nothing of the archive is redelivered.
     let rows: &[(&str, &str)] = &[
-        ("a policy with no starting point", r#"{"PointType":"Timestamp"}"#),
+        (
+            "a policy with no starting point",
+            r#"{"PointType":"Timestamp"}"#,
+        ),
         (
             "a starting point that is not an instant",
             r#"{"PointType":"Timestamp","StartingPoint":"yesterday"}"#,
@@ -380,19 +385,27 @@ async fn a_replay_policy_naming_no_readable_window_reports_a_failed_replay() {
 
     for (index, (case, policy)) in rows.iter().enumerate() {
         let (url, arn) = given_fifo_queue(&emulator, &format!("unreadable-{index:02}")).await;
-        let subscription = subscribe(&emulator, &topic, &arn, Some(policy)).await;
+        let (status, body) = sns_call(
+            &emulator,
+            "Subscribe",
+            &[
+                ("TopicArn", &topic),
+                ("Protocol", "sqs"),
+                ("Endpoint", &arn),
+                ("ReturnSubscriptionArn", "true"),
+                ("Attributes.entry.1.key", "ReplayPolicy"),
+                ("Attributes.entry.1.value", policy),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a window that cannot be read is refused, got {status} / {body}"
+        );
         let replayed = drain(&emulator, &url).await;
         assert!(
             replayed.is_empty(),
-            "case {case:?}: a window that cannot be read redelivers nothing, got \
-             {replayed:?}"
-        );
-        let status = replay_status(&emulator, &subscription).await;
-        assert_eq!(
-            status.as_deref(),
-            Some(REPLAY_STATUS_FAILED),
-            "case {case:?}: a replay that could not read its window has failed, got \
-             {status:?}"
+            "case {case:?}: a refused replay redelivers nothing, got {replayed:?}"
         );
     }
 }
