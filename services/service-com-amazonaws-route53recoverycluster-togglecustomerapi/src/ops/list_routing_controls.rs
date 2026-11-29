@@ -278,10 +278,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let stores = crate::state::stores(&*self.engine).ok_or_else(|| {
             ListRoutingControlsError::from(
                 ListRoutingControlsErrorModeled::InternalServerException(
-                    InternalServerException {
-                        message: "the routing control registry is unavailable".to_string(),
-                        retry_after_seconds: 0,
-                    },
+                    crate::service::handler_refusal::registry_unavailable(),
                 ),
             )
         })?;

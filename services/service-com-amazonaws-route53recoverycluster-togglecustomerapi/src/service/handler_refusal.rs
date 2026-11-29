@@ -11,18 +11,19 @@
 //! (`…ErrorModeled::ValidationException`, `…ErrorModeled::ResourceNotFoundException`), which
 //! is the one part of the answer that is per operation.
 //!
-//! Three refusals of this API are reached from more than one handler, so they live here:
+//! Four refusals of this API are reached from more than one handler, so they live here:
 //!
 //! * [`safety_rule_violation`] — both state updates;
 //! * [`routing_control_not_found`] — the state read and both state updates;
-//! * [`routing_control_state_outside_value_set`] — both state updates.
+//! * [`routing_control_state_outside_value_set`] — both state updates;
+//! * [`registry_unavailable`] — every handler of this API.
 //!
 //! A refusal only ONE operation can answer (the batch quota, a duplicate entry, a batch
 //! spanning two clusters) stays with that operation, where nothing can disagree with it.
 
 use crate::ops::types::{
-    ResourceNotFoundException, ValidationException, ValidationExceptionField,
-    ROUTING_CONTROL_STATE_VALUES,
+    InternalServerException, ResourceNotFoundException, ValidationException,
+    ValidationExceptionField, ROUTING_CONTROL_STATE_VALUES,
 };
 use crate::state::SafetyRuleViolation;
 
@@ -66,6 +67,32 @@ pub fn routing_control_not_found(routing_control_arn: &str) -> ResourceNotFoundE
         message: crate::state::routing_control_not_found_message(routing_control_arn),
         resource_id: routing_control_arn.to_string(),
         resource_type: crate::state::ROUTING_CONTROL_RESOURCE_TYPE.to_string(),
+    }
+}
+
+/// The sentence a request is refused with when the stores this API serves from cannot be
+/// reached at all: the control plane's registry of routing controls and this service's own
+/// switches ([`crate::state::stores`]). It is about the server rather than about the request,
+/// so it carries no value of the request.
+const REGISTRY_UNAVAILABLE_MESSAGE: &str = "the routing control registry is unavailable";
+
+/// The `RetryAfterSeconds` that refusal reports: the modelled member's own default
+/// (`smithy_query(query="shape", shape="InternalServerException", model_path="services/service-com-amazonaws-route53recoverycluster-togglecustomerapi/smithy-model/com-amazonaws-route53recoverycluster-togglecustomerapi.json")`),
+/// which states no wait before a retry.
+const NO_RETRY_HINT: i32 = 0;
+
+/// The refusal a request is answered with when the stores this API reads and writes are not
+/// reachable on the engine it was mounted over.
+///
+/// Nothing about the request can be served without them, so the answer is the modelled SERVER
+/// fault class rather than any refusal of the caller, and every handler of this API — the
+/// state read, the listing and both state updates — states it from here, carrying the same
+/// sentence and the same retry hint.
+#[must_use]
+pub fn registry_unavailable() -> InternalServerException {
+    InternalServerException {
+        message: REGISTRY_UNAVAILABLE_MESSAGE.to_string(),
+        retry_after_seconds: NO_RETRY_HINT,
     }
 }
 
@@ -177,6 +204,25 @@ mod tests {
                  {refusal:?}"
             );
         }
+    }
+
+    /// RULE: the store-unavailable refusal is the modelled server fault with this API's one
+    /// sentence for it and the modelled retry hint, whichever handler could not reach the
+    /// stores — it carries nothing of the request, so there is nothing for it to vary with.
+    #[test]
+    fn the_store_unavailable_refusal_states_one_sentence_and_the_modelled_retry_hint() {
+        let refusal = registry_unavailable();
+        assert_eq!(
+            refusal.message, REGISTRY_UNAVAILABLE_MESSAGE,
+            "case \"the store-unavailable refusal\": expected message \
+             {REGISTRY_UNAVAILABLE_MESSAGE:?}, got {:?}",
+            refusal.message
+        );
+        assert_eq!(
+            refusal.retry_after_seconds, NO_RETRY_HINT,
+            "case \"the store-unavailable refusal\": expected retry hint {NO_RETRY_HINT}, got {}",
+            refusal.retry_after_seconds
+        );
     }
 
     /// RULE: the safety-rule refusal carries the violation's own sentence, is about no
