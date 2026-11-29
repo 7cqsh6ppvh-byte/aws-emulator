@@ -2637,6 +2637,58 @@ pub fn covered_periods(budget: &Budget, now: SystemTime) -> Vec<TimePeriod> {
         .collect()
 }
 
+/// `amount` in the CANONICAL decimal form a figure this service MEASURES is reported in:
+/// the shortest exact decimal that names the value — no digits before the first significant
+/// one, no fractional zeros after the last, and no decimal point left with nothing after
+/// it.
+///
+/// A `Spend$Amount` a caller WROTE is an opaque `NumericValue` string, and every read that
+/// echoes one back (`Budget$BudgetLimit`, each `Budget$PlannedBudgetLimits` entry) reports
+/// it character for character. A figure the SERVICE arrives at is not an echo of anything a
+/// request spelled: it is the value it measured, so it is reported in the one spelling that
+/// value has — the form the `Spend` docs give for a figure of `3 USD` ("an `Amount` of
+/// `3`").
+///
+/// The respelling is done on the DIGITS, never through a numeric type, so it is exact for an
+/// amount of any length or precision — including one carrying more significant digits than
+/// a binary floating-point number holds.
+///
+/// A string that is no `NumericValue` at all (`@pattern ^([0-9]*\.)?[0-9]+$`) names no
+/// decimal value to canonicalise, so it is left exactly as it is.
+pub fn canonical_numeric_value(amount: &str) -> String {
+    let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    // The pattern admits an empty integer part (`.5`) but never an empty fractional one, so
+    // a `.` with nothing after it — like any other spelling the pattern rejects — names no
+    // decimal this respells.
+    let numeric = digits(whole)
+        && digits(fraction)
+        && !fraction.is_empty() == amount.contains('.')
+        && !(whole.is_empty() && fraction.is_empty());
+    if !numeric {
+        return amount.to_string();
+    }
+    let whole = whole.trim_start_matches('0');
+    let fraction = fraction.trim_end_matches('0');
+    // Every digit of the integer part can be an insignificant zero, and the value then
+    // still has an integer part: the zero itself.
+    let whole = if whole.is_empty() { "0" } else { whole };
+    if fraction.is_empty() {
+        whole.to_string()
+    } else {
+        format!("{whole}.{fraction}")
+    }
+}
+
+/// `spend` as a figure this service MEASURED rather than one a caller wrote: the same unit
+/// of measurement, and the amount in the canonical form of [`canonical_numeric_value`].
+fn measured_spend(spend: Spend) -> Spend {
+    Spend {
+        amount: canonical_numeric_value(&spend.amount),
+        unit: spend.unit,
+    }
+}
+
 /// The budgeted and actual amounts `stored` reports for one `period` it covers — "the
 /// amount of cost or usage that you created the budget for, compared to your actual costs
 /// or usage" (`BudgetedAndActualAmounts`).
@@ -2648,13 +2700,17 @@ pub fn covered_periods(budget: &Budget, now: SystemTime) -> Vec<TimePeriod> {
 /// * `BudgetedAmount` is "the amount of cost or usage that you created the budget for" —
 ///   the limit in force while the period ran, which for a `PlannedBudgetLimits` budget is
 ///   the planned entry that period started under ([`planned_limit_in_force`]) and for
-///   every other budget is its one `BudgetLimit`. It is the amount the caller WROTE, in
-///   the spelling they wrote it in: `Spend$Amount` is a decimal STRING
-///   (`NumericValue`, `@pattern ^([0-9]*\.)?[0-9]+$`), so its textual form is part of the
-///   value and no read renders it through a numeric type.
+///   every other budget is its one `BudgetLimit`.
 /// * `ActualAmount` is "your actual costs or usage for a budget period": the cost or usage
 ///   this emulator has attributed to the budget ([`ATTRIBUTED_SPEND_AMOUNT`]), measured in
 ///   the unit that limit names.
+///
+/// Both are figures this record MEASURES over a period that has run, not echoes of a
+/// `Spend$Amount` a request spelled — the record is "the amount of cost or usage that you
+/// created the budget for, COMPARED TO your actual costs or usage" — so each is reported as
+/// the value it is, in the canonical decimal form of [`canonical_numeric_value`]. The
+/// budget's own read is the echo: it reports the `BudgetLimit` and each planned entry in the
+/// spelling the caller wrote.
 ///
 /// Neither is reported for a budget whose read reports no limit at all (the auto-adjusting
 /// budget of [`calculated_spend`]): nothing in such a record names a unit of measurement,
@@ -2671,8 +2727,10 @@ pub fn amounts_in_period(stored: &StoredBudget, period: &TimePeriod) -> Budgeted
     let at = period.start.as_ref().map_or(i64::MIN, |start| start.secs());
     let projected = budget_as_read_at_epoch(&stored.budget, at);
     BudgetedAndActualAmounts {
-        budgeted_amount: projected.budget_limit.clone(),
-        actual_amount: projected.calculated_spend.map(|spend| spend.actual_spend),
+        budgeted_amount: projected.budget_limit.clone().map(measured_spend),
+        actual_amount: projected
+            .calculated_spend
+            .map(|spend| measured_spend(spend.actual_spend)),
         time_period: Some(period.clone()),
     }
 }

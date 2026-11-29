@@ -20,6 +20,13 @@
 //! The second table spans the same rule over the instants a read projection is asked
 //! about, including ones no host clock value can name.
 //!
+//! The third and fourth tables span the FORM those two figures are reported in: each is a
+//! figure the record MEASURES over a period that has run, not an echo of a `Spend$Amount` a
+//! request spelled, so it is reported as the value it is — in the shortest exact decimal
+//! naming that value. Their rows differ along where a written spelling's insignificant
+//! zeros sit, how many digits it carries, and whether the limit was written as one
+//! `BudgetLimit` or as the `PlannedBudgetLimits` entry of the period in progress.
+//!
 //! The harness (`router`, `call`, `civil_secs`, …) is the one `tests/all/budget_lifecycle.rs`
 //! builds, and the history helpers are `tests/all/budget_performance_history.rs`' own.
 
@@ -395,5 +402,146 @@ fn the_read_projection_answers_for_every_instant_it_is_asked_about() {
             "case {case:?}: expected the attributed spend in {unit} at {at}, got {:?}",
             spend.actual_spend
         );
+    }
+}
+
+/// One row of the measured-form tables: a `Spend$Amount` as a request WRITES it, and the
+/// canonical decimal that names the same value. Every spelling here is one the
+/// `NumericValue` `@pattern ^([0-9]*\.)?[0-9]+$` admits
+/// (`smithy_query(query="shape",shape="com.amazonaws.budgets#NumericValue")`), and each
+/// canonical form is written out rather than computed, so the table cannot drift into
+/// agreeing with a wrong implementation.
+const MEASURED_AMOUNTS: &[(&str, &str)] = &[
+    // Already canonical: the form the figure is reported in is the one it was written in.
+    ("250", "250"),
+    ("0.5", "0.5"),
+    ("0", "0"),
+    // A fraction that is nothing but zeros is no fraction at all.
+    ("250.0", "250"),
+    ("250.00", "250"),
+    // Insignificant zeros before the value, after it, and on both sides of it.
+    ("007", "7"),
+    ("0.10", "0.1"),
+    ("0300.50", "300.5"),
+    ("000.000", "0"),
+    // No integer part written at all: the value still has one.
+    (".5", "0.5"),
+    (".500", "0.5"),
+    // More significant digits than a binary floating-point number holds, so a figure
+    // re-rendered through one would come back with different digits.
+    (
+        "12345678901234567890.12345678901234567891",
+        "12345678901234567890.12345678901234567891",
+    ),
+    (
+        "0012345678901234567890.1234567890000",
+        "12345678901234567890.123456789",
+    ),
+];
+
+/// The records `name`'s history reports, which every row below must have at least one of.
+async fn measured(router: &MultiServiceRouter, case: &str, name: &str) -> Vec<Value> {
+    let (status, body) = history(router, &ask(name)).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DescribeBudgetPerformanceHistory to answer 200, got \
+         {status} {body}"
+    );
+    let reported = records(&body);
+    assert!(
+        !reported.is_empty(),
+        "case {case:?}: expected the periods the budget has run for, got {body}"
+    );
+    reported
+}
+
+/// RULE: every record of a performance history reports the figures it measures in canonical
+/// decimal form — the shortest exact decimal naming the value — whatever spelling of that
+/// same value the budget's limit was written in, while the budget's own read still echoes
+/// the spelling it was written in.
+#[tokio::test]
+async fn a_measured_amount_is_reported_in_canonical_decimal_form() {
+    for (written, canonical) in MEASURED_AMOUNTS {
+        // One store per row, so rows cannot see each other's budgets: every request names
+        // the one account this service serves.
+        let router = router();
+        let name = "measured-amount";
+        create(
+            &router,
+            written,
+            &json!({
+                "BudgetName": name,
+                "TimeUnit": "MONTHLY",
+                "BudgetType": "COST",
+                "BudgetLimit": {"Amount": written, "Unit": "USD"},
+                "TimePeriod": {"Start": month_start_offset(-2)},
+            }),
+        )
+        .await;
+
+        // The store holds the spelling the request wrote, and the budget's own read reports
+        // it: the canonical form below is the measurement's form, not the store's.
+        let stored = read(&router, written, name).await;
+        assert_eq!(
+            stored["BudgetLimit"],
+            json!({"Amount": written, "Unit": "USD"}),
+            "case {written:?}: expected the limit to read back as written, got {stored}"
+        );
+
+        for record in &measured(&router, written, name).await {
+            assert_eq!(
+                record["BudgetedAmount"],
+                json!({"Amount": canonical, "Unit": "USD"}),
+                "case {written:?}: expected the budgeted amount {canonical:?}, got {record}"
+            );
+            assert_eq!(
+                record["ActualAmount"],
+                json!({"Amount": ATTRIBUTED_SPEND_AMOUNT, "Unit": "USD"}),
+                "case {written:?}: expected the attributed spend in the limit's unit, got \
+                 {record}"
+            );
+        }
+    }
+}
+
+/// RULE: the same form is reported for a limit written as a `PlannedBudgetLimits` entry —
+/// the figure's form follows from its being measured, not from which member the limit it
+/// was measured against was written in.
+#[tokio::test]
+async fn a_planned_entrys_measured_amount_takes_the_same_form() {
+    for (written, canonical) in MEASURED_AMOUNTS {
+        let router = router();
+        let name = "planned-measured-amount";
+        // "The key is the start of the month, UTC in epoch seconds"
+        // (`Budget$PlannedBudgetLimits`): the month in progress, so the entry in force for
+        // the period the record is about is this one.
+        let key = month_start_offset(0).to_string();
+        create(
+            &router,
+            written,
+            &json!({
+                "BudgetName": name,
+                "TimeUnit": "MONTHLY",
+                "BudgetType": "COST",
+                "PlannedBudgetLimits": {&key: {"Amount": written, "Unit": "USD"}},
+            }),
+        )
+        .await;
+
+        let stored = read(&router, written, name).await;
+        assert_eq!(
+            stored["PlannedBudgetLimits"][&key],
+            json!({"Amount": written, "Unit": "USD"}),
+            "case {written:?}: expected the planned entry to read back as written, got \
+             {stored}"
+        );
+
+        for record in &measured(&router, written, name).await {
+            assert_eq!(
+                record["BudgetedAmount"],
+                json!({"Amount": canonical, "Unit": "USD"}),
+                "case {written:?}: expected the budgeted amount {canonical:?}, got {record}"
+            );
+        }
     }
 }

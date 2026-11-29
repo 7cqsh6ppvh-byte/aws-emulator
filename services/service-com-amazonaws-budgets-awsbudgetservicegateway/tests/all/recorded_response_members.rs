@@ -19,9 +19,9 @@
 //! 3. Every subscriber of a budget ACTION reports the verification state this service
 //!    records for its address, which no request can set; the subscribers of a NOTIFICATION
 //!    report no such member.
-//! 4. A monetary `Spend$Amount` is a decimal STRING, so it reads back in the spelling the
-//!    caller wrote it in, on the budget's own read and on every record of its performance
-//!    history.
+//! 4. A monetary `Spend$Amount` is a decimal STRING, so the budget's own read reports it
+//!    in the spelling the caller wrote it in (what a figure this service MEASURES is
+//!    reported in instead is `tests/all/budget_history_period_amounts.rs`' rule).
 //! 5. An optional collection a read has nothing to report for is left out rather than
 //!    reported empty: `ListTagsForResource` answers a resource holding no tags without the
 //!    `ResourceTags` member.
@@ -998,15 +998,16 @@ async fn a_notifications_subscribers_report_no_verification_state() {
     }
 }
 
-/// RULE: a monetary amount is a decimal STRING, so every read reports it in the spelling
-/// the caller wrote — `Spend$Amount` targets `NumericValue`, a string whose
-/// `@pattern ^([0-9]*\.)?[0-9]+$` admits spellings a numeric round trip would not preserve
-/// (a trailing `.0`, trailing zeros, a leading zero), and nothing in the service renders
-/// an amount through a numeric type.
+/// RULE: a monetary amount a caller WROTE is a decimal STRING, so the budget's own read
+/// reports it in the spelling it was written in — `Spend$Amount` targets `NumericValue`, a
+/// string whose `@pattern ^([0-9]*\.)?[0-9]+$` admits spellings a numeric round trip would
+/// not preserve (a trailing `.0`, trailing zeros, a leading zero), and no read of a stored
+/// limit renders it through a numeric type.
 ///
-/// The rows are those spellings, asserted on the budget's own read AND on the
-/// `BudgetedAmount` of every record of its performance history, which is where the amount
-/// travels furthest from the write that stored it.
+/// The rows are those spellings, asserted on the limit the budget's own read reports and on
+/// the planned entry a planned budget's read echoes back. The figures a performance history
+/// MEASURES are not echoes of a written amount, and the form they take is the rule
+/// `tests/all/budget_history_period_amounts.rs` asserts.
 #[tokio::test]
 async fn every_spelling_of_an_amount_reads_back_exactly_as_it_was_written() {
     // Each spelling is one `NumericValue` the pattern admits and a float round trip would
@@ -1026,38 +1027,39 @@ async fn every_spelling_of_an_amount_reads_back_exactly_as_it_was_written() {
             "case {amount:?}: expected the limit to read back as written, got {read}"
         );
 
-        let (status, body) = call(
+        // The same spelling written as the planned entry of the period in progress: "The
+        // key is the start of the month, UTC in epoch seconds"
+        // (`Budget$PlannedBudgetLimits`), and the read reports that entry as written, as
+        // well as the `BudgetLimit` it derives from it.
+        let planned_name = format!("planned-amount-{amount}");
+        let planned_key = month_start_offset(0).to_string();
+        create(
             &router,
-            "DescribeBudgetPerformanceHistory",
-            &json!({"AccountId": &account_id, "BudgetName": &name}),
+            amount,
+            &account_id,
+            &json!({
+                "BudgetName": &planned_name,
+                "TimeUnit": "MONTHLY",
+                "BudgetType": "COST",
+                "PlannedBudgetLimits": {
+                    &planned_key: {"Amount": amount, "Unit": "USD"}
+                },
+            }),
         )
         .await;
+        let planned_read = describe(&router, amount, &account_id, &planned_name).await;
         assert_eq!(
-            status, 200,
-            "case {amount:?}: expected DescribeBudgetPerformanceHistory to answer 200, got \
-             {status} {body}"
+            planned_read["PlannedBudgetLimits"][&planned_key],
+            json!({"Amount": amount, "Unit": "USD"}),
+            "case {amount:?}: expected the planned entry to read back as written, got \
+             {planned_read}"
         );
-        let records = body["BudgetPerformanceHistory"]["BudgetedAndActualAmountsList"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        assert!(
-            !records.is_empty(),
-            "case {amount:?}: expected the periods the budget has run for, got {body}"
+        assert_eq!(
+            planned_read["BudgetLimit"],
+            json!({"Amount": amount, "Unit": "USD"}),
+            "case {amount:?}: expected the planned entry in force as the limit, got \
+             {planned_read}"
         );
-        for record in &records {
-            assert_eq!(
-                record["BudgetedAmount"],
-                json!({"Amount": amount, "Unit": "USD"}),
-                "case {amount:?}: expected the budgeted amount as written, got {record}"
-            );
-            assert_eq!(
-                record["ActualAmount"],
-                json!({"Amount": ATTRIBUTED_SPEND_AMOUNT, "Unit": "USD"}),
-                "case {amount:?}: expected the attributed spend in the limit's unit, got \
-                 {record}"
-            );
-        }
     }
 }
 
