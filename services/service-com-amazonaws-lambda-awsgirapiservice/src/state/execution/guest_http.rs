@@ -25,7 +25,9 @@
 //!   names no service in its host: WHICH service answers there is what the service that
 //!   opened the listener recorded (`service_common::published_data_planes`) — or a
 //!   PRESIGNED URL on an address of THIS MACHINE, which names the service it was signed
-//!   for in its own query ([`addressed_presigned_url`]). A URL naming
+//!   for in its own query ([`addressed_presigned_url`]), or a DOCUMENT this emulator
+//!   publishes at its own endpoint, which a handler fetches as any client of that endpoint
+//!   does ([`addressed_published_document`]). A URL naming
 //!   none of them is REFUSED and nothing is sent. No host name is resolved and no socket is
 //!   opened on any path: the request is handed to the callback transport, so it cannot leave
 //!   this process.
@@ -34,7 +36,7 @@
 //!   its calls ([`super::aws_api`]), and the authorization headers the guest supplied are
 //!   DROPPED rather than forwarded, so a handler cannot have a request signed as anything
 //!   else. The one address no signature of this host's goes on is a PRESIGNED URL's
-//!   ([`Addressed::presigned_url`]): such a URL is authorized by the credential it was
+//!   ([`Addressed::sent_as_stated`]): such a URL is authorized by the credential it was
 //!   signed with rather than by whoever fetches it, so it is sent as it states itself and is
 //!   verified and authorized by exactly what the front door applies to the same URL fetched
 //!   from outside this process. Every other address, whatever its query carries, is made as
@@ -191,6 +193,7 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
             addressed_resource_plane(sending.url, sending.published, sending.default_region)
         })
         .or_else(|| addressed_presigned_url(sending.url, sending.default_region))
+        .or_else(|| addressed_published_document(sending.url, sending.default_region))
         .ok_or(Refusal::UnknownService)?;
     match ::tokio::time::timeout(
         sending.within,
@@ -224,9 +227,11 @@ struct Addressed {
     target: String,
     /// The Region the signature is scoped to.
     region: String,
-    /// Whether the ADDRESS is a presigned URL's own — the one reading that resolves a
-    /// service from the credential the URL carries ([`addressed_presigned_url`]), and so the
-    /// one request this seam makes with no credential of its own.
+    /// Whether the request is sent EXACTLY AS THE URL STATES IT, with no credential of this
+    /// host on it: a presigned URL's own address ([`addressed_presigned_url`]), and the
+    /// address of a document this emulator publishes at its own endpoint
+    /// ([`addressed_published_document`]), which a client of that endpoint fetches with no
+    /// credential at all — the two requests this seam makes with no credential of its own.
     ///
     /// Such a request is dispatched exactly as the URL states it: the credential the URL
     /// carries is WHO the request is from — "a presigned URL is signed by whoever minted it
@@ -247,7 +252,7 @@ struct Addressed {
     /// before any handler runs. While it verifies none — the default, where it hands out no
     /// credential and checks no signature — no credential presented to it by anything is
     /// verified either, which is the position every other client of the front door is in.
-    presigned_url: bool,
+    sent_as_stated: bool,
 }
 
 /// Read `url` as the address of a service of THIS emulator, or `None` for a URL that names
@@ -263,7 +268,7 @@ fn addressed(url: &str, default_region: &str) -> Option<Addressed> {
             host: authority.to_string(),
             target,
             region: region_of(host).unwrap_or_else(|| default_region.to_string()),
-            presigned_url: false,
+            sent_as_stated: false,
         });
     }
     // A host the front door itself resolves to a service is NOT read here: its reader
@@ -285,7 +290,7 @@ fn addressed(url: &str, default_region: &str) -> Option<Addressed> {
         host: authority.to_string(),
         target,
         region: default_region.to_string(),
-        presigned_url: false,
+        sent_as_stated: false,
     })
 }
 
@@ -350,7 +355,7 @@ fn addressed_resource_plane(
         host: authority.to_string(),
         target,
         region: default_region.to_string(),
-        presigned_url: false,
+        sent_as_stated: false,
     })
 }
 
@@ -422,7 +427,67 @@ fn addressed_presigned_url(url: &str, default_region: &str) -> Option<Addressed>
         host: authority.to_string(),
         target,
         region: default_region.to_string(),
-        presigned_url: true,
+        sent_as_stated: true,
+    })
+}
+
+/// WHERE a fetch of a DOCUMENT this emulator publishes at its OWN ENDPOINT goes, or `None`
+/// for a URL that is no address of this process.
+///
+/// A service hands out the address of a document for its reader to FETCH LATER — a signing
+/// certificate a subscriber verifies a delivered message against, a published policy or
+/// schema — and a handler is one such reader: the message it was POSTed names the address,
+/// and the documented procedure for reading it is to GET that address. The address is this
+/// emulator's OWN endpoint, because that is where the service announcing it is reached; it
+/// names no service in its host and carries no credential, because a published document is
+/// fetched by whoever holds its address and the reader holds no credential for the service
+/// that announced it.
+///
+/// So the request is dispatched to the FRONT DOOR exactly as the URL states it, with no
+/// credential of this host on it ([`Addressed::sent_as_stated`]): what answers is whatever
+/// this emulator serves UNAUTHENTICATED at that address, and every surface that does require
+/// a credential answers this request as it answers any unsigned one. The reading is the LAST
+/// of this seam's, behind the three that name a service and behind the presigned one, so an
+/// address any of them resolves is still resolved by them:
+///
+/// * the host has to be an address of THIS PROCESS ([`addresses_this_process`]), the endpoint
+///   a document of this emulator is published at;
+/// * the address carries NO PORT of its own beyond the default of its scheme, because that is
+///   the form such a document is published in — the addresses AWS publishes its own documents
+///   at carry none, and so does the one this emulator announces to a reader inside it. An
+///   address that DIALS a port is a dialled address, and WHICH service answers at one is the
+///   published-plane register's question ([`addressed_resource_plane`]); a port this emulator
+///   has nothing listening on is reached by nothing, which is what a handler dialling one is
+///   told rather than being answered by the front door;
+/// * a host that NAMES a service is not read here at all: the endpoint-prefix reading above
+///   has already answered for an AWS-shaped one, and a host the FRONT DOOR itself resolves to
+///   a service keeps answering as that service rather than as an address of this process,
+///   which is the same line the presigned reading draws.
+fn addressed_published_document(url: &str, default_region: &str) -> Option<Addressed> {
+    let (authority, target) = authority_and_target(url)?;
+    let host = host_only(authority);
+    if names_a_service(host) || !addresses_this_process(host) {
+        return None;
+    }
+    let (scheme, _) = url.split_once("://")?;
+    let default_port = match scheme.to_ascii_lowercase().as_str() {
+        "http" => DEFAULT_HTTP_PORT,
+        "https" => ::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT,
+        _ => return None,
+    };
+    let dialled = ::service_common::data_plane_addressing::addressed_port(Some(authority));
+    if dialled.is_some_and(|port| port != i32::from(default_port)) {
+        return None;
+    }
+    Some(Addressed {
+        // Nothing of this request is signed, so it is scoped to no service: WHICH service
+        // answers at the address is the front door's own to resolve, exactly as it is for the
+        // same fetch made from outside this process.
+        signing_name: String::new(),
+        host: authority.to_string(),
+        target,
+        region: default_region.to_string(),
+        sent_as_stated: true,
     })
 }
 
@@ -557,10 +622,10 @@ async fn dispatch(
     let mut request = builder
         .body(body.to_vec())
         .map_err(|error| Refusal::NotMade(error.to_string()))?;
-    // A PRESIGNED URL's own address is sent as the URL states itself
-    // ([`Addressed::presigned_url`]); every other address is made as the identity the
+    // An address sent AS THE URL STATES IT carries no credential of this host
+    // ([`Addressed::sent_as_stated`]); every other address is made as the identity the
     // invocation was given, which is the only credential this seam ever puts on a request.
-    if !addressed.presigned_url {
+    if !addressed.sent_as_stated {
         super::aws_api::signed(
             &mut request,
             &addressed.signing_name,
@@ -1920,6 +1985,102 @@ mod tests {
                 Some(expected),
                 "case {case:?}: expected the address to name {expected:?}, got {actual:?}"
             );
+        }
+    }
+
+    /// RULE: a document this emulator publishes at its OWN ENDPOINT is fetched as the URL
+    /// states it — the path and query untouched, no credential on it and no service in its
+    /// scope — and a URL that is no address of this process, or one that DIALS a port of its
+    /// own, is no such fetch. The rows differ along the shape of this machine's address (a
+    /// loopback literal, the loopback name, the IPv6 literal), the scheme and the port the
+    /// address carries (none, the scheme's default, one it dials), the form of the path (a
+    /// published document, a deeper path, one carrying a query), and the addresses that are
+    /// not this process's.
+    #[test]
+    fn a_document_published_at_this_emulators_endpoint_is_fetched_as_stated() {
+        // (case, the URL, the target the fetch is addressed to)
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            (
+                "a certificate on the loopback address with no port, as a published document \
+                 carries none",
+                "https://127.0.0.1/SimpleNotificationService-0123456789abcdef.pem",
+                Some("/SimpleNotificationService-0123456789abcdef.pem"),
+            ),
+            (
+                "the same address writing the default port of its scheme",
+                "https://127.0.0.1:443/SimpleNotificationService-0123456789abcdef.pem",
+                Some("/SimpleNotificationService-0123456789abcdef.pem"),
+            ),
+            (
+                "the loopback name",
+                "https://localhost/SimpleNotificationService-abc.pem",
+                Some("/SimpleNotificationService-abc.pem"),
+            ),
+            (
+                "the IPv6 loopback literal",
+                "https://[::1]/SimpleNotificationService-abc.pem",
+                Some("/SimpleNotificationService-abc.pem"),
+            ),
+            (
+                "a document of this emulator fetched over http",
+                "http://127.0.0.1/published/schema.json",
+                Some("/published/schema.json"),
+            ),
+            (
+                "a document deeper in the path, with a query of its own",
+                "https://127.0.0.1/published/docs/schema.json?version=3",
+                Some("/published/docs/schema.json?version=3"),
+            ),
+            (
+                "an address that DIALS a port, which is the published-plane register's \
+                 question and not this reading's",
+                "https://127.0.0.1:9297/SimpleNotificationService-abc.pem",
+                None,
+            ),
+            (
+                "the same over http, whose default port is the other one",
+                "http://127.0.0.1:443/published/schema.json",
+                None,
+            ),
+            (
+                "an address off this machine",
+                "https://10.1.2.3/SimpleNotificationService-abc.pem",
+                None,
+            ),
+            (
+                "a name that is not this machine's",
+                "https://docs.example.test/SimpleNotificationService-abc.pem",
+                None,
+            ),
+            (
+                "a host that NAMES a service, which the endpoint-prefix reading answers",
+                "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-abc.pem",
+                None,
+            ),
+            (
+                "a name under the loopback zone whose first label names a service, which that \
+                 service's own host reader answers",
+                "https://docs.localhost/published/schema.json",
+                None,
+            ),
+            ("no URL at all", "not a url", None),
+        ];
+        for (case, url, expected) in rows {
+            let addressed = addressed_published_document(url, "us-west-2");
+            let actual = addressed
+                .as_ref()
+                .map(|addressed| addressed.target.as_str());
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected the fetch addressed to {expected:?}, got {actual:?}"
+            );
+            if let Some(addressed) = addressed {
+                assert!(
+                    addressed.sent_as_stated && addressed.signing_name.is_empty(),
+                    "case {case:?}: such a fetch carries no credential and names no service, \
+                     got {addressed:?}"
+                );
+            }
         }
     }
 }

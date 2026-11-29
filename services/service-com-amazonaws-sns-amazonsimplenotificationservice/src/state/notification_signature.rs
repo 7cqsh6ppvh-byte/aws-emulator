@@ -145,8 +145,10 @@ pub enum Recipient {
     ClientOfTheEmulator,
     /// An ENDPOINT THIS EMULATOR SERVES is POSTed the document: a subscribed `http`/`https`
     /// URL, or a subscribed function handed an event record. A request such a subscriber
-    /// makes is carried inside this process and resolved by the service its host NAMES, so
-    /// the address it reaches this service at is this service's own endpoint host.
+    /// makes is carried inside this process and resolved by the HOST it names, so the address
+    /// it reaches this service at is this emulator's own endpoint host — on the default
+    /// `https` port, which is the only port such a fetch can be announced on and the one AWS
+    /// announces these members at.
     EndpointThisEmulatorServes,
 }
 
@@ -378,31 +380,35 @@ fn canonical_string(
 ///   over the endpoint THIS PROCESS IS SERVED AT — the base
 ///   [`::smithy_server_runtime::OperationContext::endpoint`] reports, the data port's own
 ///   published `host[:port]`, which is where every client of this emulator reaches every
-///   service of it, whichever host the request that published the message happened to name;
+///   service of it, whichever host the request that published the message happened to name.
+///   It carries the PORT, because such a reader DIALS the address;
 /// * a [`Recipient::EndpointThisEmulatorServes`] is POSTed the document inside this process
-///   and makes its fetch there too, where a request is resolved by the service its host
-///   NAMES rather than dialled, so the address it reaches this service at is this service's
-///   own endpoint host for the message's Region.
+///   and makes its fetch there too, where a request is resolved by the HOST it names rather
+///   than dialled. So the address it reaches this service at is the HOST this process is
+///   served at, with no port: the port would name nothing a subscriber inside this process
+///   resolves, and a subscriber that performs the documented verification reads the
+///   certificate's address on the DEFAULT `https` port — the form AWS announces these
+///   members at, which carries no port component at all.
 ///
-/// The second is also what the first falls back to for a process served on NO port — a
-/// router embedded in another program, or a test ([`::smithy_server_runtime::UNSERVED_URL_BASE`]
-/// names no address at all) — where every reader of a document is inside the process.
+/// Amazon SNS's own endpoint host for the message's Region is what BOTH fall back to for a
+/// process served on no port — a router embedded in another program, or a test
+/// ([`::smithy_server_runtime::UNSERVED_URL_BASE`] names no address at all) — where every
+/// reader of a document is inside the process and resolves that host there.
 #[must_use]
 pub fn announced_authority(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     recipient: Recipient,
 ) -> String {
-    let service_authority = format!("sns.{region}.amazonaws.com");
-    match recipient {
-        Recipient::EndpointThisEmulatorServes => service_authority,
-        Recipient::ClientOfTheEmulator => {
-            ::service_common::data_plane_addressing::served_endpoint_authority(
-                ctx.endpoint().as_str(),
-            )
-            .unwrap_or(service_authority)
+    let served =
+        ::service_common::data_plane_addressing::served_endpoint_authority(ctx.endpoint().as_str());
+    let announced = served.map(|authority| match recipient {
+        Recipient::ClientOfTheEmulator => authority,
+        Recipient::EndpointThisEmulatorServes => {
+            ::service_common::data_plane_addressing::host_only(&authority).to_string()
         }
-    }
+    });
+    announced.unwrap_or_else(|| format!("sns.{region}.amazonaws.com"))
 }
 
 /// Whether `method` and `uri` address the signing certificate this service publishes, so

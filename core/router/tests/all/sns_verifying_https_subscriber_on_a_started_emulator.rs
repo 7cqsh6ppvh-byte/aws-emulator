@@ -15,12 +15,14 @@
 //!
 //! RULE: one document SNS delivers names ONE authority in every URL member it carries — its
 //! `SigningCertURL` beside the `SubscribeURL`/`UnsubscribeURL` the token travels in — that
-//! authority is this service's own endpoint host for the message's Region, and the certificate
-//! is SERVED there to the subscriber's own fetch, so the signature verifies and the delivery
-//! is admitted. A document announcing an address the subscriber's fetch cannot reach is
-//! refused whatever the signature over it says, and the `Token` a confirmation carries then
-//! never reaches the endpoint — which is the only path a subscription to a URL has to
-//! `ConfirmSubscription`.
+//! authority is the HOST this emulator is SERVED at on the default `https` port, which is the
+//! address the subscriber reaches this service at and the same one the client that configured
+//! the subscription reaches it at, and the certificate is SERVED there to the subscriber's own
+//! fetch, so the signature verifies and the delivery is admitted. A document announcing an
+//! address the subscriber's fetch cannot reach, or a host other than the one it reaches this
+//! service at, is refused whatever the signature over it says, and the `Token` a confirmation
+//! carries then never reaches the endpoint — which is the only path a subscription to a URL
+//! has to `ConfirmSubscription`.
 //!
 //! The owning crate's `signing_certificate_address` suite spans the authorities a publishing
 //! client can reach and the kinds of document the members travel in, on a router it assembles
@@ -162,7 +164,10 @@ def refusal(document):
     members = SIGNED_MEMBERS.get(document.get("Type"))
     if members is None:
         return "no signed member set for Type %r" % (document.get("Type"),)
-    announced = "sns.%s.amazonaws.com" % (document.get("TopicArn", "").split(":")[3],)
+    # The host this subscriber reaches Amazon SNS at, which is the one every URL member of a
+    # document delivered to it names: a published document's address is on this emulator's own
+    # endpoint host, and a subscriber that verifies a delivery admits no other.
+    announced = os.environ["CERT_HOST"]
     address = urllib.parse.urlparse(document.get("SigningCertURL") or "")
     if address.scheme != "https":
         return "SigningCertURL is not https: %r" % (document.get("SigningCertURL"),)
@@ -258,8 +263,10 @@ fn lambda(emulator: &Started, method: &str, path: &str, body: Option<&Value>) ->
 }
 
 /// The stack this suite deploys: the execution role the handler's own write is judged against,
-/// and the verifying function running as it.
-fn wiring(queue_url: &str) -> Value {
+/// and the verifying function running as it. `cert_host` is the host this subscriber reaches
+/// this emulator at, which is the host every URL member of a document delivered to it must
+/// name.
+fn wiring(queue_url: &str, cert_host: &str) -> Value {
     json!({
         "AWSTemplateFormatVersion": "2010-09-09",
         "Resources": {
@@ -296,7 +303,9 @@ fn wiring(queue_url: &str) -> Value {
                     "Handler": "index.handler",
                     "Role": { "Fn::GetAtt": ["VerifierRole", "Arn"] },
                     "Timeout": 60,
-                    "Environment": { "Variables": { "QUEUE_URL": queue_url } },
+                    "Environment": {
+                        "Variables": { "QUEUE_URL": queue_url, "CERT_HOST": cert_host },
+                    },
                     "Code": { "ZipFile": VERIFYING_SUBSCRIBER },
                 },
             },
@@ -340,6 +349,17 @@ fn reported(emulator: &Started, capture_url: &str, expected: usize) -> Vec<Value
     }
 }
 
+/// The HOST a client reaches this emulator at, out of the `host:port` it is served on: what a
+/// client's own calls are addressed to, and so the host a document this emulator publishes for
+/// that client's subscriber to fetch has to name.
+fn reached_host(emulator: &Started) -> String {
+    let authority = emulator.authority();
+    match authority.rsplit_once(':') {
+        Some((host, _port)) => host.to_string(),
+        None => authority,
+    }
+}
+
 /// Stand up the endpoint and answer the capture queue's url beside the function URL the
 /// subscription addresses.
 fn given_verifier(emulator: &Started, case: &str) -> (String, String) {
@@ -353,7 +373,12 @@ fn given_verifier(emulator: &Started, case: &str) -> (String, String) {
         .unwrap_or_else(|| panic!("the capture queue reports no url, got {created}"))
         .to_string();
 
-    let outputs = deployed(emulator, case, STACK, &wiring(&capture_url).to_string());
+    let outputs = deployed(
+        emulator,
+        case,
+        STACK,
+        &wiring(&capture_url, &reached_host(emulator)).to_string(),
+    );
     let function = output(&outputs, case, "FunctionName");
 
     // An invocation needs the function Active, which is a span the service owes.

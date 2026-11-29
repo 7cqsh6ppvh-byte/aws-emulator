@@ -118,9 +118,31 @@ pub(crate) struct Emulator {
 }
 
 pub(crate) fn emulator() -> Emulator {
+    built(None)
+}
+
+/// The same three services, published at `served_at` — the base URL the data port of a SERVED
+/// process is reached at, which the core records on the router the moment it starts serving.
+///
+/// `pub(crate)`: a suite about what a delivery ANNOUNCES to a subscriber needs the process to
+/// be served somewhere, because the address every URL member of a delivered document names is
+/// the address its recipient reaches this service at
+/// (`state::notification_signature::announced_authority`), and an unserved router names no
+/// address at all.
+pub(crate) fn emulator_served_at(served_at: &str) -> Emulator {
+    built(Some(served_at))
+}
+
+fn built(served_at: Option<&str>) -> Emulator {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
+    if let Some(base) = served_at {
+        router.set_url_base(
+            smithy_server_runtime::EndpointUrl::parse(base)
+                .unwrap_or_else(|| panic!("the published base {base:?} must be an endpoint URL")),
+        );
+    }
     router.register_service(
         service_com_amazonaws_sns_amazonsimplenotificationservice::EmulatedService::new(
             Arc::clone(&engine),

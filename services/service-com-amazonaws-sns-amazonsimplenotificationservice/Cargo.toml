@@ -103,6 +103,9 @@ time = { version = "0.3", default-features = false, features = ["std"] }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# The one integration-test target is `tests/all/main.rs`, which declares every suite beside
+# it: `automod::dir!` is what reads the directory, so a new suite needs no declaration.
+automod = { workspace = true }
 # Amazon Data Firehose and Amazon S3 are mounted beside SNS on one engine in the
 # firehose-subscription delivery tests, because a `firehose` subscription's endpoint is a
 # delivery stream and what that stream was given is read where a client reads it: in the

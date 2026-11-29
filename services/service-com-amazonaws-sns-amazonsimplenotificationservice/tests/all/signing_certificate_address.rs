@@ -9,13 +9,14 @@
 //! RECIPIENT OF THAT DOCUMENT reaches this service at, whatever address the client that
 //! published the message itself reached it at. For a document a CLIENT OF THIS EMULATOR reads
 //! out of the resource it was delivered into — the body of a message on a queue — that is the
-//! address this process is SERVED at; for one POSTed to an endpoint this emulator serves
-//! itself — a subscribed URL, or a function handed an event record — it is Amazon SNS's own
-//! endpoint host for the Region the TOPIC is in, `sns.<region>.amazonaws.com` as an `https`
-//! URL on the default port, since a request such a subscriber makes is resolved inside this
-//! process by the service its host names. The two readings coincide on a router served on NO
-//! port, which is what every row below that publishes no base drives: there every reader of a
-//! document is inside the process. The certificate's path names the certificate file
+//! `host:port` this process is SERVED at, which such a reader dials; for one POSTed to an
+//! endpoint this emulator serves itself — a subscribed URL, or a function handed an event
+//! record — it is the HOST this process is served at as an `https` URL on the default port,
+//! since a request such a subscriber makes is resolved inside this process by the host it
+//! names. Both fall back to Amazon SNS's own endpoint host for the Region the TOPIC is in,
+//! `sns.<region>.amazonaws.com`, on a router served on NO port — which is what every row
+//! below that publishes no base drives: there every reader of a document is inside the
+//! process and resolves that host there. The certificate's path names the certificate file
 //! (`/SimpleNotificationService-<id>.pem`), and an UNAUTHENTICATED fetch of that URL answers
 //! the X.509 certificate whose public key verifies the message's signature.
 //!
@@ -1099,22 +1100,24 @@ async fn every_url_member_names_the_address_this_emulator_is_served_at() {
     }
 }
 
-/// The handler of an `https` subscriber that does what the Developer Guide tells a subscriber
-/// to do before trusting anything it was POSTed, and ADMITS only what passes: it reads
-/// `SigningCertURL` out of the document, requires it to be `https` on this service's own
-/// endpoint host for the Region the message's `TopicArn` names with no port other than the
-/// default and the certificate file for a path, FETCHES it over its own HTTP client, rebuilds
-/// the canonical string the document's `Type` selects, and verifies the RSASSA-PKCS1-v1_5
-/// signature with the public key of the certificate it fetched. It reports every request on
-/// the capture queue whose url is formatted into it — with the reason it refused one, or an
-/// empty reason for one it admitted — and answers 200 only for a document it admitted, 403
-/// for every other, which is what a webhook that verifies its deliveries does.
+/// What an `https` subscriber does to a delivery before trusting anything in it, as the
+/// Developer Guide tells one to: it reads `SigningCertURL` out of the document, requires it to
+/// be `https` on the host it reaches this service at — `{announced_host}`, formatted in by
+/// whoever stands the subscriber up — with no port other than the default and the certificate
+/// file for a path, FETCHES it over its own HTTP client, rebuilds the canonical string the
+/// document's `Type` selects, and verifies the RSASSA-PKCS1-v1_5 signature with the public key
+/// of the certificate it fetched. `refusal(document)` answers WHY such a subscriber refuses a
+/// document, or an empty reason for one it admits.
 ///
 /// Written out here rather than asked of a library because the guest's own standard library
 /// is what a handler has: the digests are `hashlib`'s, the arithmetic is Python's, and what is
 /// written is the DER walk to the certificate's public key and the padding layout RFC 8017
 /// section 9.2 fixes.
-const VERIFYING_SUBSCRIBER: &str = r#"
+///
+/// `pub(crate)`: the suite that drives the same verifying subscriber of a SERVED emulator
+/// (`verified_https_delivery.rs`) performs the one verification written here rather than a
+/// second copy of it, so the two cannot drift apart.
+pub(crate) const SIGNATURE_VERIFIER: &str = r#"
 import base64
 import hashlib
 import json
@@ -1216,7 +1219,7 @@ def refusal(document):
     members = SIGNED_MEMBERS.get(document.get("Type"))
     if members is None:
         return "no signed member set for Type %r" % (document.get("Type"),)
-    announced = "sns.%s.amazonaws.com" % (document.get("TopicArn", "").split(":")[3],)
+    announced = "{announced_host}"
     address = urllib.parse.urlparse(document.get("SigningCertURL") or "")
     if address.scheme != "https":
         return "SigningCertURL is not https: %r" % (document.get("SigningCertURL"),)
@@ -1242,7 +1245,13 @@ def refusal(document):
     if not verifies(pem, document.get("SignatureVersion"), canonical, signature):
         return "the signature does not verify against the fetched certificate"
     return ""
+"#;
 
+/// The handler of such a subscriber: it reports every request on the capture queue whose url
+/// is formatted into it — with the reason it refused one, or an empty reason for one it
+/// admitted — and answers 200 only for a document it admitted, 403 for every other, which is
+/// what a webhook that verifies its deliveries does.
+const VERIFYING_SUBSCRIBER_HANDLER: &str = r#"
 
 def lambda_handler(event, context):
     body = event.get("body") or ""
@@ -1273,7 +1282,9 @@ const REPORT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25
 
 /// The next `expected` reports the verifying subscriber wrote, each DELETED as it is read so a
 /// later wait sees only later ones.
-async fn reported(
+///
+/// `pub(crate)` for the reason [`SIGNATURE_VERIFIER`] is.
+pub(crate) async fn reported(
     emulator: &crate::lambda_subscription_delivery::Emulator,
     capture_url: &str,
     expected: usize,
@@ -1339,10 +1350,18 @@ async fn a_verifying_https_subscriber_admits_what_it_is_posted() {
     let emulator = delivery_emulator();
     let (capture_url, _capture_arn) = capture_queue(&emulator, "verified-capture").await;
     let function = "verifying-subscriber";
+    // This router is served on no port, so the host such a subscriber reaches this service at
+    // is Amazon SNS's own endpoint host for the message's Region, which is what the delivery
+    // announces its URL members at ([`state::notification_signature::announced_authority`]).
     given_function_running(
         &emulator,
         function,
-        &VERIFYING_SUBSCRIBER.replace("{queue_url}", &capture_url),
+        &format!("{SIGNATURE_VERIFIER}{VERIFYING_SUBSCRIBER_HANDLER}")
+            .replace("{queue_url}", &capture_url)
+            .replace(
+                "{announced_host}",
+                &format!("sns.{DEFAULT_VISIT_REGION}.amazonaws.com"),
+            ),
     )
     .await;
     let sink = given_function_url(&emulator, function).await;
