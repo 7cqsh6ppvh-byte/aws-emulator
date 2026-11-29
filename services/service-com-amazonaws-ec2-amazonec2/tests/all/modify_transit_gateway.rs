@@ -52,6 +52,14 @@ fn past_the_transition() -> Duration {
     TRANSITION_DELAY + Duration::from_millis(250)
 }
 
+/// Long enough past the span a clock-owed move takes that it is certainly overdue: the deadline
+/// the encryption poll below gives up at. Generous, because what is under test is the state the
+/// gateway SETTLES in rather than how fast it gets there.
+const ENCRYPTION_MOVE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long that poll waits between two looks at the gateway.
+const ENCRYPTION_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
 /// The description every gateway in this suite is created with, so a row that changes it is
 /// visibly different from one that leaves it alone.
 const BASELINE_DESCRIPTION: &str = "the hub gateway";
@@ -1202,13 +1210,14 @@ async fn encryption_support_walks_the_published_states() {
     let (router, _engine) = emulator();
     let transit_gateway_id = create_ok("the gateway", &router, &baseline_params()).await;
 
-    // Nothing in a create asks for VPC Encryption Control, so the gateway reports no
-    // encryption state at all until a modification asks for one.
+    // Nothing in a create asks for VPC Encryption Control (`TransitGatewayRequestOptions`
+    // carries no such member), and the member reports "the current encryption state of the
+    // resource" — so a created gateway reports the state it is IN, `disabled`.
     let created = describe_ok("the gateway", &router, &transit_gateway_id).await;
     assert_eq!(
-        encryption_state("the gateway", &created),
-        None,
-        "a created gateway must report no encryption state: {created}"
+        encryption_state("the gateway", &created).as_deref(),
+        Some(ENCRYPTION_STATE_DISABLED),
+        "a created gateway must report the encryption state it is in: {created}"
     );
 
     // (case, the value asked for, the state answered, the state the clock then owes)
@@ -1258,15 +1267,22 @@ async fn encryption_support_walks_the_published_states() {
              {actual:?} in {answered}"
         );
 
-        tokio::time::sleep(past_the_transition()).await;
-        let read = describe_ok(case, &router, &transit_gateway_id).await;
-        let settled = encryption_state(case, &read);
-        assert_eq!(
-            settled.as_deref(),
-            Some(settled_state),
-            "case {case:?}: the clock owed the encryption state {settled_state:?}, got \
-             {settled:?} in {read}"
-        );
+        // The CONDITION is what is waited for, never a span of the clock, so nothing here
+        // depends on how fast the host applies a move the clock owes.
+        let deadline = tokio::time::Instant::now() + ENCRYPTION_MOVE_DEADLINE;
+        loop {
+            let read = describe_ok(case, &router, &transit_gateway_id).await;
+            let settled = encryption_state(case, &read);
+            if settled.as_deref() == Some(settled_state) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "case {case:?}: the clock owed the encryption state {settled_state:?}, got \
+                 {settled:?} in {read}"
+            );
+            tokio::time::sleep(ENCRYPTION_POLL_INTERVAL).await;
+        }
     }
 }
 

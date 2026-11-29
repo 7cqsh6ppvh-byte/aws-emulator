@@ -1819,6 +1819,11 @@ pub fn canonical_transit_gateway_cidr_blocks<E>(
 /// * `MulticastSupport` — multicast is a gateway the caller asks for, so `disable`.
 /// * `AmazonSideAsn` — [`DEFAULT_AMAZON_SIDE_ASN`].
 ///
+/// `EncryptionSupport` is not a member a request can carry
+/// (`smithy_query(query="shape",shape="TransitGatewayRequestOptions")`): it reports "the
+/// current encryption state of the resource", so a fresh gateway reports
+/// [`ENCRYPTION_STATE_DISABLED`] and only `ModifyTransitGateway` moves it on.
+///
 /// A value outside the published range or an unknown enum member is REFUSED rather than
 /// defaulted, so a typo never reads as "the default". The two default-route-table ids are
 /// left absent: only [`ComAmazonawsEc2Amazonec2State::insert_transit_gateway`], which
@@ -1875,10 +1880,19 @@ pub fn transit_gateway_options<E>(
             OPTION_DISABLE,
         )?),
         // "Defines if the Transit Gateway supports VPC Encryption Control"
-        // (`TransitGatewayOptions$EncryptionSupport`): nothing in this request asks for
-        // VPC Encryption Control, and no operation that would turn it on is implemented,
-        // so no encryption state is reported rather than an invented one.
-        encryption_support: None,
+        // (`TransitGatewayOptions$EncryptionSupport`) reports "the current encryption state
+        // of the resource" (`EncryptionSupport$EncryptionState`), and
+        // `TransitGatewayRequestOptions` carries no member that asks for it — so a gateway a
+        // create has just minted is in the `EncryptionStateValue` catalog's
+        // [`ENCRYPTION_STATE_DISABLED`], which only `ModifyTransitGateway` moves it out of.
+        encryption_support: Some(EncryptionSupport {
+            encryption_state: Some(ENCRYPTION_STATE_DISABLED.to_string()),
+            // "A message describing the encryption state"
+            // (`EncryptionSupport$StateMessage`): nothing has gone wrong with a gateway
+            // that has simply never had encryption turned on, so there is nothing to
+            // describe.
+            state_message: None,
+        }),
     })
 }
 
