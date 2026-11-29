@@ -10,8 +10,13 @@
 //! Two things follow, and both are properties of the stored record rather than of the
 //! projection:
 //!
-//! * the member is PRESENT only for a listing the source keeps a reviews page for, because
-//!   its absence is what tells a client not to render a "read the reviews" link at all; and
+//! * the member is PRESENT wherever the source HAS reviews of that listing to be accessed —
+//!   it reports how many it holds in `totalReviews`, and this emulator serves the page they
+//!   are read at, so a summary reporting reviews states where they are read instead of
+//!   leaving a client that renders a "read the reviews" link with nothing to link to. A
+//!   source holding none for the listing (`totalReviews` zero) has no page of reviews at
+//!   all, and the member is then absent, which is what tells that client to render no link;
+//!   and
 //! * where it is present it is the page of THAT listing's reviews, one address per listing,
 //!   never one address shared by every listing in the catalog.
 //!
@@ -78,29 +83,37 @@ pub struct ReviewRecord {
     /// One entry per review source, with the ratings that source reports.
     summary: ReviewSummary,
     /// The reviews list each source keeps for this listing, keyed by `sourceId`. A source
-    /// that keeps none for it has no entry, and then its summary carries no `sourceUrl`.
+    /// holding no reviews of it has no entry, and then its summary carries no `sourceUrl`.
     reviews_lists: BTreeMap<String, String>,
 }
 
 impl ReviewRecord {
-    /// Store `summary` as what this listing's review sources report about it. The record
-    /// keeps no reviews page until one is recorded ([`Self::keeping`]), so a listing
-    /// announces none unless the catalog holds one.
+    /// Store `summary` as what the review sources of the listing `listing_id` report about
+    /// it, with the reviews list each of them that HOLDS reviews of it keeps.
+    ///
+    /// Which sources those are is read off the summary itself: a source states in
+    /// `totalReviews` how many reviews of this listing it holds, and the reviews it holds are
+    /// read at a page this emulator serves ([`reviews_page_url`]), so the record keeps a
+    /// reviews list for every source reporting at least one — one list per listing per
+    /// source — and none for a source reporting zero, which has no page of reviews to be
+    /// read at.
     #[must_use]
-    pub fn new(summary: ReviewSummary) -> Self {
+    pub fn of_listing(listing_id: &str, summary: ReviewSummary) -> Self {
+        let reviews_lists = summary
+            .review_source_summaries
+            .iter()
+            .filter(|source| source.total_reviews > 0)
+            .map(|source| {
+                (
+                    source.source_id.clone(),
+                    reviews_list_id(listing_id, &source.source_id),
+                )
+            })
+            .collect();
         Self {
             summary,
-            reviews_lists: BTreeMap::new(),
+            reviews_lists,
         }
-    }
-
-    /// Record that the source `source_id` keeps the reviews list `reviews_list_id` for this
-    /// listing, which is the page its `sourceUrl` then announces.
-    #[must_use]
-    pub fn keeping(mut self, source_id: &str, reviews_list_id: String) -> Self {
-        self.reviews_lists
-            .insert(source_id.to_string(), reviews_list_id);
-        self
     }
 
     /// The summary as the catalog holds it, which is what the rating a listing is filtered and
@@ -113,7 +126,7 @@ impl ReviewRecord {
     /// This summary as it is ANNOUNCED on `endpoint_base`: each source's stored entry,
     /// carrying the address this emulator serves
     /// that source's reviews page for this listing at — and no such member at all for a
-    /// source the record keeps no page for.
+    /// source holding no reviews of it.
     #[must_use]
     pub fn announced(&self, endpoint_base: &str) -> ReviewSummary {
         let mut summary = self.summary.clone();
@@ -127,7 +140,7 @@ impl ReviewRecord {
     }
 
     /// The reviews list the source `source_id` keeps for this listing, or `None` when it
-    /// keeps none.
+    /// holds no reviews of it.
     #[must_use]
     pub fn reviews_list(&self, source_id: &str) -> Option<&str> {
         self.reviews_lists.get(source_id).map(String::as_str)
@@ -242,4 +255,88 @@ pub fn reviews_page_not_found_page() -> String {
      <title>AWS Marketplace reviews</title>\n</head>\n<body>\n\
      <h1>No such reviews page</h1>\n</body>\n</html>\n"
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One source summary as a catalog row states it: how many reviews of the listing that
+    /// source holds, and the rating it reports over them.
+    fn source(total_reviews: i64, average_rating: &str) -> ReviewSourceSummary {
+        let (source_id, source_name) = REVIEW_SOURCE;
+        ReviewSourceSummary {
+            source_name: source_name.to_string(),
+            source_id: source_id.to_string(),
+            source_url: None,
+            average_rating: average_rating.to_string(),
+            total_reviews,
+        }
+    }
+
+    /// RULE: a source summary announces the page its reviews are read at exactly where it
+    /// HOLDS reviews of that listing, and the page it announces is that listing's own.
+    ///
+    /// The rows differ along what the rule generalises over: how many reviews the source
+    /// holds (many, one, none), and a record carrying no source summary at all.
+    #[test]
+    fn a_source_announces_its_page_exactly_where_it_holds_reviews() {
+        const BASE: &str = "https://127.0.0.1:9297";
+        let rows: &[(&str, &str, Vec<ReviewSourceSummary>, bool)] = &[
+            (
+                "a source holding many reviews",
+                "l-0001-analytics",
+                vec![source(120, "4.6")],
+                true,
+            ),
+            (
+                "a source holding one review",
+                "l-0002-firewall",
+                vec![source(1, "5.0")],
+                true,
+            ),
+            (
+                "a source holding none",
+                "l-0003-datafeed",
+                vec![source(0, "0.0")],
+                false,
+            ),
+            (
+                "a record carrying no source at all",
+                "l-0004-mlkit",
+                Vec::new(),
+                false,
+            ),
+        ];
+        for (case, listing_id, sources, announces) in rows {
+            let record = ReviewRecord::of_listing(
+                listing_id,
+                ReviewSummary {
+                    review_source_summaries: sources.clone(),
+                },
+            );
+            let announced = record.announced(BASE);
+            for source in &announced.review_source_summaries {
+                let expected = announces.then(|| {
+                    reviews_page_url(BASE, &reviews_list_id(listing_id, &source.source_id))
+                });
+                assert_eq!(
+                    source.source_url, expected,
+                    "case {case:?}: expected the announced page {expected:?}, got {:?}",
+                    source.source_url
+                );
+            }
+            assert_eq!(
+                announced.review_source_summaries.len(),
+                sources.len(),
+                "case {case:?}: announcing a page changes no source the record holds"
+            );
+            assert_eq!(
+                record.reviews_list(REVIEW_SOURCE.0).is_some(),
+                *announces,
+                "case {case:?}: the record keeps a reviews list exactly where the source holds \
+                 reviews"
+            );
+        }
+    }
 }

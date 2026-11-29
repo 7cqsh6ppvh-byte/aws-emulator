@@ -11,10 +11,10 @@
 //! * `logoThumbnailUrl` (required) is the listing's own logo address on this emulator's
 //!   endpoint, one per listing, carrying nothing of the text the listing is displayed by, and
 //!   a fetch of it is answered here with the image;
-//! * `ReviewSourceSummary$sourceUrl` (optional) is present only for a listing the source keeps
-//!   a reviews page for, is that listing's own page, and a fetch of it is answered here with
-//!   the page; for a listing the source keeps none for, the member is absent and the address it
-//!   would have is served as nothing.
+//! * `ReviewSourceSummary$sourceUrl` (optional) is present wherever the listing's review
+//!   source holds reviews of it — `totalReviews` is how many it holds — is that listing's own
+//!   page, and a fetch of it is answered here with the page; for a source holding none, the
+//!   member is absent and the address it would have is served as nothing.
 //!
 //! Every suite drives real HTTP requests through the `MultiServiceRouter`, so the protocol, the
 //! routing table and the handlers are all exercised, and the published addresses are fetched
@@ -372,15 +372,14 @@ async fn a_listings_logo_address_is_the_same_one_every_operation_announces() {
     }
 }
 
-/// RULE: `sourceUrl` is announced only for a listing its review source keeps a reviews page
-/// for, is THAT listing's own page on this emulator's endpoint, and a fetch of it is answered
-/// here with the page; where the record keeps none, the member is absent and the address it
-/// would have serves nothing.
+/// RULE: `sourceUrl` is announced wherever a listing's review source holds reviews of it, is
+/// THAT listing's own page on this emulator's endpoint, and a fetch of it is answered here
+/// with the page; where the source holds none, the member is absent and the address it would
+/// have serves nothing.
 ///
-/// Rows: every summary of a whole catalog page, which holds records both with and without a
-/// reviews page, over each endpoint base.
+/// Rows: every summary of a whole catalog page, over each endpoint base.
 #[tokio::test]
-async fn a_reviews_page_is_announced_only_where_the_record_keeps_one() {
+async fn a_reviews_page_is_announced_wherever_the_source_holds_reviews() {
     let (source_id, source_name) = REVIEW_SOURCE;
     for base in ENDPOINT_BASES {
         let router = router_served_at(base);
@@ -403,9 +402,19 @@ async fn a_reviews_page_is_announced_only_where_the_record_keeps_one() {
                 "case {base:?} {listing_id}: expected the source's name, got {source}"
             );
 
-            // The page this listing's reviews would be read at, whether or not the record keeps
-            // one: the reviews list that source keeps for THIS listing.
+            // The page this listing's reviews would be read at, whether or not the source holds
+            // reviews of it: the reviews list that source keeps for THIS listing.
             let page_url = reviews_page_url(base, &reviews_list_id(&listing_id, source_id));
+            let reported = source
+                .get("totalReviews")
+                .and_then(Value::as_i64)
+                .unwrap_or_default();
+            assert_eq!(
+                source_url.is_some(),
+                reported > 0,
+                "case {base:?} {listing_id}: a source reporting {reported} reviews must announce \
+                 where they are read exactly where it holds some, got {source_url:?}"
+            );
             let Some(published) = source_url else {
                 let page = fetch(&router, "GET", &page_url).await;
                 assert_eq!(
@@ -476,10 +485,10 @@ async fn a_reviews_page_is_announced_only_where_the_record_keeps_one() {
         }
 
         assert!(
-            !announced.is_empty() && withheld > 0,
-            "case {base:?}: the catalog must hold listings whose source keeps a reviews page and \
-             listings whose source keeps none, so the presence of sourceUrl carries information, \
-             got {} announced and {withheld} withheld",
+            !announced.is_empty() && withheld == 0,
+            "case {base:?}: every listing of this catalog is one its review source holds reviews \
+             of, so every summary announces where they are read, got {} announced and {withheld} \
+             withheld",
             announced.len()
         );
     }
@@ -500,6 +509,7 @@ async fn get_listing_and_search_listings_report_one_reviews_record() {
 
     let mut with_page = 0_usize;
     let mut without_page = 0_usize;
+
     for summary in sampled {
         let listing_id = text(&summary, "listingId");
         let listing = ok(
@@ -527,9 +537,10 @@ async fn get_listing_and_search_listings_report_one_reviews_record() {
         }
     }
     assert!(
-        with_page > 0 && without_page > 0,
-        "case the sampled listings: both a listing whose source keeps a reviews page and one \
-         whose source keeps none must be covered, got {with_page} with and {without_page} without"
+        with_page > 0 && without_page == 0,
+        "case the sampled listings: every listing whose source holds reviews must announce the \
+         page they are read at through both operations, got {with_page} with and \
+         {without_page} without"
     );
 }
 

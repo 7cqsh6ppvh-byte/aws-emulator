@@ -855,7 +855,7 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
     /// is composed here from the record's own stored media ([`LogoMedia::announced`]) and
     /// reviews ([`ReviewRecord::announced`]) on the address this process answers requests at,
     /// and
-    /// `sourceUrl` is absent for a source the record keeps no reviews page for. Every other
+    /// `sourceUrl` is absent for a source holding no reviews of the listing. Every other
     /// member is the stored record's, unchanged ([`Self::listing_content`]).
     pub fn listing_summary(
         &self,
@@ -2370,35 +2370,28 @@ fn purchase_option_badge(badge_type: &str, display_name: &str) -> PurchaseOption
 }
 
 /// What the catalog's review source holds for the listing `listing_id`: the ratings it
-/// reports, and — when `keeps_reviews_page` — the reviews list that source keeps for THIS
-/// listing, which is the page its `sourceUrl` announces.
+/// reports, and the reviews list it keeps for THIS listing wherever it holds reviews of it,
+/// which is the page its `sourceUrl` announces.
 ///
-/// `sourceUrl` is optional, so the record decides whether the listing has one at all: a
-/// source that keeps no reviews page for a listing is recorded with none, and the member is
-/// then absent rather than carrying a page shared with every other listing. The address
-/// itself is composed per read, because the page is served by this emulator
-/// ([`ReviewRecord::announced`]).
-fn reviews(
-    listing_id: &str,
-    average_rating: &str,
-    total_reviews: i64,
-    keeps_reviews_page: bool,
-) -> Option<ReviewRecord> {
+/// `sourceUrl` is optional, and what decides it is the number of reviews the source reports:
+/// a source holding reviews of the listing states where they are read, because this emulator
+/// serves that page, and one holding none has no page of reviews at all
+/// ([`ReviewRecord::of_listing`]). The address itself is composed per read, because the page
+/// is served by this emulator ([`ReviewRecord::announced`]).
+fn reviews(listing_id: &str, average_rating: &str, total_reviews: i64) -> Option<ReviewRecord> {
     let (source_id, source_name) = REVIEW_SOURCE;
-    let record = ReviewRecord::new(ReviewSummary {
-        review_source_summaries: vec![ReviewSourceSummary {
-            source_name: source_name.to_string(),
-            source_id: source_id.to_string(),
-            source_url: None,
-            average_rating: average_rating.to_string(),
-            total_reviews,
-        }],
-    });
-    Some(if keeps_reviews_page {
-        record.keeping(source_id, reviews_list_id(listing_id, source_id))
-    } else {
-        record
-    })
+    Some(ReviewRecord::of_listing(
+        listing_id,
+        ReviewSummary {
+            review_source_summaries: vec![ReviewSourceSummary {
+                source_name: source_name.to_string(),
+                source_id: source_id.to_string(),
+                source_url: None,
+                average_rating: average_rating.to_string(),
+                total_reviews,
+            }],
+        },
+    ))
 }
 
 fn text(name: &str, short_description: &str, long_description: &str) -> LocalizedText {
@@ -2696,12 +2689,11 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Operational reporting",
                 "Publish scheduled operational reports to business teams.",
             )],
-            // The source keeps a reviews page for this listing, so its summary carries the
-            // `sourceUrl` of that page. Which of the catalog's listings it keeps one for
-            // varies by record: the member is optional and its ABSENCE is what tells a
-            // client not to render a "read the reviews" link, so a catalog where every
-            // listing had one would never show that.
-            reviews: reviews("l-0001-analytics", "4.6", 120, true),
+            // The source holds 120 reviews of this listing, so its summary announces the
+            // page they are read at: which listings announce one is read off the record's
+            // own `totalReviews` ([`ReviewRecord::of_listing`]), the member being optional
+            // because a source holding none of them has no page of reviews to name.
+            reviews: reviews("l-0001-analytics", "4.6", 120),
         },
     );
     let mut analytics_product_text = Localized {
@@ -2910,7 +2902,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Perimeter security",
                 "Filter inbound and outbound traffic at the VPC edge.",
             )],
-            reviews: reviews("l-0002-firewall", "4.1", 58, false),
+            reviews: reviews("l-0002-firewall", "4.1", 58),
         },
     );
     state.products.insert(
@@ -3029,7 +3021,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Portfolio valuation",
                 "Value portfolios against end-of-day reference prices.",
             )],
-            reviews: reviews("l-0003-datafeed", "3.8", 11, false),
+            reviews: reviews("l-0003-datafeed", "3.8", 11),
         },
     );
     state.products.insert(
@@ -3153,7 +3145,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                     "Spot defects on a production line from camera frames.",
                 ),
             ],
-            reviews: reviews("l-0004-mlkit", "4.9", 240, true),
+            reviews: reviews("l-0004-mlkit", "4.9", 240),
         },
     );
     state.products.insert(
@@ -3298,7 +3290,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Release automation",
                 "Promote builds between environments with policy gates.",
             )],
-            reviews: reviews("l-0005-devtools", "4.3", 77, true),
+            reviews: reviews("l-0005-devtools", "4.3", 77),
         },
     );
     state.products.insert(
@@ -3411,7 +3403,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Backup reporting",
                 "Report on backup coverage and restore readiness.",
             )],
-            reviews: reviews("l-0006-backup", "4.0", 33, false),
+            reviews: reviews("l-0006-backup", "4.0", 33),
         },
     );
     state.products.insert(
@@ -4341,55 +4333,43 @@ pub fn pricing_unit_display_name(unit_type: &str) -> String {
 pub(crate) struct ReviewSeed {
     /// `ReviewSourceSummary$averageRating`.
     pub average_rating: &'static str,
-    /// `ReviewSourceSummary$totalReviews`.
+    /// `ReviewSourceSummary$totalReviews`: how many reviews of the row's listing the source
+    /// holds, which is also what decides whether its summary announces the page they are
+    /// read at ([`ReviewRecord::of_listing`]).
     pub total_reviews: i64,
-    /// Whether the source keeps a reviews page for the row's listing, which is what decides
-    /// whether its summary carries the optional `sourceUrl` at all.
-    pub keeps_reviews_page: bool,
 }
 
 /// The review summaries the derived rows carry, taken in turn. They span the whole 0.0–5.0
 /// rating range the `MIN`/`MAX_AVERAGE_CUSTOMER_RATING` filters bound, so a rating filter and
 /// the `AVERAGE_CUSTOMER_RATING` facet select some listings and not others.
-///
-/// Some of them have a reviews page at the source and some have none, because `sourceUrl` is
-/// optional and its ABSENCE is what tells a client not to render a "read the reviews" link:
-/// a catalog whose every listing had one would never exercise that.
 const BREADTH_REVIEWS: &[ReviewSeed] = &[
     ReviewSeed {
         average_rating: "4.8",
         total_reviews: 310,
-        keeps_reviews_page: true,
     },
     ReviewSeed {
         average_rating: "4.5",
         total_reviews: 164,
-        keeps_reviews_page: false,
     },
     ReviewSeed {
         average_rating: "4.1",
         total_reviews: 88,
-        keeps_reviews_page: true,
     },
     ReviewSeed {
         average_rating: "3.7",
         total_reviews: 42,
-        keeps_reviews_page: false,
     },
     ReviewSeed {
         average_rating: "3.2",
         total_reviews: 19,
-        keeps_reviews_page: true,
     },
     ReviewSeed {
         average_rating: "2.6",
         total_reviews: 11,
-        keeps_reviews_page: false,
     },
     ReviewSeed {
         average_rating: "4.9",
         total_reviews: 7,
-        keeps_reviews_page: false,
     },
 ];
 
@@ -4703,7 +4683,6 @@ fn seed_rows(
                     &listing_id,
                     row.reviews.average_rating,
                     row.reviews.total_reviews,
-                    row.reviews.keeps_reviews_page,
                 ),
             },
         );

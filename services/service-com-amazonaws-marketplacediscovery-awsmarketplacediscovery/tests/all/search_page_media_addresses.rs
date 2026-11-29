@@ -10,9 +10,10 @@
 //! * `logoThumbnailUrl` (`@required`) is the address this emulator serves that listing's logo
 //!   media record at — one address per listing, naming no host this emulator is not reached
 //!   on — and a fetch of it is answered here with the image;
-//! * `ReviewSourceSummary$sourceUrl` (OPTIONAL) is announced only for a listing whose review
-//!   source keeps a reviews page for it, is then THAT listing's own page on this emulator's
-//!   endpoint — never one address shared by every summary — and a fetch of it is answered here
+//! * `ReviewSourceSummary$sourceUrl` (OPTIONAL) is announced wherever the listing's review
+//!   source HOLDS reviews of it — it reports how many in `totalReviews` and this emulator
+//!   serves the page they are read at — is then THAT listing's own page on this emulator's
+//!   endpoint, never one address shared by every summary, and a fetch of it is answered here
 //!   with the page.
 //!
 //! [`crate::listing_media_addresses`] pins that rule on one page of the catalog and on the
@@ -64,8 +65,8 @@ const MAX_PAGES: usize = 1_000;
 struct Announced {
     /// `logoThumbnailUrl`, which is required of every summary.
     logo: String,
-    /// The `sourceUrl` of the summary's review source, absent for a listing the source keeps
-    /// no reviews page for.
+    /// The `sourceUrl` of the summary's review source, absent for a source holding no
+    /// reviews of the listing.
     reviews: Option<String>,
 }
 
@@ -134,26 +135,32 @@ async fn walk(
     seen
 }
 
-/// The last `segments` path segments of `url`, lowercased: the part of a published address
-/// that belongs to the RECORD (a media record's identifier and the image's file name, a reviews
-/// list's identifier), the segments before it naming this service's own plane.
-fn record_part(url: &str, segments: usize) -> String {
-    let mut tail: Vec<&str> = url.rsplit('/').take(segments).collect();
-    tail.reverse();
-    tail.join("/").to_lowercase()
-}
-
 /// RULE: the record's own part of a published address carries an identifier this service issued
 /// and none of the text the record is displayed by, so a client persisting the address holds a
 /// handle rather than a form of a name (the defect published `…/logos/<name slug>.png`).
+///
+/// `record_segments` are the path segments that belong to the RECORD — a media record's
+/// identifier and the image's file name, a reviews list's identifier — named by the caller
+/// rather than counted off the end of the address, because the address also carries the
+/// AUTHENTICATOR this process mints for it (`state::media_address`), which is neither the
+/// record's nor this rule's: it is hexadecimal drawn from the system's randomness, so it spells
+/// any word written in `a`–`f` (`feed`, `face`, `dead`) by chance on some boot and on no other.
 fn assert_record_part_names_no_listing_text(
     base: &str,
     listing_id: &str,
     listing_name: &str,
     url: &str,
-    segments: usize,
+    record_segments: &[&str],
 ) {
-    let part = record_part(url, segments);
+    let segments: Vec<&str> = url.split('/').collect();
+    for segment in record_segments {
+        assert!(
+            segments.contains(segment),
+            "case {base:?} {listing_id}: expected the published address to carry the record's own \
+             segment {segment:?}, got {url:?}"
+        );
+    }
+    let part = record_segments.join("/").to_lowercase();
     for word in listing_name.to_lowercase().split(' ') {
         assert!(
             word.len() < 4 || !part.contains(word),
@@ -204,7 +211,13 @@ async fn catalog_addresses(
             got.logo
         );
         let name = text(&summary, "listingName");
-        assert_record_part_names_no_listing_text(base, &listing_id, &name, &got.logo, 2);
+        assert_record_part_names_no_listing_text(
+            base,
+            &listing_id,
+            &name,
+            &got.logo,
+            &[media_id.as_str(), "logo.png"],
+        );
         for host in UNSERVED_HOSTS {
             assert!(
                 !got.logo.contains(host),
@@ -233,7 +246,13 @@ async fn catalog_addresses(
                     "case {base:?} {listing_id}: an announced address must begin with the \
                      address this process answers requests at, got {url:?}"
                 );
-                assert_record_part_names_no_listing_text(base, &listing_id, &name, url, 1);
+                assert_record_part_names_no_listing_text(
+                    base,
+                    &listing_id,
+                    &name,
+                    url,
+                    &[reviews_list_id(&listing_id, source_id).as_str()],
+                );
                 for host in UNSERVED_HOSTS {
                     assert!(
                         !url.contains(host),
@@ -249,6 +268,19 @@ async fn catalog_addresses(
             }
             None => withheld += 1,
         }
+        // RULE: the source states in `totalReviews` how many reviews of this listing it
+        // holds, and this emulator serves the page they are read at, so the summary announces
+        // that page exactly where the source holds reviews.
+        let reported = review_source(&summary)
+            .and_then(|(source, _url)| source.get("totalReviews").and_then(Value::as_i64))
+            .unwrap_or_default();
+        assert_eq!(
+            got.reviews.is_some(),
+            reported > 0,
+            "case {base:?} {listing_id}: a source reporting {reported} reviews must announce \
+             where they are read exactly where it holds some, got {:?}",
+            got.reviews
+        );
         assert!(
             catalog.insert(listing_id.clone(), got).is_none(),
             "case {base:?} {listing_id}: a listing is reported once by a walk of the catalog"
@@ -256,10 +288,10 @@ async fn catalog_addresses(
     }
 
     assert!(
-        !reviews.is_empty() && withheld > 0,
-        "case {base:?}: the catalog must hold listings whose source keeps a reviews page and \
-         listings whose source keeps none, so the presence of sourceUrl carries information, \
-         got {} announced and {withheld} withheld",
+        !reviews.is_empty() && withheld == 0,
+        "case {base:?}: every listing of this catalog is one its review source holds reviews \
+         of, so every summary announces where they are read, got {} announced and {withheld} \
+         withheld",
         reviews.len()
     );
     catalog
@@ -405,8 +437,8 @@ async fn a_refined_search_announces_the_addresses_of_the_listings_it_narrows_to(
 }
 
 /// RULE: an address a page announces is served HERE — so a client walking page after page can
-/// fetch the logo of every row it sees, and the reviews page of every row that announces one,
-/// while a row that announces none has no page served at the address it would have had.
+/// fetch the logo of every row it sees, and the reviews page of every row whose review source
+/// holds reviews of it.
 ///
 /// Rows: the whole catalog walked one listing per page, so every page but the first is reached
 /// through a continuation token, over each endpoint base this emulator can be reached at.
@@ -499,9 +531,9 @@ async fn every_page_of_a_token_walk_announces_addresses_this_emulator_serves() {
         }
 
         assert!(
-            continuation_pages > 1 && announced_pages > 0 && withheld_pages > 0,
-            "case {base:?}: the walk must cross page boundaries and cover summaries that \
-             announce a reviews page and summaries that announce none, got \
+            continuation_pages > 1 && announced_pages == continuation_pages,
+            "case {base:?}: the walk must cross page boundaries and every row of it must \
+             announce a reviews page its source holds reviews for, got \
              {continuation_pages} pages, {announced_pages} announcing and {withheld_pages} \
              withholding"
         );
