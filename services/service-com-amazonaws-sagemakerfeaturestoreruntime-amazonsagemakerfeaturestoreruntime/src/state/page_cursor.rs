@@ -253,7 +253,9 @@ impl FeatureGroupStore {
 /// beside `last_returned`, the last identifier the page DID return.
 ///
 /// An identifier a token can carry whole becomes the resume point itself; a longer one is
-/// named by its leading characters and the digest of the whole identifier, plus the digest
+/// named by its leading characters — cut to the room a payload has through the crate's one
+/// statement of that cut ([`super::leading_characters`]) — and the digest of the whole
+/// identifier, plus the digest
 /// of the last identifier the page returned whenever that identifier carries the same
 /// leading characters. Only a record of the SAME prefix is named: a last-returned record
 /// ordered before the prefix needs no naming, because the records of the prefix have then
@@ -265,7 +267,7 @@ fn cursor_at(identifier: &str, last_returned: Option<&str>) -> PageCursor {
             truncated: None,
         };
     }
-    let prefix = leading_characters(identifier, MAX_PREFIX_BYTES);
+    let prefix = super::leading_characters(identifier, MAX_PREFIX_BYTES);
     PageCursor {
         resume_at: prefix.to_owned(),
         truncated: Some(TruncatedIdentifier {
@@ -281,21 +283,6 @@ fn cursor_at(identifier: &str, last_returned: Option<&str>) -> PageCursor {
 /// for it ("If set to true, the result includes records that have been soft deleted").
 fn listable(record: &StoredRecord, include_soft_deleted: bool) -> bool {
     include_soft_deleted || !record.soft_deleted
-}
-
-/// `identifier` cut to at most `max_bytes`, at a character boundary.
-///
-/// The cut is in bytes and lands on a boundary, so the prefix is still valid UTF-8 and is
-/// inside the bound whether the token's length is counted in bytes or in characters.
-fn leading_characters(identifier: &str, max_bytes: usize) -> &str {
-    if identifier.len() <= max_bytes {
-        return identifier;
-    }
-    let cut = (0..=max_bytes)
-        .rev()
-        .find(|at| identifier.is_char_boundary(*at))
-        .unwrap_or_default();
-    &identifier[..cut]
 }
 
 /// The digest that names one whole record identifier inside a truncated cursor, from the

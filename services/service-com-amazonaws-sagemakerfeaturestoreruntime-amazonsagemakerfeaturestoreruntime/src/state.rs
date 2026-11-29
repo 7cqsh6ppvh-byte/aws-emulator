@@ -955,19 +955,36 @@ pub const MAX_MESSAGE_LENGTH: usize = 2048;
 /// operation refused, whichever of its messages it chose and whether the operation carries
 /// the message in a modelled error or per element of a batch.
 ///
-/// The cut is at the last character boundary within the bound, counted in bytes, so the
-/// message stays valid UTF-8 and is inside the bound whether a string's length is counted
-/// in bytes or in characters.
+/// The cut is at the last character boundary within the bound, counted in bytes
+/// ([`leading_characters`]), so the message stays valid UTF-8 and is inside the bound
+/// whether a string's length is counted in bytes or in characters.
 pub fn bounded_message(message: impl Into<String>) -> String {
     let mut message = message.into();
-    if message.len() > MAX_MESSAGE_LENGTH {
-        let cut = (0..=MAX_MESSAGE_LENGTH)
-            .rev()
-            .find(|at| message.is_char_boundary(*at))
-            .unwrap_or_default();
-        message.truncate(cut);
-    }
+    let cut = leading_characters(&message, MAX_MESSAGE_LENGTH).len();
+    message.truncate(cut);
     message
+}
+
+/// `text` cut to at most `max_bytes`, at a character boundary: its longest prefix that is
+/// inside the bound and ends where a character ends.
+///
+/// The ONE statement in this crate of "cut a string to a byte bound": the cut is counted
+/// in bytes and lands on the last character boundary at or below the bound, so what is
+/// kept is still valid UTF-8 and is inside the bound whether its length is counted in
+/// bytes or in characters. Both strings this service cuts are cut here — the refusal text
+/// a failure is worded with ([`bounded_message`], the `Message` maximum) and the record
+/// identifier a `ListRecords` page token resumes at (`page_cursor`, the prefix a token has
+/// room for) — so the two bounds cannot come to hold under two different boundary
+/// searches.
+fn leading_characters(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let cut = (0..=max_bytes)
+        .rev()
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap_or_default();
+    &text[..cut]
 }
 
 /// Whether a caller asked for `ExpiresAt` in the response.
