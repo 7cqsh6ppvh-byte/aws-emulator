@@ -228,14 +228,16 @@ async fn the_delivered_lines_are_one_script() {
         },
         // An option whose effect the guest's session performs nothing of fails closed, with
         // nothing changed: the line after it still runs, as it does for every other command
-        // the session has nothing for.
+        // the session has nothing for — and the shell SAYS that it performed no such form,
+        // because a command that did not run is one a client has to be able to tell from one
+        // that ran and wrote nothing.
         ScriptCase {
             case: "an option this session performs nothing of",
             commands: vec!["set -o noclobber", "echo after"],
             status: "Success",
             response_code: 0,
             output: "after\n",
-            errors: "",
+            errors: "sh: set -o noclobber: this command form is not performed\n",
         },
         // `set` with no word at all writes the names and values of the variables the session
         // holds, which is how a script reports its own environment; the one this script set

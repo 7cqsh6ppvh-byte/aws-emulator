@@ -75,12 +75,13 @@
 //! A program written against storage is written as a SCRIPT, so a session that was given a
 //! tree — a machine's ([`ShellSession::in_volume`]) or its own working one — also performs
 //! the grammar's own control flow over the commands inside it: `if`/`elif`/`else`, `while`,
-//! `until` and `for`, and a brace group — with the standard output of the whole compound
-//! command redirected where it carries such a redirection. Each of those runs the same
-//! catalog this module performs and needs no primitive beyond it, each command inside spends
-//! the same budget ([`Bounds::commands`]), and that budget is what ends a loop with no end of
-//! its own. A subshell, a `case` clause, a function definition and a compound command
-//! redirecting another descriptor are forms no session performs.
+//! `until` and `for`, a brace group, a `case` clause and a SUBSHELL — with the standard
+//! output of the whole compound command redirected where it carries such a redirection. Each
+//! of those runs the same catalog this module performs and needs no primitive beyond it, each
+//! command inside spends the same budget ([`Bounds::commands`]), and that budget is what ends
+//! a loop with no end of its own. A function definition and a compound command redirecting
+//! another descriptor are forms no session performs, and a command a session did not run says
+//! why ([`ShellSession::not_performed`]).
 //!
 //! # A session that runs in a MACHINE's tree
 //!
@@ -982,6 +983,115 @@ const COMMAND_NOT_FOUND: &str = "command not found";
 /// See [`COMMAND_NOT_FOUND`].
 const SHELL_NAME: &str = "sh";
 
+/// What a shell writes about a WORD whose expansion it cannot perform
+/// ([`ShellSession::not_performed`]): `<word>: bad substitution`, which is what a shell says
+/// about a substitution it does not understand.
+const BAD_SUBSTITUTION: &str = "bad substitution";
+
+/// What this session writes about a REDIRECTION it performs no form of, an ASSIGNMENT it
+/// cannot make, and a command FORM it performs nothing of: each is a command that did not run,
+/// so each says so ([`ShellSession::not_performed`]). A shell performs all three, so there is
+/// no shell wording to take: these are this session's own, written in the one shape a shell's
+/// diagnostics take.
+const REDIRECTION_NOT_PERFORMED: &str = "this redirection is not performed";
+
+/// See [`REDIRECTION_NOT_PERFORMED`].
+const ASSIGNMENT_NOT_PERFORMED: &str = "this assignment is not performed";
+
+/// See [`REDIRECTION_NOT_PERFORMED`].
+const COMMAND_FORM_NOT_PERFORMED: &str = "this command form is not performed";
+
+/// What this session writes about a PROGRAM past the bounds a parse of one is given
+/// ([`within_parse_bounds`]) and about one reached after the command budget is spent
+/// ([`Bounds::commands`]): each is a program that did not run, so each says so. The emulator's
+/// own wording, for the emulator's own bounds.
+const PAST_PARSE_BOUNDS: &str = "this program is past the bounds this shell reads one in";
+
+/// See [`PAST_PARSE_BOUNDS`].
+const COMMAND_BUDGET_SPENT: &str = "this program has spent the commands one program may run";
+
+/// What a shell writes about a program it could not PARSE, beside the status it exits with for
+/// one ([`Statuses::syntax_error`]).
+const SYNTAX_ERROR: &str = "syntax error";
+
+/// How a diagnostic names a COMPOUND command this session performs no form of — the control
+/// flow a shell grammar admits beyond the forms [`ShellSession::run_compound`] performs.
+const COMPOUND_FORM: &str = "this compound command";
+
+/// Whether the shell PATTERN `pattern` matches `value`, as a `case` clause compares them — and
+/// `None` for a pattern this comparison does not READ, which is a command that did not run.
+///
+/// The comparison is this workspace's one wildcard match
+/// ([`crate::iam_authorization::wildcard_match`], case-sensitive as a shell's is), which reads
+/// two of the three constructs a `case` pattern is written with: `*` for any run of characters
+/// and `?` for one. The third is the BRACKET EXPRESSION (`[abc]`, `[!a-z]`, `[0-9]`), which
+/// that match does not read — so a pattern carrying one is answered `None` rather than compared
+/// as the literal text it is not: a `case` that silently took another branch for a pattern it
+/// did not understand would answer a question nothing decided.
+///
+/// The pattern arrives EXPANDED, so a wildcard that reached it through a quote is read as the
+/// wildcard it spells.
+///
+/// It is PUBLIC because two sessions of this workspace compare a `case` pattern — this one and
+/// the container shell of Amazon ECS — and one comparison is what keeps them from answering
+/// differently about the same pattern.
+#[must_use]
+pub fn case_pattern_matches(pattern: &str, value: &str) -> Option<bool> {
+    if pattern.contains(BRACKET_EXPRESSION_OPEN) {
+        return None;
+    }
+    Some(crate::iam_authorization::wildcard_match(
+        pattern, value, true,
+    ))
+}
+
+/// What opens a BRACKET EXPRESSION in a shell pattern, which is the construct
+/// [`case_pattern_matches`] does not read.
+const BRACKET_EXPRESSION_OPEN: char = '[';
+
+/// How a diagnostic names a `case` PATTERN the comparison above does not read.
+const PATTERN_NOT_PERFORMED: &str = "this pattern is not performed";
+
+/// What a shell writes about the FILE a redirection named and could not be opened or written
+/// ([`ShellSession::cannot_create`]): `cannot create <path>`, the words a shell says it in,
+/// followed by the path the redirection named.
+const CANNOT_CREATE: &str = "cannot create";
+
+/// The diagnostic for a WORD this session could not expand: the word as the program wrote it,
+/// then what a shell says about a substitution it does not understand
+/// ([`BAD_SUBSTITUTION`]).
+fn bad_substitution(word: &str) -> String {
+    format!("{word}: {BAD_SUBSTITUTION}")
+}
+
+/// How many bytes of a command a diagnostic NAMES it by ([`shown_command`]).
+///
+/// The command is a caller's text, and a diagnostic is kept for the caller to read, so what
+/// one of them can make this process hold is bounded here. Wide enough for the whole of an
+/// ordinary command line.
+const MAX_SHOWN_COMMAND_BYTES: usize = 512;
+
+/// One command as the program wrote it — its name, then its words — for a diagnostic that has
+/// to name it, cut on a character boundary at [`MAX_SHOWN_COMMAND_BYTES`].
+fn shown_command(name: Option<&str>, words: &[String]) -> String {
+    let mut written = String::new();
+    for part in name.into_iter().chain(words.iter().map(String::as_str)) {
+        if !written.is_empty() {
+            written.push(' ');
+        }
+        written.push_str(part);
+        if written.len() >= MAX_SHOWN_COMMAND_BYTES {
+            break;
+        }
+    }
+    let mut cut = written.len().min(MAX_SHOWN_COMMAND_BYTES);
+    while cut > 0 && !written.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    written.truncate(cut);
+    written
+}
+
 /// The variable a shell searches a command NAME in the directories of: "PATH … shall be used
 /// … to effect command interpretation". Searched over the TREE a session works over and over
 /// nothing else ([`ShellSession::performed_tree_program`]).
@@ -1335,6 +1445,17 @@ pub struct ShellSession {
     /// Set when a write to the file a redirection named did not happen, which is what makes
     /// the command carrying it answer as one that could not be run.
     redirect_failed: bool,
+    /// Set when a DIAGNOSTIC was written for the command being performed, so a command that
+    /// could not be run and said nothing is still reported
+    /// ([`ShellSession::run_simple_command`]). Snapshotted and restored around each command,
+    /// the way [`Self::redirect_failed`] is: what a command nested inside one said is its own.
+    said_why: bool,
+    /// Set when a PROGRAM really ran for the command being performed — one the environment
+    /// provides ([`ShellSession::performed_environment_program`]) or one the tree holds
+    /// ([`ShellSession::performed_tree_program`]) — so the status it exited with is ITS answer
+    /// and never read as a command this session performed nothing of, whatever that status is.
+    /// Snapshotted and restored around each command, as [`Self::said_why`] is.
+    ran_a_program: bool,
     /// What the stage BEFORE the command being performed wrote, which is that command's
     /// standard input — `None` for a command that is not reading one stage of a pipeline.
     /// Held by [`ShellSession::run_pipeline`] for the one command it belongs to, and taken by
@@ -1579,6 +1700,8 @@ impl ShellSession {
             working_tree: false,
             tree_bytes: 0,
             redirect_failed: false,
+            said_why: false,
+            ran_a_program: false,
             piped_input: None,
             slept: ::std::time::Duration::ZERO,
             working_directory: super::posix_shell_volume::ROOT.to_string(),
@@ -1893,14 +2016,25 @@ impl ShellSession {
     /// substitution and an `sh -c` program are performed through, so the whole of one line
     /// — the commands nested inside it included — shares the one budget.
     fn run_program(&mut self, line: &str) -> i32 {
-        if !within_parse_bounds(line, &self.config.bounds) || self.commands_left == 0 {
-            return self.config.statuses.could_not_run;
+        if !within_parse_bounds(line, &self.config.bounds) {
+            return self.not_performed(PAST_PARSE_BOUNDS, &Redirections::default());
+        }
+        if self.commands_left == 0 {
+            return self.not_performed(COMMAND_BUDGET_SPENT, &Redirections::default());
         }
         let Ok(tokens) = ::brush_parser::tokenize_str(line) else {
+            let _ = self.write_stderr(
+                &format!("{SHELL_NAME}: {SYNTAX_ERROR}\n"),
+                &Redirections::default(),
+            );
             return self.config.statuses.syntax_error;
         };
         let options = ::brush_parser::ParserOptions::default();
         let Ok(program) = ::brush_parser::parse_tokens(&tokens, &options) else {
+            let _ = self.write_stderr(
+                &format!("{SHELL_NAME}: {SYNTAX_ERROR}\n"),
+                &Redirections::default(),
+            );
             return self.config.statuses.syntax_error;
         };
         let mut status = self.config.statuses.success;
@@ -2091,7 +2225,7 @@ impl ShellSession {
     /// otherwise let a loop iterate for nothing.
     fn run_command(&mut self, command: &::brush_parser::ast::Command) -> i32 {
         if self.commands_left == 0 {
-            return self.config.statuses.could_not_run;
+            return self.not_performed(COMMAND_BUDGET_SPENT, &Redirections::default());
         }
         self.commands_left = self.commands_left.saturating_sub(1);
         match command {
@@ -2104,7 +2238,7 @@ impl ShellSession {
                     Some(list) => self.run_redirected_compound(compound, &list.0),
                 }
             }
-            _ => self.config.statuses.could_not_run,
+            _ => self.not_performed(COMMAND_FORM_NOT_PERFORMED, &Redirections::default()),
         }
     }
 
@@ -2129,16 +2263,16 @@ impl ShellSession {
         let mut redirections = Redirections::default();
         for redirect in redirects {
             if !self.apply_redirect(redirect, &mut redirections) {
-                return self.config.statuses.could_not_run;
+                return self.not_performed(REDIRECTION_NOT_PERFORMED, &redirections);
             }
         }
         let Some((path, append)) = redirections.out.take() else {
-            return self.config.statuses.could_not_run;
+            return self.not_performed(REDIRECTION_NOT_PERFORMED, &redirections);
         };
         if redirections != Redirections::default() {
             // Another descriptor was redirected beside standard output, which is not a
             // form performed here.
-            return self.config.statuses.could_not_run;
+            return self.not_performed(REDIRECTION_NOT_PERFORMED, &redirections);
         }
         // The refused-write flag is this command's own, exactly as it is for a redirected
         // simple command: one held for a command still running is restored after it.
@@ -2151,6 +2285,7 @@ impl ShellSession {
         let captured = self.captures.pop().unwrap_or_default();
         if captured.overflowed || !self.write_path(&path, &captured.text, append) {
             self.redirect_failed = true;
+            self.cannot_create(&path);
         }
         if ::std::mem::replace(&mut self.redirect_failed, outer_refused) {
             return self.config.statuses.could_not_run;
@@ -2169,16 +2304,18 @@ impl ShellSession {
     /// inside it.
     ///
     /// `if`/`elif`/`else` runs the branch whose condition answered success, `while` and
-    /// `until` repeat their body while their condition answers success (or failure), and a
-    /// brace group runs its list in this session. Every command inside — this compound
+    /// `until` repeat their body while their condition answers success (or failure), a brace
+    /// group runs its list in this session, a `case` clause runs the list of the first pattern
+    /// its word matches ([`Self::run_case_clause`]) and a SUBSHELL runs its list in an
+    /// environment of its own ([`Self::run_subshell`]). Every command inside — this compound
     /// command itself included ([`Self::run_command`]) — spends the session's own command
     /// budget, which is what bounds a loop: each iteration performs at least its condition,
     /// so once the budget is gone the loop answers as a command that could not run rather
     /// than iterating again.
     ///
-    /// Every other compound form is one this session does not perform: a subshell and a
-    /// `case` clause need an environment of their own or a pattern evaluation this session
-    /// has none of, so they answer as a command that could not be run.
+    /// Every other compound form is one this session does not perform — a form needing a
+    /// process of its own — and such a command SAYS so ([`Self::not_performed`]) beside the
+    /// status a shell gives a command it could not run.
     ///
     /// How deeply they may NEST is bounded here, by the same bound a parse of the program is
     /// given ([`Bounds::nesting`]): performing one costs this module a chain of calls per
@@ -2198,7 +2335,7 @@ impl ShellSession {
     fn run_compound(&mut self, compound: &::brush_parser::ast::CompoundCommand) -> i32 {
         use ::brush_parser::ast::CompoundCommand as Compound;
         if self.compound_depth >= self.config.bounds.nesting {
-            return self.config.statuses.could_not_run;
+            return self.not_performed(PAST_PARSE_BOUNDS, &Redirections::default());
         }
         self.compound_depth = self.compound_depth.saturating_add(1);
         let status = match compound {
@@ -2207,10 +2344,105 @@ impl ShellSession {
             Compound::WhileClause(clause) => self.run_while_clause(clause, true),
             Compound::UntilClause(clause) => self.run_while_clause(clause, false),
             Compound::ForClause(clause) => self.run_for_clause(clause),
-            _ => self.config.statuses.could_not_run,
+            Compound::CaseClause(clause) => self.run_case_clause(clause),
+            Compound::Subshell(subshell) => self.run_subshell(&subshell.list),
+            // A form this session performs nothing of, which the program is TOLD about: a
+            // command that did not run says why.
+            _ => self.not_performed(
+                &format!("{COMPOUND_FORM}: {COMMAND_FORM_NOT_PERFORMED}"),
+                &Redirections::default(),
+            ),
         };
         self.compound_depth = self.compound_depth.saturating_sub(1);
         status
+    }
+
+    /// Perform a SUBSHELL — `( LIST )` — which is the list performed in an environment of its
+    /// own.
+    ///
+    /// "The compound-list shall be executed in a subshell environment … Variable assignments
+    /// and built-in commands that affect the environment shall not remain in effect after the
+    /// list finishes": the commands are the session's own, so what a subshell gives them is
+    /// an environment the LIST cannot leave behind — the variables it set or removed are put
+    /// back off the undo log it records ([`Self::record_for_rollback`], which costs what it
+    /// changed rather than a copy of the store), and so are the directory it changed to and
+    /// the options it turned on. What it WROTE does remain: a subshell shares the two streams
+    /// and the filesystem of the shell that started it, which is what makes
+    /// `( cd /tmp && … ) > file` the idiom it is.
+    ///
+    /// An `exit` inside it ends the SUBSHELL and not the program around it — "exit … shall
+    /// exit the subshell" — so the status the program goes on with is the one that `exit`
+    /// named, exactly as it is for a command substitution ([`Self::expand_substitution`]).
+    fn run_subshell(&mut self, list: &::brush_parser::ast::CompoundList) -> i32 {
+        self.substitution_undo.push(BTreeMap::new());
+        let held_bytes = self.held_bytes;
+        let held_directory = self.working_directory.clone();
+        let held_options = self.options;
+        let held_exit = self.exit_status.take();
+        let status = self.run_compound_list(list);
+        // An `exit` of the subshell is the subshell's own end, and the status it named is what
+        // the program around it reads.
+        let exited = self.exit_status.take();
+        self.exit_status = held_exit;
+        // The environment the list ran in is gone with it; what it wrote is not.
+        for (name, held) in self.substitution_undo.pop().unwrap_or_default() {
+            match held {
+                Some(value) => self.variables.insert(name, value),
+                None => self.variables.remove(&name),
+            };
+        }
+        self.held_bytes = held_bytes;
+        self.working_directory = held_directory;
+        self.options = held_options;
+        exited.unwrap_or(status)
+    }
+
+    /// Perform a `case WORD in PATTERN) LIST;; … esac`: the list of the FIRST item one of
+    /// whose patterns the word matches, and success for a `case` no pattern of which matched —
+    /// "the exit status of case shall be zero if no patterns are matched".
+    ///
+    /// The word and every pattern are EXPANDED first, as the shell expands them, and the
+    /// comparison is the shell's own pattern match ([`case_pattern_matches`]). A pattern that
+    /// comparison does not read is a `case` this session performs nothing of: it answers as a
+    /// command that could not be run and SAYS so, rather than taking another branch for a
+    /// pattern nothing decided. Each item spends a step of the command budget before its
+    /// patterns are compared, the way a loop iteration does, so what a program with many items
+    /// can ask for is bounded.
+    fn run_case_clause(&mut self, clause: &::brush_parser::ast::CaseClauseCommand) -> i32 {
+        let Some(value) = self.expand_word(&clause.value.value) else {
+            return self.not_performed(
+                &bad_substitution(&clause.value.value),
+                &Redirections::default(),
+            );
+        };
+        for item in &clause.cases {
+            if self.commands_left == 0 {
+                return self.not_performed(COMMAND_BUDGET_SPENT, &Redirections::default());
+            }
+            self.commands_left = self.commands_left.saturating_sub(1);
+            for pattern in &item.patterns {
+                let Some(expanded) = self.expand_word(&pattern.value) else {
+                    return self
+                        .not_performed(&bad_substitution(&pattern.value), &Redirections::default());
+                };
+                let Some(matched) = case_pattern_matches(&expanded, &value) else {
+                    return self.not_performed(
+                        &format!("{expanded}: {PATTERN_NOT_PERFORMED}"),
+                        &Redirections::default(),
+                    );
+                };
+                if !matched {
+                    continue;
+                }
+                return match &item.cmd {
+                    // An item with no list of its own runs nothing, which is the status
+                    // POSIX gives it.
+                    None => self.config.statuses.success,
+                    Some(list) => self.run_compound_list(list),
+                };
+            }
+        }
+        self.config.statuses.success
     }
 
     /// Perform a list of and-or lists — the body of a compound command — and answer the
@@ -2445,7 +2677,8 @@ impl ShellSession {
     ///
     /// The file a redirection names is written whatever the command answered, the way a
     /// shell opens it before it resolves the command at all: a command this session has no
-    /// utility for leaves the file it redirected to behind, empty.
+    /// utility for leaves the file it redirected to behind, empty — and so does one that wrote
+    /// nothing to the stream the redirection took.
     fn run_simple_command(&mut self, simple: &::brush_parser::ast::SimpleCommand) -> i32 {
         // The command budget was spent for this command by [`Self::run_command`], which
         // spends it for every form.
@@ -2464,22 +2697,22 @@ impl ShellSession {
             match item {
                 ::brush_parser::ast::CommandPrefixOrSuffixItem::Word(word) => {
                     let Some(expanded) = self.expanded_fields(&word.value) else {
-                        return self.config.statuses.could_not_run;
+                        return self.not_performed(&bad_substitution(&word.value), &redirections);
                     };
                     words.extend(expanded);
                 }
                 ::brush_parser::ast::CommandPrefixOrSuffixItem::AssignmentWord(assignment, _) => {
                     let Some(pair) = self.assignment_of(assignment) else {
-                        return self.config.statuses.could_not_run;
+                        return self.not_performed(ASSIGNMENT_NOT_PERFORMED, &redirections);
                     };
                     assignments.push(pair);
                 }
                 ::brush_parser::ast::CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
                     if !self.apply_redirect(redirect, &mut redirections) {
-                        return self.config.statuses.could_not_run;
+                        return self.not_performed(REDIRECTION_NOT_PERFORMED, &redirections);
                     }
                 }
-                _ => return self.config.statuses.could_not_run,
+                _ => return self.not_performed(COMMAND_FORM_NOT_PERFORMED, &redirections),
             }
         }
         // The SUFFIX: the words AFTER the command name, where a word of the `NAME=VALUE` form
@@ -2493,7 +2726,7 @@ impl ShellSession {
             match item {
                 ::brush_parser::ast::CommandPrefixOrSuffixItem::Word(word) => {
                     let Some(expanded) = self.expanded_fields(&word.value) else {
-                        return self.config.statuses.could_not_run;
+                        return self.not_performed(&bad_substitution(&word.value), &redirections);
                     };
                     words.extend(expanded);
                 }
@@ -2502,16 +2735,16 @@ impl ShellSession {
                 // `export NAME="$(…)"` and `export NAME=$(…)` the one value they both are.
                 ::brush_parser::ast::CommandPrefixOrSuffixItem::AssignmentWord(_, word) => {
                     let Some(expanded) = self.expand_word(&word.value) else {
-                        return self.config.statuses.could_not_run;
+                        return self.not_performed(&bad_substitution(&word.value), &redirections);
                     };
                     words.push(expanded);
                 }
                 ::brush_parser::ast::CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
                     if !self.apply_redirect(redirect, &mut redirections) {
-                        return self.config.statuses.could_not_run;
+                        return self.not_performed(REDIRECTION_NOT_PERFORMED, &redirections);
                     }
                 }
-                _ => return self.config.statuses.could_not_run,
+                _ => return self.not_performed(COMMAND_FORM_NOT_PERFORMED, &redirections),
             }
         }
         let name = match simple.word_or_name.as_ref() {
@@ -2536,7 +2769,7 @@ impl ShellSession {
                         Some(words.remove(0))
                     }
                 }
-                None => return self.config.statuses.could_not_run,
+                None => return self.not_performed(&bad_substitution(&word.value), &redirections),
             },
             None => None,
         };
@@ -2632,7 +2865,7 @@ impl ShellSession {
         if persists {
             for (name, value) in assignments {
                 if !self.set_variable(name, value) {
-                    return self.config.statuses.could_not_run;
+                    return self.not_performed(ASSIGNMENT_NOT_PERFORMED, &redirections);
                 }
             }
         }
@@ -2645,6 +2878,24 @@ impl ShellSession {
         // held for a command still running is restored after it rather than consumed by the
         // nested one.
         let outer_refused = ::std::mem::replace(&mut self.redirect_failed, false);
+        // Whether anything has been SAID about this command, and whether a PROGRAM really ran
+        // for it, kept the same way: what a command nested inside this one said, and what it
+        // ran, is that command's own.
+        let outer_said = ::std::mem::replace(&mut self.said_why, false);
+        let outer_ran = ::std::mem::replace(&mut self.ran_a_program, false);
+        // A redirection of standard ERROR is OPENED here, before the command is resolved at
+        // all: `2> PATH` truncates the file it names and `2>> PATH` creates it, so the file is
+        // there — empty — for a command that wrote no diagnostic, which is what a probe that
+        // collects a command's diagnostics into a file and reads it back afterwards finds. From
+        // here on every write to that stream ADDS to the file, so a command that reports two
+        // diagnostics leaves both rather than only the last.
+        if let Some((path, append)) = redirections.error.clone() {
+            if !self.write_path(&path, "", append) {
+                self.redirect_failed = true;
+                self.cannot_create(&path);
+            }
+            redirections.error = Some((path, true));
+        }
         let redirected = redirections.out.take();
         if redirected.is_some() {
             self.captures.push(Capture {
@@ -2655,6 +2906,9 @@ impl ShellSession {
         // What the command took before it ran, so a wrapper that bounds it by a duration can
         // tell whether it ran out of that duration ([`DURATION_WRAPPER`]).
         let taken_before = self.slept;
+        // The command as the program wrote it, for the one diagnostic that has to name it
+        // below — read here, while its name is still in hand.
+        let written = shown_command(name.as_deref(), &words);
         let status = match name {
             Some(name) => self.run_built_in(&name, &words, &redirections),
             // Nothing but assignments, or a redirection alone: they have been applied, which
@@ -2681,13 +2935,31 @@ impl ShellSession {
             let captured = self.captures.pop().unwrap_or_default();
             if captured.overflowed || !self.write_path(&path, &captured.text, append) {
                 self.redirect_failed = true;
+                self.cannot_create(&path);
             }
         }
         if ::std::mem::replace(&mut self.redirect_failed, outer_refused) {
             // A write the tree would not take did not happen, so the command did not do what
             // it was asked: reported as one that could not be run rather than as one that
             // wrote the file.
+            self.said_why = outer_said;
+            self.ran_a_program = outer_ran;
             return self.config.statuses.could_not_run;
+        }
+        // A command that could not be run and SAID NOTHING about it is still a command a
+        // caller has to be able to tell from one that ran: the shell says what it was asked
+        // for and performed nothing of. Every command that answered that status with a
+        // diagnostic of its own — a name nothing resolved, a utility's own usage failure, a
+        // file the tree would not take — has already said why ([`Self::said_why`]); and a
+        // PROGRAM that ran answers for its own status, whatever it is ([`Self::ran_a_program`]),
+        // so nothing is said about a program that chose to exit with this very status.
+        let said = ::std::mem::replace(&mut self.said_why, outer_said);
+        let ran = ::std::mem::replace(&mut self.ran_a_program, outer_ran);
+        if status == self.config.statuses.could_not_run && !said && !ran {
+            return self.not_performed(
+                &format!("{written}: {COMMAND_FORM_NOT_PERFORMED}"),
+                &redirections,
+            );
         }
         status
     }
@@ -3116,7 +3388,11 @@ impl ShellSession {
         }
         let mut named = vec![path];
         named.extend(arguments.iter().cloned());
-        Some(self.run_script_text(&text, named))
+        // A program the TREE holds ran, so the status it ends on is its own answer
+        // ([`Self::ran_a_program`]).
+        let status = self.run_script_text(&text, named);
+        self.ran_a_program = true;
+        Some(status)
     }
 
     /// The path of the first directory of this session's `PATH` that holds a FILE called
@@ -3177,6 +3453,39 @@ impl ShellSession {
         self.config.statuses.could_not_run
     }
 
+    /// What this session answers for a command it did NOT RUN because the command carries a
+    /// form this session performs nothing of: `detail` on standard error, and the status a
+    /// shell gives a command it could not run.
+    ///
+    /// A command that did not run says WHY, exactly as one whose name resolved to nothing does
+    /// ([`Self::command_not_found`]): a non-zero status with nothing written for it would leave
+    /// the caller unable to tell a command this session performs no form of from one that ran
+    /// and wrote nothing, which is the whole of what such a caller has to go on. The diagnostic
+    /// goes where the command's diagnostics go, so a redirection of that stream takes it.
+    fn not_performed(&mut self, detail: &str, redirections: &Redirections) -> i32 {
+        // ... unless the program is already OVER: an expansion that ended it has written its
+        // own diagnostic ([`Self::refuse_unset_parameter`]), and a command that did not run
+        // reports one reason, not two.
+        if self.exit_status.is_none() {
+            let _ = self.write_stderr(&format!("{SHELL_NAME}: {detail}\n"), redirections);
+        }
+        self.config.statuses.could_not_run
+    }
+
+    /// The diagnostic for the FILE a redirection named and the tree would not take, written
+    /// where a shell writes it: on the session's own standard error, because the stream the
+    /// file was to take is the one that could not be written.
+    ///
+    /// Said in the words a shell says it in — "cannot create &lt;path&gt;" — and the command
+    /// answers the status it gives one it could not run, which the caller of this sets.
+    fn cannot_create(&mut self, path: &str) {
+        let text = format!("{SHELL_NAME}: {CANNOT_CREATE} {path}\n");
+        // Where a diagnostic goes is stated once ([`Self::write_error_stream`]); the file the
+        // redirection named is deliberately bypassed, which the default redirections express —
+        // it is the file that could not be written.
+        let _ = self.write_error_stream(&text, &Redirections::default());
+    }
+
     /// [`Self::run_environment_program`], answering `None` when this environment provides no
     /// program of that name at all — which is what lets a caller fall back to a utility this
     /// session performs itself, rather than shadowing the environment's own program with it.
@@ -3214,6 +3523,9 @@ impl ShellSession {
         self.variables = environment;
         self.programs = Some(programs);
         let outcome = answered?;
+        // A program of the environment RAN, so the status it exited with is its own answer
+        // ([`Self::ran_a_program`]).
+        self.ran_a_program = true;
         // The program performed the invocation, so the stream it was handed is consumed: a
         // stream is read by whoever reads it, and nothing after this command reads it twice.
         let _ = self.standard_input(redirections);
@@ -3348,6 +3660,9 @@ impl ShellSession {
     /// where a guest's diagnostics are read; for every other session a diagnostic is not part
     /// of what the program wrote, so nothing keeps it.
     fn write_stderr(&mut self, text: &str, redirections: &Redirections) -> bool {
+        // Something was said about the command being performed, so the shell does not have to
+        // say anything for it itself ([`Self::said_why`]).
+        self.said_why = true;
         if redirections.error_to_out {
             // `2>&1`: this command's diagnostics go where its output goes, so they are what
             // a redirection takes, what a substitution captures and what the caller reads as
@@ -3360,7 +3675,13 @@ impl ShellSession {
     /// [`Self::write_stderr`]'s write to the ERROR stream itself, with no duplication
     /// applied: the file or device a redirection of standard error names, and otherwise what
     /// the session keeps.
+    ///
+    /// The file was already opened by the command carrying that redirection
+    /// ([`Self::run_simple_command`]), so this ADDS to it: the diagnostics one command writes
+    /// are one file's content, in the order it wrote them.
     fn write_error_stream(&mut self, text: &str, redirections: &Redirections) -> bool {
+        // Something was said about the command being performed ([`Self::said_why`]).
+        self.said_why = true;
         if let Some((path, append)) = redirections.error.clone() {
             if !self.write_path(&path, text, append) {
                 self.redirect_failed = true;
@@ -3575,697 +3896,6 @@ impl ShellSession {
             EXPRESSION_COMMAND => self.run_expression(arguments, redirections),
             _ => self.config.statuses.could_not_run,
         }
-    }
-
-    /// Perform `expr`: write the VALUE of the expression its arguments make.
-    ///
-    /// The words are the expression — the shell has already expanded and split them — and what
-    /// they come to is computed by the one evaluator this workspace has for such an expression
-    /// ([`super::posix_shell_arithmetic`]), whose operators and integer semantics are this
-    /// utility's own. The value is written on one line, and the status is the utility's: "0 if
-    /// the expression is neither null nor 0", 1 when it is, and the status it answers an
-    /// expression it cannot evaluate with ("2 — invalid expression") — a word that is neither an
-    /// integer nor one of [`EXPRESSION_OPERATORS`], an expression past the bounds a program's
-    /// text is read under, one the grammar does not read, and one with no value at all, a
-    /// division by zero among them.
-    ///
-    /// The words are a program's own text, so the text they make is held to the SAME bounds a
-    /// line of that program is read under ([`within_parse_bounds`]) before anything parses it:
-    /// reading an expression costs the grammar a level of recursion per group it nests, and that
-    /// recursion is what those bounds keep in range.
-    fn run_expression(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        let Some(value) = expression_value(arguments, &self.config.bounds) else {
-            return self.config.statuses.syntax_error;
-        };
-        if !self.write_stdout(&format!("{value}\n"), redirections) {
-            return self.config.statuses.failure;
-        }
-        if value == 0 {
-            return self.config.statuses.failure;
-        }
-        self.config.statuses.success
-    }
-
-    /// Perform `set`: turn the shell OPTIONS its words name on (`-`) or off (`+`), for the
-    /// options whose effect this session performs ([`ShellOption`]).
-    ///
-    /// `set` with no word at all writes "the names and values of all shell variables", which
-    /// is what the utility does when it is given none. Every other FORM is one no session
-    /// performs — an option whose effect it does not perform, a positional-parameter
-    /// assignment, `set --` — and fails closed as a command that could not be run, with no
-    /// option changed: the words are read first and applied only once every one of them is an
-    /// option this session performs, so a program is never left half-way between two sets of
-    /// options.
-    fn run_set(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        if arguments.is_empty() {
-            let written: String = self
-                .variables
-                .iter()
-                .map(|(name, value)| format!("{name}={value}\n"))
-                .collect();
-            return if self.write_stdout(&written, redirections) {
-                self.config.statuses.success
-            } else {
-                self.config.statuses.failure
-            };
-        }
-        let mut changes: Vec<(ShellOption, bool)> = Vec::new();
-        let mut words = arguments.iter();
-        while let Some(word) = words.next() {
-            // `-` turns the options its letters name on and `+` turns them off, which is the
-            // way round the utility is specified.
-            let (on, letters) = match (word.strip_prefix('-'), word.strip_prefix('+')) {
-                (Some(letters), _) => (true, letters),
-                (_, Some(letters)) => (false, letters),
-                _ => return self.config.statuses.could_not_run,
-            };
-            if letters.is_empty() {
-                return self.config.statuses.could_not_run;
-            }
-            for letter in letters.chars() {
-                // `o` names the option by its long NAME, which is the word after this one —
-                // wherever in the group the letter stands, so `-uo pipefail` sets both the
-                // option its letter names and the one its name does. It is the only spelling
-                // some options have.
-                if letter == LONG_OPTION_LETTER {
-                    let Some(option) = words.next().and_then(|named| option_named(named)) else {
-                        return self.config.statuses.could_not_run;
-                    };
-                    changes.push((option, on));
-                    continue;
-                }
-                let Some(option) = option_lettered(letter) else {
-                    return self.config.statuses.could_not_run;
-                };
-                changes.push((option, on));
-            }
-        }
-        for (option, on) in changes {
-            match option {
-                ShellOption::ErrExit => self.options.errexit = on,
-                ShellOption::NoUnset => self.options.nounset = on,
-                ShellOption::PipeFail => self.options.pipefail = on,
-            }
-        }
-        self.config.statuses.success
-    }
-
-    /// Perform one of the commands a session working over a TREE provides
-    /// ([`VOLUME_COMMANDS`]) — a machine's ([`Self::in_volume`]) or its own working one
-    /// ([`Self::with_file_utilities`]) — over that tree and nothing else.
-    ///
-    /// `printf` writes its format with its arguments substituted. `mkdir` makes a
-    /// directory (`-p` makes the ones above it too), `touch` makes an empty file where the
-    /// tree holds none, and `rm` removes a file (`-f` passes over one that is not there).
-    /// `sync` flushes the tree, which has nothing pending in it.
-    /// `ls` writes the names the tree holds at the paths it was given ([`Self::run_list`]).
-    /// `tee` writes what it READS into each file it names and passes it on
-    /// ([`Self::run_tee`]).
-    /// `test`, and its `[` spelling, answers a question about the tree or about two values.
-    /// `sh -c` performs a program in THIS session, which is how a machine's init system
-    /// runs one line of a script, `sh FILE` performs the script the tree holds at that path
-    /// in the same way, `.` performs the commands of a file the tree holds in it
-    /// ([`Self::run_dot`]), and `sleep` states the TIME the program took
-    /// ([`Self::slept`]).
-    fn run_volume_command(
-        &mut self,
-        name: &str,
-        arguments: &[String],
-        redirections: &Redirections,
-    ) -> i32 {
-        match name {
-            // The utilities that work over the session's FILES are the shared reading of them
-            // ([`super::posix_shell_files`]), performed over this session's own tree.
-            name if posix_shell_files::FILE_COMMANDS.contains(&name) => {
-                self.run_files_command(name, arguments, redirections)
-            }
-            "printf" => self.run_printf(arguments, redirections),
-            TEE_COMMAND => self.run_tee(arguments, redirections),
-            "test" | "[" => self.run_test(name, arguments),
-            "sh" | "bash" => self.run_nested_program(arguments, redirections),
-            "." | "source" => self.run_dot(arguments, redirections),
-            "sleep" => self.run_sleep(arguments, redirections),
-            _ => self.config.statuses.could_not_run,
-        }
-    }
-
-    /// Perform `cd`: change the directory the paths a program names without one are resolved
-    /// against ([`Self::at`]).
-    ///
-    /// The operand is resolved against the directory the session is in now, so a relative
-    /// operand walks from there, and the change happens only for a directory the tree HOLDS:
-    /// a path it holds a file at is not a directory and a path it holds nothing at is not
-    /// there, each reported in the wording the utility reports it in and leaving the session
-    /// where it was. An invocation with no operand changes to the directory `HOME` names, and
-    /// changes nothing at all for a session whose environment publishes none — "the default
-    /// behavior is implementation-defined and no further action shall be taken"; `cd -`
-    /// changes back to the directory before this one and writes it, as a shell does.
-    ///
-    /// A session whose tree is its own performs none of this: such a tree keys a file by the
-    /// path a program named and holds no directory to be in.
-    fn run_change_directory(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        if self.volume.is_none() {
-            return self.config.statuses.could_not_run;
-        }
-        let operand = arguments
-            .iter()
-            .map(String::as_str)
-            .find(|word| *word == PREVIOUS_DIRECTORY_OPERAND || !word.starts_with('-'));
-        let previous = operand == Some(PREVIOUS_DIRECTORY_OPERAND);
-        let named = match operand {
-            Some(PREVIOUS_DIRECTORY_OPERAND) => match self
-                .variable(PREVIOUS_DIRECTORY_VARIABLE)
-                .map(str::to_string)
-            {
-                Some(held) => held,
-                None => {
-                    let _ = self.write_stderr(
-                        &format!("{CHANGE_DIRECTORY}: {PREVIOUS_DIRECTORY_VARIABLE} not set\n"),
-                        redirections,
-                    );
-                    return self.config.statuses.failure;
-                }
-            },
-            Some(named) => named.to_string(),
-            None => match self
-                .variable(HOME_VARIABLE)
-                .filter(|held| !held.is_empty())
-                .map(str::to_string)
-            {
-                Some(home) => home,
-                None => return self.config.statuses.success,
-            },
-        };
-        let target = self.at(&named);
-        if self.tree_holds_file(&target) {
-            let _ = self.write_stderr(
-                &format!("{CHANGE_DIRECTORY}: {named}: Not a directory\n"),
-                redirections,
-            );
-            return self.config.statuses.failure;
-        }
-        if !self.tree_holds_directory(&target) {
-            let _ = self.write_stderr(
-                &format!("{CHANGE_DIRECTORY}: {named}: No such file or directory\n"),
-                redirections,
-            );
-            return self.config.statuses.failure;
-        }
-        let left = ::std::mem::replace(&mut self.working_directory, target.clone());
-        let _ = self.set_variable(PREVIOUS_DIRECTORY_VARIABLE.to_string(), left);
-        let _ = self.set_variable(WORKING_DIRECTORY_VARIABLE.to_string(), target.clone());
-        if previous && !self.write_stdout(&format!("{target}\n"), redirections) {
-            return self.config.statuses.failure;
-        }
-        self.config.statuses.success
-    }
-
-    /// Perform `pwd`: write the directory this session is in — "write the absolute pathname of
-    /// the current working directory".
-    fn run_print_directory(&mut self, redirections: &Redirections) -> i32 {
-        if self.volume.is_none() {
-            return self.config.statuses.could_not_run;
-        }
-        let written = format!("{}\n", self.working_directory);
-        if self.write_stdout(&written, redirections) {
-            self.config.statuses.success
-        } else {
-            self.config.statuses.failure
-        }
-    }
-
-    /// Perform one of the FILE utilities ([`posix_shell_files::FILE_COMMANDS`]) over this
-    /// session's tree, and write what it produced through this session's own streams.
-    ///
-    /// WHAT each utility does and SAYS is the shared reading of it; what the session adds is
-    /// where its files are ([`SessionFiles`]) and where its two streams go. `cat` with no
-    /// operand reads STANDARD INPUT, which only the session can resolve — the file one was
-    /// redirected from, or what the stage before it in a pipeline wrote.
-    fn run_files_command(
-        &mut self,
-        name: &str,
-        arguments: &[String],
-        redirections: &Redirections,
-    ) -> i32 {
-        let reads_input = name == "cat" && !posix_shell_files::names_an_operand(arguments);
-        let input = if reads_input {
-            match self.read_standard_input(name, redirections) {
-                Ok(input) => Some(input),
-                Err(status) => return status,
-            }
-        } else {
-            None
-        };
-        let performed = {
-            let mut files = SessionFiles { session: self };
-            posix_shell_files::perform_file_command(
-                name,
-                arguments,
-                &mut files,
-                input.as_deref(),
-            )
-        };
-        let Some(outcome) = performed else {
-            return self.config.statuses.could_not_run;
-        };
-        if !outcome.errors.is_empty() {
-            let _ = self.write_stderr(&outcome.errors, redirections);
-        }
-        if !outcome.output.is_empty() && !self.write_stdout(&outcome.output, redirections) {
-            return self.config.statuses.failure;
-        }
-        if outcome.succeeded {
-            self.config.statuses.success
-        } else {
-            self.config.statuses.failure
-        }
-    }
-
-    /// Perform one of the TEXT FILTERS ([`TEXT_FILTER_COMMANDS`]) over its one input: the file
-    /// it names, or standard input.
-    ///
-    /// What it writes is what [`super::posix_shell_text_filters`] computed over those bytes —
-    /// a digest, a count, a selection — and nothing of the invocation is interpreted here. An
-    /// option or operand form that module does not perform is a command this session could not
-    /// run, a file the tree holds none of is reported the way the file utilities report one,
-    /// and a filter with no input at all could not run either: there is no terminal behind
-    /// standard input here.
-    fn run_text_filter(
-        &mut self,
-        name: &str,
-        arguments: &[String],
-        redirections: &Redirections,
-    ) -> i32 {
-        let Some(filter) = Filter::read(name, arguments) else {
-            return self.config.statuses.could_not_run;
-        };
-        let (label, input) = match filter.file() {
-            Some(path) => match self.read_path(path) {
-                Some(held) => (path.to_string(), held),
-                None => {
-                    let _ = self.write_stderr(
-                        &format!("{name}: {path}: No such file or directory\n"),
-                        redirections,
-                    );
-                    return self.config.statuses.failure;
-                }
-            },
-            None => match self.read_standard_input(name, redirections) {
-                Ok(input) => (STANDARD_INPUT_LABEL.to_string(), input),
-                Err(status) => return status,
-            },
-        };
-        let written = match filter.perform(&label, &input) {
-            Ok(performed) => performed,
-            // An input the utility cannot compute over: what it writes about it goes to
-            // standard error, and nothing is written to standard output.
-            Err(refusal) => {
-                let _ = self.write_stderr(&format!("{refusal}\n"), redirections);
-                return self.config.statuses.failure;
-            }
-        };
-        if !self.write_stdout(&written.written, redirections) {
-            return self.config.statuses.failure;
-        }
-        // The status of a utility that reports a SELECTION is that selection
-        // ([`super::posix_shell_text_filters::Selection`]), which is what an `if` around such
-        // a command branches on; every other one answers success for an input it computed
-        // over.
-        if written.selected == Some(false) {
-            return self.config.statuses.failure;
-        }
-        self.config.statuses.success
-    }
-
-    /// `sleep`: the time the program asked to take, added to what this session has slept
-    /// ([`Self::slept`]).
-    ///
-    /// No thread waits for it. This session performs a program's commands in process and
-    /// has no clock of its own to spend, so what a `sleep` states is the TIME THE PROGRAM
-    /// TOOK: the caller whose API reports a duration, or converges a submitted task on one,
-    /// honours it, and a caller that reports no duration performs the sleep in no time at
-    /// all. What one program may ask for in total is bounded ([`Bounds::sleep_seconds`]).
-    ///
-    /// "The sleep utility shall suspend execution for at least the integral number of
-    /// seconds specified by the time operand": a time this command cannot read is the
-    /// utility's own usage failure, and so is a missing operand.
-    fn run_sleep(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        let Some(operand) = arguments.iter().find(|argument| !argument.starts_with('-')) else {
-            let _ = self.write_stderr("sleep: missing operand\n", redirections);
-            return self.config.statuses.failure;
-        };
-        let Some(seconds) = stated_seconds(operand) else {
-            let _ = self.write_stderr(
-                &format!("sleep: invalid time interval '{operand}'\n"),
-                redirections,
-            );
-            return self.config.statuses.failure;
-        };
-        let asked = ::std::time::Duration::try_from_secs_f64(seconds)
-            .unwrap_or(::std::time::Duration::ZERO);
-        let ceiling = ::std::time::Duration::from_secs(self.config.bounds.sleep_seconds);
-        self.slept = self.slept.saturating_add(asked).min(ceiling);
-        self.config.statuses.success
-    }
-
-    /// `tee`: "copy standard input to each OUTPUT FILE and also to standard output".
-    ///
-    /// What it reads is its standard input ([`Self::read_standard_input`]) — a here-document,
-    /// a file an input redirection named, or what the stage before it in a pipeline wrote —
-    /// and it is written into every file operand, from the start or APPENDED for `-a`
-    /// ("append the output to the files"), and then passed on. A write the tree will not take
-    /// is reported in the utility's own wording and the command answers failure, without
-    /// stopping the files after it.
-    fn run_tee(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        let append = arguments
-            .iter()
-            .any(|argument| argument == "-a" || argument == "--append");
-        let paths: Vec<String> = arguments
-            .iter()
-            .filter(|argument| !argument.starts_with('-'))
-            .cloned()
-            .collect();
-        let input = match self.read_standard_input(TEE_COMMAND, redirections) {
-            Ok(input) => input,
-            Err(status) => return status,
-        };
-        let mut status = self.config.statuses.success;
-        for path in paths {
-            if !self.write_path(&path, &input, append) {
-                let _ = self.write_stderr(
-                    &format!("{TEE_COMMAND}: {path}: Cannot write to file\n"),
-                    redirections,
-                );
-                status = self.config.statuses.failure;
-            }
-        }
-        if !self.write_stdout(&input, redirections) {
-            status = self.config.statuses.failure;
-        }
-        status
-    }
-
-    /// `printf`: the format with its arguments substituted, on standard output.
-    ///
-    /// The conversions performed are the ones a boot script writes with — `%s`, `%d`/`%i`
-    /// and `%%` — and the escapes are `\n`, `\t`, `\r` and `\\`. The format is applied
-    /// ONCE, however many arguments are left over, and a conversion outside that set is one
-    /// this command does not perform: nothing is written and it answers failure.
-    fn run_printf(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        let Some((format, rest)) = arguments.split_first() else {
-            let _ = self.write_stderr("printf: usage: printf format [arguments]\n", redirections);
-            return self.config.statuses.failure;
-        };
-        let Some(text) = printf_formatted(format, rest) else {
-            let _ = self.write_stderr(
-                &format!("printf: {format}: invalid format\n"),
-                redirections,
-            );
-            return self.config.statuses.failure;
-        };
-        if self.write_stdout(&text, redirections) {
-            self.config.statuses.success
-        } else {
-            self.config.statuses.failure
-        }
-    }
-
-    /// `seq`: the numbers from the first operand to the last, in steps of the increment
-    /// between them, one per line — "seq LAST", "seq FIRST LAST" and "seq FIRST INCREMENT
-    /// LAST", which is the form a program written as "try this a few times" iterates over.
-    ///
-    /// `-s` writes a separator of its own between the numbers instead of a line ending, and
-    /// `-w` pads them with leading zeros to a common width, as the utility does. A sequence
-    /// that does not reach its last number writes nothing and answers success, which is what
-    /// `seq 5 1` does.
-    ///
-    /// How many numbers one invocation writes is bounded by [`MAX_SEQUENCE_NUMBERS`], the
-    /// emulator's own number: the operands are a caller's text, so a sequence past it is one
-    /// this command does not perform rather than output this process holds. A non-integer
-    /// operand, and an option this command does not read, are the same closed failure: nothing
-    /// is written.
-    fn run_sequence(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        let mut separator: Option<String> = None;
-        let mut equal_width = false;
-        let mut operands: Vec<i64> = Vec::new();
-        let mut words = arguments.iter();
-        while let Some(word) = words.next() {
-            if word == "--" {
-                for operand in words.by_ref() {
-                    match operand.parse::<i64>() {
-                        Ok(number) => operands.push(number),
-                        Err(_) => return self.config.statuses.could_not_run,
-                    }
-                }
-                break;
-            }
-            // A negative number is an operand, not an option, which is what makes the
-            // leading-dash test a test of the WHOLE word.
-            if word.parse::<i64>().is_ok() {
-                operands.push(word.parse::<i64>().unwrap_or_default());
-                continue;
-            }
-            if word == "-s" || word == "--separator" {
-                match words.next() {
-                    Some(given) => separator = Some(given.clone()),
-                    None => return self.config.statuses.could_not_run,
-                }
-                continue;
-            }
-            if let Some(given) = word
-                .strip_prefix("--separator=")
-                .or_else(|| word.strip_prefix("-s"))
-            {
-                separator = Some(given.to_string());
-                continue;
-            }
-            if word == "-w" || word == "--equal-width" {
-                equal_width = true;
-                continue;
-            }
-            // Anything else — an option this command does not read, and an operand that is no
-            // integer — is an invocation it performs nothing of.
-            return self.config.statuses.could_not_run;
-        }
-        let (first, increment, last) = match operands.as_slice() {
-            [last] => (1, 1, *last),
-            [first, last] => (*first, 1, *last),
-            [first, increment, last] => (*first, *increment, *last),
-            _ => return self.config.statuses.could_not_run,
-        };
-        if increment == 0 {
-            return self.config.statuses.could_not_run;
-        }
-        let mut numbers: Vec<i64> = Vec::new();
-        let mut at = first;
-        while (increment > 0 && at <= last) || (increment < 0 && at >= last) {
-            if numbers.len() >= MAX_SEQUENCE_NUMBERS {
-                return self.config.statuses.could_not_run;
-            }
-            numbers.push(at);
-            match at.checked_add(increment) {
-                Some(next) => at = next,
-                None => break,
-            }
-        }
-        let width = if equal_width {
-            numbers
-                .iter()
-                .map(|number| number.to_string().len())
-                .max()
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        let written: Vec<String> = numbers
-            .iter()
-            .map(|number| format!("{:0>width$}", number.to_string()))
-            .collect();
-        // The sequence ends with a line ending whichever separator the invocation named, which
-        // is what the utility writes.
-        let text = match written.is_empty() {
-            true => String::new(),
-            false => format!(
-                "{}\n",
-                written.join(separator.as_deref().unwrap_or("\n"))
-            ),
-        };
-        if self.write_stdout(&text, redirections) {
-            self.config.statuses.success
-        } else {
-            self.config.statuses.failure
-        }
-    }
-
-    /// `test` / `[`: the question its arguments ask, answered as a status — success for
-    /// true, failure for false.    ///
-    /// The questions answered are the ones a boot script asks: whether the tree holds a
-    /// path (`-e`), a file (`-f`), a directory (`-d`) or a file with something in it
-    /// (`-s`), whether a string is empty (`-z`) or not (`-n`), whether two strings are
-    /// equal (`=`, `!=`), and how two integers compare (`-eq`, `-ne`, `-lt`, `-le`, `-gt`,
-    /// `-ge`). A single argument is true when it is not empty. A form outside that set is
-    /// one this command does not answer, which is reported as a command that could not run
-    /// rather than as a false answer.
-    fn run_test(&mut self, name: &str, arguments: &[String]) -> i32 {
-        let mut arguments = arguments.to_vec();
-        if name == "[" {
-            // The `[` spelling is the same utility, and its last argument is the closing
-            // bracket rather than part of the question.
-            if arguments.last().map(String::as_str) != Some("]") {
-                return self.config.statuses.could_not_run;
-            }
-            arguments.pop();
-        }
-        let negated = arguments.first().map(String::as_str) == Some("!");
-        if negated {
-            arguments.remove(0);
-        }
-        let Some(answer) = self.test_answer(&arguments) else {
-            return self.config.statuses.could_not_run;
-        };
-        if answer != negated {
-            self.config.statuses.success
-        } else {
-            self.config.statuses.failure
-        }
-    }
-
-    /// [`Self::run_test`]'s reading of the question, or `None` for a form it does not
-    /// answer.
-    ///
-    /// The questions about a FILE are the shared reading of them
-    /// ([`posix_shell_files::file_test_answer`]) over this session's own tree, and the
-    /// questions about VALUES are the same wherever the utility is performed
-    /// ([`value_test_answer`]).
-    fn test_answer(&mut self, arguments: &[String]) -> Option<bool> {
-        let answered = {
-            let files = SessionFiles { session: self };
-            posix_shell_files::file_test_answer(arguments, &files)
-        };
-        answered.or_else(|| value_test_answer(arguments))
-    }
-
-    /// `sh -c PROGRAM` (and `bash -c`), and `sh FILE`: the program performed in THIS
-    /// session, under the same bounds and against the same tree and variables.
-    ///
-    /// `sh FILE` is the other way a program of an environment with storage is written — a
-    /// script the commands before it left in the tree — so the text performed is read out of
-    /// the SAME tree ([`Self::read_path`]) and nothing else: no host path is opened for it,
-    /// and a path the tree holds no file for is reported the way a shell reports a script it
-    /// cannot open, with the status it exits with.
-    ///
-    /// It counts against the same budget and the same DEPTH a command substitution does
-    /// ([`Bounds::substitutions`], [`Bounds::substitution_depth`]): a nested shell is the
-    /// other way one program can run another, so what bounds this module's own recursion has
-    /// to count both. That accounting is [`Self::run_script_text`]'s, which is the ONE place a
-    /// program of this session runs another — it checks the budget and the depth and CHARGES
-    /// them around the run, so a program that invokes itself (a script running `sh` on its own
-    /// path) ends on that bound rather than on this module's own recursion.
-    ///
-    /// Any other invocation — a login shell, an interactive one, an option this session has
-    /// nothing to apply — needs something this session does not have, so it is a command that
-    /// could not run.
-    ///
-    /// One invocation is not such a case: a shell invoked with NO operand at all. "If there
-    /// are no operands and the -c option is not specified, the -s option shall be assumed" —
-    /// the shell reads its commands from STANDARD INPUT — so the text it is given there is the
-    /// program it performs: the here-document, the file an input redirection names, or what the
-    /// stage before it in a pipeline wrote ([`Self::standard_input`]). A session handed none of
-    /// those has an input already at end of file, so no command of it runs and the status is
-    /// the one a shell that executed none exits with: "the exit status shall be that of the
-    /// last command executed", or success where no command was. It is the program a minimal
-    /// image whose own command is a shell declares, so a container of one ends exactly as it
-    /// does on a node with no terminal attached.
-    fn run_nested_program(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        let Some((first, rest)) = arguments.split_first() else {
-            // The program is this shell's own standard input, which the budget and the
-            // depth are charged around exactly as they are for an `sh -c` program.
-            return match self.standard_input(redirections) {
-                Some(program) => self.run_script_text(&program, vec![SHELL_NAME.to_string()]),
-                None => self.config.statuses.success,
-            };
-        };
-        // The POSITIONAL PARAMETERS the nested program is given, which is what the operands
-        // after the program are: `sh -c PROGRAM NAME ARG…` names the program text, then the
-        // NAME that program is invoked under and the arguments after it, and `sh FILE ARG…`
-        // gives the script its own path as the name it was invoked under.
-        let (program, nested_arguments) = if first == "-c" {
-            match rest.split_first() {
-                Some((program, operands)) => {
-                    // The FIRST operand after the program text is the NAME the program was
-                    // invoked under — `$0` — and the ones after it are its `$1`, `$2`, …; an
-                    // invocation that names none leaves the shell's own name as `$0`.
-                    let mut named = Vec::with_capacity(operands.len().max(1));
-                    if operands.is_empty() {
-                        named.push(SHELL_NAME.to_string());
-                    } else {
-                        named.extend(operands.iter().cloned());
-                    }
-                    (program.clone(), named)
-                }
-                None => return self.config.statuses.could_not_run,
-            }
-        } else if first.starts_with('-') {
-            return self.config.statuses.could_not_run;
-        } else {
-            match self.read_path(first) {
-                Some(text) => {
-                    let mut named = vec![first.clone()];
-                    named.extend(rest.iter().cloned());
-                    (text, named)
-                }
-                None => {
-                    let _ = self.write_stderr(
-                        &format!("sh: {first}: No such file or directory\n"),
-                        redirections,
-                    );
-                    return self.config.statuses.could_not_run;
-                }
-            }
-        };
-        // The budget and the depth are checked and CHARGED where the nested program is run
-        // ([`Self::run_script_text`]), so there is no second reading of them here to fall out
-        // of step with it.
-        self.run_script_text(&program, nested_arguments)
-    }
-
-    /// `. FILE` (and its bash `source` spelling): the commands of a file the tree holds,
-    /// performed in THIS session.
-    ///
-    /// The dot utility is specified to "execute commands from the file in the current
-    /// environment", so the variables the file's own assignments set are the session's once
-    /// it has run — which is how a program reads a file of assignments the environment
-    /// published to it, a distribution's release file or a tool's profile script. The file
-    /// is read out of the tree this session works over and out of nothing else: there is no
-    /// search path here, and no host path, so a path the tree holds no file for is one this
-    /// utility could not read — reported on standard error, with the status the utility
-    /// answers for a file it could not read rather than with the file's own.
-    ///
-    /// It runs another program in this session, so it spends the same budget and counts
-    /// against the same DEPTH an `sh -c` program does ([`Self::run_nested_program`]): a file
-    /// that sources itself is bounded by them.
-    fn run_dot(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        let Some(path) = arguments.first() else {
-            let _ = self.write_stderr(".: filename argument required\n", redirections);
-            return self.config.statuses.failure;
-        };
-        let Some(contents) = self.read_path(path) else {
-            let _ = self.write_stderr(
-                &format!(".: {path}: No such file or directory\n"),
-                redirections,
-            );
-            return self.config.statuses.failure;
-        };
-        if self.substitutions_left == 0
-            || self.nesting_depth() >= self.config.bounds.substitution_depth
-        {
-            return self.config.statuses.could_not_run;
-        }
-        self.substitutions_left = self.substitutions_left.saturating_sub(1);
-        self.nested_programs = self.nested_programs.saturating_add(1);
-        let status = self.run_program(&contents);
-        self.nested_programs = self.nested_programs.saturating_sub(1);
-        status
     }
 
     /// How deeply one program is running inside another right now: the substitutions being
@@ -4722,3 +4352,9 @@ pub fn printf_formatted(format: &str, arguments: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+/// The UTILITIES this session performs itself ([`BUILT_IN_COMMANDS`], [`VOLUME_COMMANDS`] and
+/// the text filters), each over this session's own streams and its own tree — moved out of
+/// this file so each one stays inside this project's own length limit; the commands themselves
+/// are unchanged, and [`ShellSession::run_built_in`] is still what dispatches to them.
+mod utilities;

@@ -189,6 +189,34 @@ async fn a_builds_commands_are_performed_as_a_script_of_its_environment() {
             "FAILED",
             "entered",
         ),
+        // A SUBSHELL runs its list in an environment of its own: what it SET is gone when it
+        // ends, so the value the build exports is the one the commands around it left — and
+        // the file it wrote is still the build's own.
+        (
+            "a subshell whose variable does not outlive it",
+            vec!["export STATE=outer", "( export STATE=inner )"],
+            "SUCCEEDED",
+            "outer",
+        ),
+        (
+            "a subshell whose file the commands after it read",
+            vec![
+                "( printf '%s' 'grouped' > grouped.txt )",
+                "export STATE=\"$(cat grouped.txt)\"",
+            ],
+            "SUCCEEDED",
+            "grouped",
+        ),
+        (
+            "a case clause matching the first pattern its word matches",
+            vec![
+                "export WORD=beta",
+                "case $WORD in alpha) export STATE=first ;; beta) export STATE=second ;; *) \
+                 export STATE=other ;; esac",
+            ],
+            "SUCCEEDED",
+            "second",
+        ),
     ];
 
     for (index, (case, commands, expected_status, expected_state)) in rows.iter().enumerate() {

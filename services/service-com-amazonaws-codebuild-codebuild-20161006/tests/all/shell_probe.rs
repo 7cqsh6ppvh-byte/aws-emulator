@@ -37,11 +37,11 @@ fn command_failure(command: &str, status: i32) -> Value {
 /// form this environment does not perform.
 ///
 /// One row per containment the shell states: a function definition, an input redirection, a
-/// redirection of another descriptor, a subshell, a tilde prefix and an appending
-/// assignment. (A command SUBSTITUTION is performed — in this session, over the same
-/// catalog — and what it answers is `command_substitution.rs`'s subject; the control flow a
-/// buildspec's commands are written with, and the arithmetic they compute with, are
-/// `buildspec_control_flow.rs`'s.)
+/// redirection of another descriptor, a tilde prefix and an appending assignment. (A command
+/// SUBSTITUTION is performed — in this session, over the same catalog — and what it answers is
+/// `command_substitution.rs`'s subject; so is a SUBSHELL, which runs its list in an
+/// environment of its own; the control flow a buildspec's commands are written with, and the
+/// arithmetic they compute with, are `buildspec_control_flow.rs`'s.)
 #[tokio::test]
 async fn a_command_form_this_environment_does_not_perform_is_refused() {
     let router = emulator();
@@ -52,7 +52,6 @@ async fn a_command_form_this_environment_does_not_perform_is_refused() {
         ("a redirection of another descriptor", "echo marker 2> errors.txt"),
         ("a tilde prefix", "echo ~/build"),
         ("an appending assignment", "PATH+=/opt/bin"),
-        ("a subshell", "(echo inside)"),
     ];
 
     for (index, (case, command)) in rows.iter().enumerate() {

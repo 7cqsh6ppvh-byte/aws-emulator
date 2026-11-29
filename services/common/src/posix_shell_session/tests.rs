@@ -1953,6 +1953,58 @@ fn a_session_with_no_volume_performs_none_of_them() {
     }
 }
 
+/// RULE: a redirection of standard ERROR is OPENED when the command runs, the way a shell
+/// opens it before it resolves the command at all — so the file is there, EMPTY, for a command
+/// that wrote no diagnostic, the diagnostic a command does write is in it, and the `2>>` form
+/// leaves what the file already held.
+///
+/// The rows differ along what the command wrote to that stream (nothing, a diagnostic), which
+/// form the redirection takes, and what the file held before it.
+#[test]
+fn a_redirection_of_standard_error_opens_the_file_it_names() {
+    let statuses = Statuses::default();
+    const NOT_FOUND: &str = "sh: definitely-not-a-program: command not found";
+    // (case, the program, the lines the file holds afterwards)
+    let rows: [(&str, &str, &[&str]); 5] = [
+        ("a command that wrote no diagnostic", "true 2> err.txt", &[]),
+        (
+            "a command that wrote one",
+            "definitely-not-a-program 2> err.txt",
+            &[NOT_FOUND],
+        ),
+        (
+            "a file an earlier command left",
+            "echo held > err.txt; true 2> err.txt",
+            &[],
+        ),
+        (
+            "the appending form over a file an earlier command left",
+            "echo held > err.txt; true 2>> err.txt",
+            &["held"],
+        ),
+        (
+            "the appending form carrying a diagnostic",
+            "echo held > err.txt; definitely-not-a-program 2>> err.txt",
+            &["held", NOT_FOUND],
+        ),
+    ];
+    for (case, program, expected) in rows {
+        let mut held = in_volume();
+        held.run(program);
+        let read = held.run("cat err.txt");
+        assert_eq!(
+            read, statuses.success,
+            "case {case:?}: the file the redirection named must be there, got {read}"
+        );
+        assert_eq!(
+            held.output(),
+            expected,
+            "case {case:?}: expected the file to hold {expected:?}, got {:?}",
+            held.output()
+        );
+    }
+}
+
 /// A session whose own tree is the WORKING tree of its environment, which is what a
 /// caller holding storage of its own hands its program.
 fn working_tree_session() -> ShellSession {
@@ -2170,6 +2222,162 @@ fn the_working_trees_files_go_in_and_come_back_out() {
     );
 }
 
+/// RULE: a session working over a tree performs a SUBSHELL and a `case` clause too — the
+/// subshell's list runs in an environment of its own (what it set is put back, what it WROTE
+/// is not), and a `case` runs the list of the first pattern its word matches.
+///
+/// The rows differ along what each rule generalises over: what the subshell changes (a
+/// variable, the directory, a file of the tree), how it ends (its last command, its own
+/// `exit`), which pattern form a `case` matches on (a literal, a wildcard, the catch-all,
+/// none at all) and what the clause it ran answers.
+#[test]
+fn a_session_over_a_tree_performs_a_subshell_and_a_case_clause() {
+    let statuses = Statuses::default();
+    // (case, the program, the status it answers, what the SESSION holds in STATE after it)
+    let rows: [(&str, &str, i32, &str); 12] = [
+        (
+            "a subshell answering its last command",
+            "( true )",
+            statuses.success,
+            "",
+        ),
+        (
+            "a subshell whose last command failed",
+            "( false )",
+            statuses.failure,
+            "",
+        ),
+        (
+            "a variable a subshell set does not outlive it",
+            "export STATE=outer; ( export STATE=inner )",
+            statuses.success,
+            "outer",
+        ),
+        (
+            "a variable a subshell unset is back after it",
+            "export STATE=outer; ( unset STATE )",
+            statuses.success,
+            "outer",
+        ),
+        (
+            "what a subshell wrote is the session's own output",
+            "( export STATE=written; echo inside )",
+            statuses.success,
+            "",
+        ),
+        (
+            "an exit inside a subshell ends the subshell alone",
+            "( exit 3 ); export STATE=after",
+            statuses.success,
+            "after",
+        ),
+        (
+            "a case clause matching a literal pattern",
+            "case beta in alpha) export STATE=first ;; beta) export STATE=second ;; esac",
+            statuses.success,
+            "second",
+        ),
+        (
+            "a case clause matching a wildcard pattern",
+            "case s3://pail/key in s3://*) export STATE=object ;; *) export STATE=other ;; esac",
+            statuses.success,
+            "object",
+        ),
+        (
+            "a case clause falling through to the catch-all",
+            "case nothing in alpha) export STATE=first ;; *) export STATE=other ;; esac",
+            statuses.success,
+            "other",
+        ),
+        (
+            "a case clause no pattern of which matches",
+            "case nothing in alpha) export STATE=first ;; esac",
+            statuses.success,
+            "",
+        ),
+        // A pattern the comparison does not READ is a `case` this session performs nothing of:
+        // it answers as a command that could not be run rather than taking another branch for
+        // a pattern nothing decided.
+        (
+            "a case clause carrying a bracket expression",
+            "case 7 in [0-9]) export STATE=digit ;; *) export STATE=other ;; esac",
+            statuses.could_not_run,
+            "",
+        ),
+        (
+            "a bracket expression in a later pattern of the same clause",
+            "case other in alpha) export STATE=first ;; [a-z]) export STATE=letter ;; esac",
+            statuses.could_not_run,
+            "",
+        ),
+    ];
+    for (case, program, expected, state) in rows {
+        let mut held = working_tree_session();
+        let status = held.run(program);
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected the status {expected}, got {status}"
+        );
+        assert_eq!(
+            held.variable("STATE").unwrap_or_default(),
+            state,
+            "case {case:?}: expected STATE {state:?}, got {:?}",
+            held.variable("STATE")
+        );
+    }
+    // What a subshell WROTE is the session's own, on both of the streams it shares with the
+    // shell that started it, and so is the file it left in the tree.
+    let mut held = working_tree_session();
+    assert_eq!(
+        held.run("( echo out; definitely-not-a-program )"),
+        statuses.could_not_run,
+        "a subshell answers the status of its last command, whatever that command was"
+    );
+    assert_eq!(
+        held.output(),
+        ["out"],
+        "expected what the subshell wrote, got {:?}",
+        held.output()
+    );
+    assert_eq!(
+        held.errors(),
+        ["sh: definitely-not-a-program: command not found"],
+        "expected the diagnostic of the command inside it, got {:?}",
+        held.errors()
+    );
+    let mut held = working_tree_session();
+    assert_eq!(
+        held.run("( echo kept > inside.txt )"),
+        statuses.success,
+        "a subshell shares the filesystem of the shell that started it"
+    );
+    assert_eq!(
+        held.tree_files(),
+        [("inside.txt", "kept\n")],
+        "expected the file the subshell left, got {:?}",
+        held.tree_files()
+    );
+    // ... and a `case` whose pattern the comparison does not read SAYS so, which is what makes
+    // a pattern nothing decided tellable from one that matched nothing.
+    let mut held = working_tree_session();
+    assert_eq!(
+        held.run("case 7 in [0-9]) echo digit ;; esac"),
+        statuses.could_not_run,
+        "a pattern this session does not read is a command that did not run"
+    );
+    assert_eq!(
+        held.errors(),
+        ["sh: [0-9]: this pattern is not performed"],
+        "expected the clause to say which pattern it performed nothing of, got {:?}",
+        held.errors()
+    );
+    assert!(
+        held.output().is_empty(),
+        "expected no branch to have run, got {:?}",
+        held.output()
+    );
+}
+
 /// RULE: a session working over a tree performs the grammar's own control flow around the
 /// commands inside it — `if`/`elif`/`else`, `while`, `until`, `for` and a brace group —
 /// and the forms that need an environment of their own are still ones it does not
@@ -2254,10 +2462,10 @@ fn a_session_over_a_tree_performs_the_grammars_control_flow() {
     // (case, the program)
     let endless = [
         ("built from simple commands", "while true; do : ; done"),
-        ("a condition and a body of subshells", "until ( : ); do ( : ); done"),
+        ("a condition and a body of subshells", "until ( false ); do ( : ); done"),
         (
             "a condition this session does not perform",
-            "until case x in esac; do ( : ); done",
+            "until (( 1 )); do ( : ); done",
         ),
         (
             "a condition that is itself a loop",

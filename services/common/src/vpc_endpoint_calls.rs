@@ -95,6 +95,15 @@ pub struct AddressedCall {
     pub code: &'static str,
     /// The HTTP status that refusal carries.
     pub status: u16,
+    /// Whether the called service writes the resource ARN QUOTED in that refusal's sentence.
+    ///
+    /// The refusal is answered BY the called service, in that service's own wording: Amazon
+    /// S3's `AccessDenied` message states the resource in double quotes (`on resource:
+    /// "arn:aws:s3:::bucket/key"`, the wording every refusal of that service carries), while
+    /// the AWS JSON services state the ARN bare. So which spelling a refusal takes is a fact
+    /// about the service the call addressed, read here beside its code and its status rather
+    /// than restated by whoever reports the refusal.
+    pub quotes_resource: bool,
 }
 
 /// A call the network did NOT carry: the refusal the called service answers it with.
@@ -162,6 +171,7 @@ pub fn addressed_call(
                 resource,
                 code: S3_ACCESS_DENIED,
                 status: FORBIDDEN_STATUS,
+                quotes_resource: true,
             })
         }
         DYNAMODB_SERVICE_TOKEN => {
@@ -173,6 +183,7 @@ pub fn addressed_call(
                 resource: format!("arn:aws:dynamodb:{region}:{account}:table/{table}"),
                 code: JSON_ACCESS_DENIED,
                 status: CLIENT_ERROR_STATUS,
+                quotes_resource: false,
             })
         }
         _ => None,
@@ -264,13 +275,22 @@ fn principal_spellings(principal: &str) -> Vec<String> {
 /// The refusal one call is answered with: the called service's own code and status, and the
 /// sentence AWS words such a refusal in — the principal, the action and the resource the
 /// request named, and WHICH of the endpoint policy's readings withheld it.
+///
+/// The resource is written the way the CALLED SERVICE writes it in that sentence
+/// ([`AddressedCall::quotes_resource`]), because the sentence is the one that service answers
+/// the request with.
 fn refused(addressed: &AddressedCall, principal: &str, reason: &str) -> RefusedCall {
+    let addressed_as = if addressed.quotes_resource {
+        format!("\"{}\"", addressed.resource)
+    } else {
+        addressed.resource.clone()
+    };
     RefusedCall {
         status: addressed.status,
         code: addressed.code.to_string(),
         message: format!(
             "{} {reason}",
-            not_authorized_to_perform(principal, &addressed.action, &addressed.resource)
+            not_authorized_to_perform(principal, &addressed.action, &addressed_as)
         ),
     }
 }
@@ -512,6 +532,63 @@ mod tests {
                 "case {case:?}: expected the refusal to name the principal, the action and the \
                  resource, got {:?}",
                 refusal.message
+            );
+        }
+    }
+
+    /// RULE: the refusal is the CALLED SERVICE's own sentence, so the resource is spelled in it
+    /// the way that service spells one — Amazon S3 quotes the ARN, an AWS JSON service states
+    /// it bare — beside that service's own code and status.
+    ///
+    /// The rows are the two services AWS offers gateway endpoints for, each with the policy
+    /// that withholds its call.
+    #[test]
+    fn the_refusal_is_the_called_services_own_sentence() {
+        let deny_everything = r#"{"Statement":[{"Effect":"Deny","Principal":"*","Action":"*",
+             "Resource":"*"}]}"#;
+        let rows: [(&str, &str, &str, ::serde_json::Value, &str, &str, u16); 2] = [
+            (
+                "an object write through an S3 endpoint",
+                "s3",
+                "PutObject",
+                ::serde_json::json!({"Bucket": "pail", "Key": "under/it"}),
+                "s3:PutObject on resource: \"arn:aws:s3:::pail/under/it\" with an explicit deny \
+                 in a VPC endpoint policy",
+                "AccessDenied",
+                403,
+            ),
+            (
+                "a table write through a DynamoDB endpoint",
+                "dynamodb",
+                "PutItem",
+                ::serde_json::json!({"TableName": "rows"}),
+                "dynamodb:PutItem on resource: \
+                 arn:aws:dynamodb:us-east-1:000000000000:table/rows with an explicit deny in a \
+                 VPC endpoint policy",
+                "AccessDeniedException",
+                400,
+            ),
+        ];
+        for (case, service, operation, body, clause, code, status) in rows {
+            let addressed = addressed_call(service, operation, "us-east-1", "000000000000", &body)
+                .unwrap_or_else(|| panic!("case {case:?}: the call addresses a resource"));
+            let refusal = refusal_through_endpoints(
+                &[policy(service, deny_everything)],
+                PRINCIPAL,
+                &addressed,
+            )
+            .unwrap_or_else(|| panic!("case {case:?}: a denying endpoint refuses it"));
+            let expected = format!("User: {PRINCIPAL} is not authorized to perform: {clause}");
+            assert_eq!(
+                refusal.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                refusal.message
+            );
+            assert_eq!(
+                (refusal.code.as_str(), refusal.status),
+                (code, status),
+                "case {case:?}: expected the called service's own code and status, got \
+                 {refusal:?}"
             );
         }
     }

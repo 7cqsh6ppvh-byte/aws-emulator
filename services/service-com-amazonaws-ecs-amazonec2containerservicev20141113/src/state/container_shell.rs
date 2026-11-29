@@ -3872,29 +3872,17 @@ fn escaped_text(sequence: &str, double_quoted: bool) -> Option<String> {
 /// Whether the shell PATTERN `pattern` matches `value`, and `None` for a pattern this
 /// container does not read.
 ///
-/// A `case` pattern is a shell pattern: "an asterisk is a pattern that shall match any
-/// string, including the null string" and a question mark matches any one character — the two
-/// wildcards this workspace's own matcher walks
-/// ([`::service_common::iam_authorization::wildcard_match`], whose single-pass walk costs the
-/// product of the two lengths and never recurses, so a pattern a caller wrote cannot make one
-/// match run away). The comparison is case-sensitive, as the shell's is.
-///
-/// A BRACKET EXPRESSION (`[abc]`, `[!a-z]`) is a third pattern construct that matcher does
-/// not read, so a pattern carrying one is not matched here and the command carrying it did not
-/// run — the fail-closed answer this session gives every other form it does not perform.
+/// The comparison is the workspace's ONE reading of a `case` pattern
+/// ([`::service_common::posix_shell_session::case_pattern_matches`], where the rule and the
+/// construct it does not read are stated): two sessions of this workspace compare such a
+/// pattern — the shared shell session and this container's own walk — so one comparison is what
+/// keeps them from answering differently about the same pattern, and a pattern it does not read
+/// is not matched here either, which is the fail-closed answer this session gives every other
+/// form it does not perform.
 ///
 /// The pattern arrives EXPANDED, so a wildcard character that reached it through a quote or an
 /// escape is read as the wildcard it spells rather than as the literal character the shell
 /// would make of it.
 fn case_pattern_matches(pattern: &str, value: &str) -> Option<bool> {
-    if pattern.contains(BRACKET_EXPRESSION_OPEN) {
-        return None;
-    }
-    Some(::service_common::iam_authorization::wildcard_match(
-        pattern, value, true,
-    ))
+    ::service_common::posix_shell_session::case_pattern_matches(pattern, value)
 }
-
-/// What opens a bracket expression in a shell pattern, which is the construct
-/// [`case_pattern_matches`] does not read.
-const BRACKET_EXPRESSION_OPEN: char = '[';

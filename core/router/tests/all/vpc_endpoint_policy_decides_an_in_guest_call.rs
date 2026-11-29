@@ -105,6 +105,10 @@ const SEEDED_CONTENT: &str = "stored before the program ran";
 /// The error code Amazon S3 refuses an unauthorized request with.
 const ACCESS_DENIED: &str = "AccessDenied";
 
+/// The account id every ARN this emulator mints carries (`engine::mock_account_id`), which the
+/// session of the role an instance runs as is named under.
+const ACCOUNT: &str = "000000000000";
+
 /// What the in-guest write carries, which is what a later read of the object answers with.
 const WRITTEN_IN_THE_GUEST: &str = "written in the guest";
 
@@ -833,6 +837,171 @@ fn an_in_guest_call_to_the_service_that_owns_the_guest_is_served() {
         .expect("a sized thread")
         .join()
         .expect("the suite thread");
+}
+
+/// RULE: the probe shape a client drives an in-VPC machine with runs END TO END: a shell
+/// script that writes a payload file, invokes the AWS CLI inside a SUBSHELL with each of its
+/// two streams redirected to a file of the machine's own storage, and ends in an inline
+/// `python3` program that opens those files and prints ONE JSON line — the line the client
+/// parses. What that line carries is the call's own outcome: the status the CLI exited with,
+/// what it wrote, and, for a call the endpoint policy refused, the refusal Amazon S3 answered
+/// it with.
+///
+/// The two rows are the two decisions one endpoint policy makes about the same machine: the
+/// write it denies and the read it allows.
+#[test]
+fn the_probe_shape_a_client_drives_a_machine_with_reports_each_calls_outcome() {
+    std::thread::Builder::new()
+        .name("vpce-probe-shape".to_string())
+        .stack_size(BOOT_STACK_SIZE)
+        .spawn(|| {
+            let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+            let mut router = build_router(engine);
+            router.set_request_authentication(false);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("a current-thread runtime");
+            create_profile(&router, &runtime, "probe-node", "probe-node-role");
+            let image = image_id(&router, &runtime);
+            let (vpc, subnet, route_table) = dedicated_network(&router, &runtime);
+            create_bucket(&router, &runtime, BUCKET);
+            let seeded = s3(
+                &router,
+                &runtime,
+                "PUT",
+                &format!("/{BUCKET}/{SEEDED_KEY}"),
+                SEEDED_CONTENT,
+            );
+            assert_eq!(
+                seeded.status, 200,
+                "setup: the seeded object must be stored, got {seeded:?}"
+            );
+            let instance = launch(&router, &runtime, &image, &subnet, "probe-node");
+            when_managed(&router, &runtime, &instance);
+            let endpoint = available_gateway_endpoint(&router, &runtime, &vpc, &route_table, None);
+            // The policy of this scenario: the write is denied and the read is left alone, so
+            // one machine's two calls through one endpoint come to different ends.
+            attach_policy(
+                &router,
+                &runtime,
+                "the probe shape",
+                &endpoint,
+                &allowing("\"s3:GetObject\""),
+            );
+
+            // The WRITE leg, in the probe's own shape.
+            let written = "probe-payload-bytes";
+            let key = "probe/written-by-the-probe.txt";
+            let report = ran_in_guest(
+                &router,
+                &runtime,
+                "the refused write",
+                &instance,
+                &probe_script(&[
+                    format!("printf '%s' '{written}' > {PROBE_PAYLOAD}"),
+                    format!(
+                        "( aws s3api put-object --bucket {BUCKET} --key {key} --body \
+                         {PROBE_PAYLOAD} --region {REGION} > {PROBE_OUT} 2> {PROBE_ERR} )"
+                    ),
+                ]),
+            );
+            let reported = probe_line("the refused write", &report);
+            assert_eq!(
+                reported["rc"].as_i64(),
+                Some(CLI_SERVICE_ERROR),
+                "the probe must report the status the CLI exited with, got {reported}"
+            );
+            let message = reported["err"].as_str().unwrap_or_default();
+            let expected = format!(
+                "An error occurred ({ACCESS_DENIED}) when calling the PutObject operation: \
+                 User: arn:aws:sts::{ACCOUNT}:assumed-role/probe-node-role/{instance} is not \
+                 authorized to perform: s3:PutObject on resource: \
+                 \"arn:aws:s3:::{BUCKET}/{key}\" because no VPC endpoint policy allows the \
+                 s3:PutObject action"
+            );
+            assert_eq!(
+                message.trim_end(),
+                expected,
+                "the probe must report the refusal Amazon S3 answered the call with, got \
+                 {message:?}"
+            );
+            assert!(
+                !object_is_held(&router, &runtime, key),
+                "a refused write must leave no object behind"
+            );
+
+            // ... and the READ leg the same policy allows, whose bytes are the object's own.
+            let report = ran_in_guest(
+                &router,
+                &runtime,
+                "the allowed read",
+                &instance,
+                &probe_script(&[format!(
+                    "( aws s3api get-object --bucket {BUCKET} --key {SEEDED_KEY} \
+                     {PROBE_PAYLOAD} --region {REGION} > {PROBE_OUT} 2> {PROBE_ERR} )"
+                )]),
+            );
+            let reported = probe_line("the allowed read", &report);
+            assert_eq!(
+                reported["rc"].as_i64(),
+                Some(CLI_SUCCEEDED),
+                "the probe must report the read as the call that was served, got {reported}"
+            );
+            assert_eq!(
+                reported["err"].as_str(),
+                Some(""),
+                "a served call leaves nothing on the command's standard error, got {reported}"
+            );
+            assert_eq!(
+                reported["body"].as_str(),
+                Some(SEEDED_CONTENT),
+                "the probe must report the bytes the read left on the machine, got {reported}"
+            );
+        })
+        .expect("a sized thread")
+        .join()
+        .expect("the suite thread");
+}
+
+/// The files of the machine's own storage the probe writes its payload and each of the
+/// command's two streams into — paths under the one directory a delivered script keeps its
+/// working files in.
+const PROBE_PAYLOAD: &str = "/tmp/probe_payload";
+const PROBE_OUT: &str = "/tmp/probe_stdout";
+const PROBE_ERR: &str = "/tmp/probe_stderr";
+
+/// The probe script: `set +e` so the lines after a refused call still run, `lines` as the work
+/// itself, and the inline `python3` program that reads the files those lines left and prints
+/// ONE JSON line for the client to parse.
+fn probe_script(lines: &[String]) -> Vec<String> {
+    let mut script = vec!["set +e".to_string()];
+    script.extend(lines.iter().cloned());
+    script.push("RC=$?".to_string());
+    script.push(format!(
+        "python3 -c 'import json,sys;print(json.dumps({{\"rc\": int(sys.argv[1]), \"out\": \
+         open(\"{PROBE_OUT}\").read()[-600:], \"err\": open(\"{PROBE_ERR}\").read()[-600:], \
+         \"body\": open(\"{PROBE_PAYLOAD}\").read()[-600:]}}))' $RC"
+    ));
+    script
+}
+
+/// The one JSON line the probe printed, read off the invocation's standard output the way a
+/// client reads it: the last non-blank line.
+fn probe_line(case: &str, report: &Value) -> Value {
+    assert_eq!(
+        report["Status"].as_str(),
+        Some(SUCCESS_STATUS),
+        "case {case:?}: the probe script itself must run to success, got {report}"
+    );
+    let output = report["StandardOutputContent"].as_str().unwrap_or_default();
+    let last = output
+        .lines()
+        .rfind(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    serde_json::from_str(last).unwrap_or_else(|error| {
+        panic!("case {case:?}: expected the probe's JSON line, got {last:?} ({error})")
+    })
 }
 
 /// One row of the table: what the endpoint's policy says, and what the two calls through it

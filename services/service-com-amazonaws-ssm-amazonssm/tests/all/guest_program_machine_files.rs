@@ -203,4 +203,3 @@ async fn a_program_lists_the_files_the_script_wrote_in_a_directory_of_the_machin
         "case {case:?}: expected the program to list what the script wrote, got {read:?}"
     );
 }
-
