@@ -214,10 +214,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_deref()
                     .map(|_| "ParentsOfAlarmName")
             });
-        // A relationship request's exclusivity speaks about EVERY other parameter, so it is
-        // judged before the rule that relates two of those parameters to each other below: a
-        // request carrying a relationship member is one no selector may stand in, whichever
-        // selectors it combined.
+        // A relationship request's exclusivity speaks about EVERY other parameter, and it is
+        // the ONLY admission rule of this read: a request carrying a relationship member is one
+        // no selector may stand in, whichever selectors it combined. A request that carries
+        // NEITHER relationship member is admitted on its members' own constraints alone — see
+        // the selector note below.
         if let Some(member) = relationship {
             let others = excluded_selectors(&input, names)
                 .into_iter()
@@ -231,13 +232,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        if !names.is_empty() && input.alarm_name_prefix.is_some() {
-            // "If this parameter is specified, you cannot specify AlarmNames."
-            // (DescribeAlarmsInput$AlarmNamePrefix)
-            return Err(crate::scaffolded::Scaffolded::validation(
-                "AlarmNamePrefix cannot be combined with AlarmNames",
-            ));
-        }
+        // Beyond the relationship exclusivity above, NO combination of this read's selectors is
+        // refused: the model constrains each selector on its own (`AlarmNames` length 0..100,
+        // `AlarmNamePrefix` length 1..255, `MaxRecords` range 1..100 and so on) and declares
+        // `InvalidNextToken` as this operation's only error
+        // ([`smithy_query(query="operation",operation="DescribeAlarms")`]), so a request that
+        // satisfies every member's own constraint is a request this read ANSWERS. Advisory prose
+        // recommending one selector over another is guidance for the caller, not a wire refusal;
+        // selectors that arrive together are simply applied together, each narrowing the
+        // selection, which is what the single filter pass further down does.
 
         // Which POSITION of this enumeration the request's `NextToken` names, by the one rule
         // every listing of this service that SERVES such a token shares
@@ -393,6 +396,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|(name, stored)| (name, Reported::Log(&stored.alarm))),
             );
         }
+        // Every selector the request carried narrows the SAME selection: an alarm is reported
+        // only while it satisfies all of them, so selectors that arrive together scope the read
+        // more tightly rather than refusing it or overriding one another.
         matching.retain(|(name, alarm)| {
             let name = name.as_str();
             if !names.is_empty() && !names.iter().any(|wanted| wanted == name) {

@@ -1467,9 +1467,14 @@ async fn refusals_carry_the_modelled_status_and_code() {
             "InvalidParameterValueException",
         ),
         (
-            "AlarmNamePrefix together with AlarmNames",
+            // A `DescribeAlarms` request that combines selectors is ANSWERED rather than
+            // refused — its selector combinations are tabled in
+            // `describe_alarms_selector_combinations` — so the only read-side refusal tabled
+            // here is a relationship request carrying a selector, whose own exclusivity the
+            // model documents.
+            "ChildrenOfAlarmName together with a selector",
             "DescribeAlarms",
-            json!({"AlarmNames": ["known"], "AlarmNamePrefix": "kno"}),
+            json!({"ChildrenOfAlarmName": "known", "AlarmNamePrefix": "kno"}),
             400,
             "ValidationException",
         ),
