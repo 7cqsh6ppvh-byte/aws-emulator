@@ -29,7 +29,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_pricingplanmanager_awspricingplanmanager::EmulatedService;
 
-/// The region every call is signed for, and so the region a minted ARN names.
+/// The region every call is signed for.
 const REGION: &str = "us-east-1";
 
 /// The account every emulated ARN carries.

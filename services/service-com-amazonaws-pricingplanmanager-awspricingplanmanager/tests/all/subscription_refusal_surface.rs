@@ -199,6 +199,12 @@ async fn a_malformed_subscription_arn_is_a_validation_failure() {
             format!("arn:aws:pricingplanmanager::{ACCOUNT}:subscription:abc123"),
         ),
         (
+            "a UUID-shaped id, which carries no published prefix either",
+            format!(
+                "arn:aws:pricingplanmanager:us-west-2:{ACCOUNT}:subscription/01234567-89ab-cdef-0123-456789abcdef"
+            ),
+        ),
+        (
             "an id carrying a further ARN field",
             format!("arn:aws:pricingplanmanager::{ACCOUNT}:subscription:sub_abc123:extra"),
         ),
@@ -271,10 +277,8 @@ async fn a_well_formed_but_absent_subscription_arn_is_not_found() {
             ),
         ),
         (
-            "the form this service mints today",
-            format!(
-                "arn:aws:pricingplanmanager:us-west-2:{ACCOUNT}:subscription/01234567-89ab-cdef-0123-456789abcdef"
-            ),
+            "the '/' separator with a published id",
+            format!("arn:aws:pricingplanmanager::{ACCOUNT}:subscription/sub_absent6"),
         ),
     ];
 
@@ -542,10 +546,8 @@ async fn the_remaining_arn_taking_operations_share_the_gate() {
             "ResourceNotFoundException",
         ),
         (
-            "a well-formed ARN of the minted form naming nothing",
-            format!(
-                "arn:aws:pricingplanmanager:us-west-2:{ACCOUNT}:subscription/01234567-89ab-cdef-0123-456789abcdef"
-            ),
+            "a well-formed ARN naming nothing with a populated Region segment",
+            format!("arn:aws:pricingplanmanager:us-west-2:{ACCOUNT}:subscription:sub_absent7"),
             404,
             "ResourceNotFoundException",
         ),

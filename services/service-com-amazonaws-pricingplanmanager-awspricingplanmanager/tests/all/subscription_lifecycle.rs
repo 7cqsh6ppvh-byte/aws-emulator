@@ -40,7 +40,7 @@ use super::subscription_wire_form::{
 /// The canonical account id every emulated ARN carries.
 const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
-/// The region the harness signs for, which every minted ARN must name.
+/// The region the harness signs for.
 const REGION: &str = "us-west-2";
 
 /// The shared `CreateSubscription` body without a `usageLevel`: the rows of this suite
@@ -133,9 +133,10 @@ async fn a_created_subscription_reads_back_unchanged() {
         let arn = created.string("arn");
         assert!(
             arn.starts_with(&format!(
-                "arn:aws:pricingplanmanager:{REGION}:{ACCOUNT}:subscription/"
+                "arn:aws:pricingplanmanager::{ACCOUNT}:subscription:sub_"
             )),
-            "case {label}: minted ARN must name this service, region and account, got {arn:?}"
+            "case {label}: minted ARN must name this service, no region, the canonical \
+             account and a published subscription id, got {arn:?}"
         );
         assert_eq!(
             created.string("status"),

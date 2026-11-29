@@ -791,30 +791,43 @@ pub fn end_of_billing_period(now: DateTime) -> DateTime {
 }
 
 /// Mint the ARN of a new subscription:
-/// `arn:aws:pricingplanmanager:<region>:<account>:subscription/<id>`.
+/// `arn:aws:pricingplanmanager::<account>:subscription:sub_<id>`.
+///
+/// Three things about that string are the service's contract rather than cosmetics, and
+/// each is why this function is written the way it is. The region field is EMPTY: a
+/// subscription is an account-global resource, bought for the account and readable
+/// whichever region the call was signed for, so no region is part of its name. The
+/// resource is written `<type>:<id>` with a colon. And the id carries
+/// [`SUBSCRIPTION_ID_PREFIX`], the prefix every published subscription id has — which is
+/// what makes every ARN this mints one [`is_subscription_arn`] admits.
 ///
 /// `sequence` is this store's monotonic counter, which is what makes the id unique; the
 /// digest over it and the minting instant is what makes the id opaque, so it discloses
-/// neither the store's size nor anything from the request. The result is grouped
-/// 8-4-4-4-12, the shape AWS uses for this resource's id.
-pub fn mint_subscription_arn(region: &str, sequence: u64, now: DateTime) -> String {
+/// neither the store's size nor anything from the request.
+pub fn mint_subscription_arn(sequence: u64, now: DateTime) -> String {
     use sha2::{Digest, Sha256};
 
     let mut hasher = Sha256::new();
     hasher.update(sequence.to_be_bytes());
     hasher.update(now.secs().to_be_bytes());
     hasher.update(now.subsec_nanos().to_be_bytes());
-    let digest = hex::encode(&hasher.finalize()[..16]);
-    let id = format!(
-        "{}-{}-{}-{}-{}",
-        &digest[0..8],
-        &digest[8..12],
-        &digest[12..16],
-        &digest[16..20],
-        &digest[20..32]
-    );
-    ::engine::emulator_arn(ARN_NAMESPACE, region, &format!("{SUBSCRIPTION_RESOURCE_TYPE}/{id}"))
+    let id = hex::encode(&hasher.finalize()[..MINTED_ID_BYTES]);
+    ::engine::emulator_arn(
+        ARN_NAMESPACE,
+        SUBSCRIPTION_ARN_REGION,
+        &format!("{SUBSCRIPTION_RESOURCE_TYPE}:{SUBSCRIPTION_ID_PREFIX}{id}"),
+    )
 }
+
+/// The region field of a subscription ARN: empty, because a subscription is an
+/// account-global resource (see [`mint_subscription_arn`]).
+const SUBSCRIPTION_ARN_REGION: &str = "";
+
+/// How many digest bytes a minted subscription id spends, rendered as twice that many
+/// hexadecimal characters after [`SUBSCRIPTION_ID_PREFIX`]. Wide enough that the ids of
+/// a store bounded by [`MAX_SUBSCRIPTIONS`] cannot collide, short enough to stay well
+/// inside the modelled ARN length.
+const MINTED_ID_BYTES: usize = 16;
 
 /// The region the request was signed for, or [`DEFAULT_REGION`] when it carries no
 /// SigV4 credential scope.
@@ -882,21 +895,13 @@ pub fn is_subscription_arn(value: &str) -> bool {
         && is_subscription_id(id)
 }
 
-/// Whether `id` is a subscription id.
+/// Whether `id` is a subscription id: [`SUBSCRIPTION_ID_PREFIX`] followed by a non-empty
+/// id of ARN-safe characters.
 ///
-/// Two forms are read: the published one, [`SUBSCRIPTION_ID_PREFIX`] followed by an id,
-/// and the one [`mint_subscription_arn`] currently issues, a grouped hexadecimal id — a
-/// service must never refuse an ARN it handed out itself.
+/// One form, which is the form this service mints ([`mint_subscription_arn`]) — so no ARN
+/// it hands out is refused by the gate above, and no id outside the published form is
+/// read as one.
 fn is_subscription_id(id: &str) -> bool {
-    is_published_subscription_id(id) || is_minted_subscription_id(id)
-}
-
-/// The prefix a published subscription id carries.
-pub const SUBSCRIPTION_ID_PREFIX: &str = "sub_";
-
-/// Whether `id` is a published subscription id: [`SUBSCRIPTION_ID_PREFIX`] followed by a
-/// non-empty id of ARN-safe characters.
-fn is_published_subscription_id(id: &str) -> bool {
     id.strip_prefix(SUBSCRIPTION_ID_PREFIX).is_some_and(|rest| {
         !rest.is_empty()
             && rest
@@ -905,23 +910,8 @@ fn is_published_subscription_id(id: &str) -> bool {
     })
 }
 
-/// The group lengths of the id [`mint_subscription_arn`] builds, 8-4-4-4-12.
-const MINTED_ID_GROUP_LENGTHS: [usize; 5] = [8, 4, 4, 4, 12];
-
-/// Whether `id` is an id [`mint_subscription_arn`] produces: hexadecimal grouped
-/// [`MINTED_ID_GROUP_LENGTHS`].
-fn is_minted_subscription_id(id: &str) -> bool {
-    let mut groups = id.split('-');
-    for length in MINTED_ID_GROUP_LENGTHS {
-        let Some(group) = groups.next() else {
-            return false;
-        };
-        if group.len() != length || !group.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return false;
-        }
-    }
-    groups.next().is_none()
-}
+/// The prefix a subscription id carries.
+pub const SUBSCRIPTION_ID_PREFIX: &str = "sub_";
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
@@ -1015,32 +1005,47 @@ mod tests {
         }
     }
 
-    /// A minted ARN names this service, the caller's region and the canonical account,
-    /// has the modelled 8-4-4-4-12 id shape, is accepted by the page-token decoder, and
+    /// A minted ARN is the published subscription-ARN form: this service's namespace, an
+    /// EMPTY region segment (the resource is account-global), the canonical account, and
+    /// a colon-separated `subscription` resource whose id carries the published prefix.
+    /// It is accepted by the service's own syntax gate and by the page-token decoder, and
     /// is distinct for every sequence number even at one instant.
     #[test]
     fn minted_arns_are_well_formed_and_unique() {
         let now = DateTime::from_secs(1_800_000_000);
         let mut seen = std::collections::BTreeSet::new();
         for sequence in 0..1_000_u64 {
-            let arn = mint_subscription_arn("eu-west-1", sequence, now);
-            assert!(
-                arn.starts_with("arn:aws:pricingplanmanager:eu-west-1:"),
+            let arn = mint_subscription_arn(sequence, now);
+            let parsed = ::service_common::arn::parse(&arn)
+                .unwrap_or_else(|| panic!("case {sequence}: {arn} must parse as an ARN"));
+            assert_eq!(
+                parsed.vendor, ARN_NAMESPACE,
                 "case {sequence}: got {arn}"
+            );
+            assert_eq!(
+                parsed.region, "",
+                "case {sequence}: a subscription is account-global, so its ARN names no \
+                 region, got {arn}"
+            );
+            assert_eq!(
+                parsed.account,
+                ::engine::emulator_account_id(),
+                "case {sequence}: got {arn}"
+            );
+            let id = ::service_common::arn::resource_id_of_type(&arn, SUBSCRIPTION_RESOURCE_TYPE)
+                .unwrap_or_else(|| panic!("case {sequence}: {arn} must name a subscription"));
+            assert_eq!(
+                parsed.resource,
+                format!("{SUBSCRIPTION_RESOURCE_TYPE}:{id}"),
+                "case {sequence}: the resource type is colon-separated, got {arn}"
+            );
+            assert!(
+                id.starts_with(SUBSCRIPTION_ID_PREFIX),
+                "case {sequence}: unexpected id {id} in {arn}"
             );
             assert!(
                 is_subscription_arn(&arn),
-                "case {sequence}: the token decoder must accept a minted ARN, got {arn}"
-            );
-            let id = arn
-                .rsplit(":subscription/")
-                .next()
-                .expect("a minted ARN carries a subscription id");
-            let groups: Vec<usize> = id.split('-').map(str::len).collect();
-            assert_eq!(
-                groups,
-                vec![8, 4, 4, 4, 12],
-                "case {sequence}: unexpected id shape in {id}"
+                "case {sequence}: the syntax gate must accept a minted ARN, got {arn}"
             );
             assert!(
                 seen.insert(arn.clone()),
@@ -1052,7 +1057,7 @@ mod tests {
     /// A page token round-trips, and anything this service did not mint is refused.
     #[test]
     fn page_tokens_round_trip_and_reject_forgeries() {
-        let arn = mint_subscription_arn("us-east-1", 7, DateTime::from_secs(1_800_000_000));
+        let arn = mint_subscription_arn(7, DateTime::from_secs(1_800_000_000));
         assert_eq!(
             decode_page_token(&encode_page_token(&arn)).as_deref(),
             Some(arn.as_str()),

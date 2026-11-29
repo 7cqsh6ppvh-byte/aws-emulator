@@ -559,6 +559,12 @@ async fn a_malformed_subscription_arn_is_refused_by_every_operation_that_takes_o
             format!("arn:aws:pricingplanmanager::{ACCOUNT}:subscription/does-not-exist"),
         ),
         (
+            "a UUID-shaped id, which carries no published prefix",
+            format!(
+                "arn:aws:pricingplanmanager:{REGION}:{ACCOUNT}:subscription/01234567-89ab-cdef-0123-456789abcdef"
+            ),
+        ),
+        (
             "an empty id",
             format!("arn:aws:pricingplanmanager::{ACCOUNT}:subscription/"),
         ),
@@ -603,10 +609,8 @@ async fn a_well_formed_absent_subscription_arn_is_not_found_by_every_operation()
             format!("arn:aws:pricingplanmanager::{ACCOUNT}:subscription:sub_absent1"),
         ),
         (
-            "a populated Region segment and the minted id form",
-            format!(
-                "arn:aws:pricingplanmanager:{REGION}:{ACCOUNT}:subscription/01234567-89ab-cdef-0123-456789abcdef"
-            ),
+            "a populated Region segment",
+            format!("arn:aws:pricingplanmanager:{REGION}:{ACCOUNT}:subscription:sub_absent2"),
         ),
     ];
 

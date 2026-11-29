@@ -341,7 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let sequence = store.next_subscription_sequence();
-        let arn = crate::state::mint_subscription_arn(&region, sequence, now);
+        let arn = crate::state::mint_subscription_arn(sequence, now);
         let mut record = crate::state::SubscriptionRecord {
             arn,
             plan_family,
