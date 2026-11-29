@@ -16,15 +16,21 @@
 //! NextToken." when it is not a cursor this listing issued (it does not decode and verify, or it
 //! was minted for another listing or another region), and with `ExpiredNextTokenException` only
 //! when a cursor it DID issue is outside its lifetime. A `StreamFilter` keeps only the channels
-//! one of whose source
-//! streams it names, and the listing is scoped to the region the request was signed for.
+//! sourcing the ONE stream it names — one element is the most the member is served with,
+//! whatever the modelled list length admits — and the listing is scoped to the region the
+//! request was signed for.
 //!
 //! The recorded flow this was derived from creates ONE channel and lists it, which is one row
 //! of the tables below. The rows differ along what the rule generalises over: how many channels
 //! the region holds, the order they were created in, the destination kind each delivers to, the
 //! page size the request asks for (including each published bound of `MaxResults` and one past
-//! it), how many source streams the filter names and whether it pins their creation instants,
+//! it), which source stream the filter names, whether it pins its creation instant and how many
+//! elements it carries (both ends of the served length and three lengths past it),
 //! the lifecycle status the clock has reached, and the region the request is signed for.
+//!
+//! How many elements that `StreamFilter` may carry is a property of the MEMBER rather than of
+//! this one operation, so the cases for it at the end of this file drive `ListQueues` — the
+//! other listing of this service whose input carries the member — through the same table.
 //!
 //! Every case drives the real awsJson1_1 request path (`POST /` with `X-Amz-Target:
 //! Kinesis_20131202.<Operation>` through `MultiServiceRouter::dispatch`), so the statuses,
@@ -486,8 +492,10 @@ async fn a_stream_filter_keeps_the_channels_sourcing_those_streams() {
         .cloned()
         .unwrap_or_else(|| panic!("the create must report its source stream's creation instant"));
 
-    // The rows differ along how many streams the filter names, whether it pins their creation
-    // instants, and whether the streams it names are ones a channel sources at all.
+    // The rows differ along whether the filter pins the named stream's creation instant, and
+    // whether the stream it names is one a channel of this region sources at all. A filter
+    // naming MORE than one stream is not served at all, which the element-bound cases below
+    // are about.
     let rows = vec![
         FilterRow {
             case: "no-filter-at-all",
@@ -503,11 +511,6 @@ async fn a_stream_filter_keeps_the_channels_sourcing_those_streams() {
             case: "one-stream-one-channel",
             filter: Some(json!([{ "StreamARN": two }])),
             kept: vec!["filter-b"],
-        },
-        FilterRow {
-            case: "both-streams",
-            filter: Some(json!([{ "StreamARN": one }, { "StreamARN": two }])),
-            kept: vec!["filter-a", "filter-b", "filter-c"],
         },
         FilterRow {
             case: "the-stream-this-incarnation-was-created-at",
@@ -767,4 +770,295 @@ async fn a_summary_comes_from_the_stored_record() {
         DESTINATION_S3,
         "case {case}: expected the destination kind the stored record carries, got {summary}"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// How many streams a `StreamFilter` may name.
+//
+// RULE: each listing this service filters by source stream filters by ONE stream — this
+// listing "can filter the results by source stream" (`ListChannels`) and the queue listing
+// uses "StreamFilter to list only the queues on a particular data stream" (`ListQueues`) — so
+// the `@length 1..10000` the filter lists are modelled with
+// (`smithy_query(query="shape",shape="StreamFilterList")`, and the same for
+// `QueueStreamFilterList`) is not the operative ceiling: a request whose filter carries more
+// than one element is refused HTTP 400 `ValidationException` with "StreamFilter must contain at
+// most one element.", before anything is listed and whatever the surplus elements name, while a
+// filter carrying exactly one element is served and a filter carrying no element at all stays
+// refused under the modelled minimum.
+// ---------------------------------------------------------------------------------------
+
+/// The error class both listings answer a filter past its served length with: "The request
+/// failed validation. For example, a parameter value is not valid"
+/// (`smithy_query(query="operation",operation="ListChannels")` -> `errors`, which carries
+/// `ValidationException`, and the same for `ListQueues`).
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The sentence that refusal is worded with. FIXED text: it names the input member at fault and
+/// nothing else of the request — neither how many elements the filter carried nor any stream it
+/// named.
+const TOO_MANY_FILTER_ELEMENTS: &str = "StreamFilter must contain at most one element.";
+
+/// One listing of this service whose input carries a `StreamFilter`: the operation, the output
+/// member it reports its resources in, the member each summary names the resource by, and the
+/// two resources the setup below creates for it — one on each of its two source streams.
+struct FilterListing {
+    operation: &'static str,
+    summaries: &'static str,
+    name_member: &'static str,
+    on_first_stream: &'static str,
+    on_second_stream: &'static str,
+}
+
+/// The two listings the member's rule holds on.
+const FILTER_LISTINGS: [FilterListing; 2] = [
+    FilterListing {
+        operation: "ListChannels",
+        summaries: "ChannelSummaries",
+        name_member: "ChannelName",
+        on_first_stream: "bound-channel-a",
+        on_second_stream: "bound-channel-b",
+    },
+    FilterListing {
+        operation: "ListQueues",
+        summaries: "QueueSummaries",
+        name_member: "QueueName",
+        on_first_stream: "bound-queue-a",
+        on_second_stream: "bound-queue-b",
+    },
+];
+
+/// Create a queue named `name` on the stream `source` names — the queue listing's own resource,
+/// so a filtered `ListQueues` has something to keep and something to drop.
+async fn queue_on(emulator: &Emulator, name: &str, source: &str) {
+    emulator
+        .ok(
+            name,
+            "CreateQueue",
+            &json!({
+                "QueueName": name,
+                "StreamConfigurationList": [{ "StreamARN": source }],
+            }),
+        )
+        .await;
+}
+
+/// The resource names `listing` reported, in the order it reported them.
+fn listed_resources(case: &str, listing: &FilterListing, response: &Value) -> Vec<String> {
+    response
+        .get(listing.summaries)
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case}: {} must carry {}, got {response}",
+                listing.operation, listing.summaries
+            )
+        })
+        .iter()
+        .map(|summary| {
+            summary
+                .get(listing.name_member)
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: a summary must carry {}, got {summary}",
+                        listing.name_member
+                    )
+                })
+                .to_string()
+        })
+        .collect()
+}
+
+/// A store holding one channel and one queue on each of two streams, so every listing below
+/// reports two resources and a one-element filter keeps exactly one of them. Answers the
+/// emulator and the two stream ARNs.
+async fn two_sourced_resources() -> (Emulator, String, String) {
+    let emulator = Emulator::new();
+    // `on_demand_stream` polls the stream to `ACTIVE`, which is the only capacity mode and the
+    // only status a channel or a queue is created on.
+    let one = on_demand_stream(&emulator, "filter-bound-one").await;
+    let two = on_demand_stream(&emulator, "filter-bound-two").await;
+    s3_channel(&emulator, REGION, FILTER_LISTINGS[0].on_first_stream, &one).await;
+    s3_channel(&emulator, REGION, FILTER_LISTINGS[0].on_second_stream, &two).await;
+    queue_on(&emulator, FILTER_LISTINGS[1].on_first_stream, &one).await;
+    queue_on(&emulator, FILTER_LISTINGS[1].on_second_stream, &two).await;
+    (emulator, one, two)
+}
+
+/// One row of the element-bound table: the filter a request carries, and what makes it surplus.
+struct SurplusRow {
+    case: &'static str,
+    filter: Value,
+}
+
+// 6. A filter carrying more than one element is refused, whatever its elements name
+#[tokio::test]
+async fn a_stream_filter_past_one_element_is_refused() {
+    let (emulator, one, two) = two_sourced_resources().await;
+    let absent = format!("{one}-absent");
+
+    // The rows differ along how many elements the filter carries (2, 3 and 10 past the served
+    // length), whether they name distinct streams, the same stream twice or a stream no resource
+    // was created on, and whether they pin a creation instant.
+    let rows = vec![
+        SurplusRow {
+            case: "two distinct streams",
+            filter: json!([{ "StreamARN": one }, { "StreamARN": two }]),
+        },
+        SurplusRow {
+            case: "the same stream twice",
+            filter: json!([{ "StreamARN": one }, { "StreamARN": one }]),
+        },
+        SurplusRow {
+            case: "a stream of no resource beside one of a resource",
+            filter: json!([{ "StreamARN": absent }, { "StreamARN": two }]),
+        },
+        SurplusRow {
+            case: "two streams with pinned creation instants",
+            filter: json!([
+                { "StreamARN": one, "StreamCreationTimestamp": 1.0_f64 },
+                { "StreamARN": two, "StreamCreationTimestamp": 2.0_f64 },
+            ]),
+        },
+        SurplusRow {
+            case: "three streams",
+            filter: json!([
+                { "StreamARN": one },
+                { "StreamARN": two },
+                { "StreamARN": absent },
+            ]),
+        },
+        SurplusRow {
+            case: "ten streams",
+            filter: Value::Array(
+                (0..10)
+                    .map(|index| json!({ "StreamARN": format!("{one}-{index}") }))
+                    .collect(),
+            ),
+        },
+    ];
+
+    for listing in &FILTER_LISTINGS {
+        for row in &rows {
+            let case = format!("{} / {}", listing.operation, row.case);
+            let body = json!({ "StreamFilter": row.filter });
+            let (status, response) = emulator.call(listing.operation, &body).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the element-bound refusal, got {status} with body \
+                 {response}"
+            );
+            assert_eq!(
+                error_code(&response),
+                VALIDATION_EXCEPTION,
+                "case {case:?}: expected {VALIDATION_EXCEPTION}, got {response}"
+            );
+            assert_eq!(
+                error_message(&response),
+                TOO_MANY_FILTER_ELEMENTS,
+                "case {case:?}: expected {TOO_MANY_FILTER_ELEMENTS:?}, got {response}"
+            );
+
+            // The refusal is taken before anything is listed, and a refused read changes
+            // nothing: the same request is refused the same way again, and the unfiltered
+            // listing still reports both resources.
+            let (again, repeated) = emulator.call(listing.operation, &body).await;
+            assert_eq!(
+                (again, error_message(&repeated)),
+                (400, TOO_MANY_FILTER_ELEMENTS.to_string()),
+                "case {case:?}: expected the same refusal on a second call, got {again} with \
+                 body {repeated}"
+            );
+            let listed = emulator.ok(&case, listing.operation, &json!({})).await;
+            assert_eq!(
+                listed_resources(&case, listing, &listed),
+                vec![listing.on_first_stream, listing.on_second_stream],
+                "case {case:?}: a refused filter must leave the listing intact, got {listed}"
+            );
+        }
+    }
+}
+
+// 7. Each served length of the filter is still served: one element keeps that stream's
+//    resource, and no filter at all keeps every resource of the region
+#[tokio::test]
+async fn a_stream_filter_naming_one_stream_is_served() {
+    let (emulator, one, two) = two_sourced_resources().await;
+
+    // (case, the filter the request carries, the streams whose resource the rule keeps).
+    let rows: Vec<(&str, Option<Value>, Vec<&str>)> = vec![
+        ("no filter at all", None, vec!["first", "second"]),
+        (
+            "one element naming the first stream",
+            Some(json!([{ "StreamARN": one }])),
+            vec!["first"],
+        ),
+        (
+            "one element naming the second stream",
+            Some(json!([{ "StreamARN": two }])),
+            vec!["second"],
+        ),
+        (
+            "one element naming a stream no resource was created on",
+            Some(json!([{ "StreamARN": format!("{one}-absent") }])),
+            vec![],
+        ),
+    ];
+
+    for listing in &FILTER_LISTINGS {
+        for (case, filter, kept) in &rows {
+            let case = format!("{} / {case}", listing.operation);
+            let mut body = json!({});
+            if let Some(filter) = filter {
+                body["StreamFilter"] = filter.clone();
+            }
+            let listed = emulator.ok(&case, listing.operation, &body).await;
+            // The resource each kept stream carries, as the setup named it.
+            let expected: Vec<String> = kept
+                .iter()
+                .map(|stream| {
+                    if *stream == "first" {
+                        listing.on_first_stream.to_string()
+                    } else {
+                        listing.on_second_stream.to_string()
+                    }
+                })
+                .collect();
+            assert_eq!(
+                listed_resources(&case, listing, &listed),
+                expected,
+                "case {case:?}: expected {expected:?}, got {listed}"
+            );
+        }
+    }
+}
+
+// 8. The lower end of the same member's rule: a filter carrying no element at all is refused
+//    under the modelled minimum, which is NOT the one-element sentence
+#[tokio::test]
+async fn an_empty_stream_filter_is_refused_under_the_modelled_minimum() {
+    let (emulator, _one, _two) = two_sourced_resources().await;
+
+    for listing in &FILTER_LISTINGS {
+        let case = format!("{} / the empty filter", listing.operation);
+        let (status, response) = emulator
+            .call(listing.operation, &json!({ "StreamFilter": [] }))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the modelled minimum to refuse the empty filter, got \
+             {status} with body {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            VALIDATION_EXCEPTION,
+            "case {case:?}: expected {VALIDATION_EXCEPTION}, got {response}"
+        );
+        let message = error_message(&response);
+        assert_ne!(
+            message, TOO_MANY_FILTER_ELEMENTS,
+            "case {case:?}: the empty filter breaks the modelled minimum, not the one-element \
+             limit, got {message:?}"
+        );
+    }
 }

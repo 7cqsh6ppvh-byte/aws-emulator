@@ -33,7 +33,8 @@
 //! ([`expiry_instant`]), and the `AWS/Kinesis` series a stream's data plane publishes about
 //! itself ([`stream_metrics`]), and the resolution every instant it reports and every
 //! instant a request hands it are taken at ([`reported_instants`]), and the data-freshness
-//! window every channel destination delivers on ([`data_freshness`]).
+//! window every channel destination delivers on ([`data_freshness`]), and how many streams a
+//! listing's stream filter may name ([`stream_filter`]).
 //!
 //! It owns the queue records the same way ([`queues`]): the stream a queue delivers from, the
 //! position delivery begins at, the visibility timeout and dead-letter configuration every
@@ -53,6 +54,7 @@ mod reported_instants;
 mod reserved_tag_keys;
 mod service_execution_role;
 mod shard_reading;
+mod stream_filter;
 mod stream_metrics;
 mod streaming_table;
 mod write_quota;
@@ -70,6 +72,7 @@ pub use reported_instants::*;
 pub use reserved_tag_keys::*;
 pub use service_execution_role::*;
 pub use shard_reading::*;
+pub use stream_filter::*;
 pub use stream_metrics::*;
 pub use streaming_table::*;
 pub use write_quota::*;

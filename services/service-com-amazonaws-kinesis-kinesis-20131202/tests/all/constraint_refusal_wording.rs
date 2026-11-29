@@ -11,7 +11,9 @@
 //! WITHOUT the `^`/`$` pair a model writes a whole-value match with and with every
 //! alternative the front door admits, an enumerated type's value set is listed in the order
 //! the front door walks its own hash table of those values (neither the model's declaration
-//! order nor lexicographic), and the channel-name member's clause states no value at all.
+//! order nor lexicographic), and the channel-name member's clause states no value at all. A
+//! collection is quoted where it has elements to render, so a collection the request carried
+//! NONE in states the member and the requirement alone.
 //!
 //! The recorded cases this was derived from are rows of the tables below (a channel
 //! name outside its expression, a malformed resource ARN, an out-of-set stream mode, an
@@ -528,6 +530,114 @@ async fn a_request_breaking_two_constraints_states_both_clauses() {
             "case two broken members: expected the clause {clause:?}, got {message:?}"
         );
     }
+}
+
+/// A clause about a COLLECTION the request carried NO element in states the member and the
+/// requirement alone: AWS quotes the collection a request submitted where there are elements
+/// to render, and an empty list or map has no rendering to quote.
+///
+/// The rows differ along what the rule generalises over: whether the collection is a list or a
+/// map, which member carries it, which operation carried it, and where the member sits in the
+/// request. The contrast at the end is a collection WITH elements breaking the same `@length`
+/// class, which is quoted whole — so the rule turns on the collection being empty rather than
+/// on it being a collection.
+#[tokio::test]
+async fn an_empty_collection_states_the_member_and_the_requirement_alone() {
+    let emulator = Emulator::new();
+    let resource = stream_arn(REGION, "empty-collection");
+
+    // Every collection below is modelled with a `@length` minimum of 1
+    // (`smithy_query(query="shape",shape="com.amazonaws.kinesis#<Shape>")` for
+    // StreamFilterList, QueueStreamFilterList, TagKeyList, PutRecordsRequestEntryList,
+    // MetricsNameList and TagMap).
+    const MINIMUM: &str = "Member must have length greater than or equal to 1";
+
+    // (case, operation, body, the member path the clause names).
+    let rows: Vec<(&str, &str, Value, &str)> = vec![
+        (
+            "an empty channel-listing stream filter",
+            "ListChannels",
+            json!({ "StreamFilter": [] }),
+            "streamFilter",
+        ),
+        (
+            "an empty queue-listing stream filter",
+            "ListQueues",
+            json!({ "StreamFilter": [] }),
+            "streamFilter",
+        ),
+        (
+            "an empty tag-key list",
+            "RemoveTagsFromStream",
+            json!({ "StreamName": "empty-collection", "TagKeys": [] }),
+            "tagKeys",
+        ),
+        (
+            "an empty tag-key list on the resource family",
+            "UntagResource",
+            json!({ "ResourceARN": resource.clone(), "TagKeys": [] }),
+            "tagKeys",
+        ),
+        (
+            "an empty batch of records",
+            "PutRecords",
+            json!({ "StreamName": "empty-collection", "Records": [] }),
+            "records",
+        ),
+        (
+            "an empty metric list",
+            "EnableEnhancedMonitoring",
+            json!({ "StreamName": "empty-collection", "ShardLevelMetrics": [] }),
+            "shardLevelMetrics",
+        ),
+        (
+            // A MAP rather than a list: the same rule, since an empty map renders nothing
+            // either.
+            "an empty tag map",
+            "AddTagsToStream",
+            json!({ "StreamName": "empty-collection", "Tags": {} }),
+            "tags",
+        ),
+        (
+            "an empty tag map on the resource family",
+            "TagResource",
+            json!({ "ResourceARN": resource.clone(), "Tags": {} }),
+            "tags",
+        ),
+    ];
+
+    for (case, operation, body, path) in rows {
+        let message = refusal(&emulator, case, operation, &body).await;
+        let clause = format!("Value at '{path}' failed to satisfy constraint: {MINIMUM}");
+        assert_eq!(
+            message,
+            envelope(&[clause.as_str()]),
+            "case {case:?}: expected the clause {clause:?}, got {message:?}"
+        );
+    }
+
+    // The contrast: a list WITH elements that breaks the same class of `@length` is quoted
+    // whole, in the order the request carried it. `TagKeyList` is modelled `len 1..50`.
+    const TAG_KEYS_MAX: usize = 50;
+    let keys: Vec<String> = (0..=TAG_KEYS_MAX).map(|index| format!("k{index}")).collect();
+    let case = "a tag-key list one past its maximum";
+    let message = refusal(
+        &emulator,
+        case,
+        "RemoveTagsFromStream",
+        &json!({ "StreamName": "empty-collection", "TagKeys": keys.clone() }),
+    )
+    .await;
+    let clause = format!(
+        "Value '[{}]' at 'tagKeys' failed to satisfy constraint: Member must have length less \
+         than or equal to {TAG_KEYS_MAX}",
+        keys.join(", ")
+    );
+    assert_eq!(
+        message,
+        envelope(&[clause.as_str()]),
+        "case {case:?}: expected the list quoted whole, got {message:?}"
+    );
 }
 
 /// A request every constraint admits is SERVED: the wrapper that words a refusal refuses

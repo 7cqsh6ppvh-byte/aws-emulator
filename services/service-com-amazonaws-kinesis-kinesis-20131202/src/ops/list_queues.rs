@@ -15,7 +15,9 @@
 //! may pin that stream's creation instant "to distinguish between a deleted stream and a
 //! stream that was recreated with the same name" (`QueueStreamFilter$StreamCreationTimestamp`)
 //! — one rule, applied to every page from the request itself, since the filter does not travel
-//! in the cursor.
+//! in the cursor. "A particular data stream" is ONE stream, so a filter carrying more elements
+//! than that is refused with the modelled `ValidationException` before the listing is computed
+//! ([`crate::state::stream_filter_refusal`]).
 //!
 //! ## Shape of an operation
 //!
@@ -147,9 +149,10 @@ pub struct ListQueues<Eng> {
 
 /// Whether `queue` passes the `StreamFilter` the request carried: "Use StreamFilter to list
 /// only the queues on a particular data stream" (`ListQueues`), so a request carrying none
-/// lists every queue of the region and one carrying entries lists the queues on any stream it
+/// lists every queue of the region and one carrying an entry lists the queues on the stream it
 /// names — the same rule, and the same reading of a pinned creation instant, that filters a
-/// channel listing by its source stream.
+/// channel listing by its source stream. A filter that reaches here names at most one stream
+/// ([`crate::state::MAX_STREAM_FILTER_ELEMENTS`]), since a longer one was already refused.
 fn passes_stream_filter(
     queue: &crate::state::Queue,
     filter: Option<&[QueueStreamFilter]>,
@@ -218,6 +221,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`ListQueues`), so a listing reports the queues of the region the request was signed
         // for.
         let region = crate::state::request_region(ctx);
+
+        // "Use StreamFilter to list only the queues on a particular data stream" (`ListQueues`)
+        // — ONE stream, whatever the modelled length of the filter list admits, so a filter
+        // naming more streams is refused before anything is listed rather than absorbed under
+        // filter semantics this service does not offer
+        // ([`crate::state::stream_filter_refusal`]).
+        if let Some(message) =
+            crate::state::stream_filter_refusal("StreamFilter", input.stream_filter.as_deref())
+        {
+            return Err(ListQueuesErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListQueuesError::from(ListQueuesErrorModeled::InternalFailureException(
                 InternalFailureException {

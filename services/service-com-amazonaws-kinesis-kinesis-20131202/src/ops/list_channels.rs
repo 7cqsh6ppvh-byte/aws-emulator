@@ -7,6 +7,11 @@
 //! opaque cursor ([`crate::state::RegionalPageToken`]). A read: it computes its answer from
 //! the stored records and writes nothing.
 //!
+//! "You can filter the results by source stream" (`ListChannels`): a `StreamFilter` names ONE
+//! stream, so a request carrying more elements than that is refused with the modelled
+//! `ValidationException` before the listing is computed
+//! ([`crate::state::stream_filter_refusal`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -144,6 +149,8 @@ pub struct ListChannels<Eng> {
 /// channels associated with the specified streams"
 /// (`ListChannelsInput$StreamFilter`) — a channel passes when one of its source streams is
 /// one of the filtered streams, and a request that names no filter has every channel pass.
+/// A filter that reaches here names at most one stream
+/// ([`crate::state::MAX_STREAM_FILTER_ELEMENTS`]), since a longer one was already refused.
 fn passes_stream_filter(
     channel: &crate::state::Channel,
     filter: Option<&[StreamFilter]>,
@@ -216,6 +223,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // your Amazon Web Services account and Amazon Web Services Region" — so a listing
         // reports the channels of the region the request was signed for.
         let region = crate::state::request_region(ctx);
+
+        // "You can filter the results by source stream" (`ListChannels`) — ONE stream, whatever
+        // the modelled length of the filter list admits, so a filter naming more streams is
+        // refused before anything is listed rather than absorbed under filter semantics this
+        // service does not offer ([`crate::state::stream_filter_refusal`]).
+        if let Some(message) =
+            crate::state::stream_filter_refusal("StreamFilter", input.stream_filter.as_deref())
+        {
+            return Err(ListChannelsErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListChannelsError::from(ListChannelsErrorModeled::InternalFailureException(
                 InternalFailureException {

@@ -324,7 +324,10 @@ impl<O> StatedPerOperation<O> {
 /// * the COLLECTION the caller submitted where the framework stored its own `<n> items`
 ///   summary of one (`validation_message::quoting_the_submitted_collection`) — the clause a
 ///   `@length` on a list earns, which is checked on the member before the walk descends into
-///   the elements.
+///   the elements. A collection the request carried NO element in is the one such clause that
+///   keeps the summary ([`empty_submitted_collection`]), because an empty collection has no
+///   rendering to quote: its clause states the member and the requirement alone, which is what
+///   the shared wording leaves a kept summary with.
 ///
 /// The two CEILINGS passed are MODEL constants, from the largest list this service's model
 /// declares ([`submitted_batch`]), so no response is sized by the request: past them the
@@ -355,13 +358,34 @@ fn stated_refusal<O: Operation>(
         .into_iter()
         .map(|(violation, echo)| {
             let violation = quoting_the_whole_submitted_value(violation, &echo);
-            quoting_the_submitted_collection(violation, echo)
+            if empty_submitted_collection(&violation) {
+                violation
+            } else {
+                quoting_the_submitted_collection(violation, echo)
+            }
         })
         .collect();
     let stated = validation::refusal(&violations, || {
         ::service_common::validation::refusing_violations_with_lists::<O>(protocol, req).1
     })?;
     Some((violations, stated))
+}
+
+/// Whether `violation` is about a COLLECTION the request carried no element in, as the
+/// framework's own walk summarised it (`validation_message::submitted_collection` reads that
+/// summary).
+///
+/// Such a clause states no value: AWS quotes the collection a request submitted where there
+/// are elements to render, and an empty list or map has no rendering, so the clause names the
+/// member and the requirement it broke alone — which is what the shared wording states for a
+/// collection-length violation whose stored value is still the walk's summary. A collection
+/// WITH elements is quoted whole, so only the empty one keeps the summary.
+fn empty_submitted_collection(violation: &Violation) -> bool {
+    use ::service_common::validation_message::{submitted_collection, SubmittedCollection};
+    matches!(
+        submitted_collection(violation),
+        Some(SubmittedCollection::List(0) | SubmittedCollection::Map(0))
+    )
 }
 
 /// This service's whole answer to `req` BEFORE the handler runs, for the operation `O` it

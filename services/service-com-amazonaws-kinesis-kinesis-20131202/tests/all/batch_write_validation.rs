@@ -17,7 +17,10 @@
 //! 2. a clause about the `Records` list itself quotes the LIST the request carried — the
 //!    elements in order, each printed as `PutRecordsRequestEntry(<member>=<value>, …)` over
 //!    every member the shape declares, an unset member as `null` and the blob as the buffer it
-//!    was read into — rather than a summary of its size, which is no value any caller sent.
+//!    was read into — rather than a summary of its size, which is no value any caller sent;
+//!    a list the request carried NO element in has no rendering to quote, so its clause states
+//!    the member and the requirement alone (the rule the whole service's clauses follow, in
+//!    `tests/all/constraint_refusal_wording.rs`).
 //!
 //! The recorded flows this was derived from send one batch whose largest entry sits at the
 //! 1048576-byte ceiling and one batch of 501 one-byte entries, which are rows of the tables
@@ -344,10 +347,10 @@ async fn a_batch_past_the_entry_maximum_quotes_the_entries_it_carried() {
     }
 }
 
-/// The same clause states the list below the minimum the member admits: an empty batch is
-/// quoted as the empty list it was.
+/// The clause for a list below the minimum the member admits states the member and the
+/// requirement alone: an EMPTY batch has no elements to render, so there is no value to quote.
 #[tokio::test]
-async fn a_batch_below_the_entry_minimum_quotes_the_empty_list() {
+async fn a_batch_below_the_entry_minimum_states_no_value() {
     let emulator = Emulator::new();
     let name = "batch-entry-count-empty";
     emulator
@@ -373,6 +376,7 @@ async fn a_batch_below_the_entry_minimum_quotes_the_empty_list() {
     assert_same_clause(
         "an empty batch",
         &error_message(&response),
-        &list_length_message(&[], "greater than or equal to 1"),
+        "1 validation error detected: Value at 'records' failed to satisfy constraint: Member \
+         must have length greater than or equal to 1",
     );
 }
