@@ -443,6 +443,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_time: now,
             completed_at,
             tags: tags.clone(),
+            // The GRAPH this launch went through, which the record of it reports as its
+            // service-managed `RecordTags` — the same five tags the stack this launch
+            // deploys carries.
+            launch_graph: Some(launch_graph),
             // What became of this launch is not known yet: the request is accepted here
             // and the stack is submitted below, so the outcome is written once
             // CloudFormation has answered for it.

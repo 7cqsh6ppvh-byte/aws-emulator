@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ops::types::TagOptionSummary;
+use crate::ops::types::{RecordTag, TagOptionSummary};
 
 use super::ComAmazonawsServicecatalogAws242servicecatalogserviceState as CatalogState;
 
@@ -63,25 +63,82 @@ pub struct LaunchGraph {
 }
 
 impl LaunchGraph {
-    /// This graph as the tags that record it, one per member.
-    fn governance_tags(&self) -> [(&'static str, &str); 5] {
+    /// This graph as the tags that record it, one per member, in the order Service Catalog
+    /// reports them as the `RecordTags` of the record of the request that went through it:
+    /// what was launched, who asked for it, which version, through which portfolio, and the
+    /// provisioned product the launch is for.
+    ///
+    /// The ONE reading of these five tags: the stack a launch deploys carries them
+    /// ([`launch_stack_tags`], where the order is immaterial because they are composed into
+    /// a map) and the record of that launch reports them ([`record_tag_list`]), so the two
+    /// cannot disagree about what was deployed. The model documents `RecordTags` only as
+    /// "one or more tags" and fixes neither the keys nor their order, so both are recorded
+    /// behavior; every VALUE is this service's own resolution of the request.
+    pub fn governance_tags(&self) -> [(&'static str, &str); 5] {
         [
-            (TAG_KEY_PORTFOLIO_ARN, &self.portfolio_arn),
             (TAG_KEY_PRODUCT_ARN, &self.product_arn),
-            (
-                TAG_KEY_PROVISIONING_ARTIFACT_IDENTIFIER,
-                &self.provisioning_artifact_id,
-            ),
             (
                 TAG_KEY_PROVISIONING_PRINCIPAL_ARN,
                 &self.provisioning_principal_arn,
             ),
+            (
+                TAG_KEY_PROVISIONING_ARTIFACT_IDENTIFIER,
+                &self.provisioning_artifact_id,
+            ),
+            (TAG_KEY_PORTFOLIO_ARN, &self.portfolio_arn),
             (
                 TAG_KEY_PROVISIONED_PRODUCT_ARN,
                 &self.provisioned_product_arn,
             ),
         ]
     }
+}
+
+/// The `RecordTags` of one record: the tags recording the launch GRAPH the provisioning went
+/// through, where the record reports one yet, and the caller's own tags after them.
+///
+/// Service Catalog governs the request a record is the record of, so what that record
+/// carries is not only the `Tags` the caller supplied: the service's own tags recording what
+/// was provisioned come first, in the order [`LaunchGraph::governance_tags`] states, and the
+/// caller's tags follow in key order. A caller key that is one of those five does not shadow
+/// the service's own value and is not reported twice — exactly as it does not shadow it on
+/// the deployed stack ([`launch_stack_tags`]).
+///
+/// `graph` is `None` for a record with no graph to report: one of a request that provisioned
+/// nothing, and one whose provisioning has not been performed yet
+/// ([`super::Record::tag_list`]). That record carries the caller's tags alone.
+///
+/// A tag carries a value of at least one character (`RecordTagValue` is `@length 1..256`), so
+/// a graph member this service could not resolve — a resource the store no longer holds —
+/// reports NO tag rather than one with an empty value.
+pub fn record_tag_list(
+    graph: Option<&LaunchGraph>,
+    requested: &BTreeMap<String, String>,
+) -> Vec<RecordTag> {
+    let mut reported: Vec<RecordTag> = Vec::new();
+    let mut service_owned: BTreeSet<&str> = BTreeSet::new();
+    if let Some(graph) = graph {
+        for (key, value) in graph.governance_tags() {
+            service_owned.insert(key);
+            if value.is_empty() {
+                continue;
+            }
+            reported.push(RecordTag {
+                key: Some(key.to_string()),
+                value: Some(value.to_string()),
+            });
+        }
+    }
+    reported.extend(
+        requested
+            .iter()
+            .filter(|(key, _)| !service_owned.contains(key.as_str()))
+            .map(|(key, value)| RecordTag {
+                key: Some(key.clone()),
+                value: Some(value.clone()),
+            }),
+    );
+    reported
 }
 
 /// The tag set the stack of one provisioned product carries: the caller's `Tags`, the
@@ -352,6 +409,143 @@ mod tests {
             Some(&graph.portfolio_arn),
             "case \"a request tagging a governance key\": expected {:?}, got {reported:?}",
             graph.portfolio_arn
+        );
+    }
+
+    /// RULE: a record reports the tags recording the launch graph, in the order Service
+    /// Catalog reports them, AHEAD of the caller's own tags in key order; a record with no
+    /// graph to report carries the caller's tags alone.
+    ///
+    /// The five keys are spelled here in the order they must be reported, so a projection
+    /// that reorders them fails rather than agreeing with itself.
+    #[test]
+    fn a_records_tags_are_the_graph_then_the_callers_own() {
+        let graph = graph();
+        let service_owned = [
+            ("aws:servicecatalog:productArn", &graph.product_arn),
+            (
+                "aws:servicecatalog:provisioningPrincipalArn",
+                &graph.provisioning_principal_arn,
+            ),
+            (
+                "aws:servicecatalog:provisioningArtifactIdentifier",
+                &graph.provisioning_artifact_id,
+            ),
+            ("aws:servicecatalog:portfolioArn", &graph.portfolio_arn),
+            (
+                "aws:servicecatalog:provisionedProductArn",
+                &graph.provisioned_product_arn,
+            ),
+        ]
+        .map(|(key, value)| (key.to_string(), value.clone()));
+
+        // Rows differ along how many tags the caller supplied, whether one of them is a key
+        // the service owns, and whether the record has a graph to report at all.
+        struct RecordRow {
+            case: &'static str,
+            /// Whether the record has a launch graph to report yet.
+            has_graph: bool,
+            requested: &'static [(&'static str, &'static str)],
+            /// The caller's tags the record must report after the service's own.
+            caller_tags: &'static [(&'static str, &'static str)],
+        }
+        let rows = [
+            RecordRow {
+                case: "a graph and no caller tags",
+                has_graph: true,
+                requested: &[],
+                caller_tags: &[],
+            },
+            RecordRow {
+                case: "a graph and one caller tag",
+                has_graph: true,
+                requested: &[("env", "prod")],
+                caller_tags: &[("env", "prod")],
+            },
+            RecordRow {
+                case: "a graph and several caller tags, reported in key order",
+                has_graph: true,
+                requested: &[("owner", "platform"), ("env", "prod")],
+                caller_tags: &[("env", "prod"), ("owner", "platform")],
+            },
+            RecordRow {
+                case: "a caller tag on a key the service owns",
+                has_graph: true,
+                requested: &[
+                    (TAG_KEY_PRODUCT_ARN, "something the caller wrote"),
+                    ("team", "ops"),
+                ],
+                caller_tags: &[("team", "ops")],
+            },
+            RecordRow {
+                case: "no graph to report",
+                has_graph: false,
+                requested: &[("env", "prod")],
+                caller_tags: &[("env", "prod")],
+            },
+        ];
+        for RecordRow {
+            case,
+            has_graph,
+            requested,
+            caller_tags,
+        } in rows
+        {
+            let requested: BTreeMap<String, String> = requested
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
+            let reported: Vec<(String, String)> =
+                record_tag_list(has_graph.then_some(&graph), &requested)
+                    .into_iter()
+                    .map(|tag| (tag.key.unwrap_or_default(), tag.value.unwrap_or_default()))
+                    .collect();
+            let mut wanted: Vec<(String, String)> = Vec::new();
+            if has_graph {
+                wanted.extend(service_owned.iter().cloned());
+            }
+            wanted.extend(
+                caller_tags
+                    .iter()
+                    .map(|(key, value)| (key.to_string(), value.to_string())),
+            );
+            assert_eq!(
+                reported, wanted,
+                "case {case:?}: expected {wanted:?}, got {reported:?}"
+            );
+        }
+    }
+
+    /// RULE: a tag carries a value of at least one character, so a graph member this service
+    /// could not resolve — a resource the store no longer holds — reports no tag at all
+    /// rather than one with an empty value.
+    #[test]
+    fn a_graph_member_that_resolved_to_nothing_reports_no_tag() {
+        let case = "a portfolio the store no longer holds";
+        let mut graph = graph();
+        graph.portfolio_arn = String::new();
+        let reported: Vec<(String, String)> = record_tag_list(Some(&graph), &BTreeMap::new())
+            .into_iter()
+            .map(|tag| (tag.key.unwrap_or_default(), tag.value.unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            reported,
+            vec![
+                ("aws:servicecatalog:productArn".to_string(), graph.product_arn.clone()),
+                (
+                    "aws:servicecatalog:provisioningPrincipalArn".to_string(),
+                    graph.provisioning_principal_arn.clone()
+                ),
+                (
+                    "aws:servicecatalog:provisioningArtifactIdentifier".to_string(),
+                    graph.provisioning_artifact_id.clone()
+                ),
+                (
+                    "aws:servicecatalog:provisionedProductArn".to_string(),
+                    graph.provisioned_product_arn.clone()
+                ),
+            ],
+            "case {case:?}: expected the four resolved tags and no empty one, got {reported:?}"
         );
     }
 }

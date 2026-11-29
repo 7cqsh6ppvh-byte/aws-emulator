@@ -141,6 +141,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
         let now = std::time::SystemTime::now();
+        // WHO asked for the change this execution carries out, as `sts:GetCallerIdentity`
+        // reports it for the credential the request was signed with: one of the things the
+        // record of this execution reports about what it provisioned. Resolved against the
+        // account's identity records BEFORE this service's own store is locked, so no two
+        // stores are held at once.
+        let provisioning_principal_arn = crate::state::request_caller_principal(&*self.engine, ctx)
+            .arn()
+            .to_string();
 
         // What this execution needs about the plan, resolved under the lock — which is
         // RELEASED before the change set behind the plan is read, so no store lock is
@@ -255,6 +263,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let provisioned_product_type = provisioned.r#type.clone();
             let provisioned_product_arn = provisioned.arn.clone();
 
+            // The GRAPH the launch this execution carries out goes through, which the
+            // record of it reports as its service-managed `RecordTags`: the product and
+            // version the plan was created for, the portfolio whose launch path it
+            // resolved, the principal that asked for this execution and the provisioned
+            // product the change is applied to. Every value is read from the plan and from
+            // this service's own store.
+            let launch_graph = crate::state::LaunchGraph {
+                portfolio_arn: state
+                    .portfolios
+                    .get(&plan.path_id)
+                    .map(|portfolio| portfolio.arn.clone())
+                    .unwrap_or_default(),
+                product_arn: state
+                    .products
+                    .get(&plan.product_id)
+                    .map(|product| product.arn.clone())
+                    .unwrap_or_default(),
+                provisioning_artifact_id: plan.provisioning_artifact_id.clone(),
+                provisioning_principal_arn: provisioning_principal_arn.clone(),
+                provisioned_product_arn: provisioned_product_arn.clone(),
+            };
+
             let record_id = state.next_record_id();
             let record = crate::state::Record {
                 id: record_id.clone(),
@@ -277,6 +307,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // "One or more tags": the tags of the request this record is the record
                 // of, which for an execution are the plan's own.
                 tags: plan.tags.clone(),
+                // This execution provisions or modifies the provisioned product, so the
+                // record of it reports the graph that provisioning went through.
+                launch_graph: Some(launch_graph),
                 // What became of the deployment is not known yet: the request is accepted
                 // here and the change set is executed below, so the outcome is written
                 // once CloudFormation has answered for it.

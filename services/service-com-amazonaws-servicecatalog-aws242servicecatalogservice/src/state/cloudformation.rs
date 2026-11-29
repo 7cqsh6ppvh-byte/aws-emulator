@@ -361,11 +361,13 @@ pub async fn delete_launch_stack(
 /// the output for a CloudFormation-backed product that creates an S3 bucket would
 /// include the S3 bucket URL."
 ///
-/// The template's own outputs belong to the stack, so each key, value and description is
-/// the one CloudFormation holds and nothing is derived here. Beside them, Service Catalog
-/// reports the stack ITSELF — the resource a CloudFormation-backed launch stood up — as
-/// the [`STACK_ARN_OUTPUT`] output, whose value is the ARN CloudFormation addresses that
-/// stack by.
+/// The resource a CloudFormation-backed launch stood up IS the stack, so the stack itself
+/// is reported FIRST, as the [`STACK_ARN_OUTPUT`] output described by
+/// [`STACK_ARN_OUTPUT_DESCRIPTION`], ahead of the outputs the product's own template
+/// declares. Its value is the ARN CloudFormation addresses that stack by.
+///
+/// The template's own outputs follow, each key, value and description the one
+/// CloudFormation holds, so nothing about them is derived here.
 ///
 /// A stack CloudFormation does not hold — nothing stood one up for this provisioned
 /// product, or it has been torn down again — has no outputs to report, which is what the
@@ -387,27 +389,29 @@ pub async fn launch_outputs(
         .into_iter()
         .next()
         .ok_or_else(|| format!("CloudFormation holds no stack {stack}."))?;
-    let mut outputs: Vec<RecordOutput> = held
-        .outputs
-        .unwrap_or_default()
-        .into_iter()
-        .map(|output| RecordOutput {
-            output_key: output.output_key,
-            output_value: output.output_value,
-            description: output.description,
-        })
-        .collect();
     // The stack a launch stands up is addressed by its id, which IS its ARN
     // (`arn:aws:cloudformation:<region>:<account>:stack/<name>/<id>`), so the value
     // reported for the stack is the one CloudFormation answers for it rather than one
     // composed here.
-    if let Some(arn) = held.stack_id {
-        outputs.push(RecordOutput {
+    let mut outputs: Vec<RecordOutput> = held
+        .stack_id
+        .map(|arn| RecordOutput {
             output_key: Some(STACK_ARN_OUTPUT.to_string()),
             output_value: Some(arn),
-            description: None,
-        });
-    }
+            description: Some(STACK_ARN_OUTPUT_DESCRIPTION.to_string()),
+        })
+        .into_iter()
+        .collect();
+    outputs.extend(
+        held.outputs
+            .unwrap_or_default()
+            .into_iter()
+            .map(|output| RecordOutput {
+                output_key: output.output_key,
+                output_value: output.output_value,
+                description: output.description,
+            }),
+    );
     Ok(outputs)
 }
 
@@ -415,6 +419,15 @@ pub async fn launch_outputs(
 /// provisioned product under, beside the outputs that stack's own template declares: the
 /// launch stood that stack up, so the stack is one of the things the request produced.
 pub const STACK_ARN_OUTPUT: &str = "CloudformationStackARN";
+
+/// The `Description` Service Catalog reports [`STACK_ARN_OUTPUT`] with — "the description
+/// of the output", which for the stack entry is the service's own fixed text rather than
+/// anything a template declares, so every launch reports the same sentence for it.
+///
+/// Recorded behavior: the model fixes neither the description nor the position of this
+/// entry (`smithy_query query="shape" shape="RecordOutput"`), so both are what Service
+/// Catalog itself reports for a CloudFormation-backed launch.
+pub const STACK_ARN_OUTPUT_DESCRIPTION: &str = "The ARN of the launched Cloudformation Stack";
 
 /// The change a plan plans, as the change set CloudFormation is asked to compute it.
 #[derive(Debug, Clone)]

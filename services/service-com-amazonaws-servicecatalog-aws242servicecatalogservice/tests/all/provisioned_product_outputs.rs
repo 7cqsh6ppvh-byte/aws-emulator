@@ -66,8 +66,12 @@ const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 const DELETE_COMPLETE: &str = "DELETE_COMPLETE";
 
 /// The `OutputKey` Service Catalog reports the stack of a CloudFormation-backed
-/// provisioned product under, beside the outputs that stack's own template declares.
+/// provisioned product under, ahead of the outputs that stack's own template declares.
 const STACK_ARN_OUTPUT: &str = "CloudformationStackARN";
+
+/// The `Description` Service Catalog reports [`STACK_ARN_OUTPUT`] with: its own fixed
+/// text, the same sentence for every launch, rather than anything a template declares.
+const STACK_ARN_OUTPUT_DESCRIPTION: &str = "The ARN of the launched Cloudformation Stack";
 
 /// AWS's sentence for a provisioned product no provisioning of which has succeeded yet.
 /// All fixed text: it carries no value from the request.
@@ -522,10 +526,13 @@ async fn the_outputs_reported_are_the_outputs_of_the_stack_the_launch_stood_up()
             })
             // Beside the template's own outputs, the launch reports the stack it stood
             // up: the ARN CloudFormation addresses that stack by, which is the id its
-            // create was answered with.
+            // create was answered with, described by Service Catalog's own fixed text.
             .chain([(
                 STACK_ARN_OUTPUT.to_string(),
-                (launched.stack_id.clone(), None),
+                (
+                    launched.stack_id.clone(),
+                    Some(STACK_ARN_OUTPUT_DESCRIPTION.to_string()),
+                ),
             )])
             .collect();
 
@@ -804,8 +811,8 @@ async fn a_launch_with_no_successful_provisioning_record_is_refused() {
     let settled = output_keys("settled", &body);
     assert_eq!(
         settled,
-        vec!["Alpha".to_string(), STACK_ARN_OUTPUT.to_string()],
-        "case \"settled\": expected the template's one output beside the launch's stack, got \
+        vec![STACK_ARN_OUTPUT.to_string(), "Alpha".to_string()],
+        "case \"settled\": expected the launch's stack ahead of the template's one output, got \
          {body}"
     );
 

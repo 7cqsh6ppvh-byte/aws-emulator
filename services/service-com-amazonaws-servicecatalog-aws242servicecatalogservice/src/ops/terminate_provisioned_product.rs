@@ -257,6 +257,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The record's `RecordTags` are the tags of the provisioned product this
             // request operates on, which is what it carries into its history.
             tags,
+            // A termination provisions nothing — it records the removal of what a launch
+            // stood up — so there is no launch graph for this record to report.
+            launch_graph: None,
             // `IgnoreErrors` governs what becomes of the provisioned product when the
             // resources behind it cannot be deleted — "Service Catalog stops managing the
             // specified provisioned product even if it cannot delete the underlying

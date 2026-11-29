@@ -215,8 +215,8 @@ async fn stops_existing(router: &MultiServiceRouter, case: &str, name: &str) {
 }
 
 /// The members of a `RecordDetail` that are the same in every report of one record: what the
-/// request operation stored about itself, as against the status and the update time the
-/// clock moves.
+/// request operation stored about itself, as against the status, the update time and the
+/// service's own record of what it provisioned, which the clock moves.
 fn stored_members(detail: &Value) -> Value {
     json!({
         "RecordId": detail["RecordId"],
@@ -228,9 +228,33 @@ fn stored_members(detail: &Value) -> Value {
         "ProvisioningArtifactId": detail["ProvisioningArtifactId"],
         "PathId": detail["PathId"],
         "CreatedTime": detail["CreatedTime"],
-        "RecordTags": detail["RecordTags"],
     })
 }
+
+/// The tag keys of a reported `RecordTags` list, in the order reported.
+fn tag_keys(case: &str, tags: &Value) -> Vec<String> {
+    tags.as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a RecordTags list, got {tags}"))
+        .iter()
+        .map(|tag| {
+            tag["Key"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: a tag has no Key: {tag}"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// The five tags Service Catalog records a provisioning's launch graph with, in the order it
+/// reports them — asserted against the resources the catalogue reports by the
+/// `record_tags_and_outputs` suite; here only their presence on a settled record matters.
+const LAUNCH_GRAPH_TAG_KEYS: [&str; 5] = [
+    "aws:servicecatalog:productArn",
+    "aws:servicecatalog:provisioningPrincipalArn",
+    "aws:servicecatalog:provisioningArtifactIdentifier",
+    "aws:servicecatalog:portfolioArn",
+    "aws:servicecatalog:provisionedProductArn",
+];
 
 /// The `OutputKey`s of a reported `RecordOutputs` list, in the order reported.
 fn output_keys(case: &str, outputs: &Value) -> Vec<String> {
@@ -289,6 +313,12 @@ async fn every_record_a_request_operation_minted_is_described_by_its_id() {
         "case {case:?}: expected a request that has produced nothing yet to report no \
          outputs, got {described}"
     );
+    assert_eq!(
+        tag_keys(case, &detail["RecordTags"]),
+        Vec::<String>::new(),
+        "case {case:?}: expected a request that has provisioned nothing yet to report none of \
+         the service's own tags, got {described}"
+    );
     assert!(
         described["NextPageToken"].is_null(),
         "case {case:?}: expected no further page of an empty list, got {described}"
@@ -308,6 +338,14 @@ async fn every_record_a_request_operation_minted_is_described_by_its_id() {
     assert!(
         keys.contains(&"BucketName".to_string()),
         "case {case:?}: expected the output the template declares, got {keys:?} in {described}"
+    );
+    // The provisioning HAS happened now, so the record carries the tags Service Catalog
+    // records what it provisioned with.
+    assert_eq!(
+        tag_keys(case, &described["RecordDetail"]["RecordTags"]),
+        LAUNCH_GRAPH_TAG_KEYS.map(str::to_string).to_vec(),
+        "case {case:?}: expected the settled provisioning to record its launch graph, got \
+         {described}"
     );
     // The resource the stack declared really exists in the service that owns it, so those
     // outputs are a launch's rather than a report of one.

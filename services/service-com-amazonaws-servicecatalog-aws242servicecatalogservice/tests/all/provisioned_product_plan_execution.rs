@@ -595,6 +595,30 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             "case {:?}: expected the settled record to be the same operation, got {settled}",
             case.case
         );
+        // Service Catalog records what it provisioned once it HAS provisioned it, so the
+        // settled record of an execution carries the tags recording the graph it went
+        // through, naming the version the plan provisioned, beside the plan's own tags
+        // (the `record_tags_and_outputs` suite asserts all five of them against the
+        // resources the catalogue reports).
+        let settled_tags = tag_map(case.case, &settled["RecordTags"]);
+        assert_eq!(
+            settled_tags
+                .get("aws:servicecatalog:provisioningArtifactIdentifier")
+                .map(String::as_str),
+            Some(launch.artifact_id.as_str()),
+            "case {:?}: expected the settled record to name the version the execution \
+             provisioned, got {settled_tags:?}",
+            case.case
+        );
+        for (key, value) in &expected_tags {
+            assert_eq!(
+                settled_tags.get(key),
+                Some(value),
+                "case {:?}: expected the plan's tag {key}={value} on the settled record, got \
+                 {settled_tags:?}",
+                case.case
+            );
+        }
         for (_, bucket) in &planned {
             bucket_appears(&router, case.case, bucket).await;
         }

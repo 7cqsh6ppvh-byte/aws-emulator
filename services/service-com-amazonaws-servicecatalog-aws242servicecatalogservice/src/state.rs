@@ -1104,8 +1104,25 @@ pub struct Record {
     /// falls due and never slept for, and every report derives the status from it
     /// rather than from who asked.
     pub completed_at: SystemTime,
-    /// Tag key -> tag value, reported as this record's `RecordTags`.
+    /// Tag key -> tag value: the tags the REQUEST this record describes carried, which are
+    /// reported as this record's `RecordTags` beside the service's own
+    /// ([`Record::launch_graph`], [`record_tag_list`]).
     pub tags: BTreeMap<String, String>,
+    /// The GRAPH the request this record describes went through, as this service resolved
+    /// it: the product and version provisioned, the portfolio whose launch path granted the
+    /// request, the principal that asked for it and the provisioned product it is for.
+    ///
+    /// Service Catalog governs what it provisions, so the record of a request that
+    /// PROVISIONS one reports that graph as the service-managed `aws:servicecatalog:*` tags
+    /// of the record, from the instant that provisioning has been performed
+    /// ([`Record::tag_list`]) — the same five tags the stack deployed for it carries
+    /// ([`launch_stack_tags`]). It is stored on the record rather than re-derived from the
+    /// resources it names, because a record outlives the provisioned product it is about and
+    /// reports what the request itself went through.
+    ///
+    /// `None` for a record of a request that provisions nothing — a termination, which
+    /// records the removal of what a launch stood up — so no graph is reported for it.
+    pub launch_graph: Option<LaunchGraph>,
     /// Why the operation this record describes did NOT happen, for one whose deployment
     /// the service that owns it refused; `None` for one that is happening.
     ///
@@ -1291,22 +1308,31 @@ impl Record {
             // finished unsuccessfully with, and none at all while it is in flight or once
             // it has completed ([`Record::errors`]).
             record_errors: Some(self.errors(now)),
-            record_tags: Some(self.tag_list()),
+            // "One or more tags": the tags of the request this record describes, which once
+            // the provisioning it describes has been PERFORMED carry the service's own
+            // record of what it provisioned beside the caller's ([`Record::tag_list`]).
+            record_tags: Some(self.tag_list(now)),
             // A launch role comes from a LAUNCH constraint's `RoleArn`, and nothing
             // assumes a role in this emulator, so no record carries one.
             launch_role_arn: None,
         }
     }
 
-    /// The stored tags as the modelled `RecordTags` list, in key order.
-    pub fn tag_list(&self) -> Vec<RecordTag> {
-        self.tags
-            .iter()
-            .map(|(key, value)| RecordTag {
-                key: Some(key.clone()),
-                value: Some(value.clone()),
-            })
-            .collect()
+    /// This record's `RecordTags` at `now`: the caller's own stored tags, and the tags
+    /// recording the launch graph ahead of them once the provisioning this record describes
+    /// has been performed ([`record_tag_list`]).
+    ///
+    /// Service Catalog records what it provisioned when it PROVISIONS it, so those tags are
+    /// owed by the same clock as this record's terminal status: the answer to the request
+    /// that starts the operation reports the caller's tags alone, nothing having been
+    /// provisioned yet, and every report from the instant the operation stops being in
+    /// flight carries the service's own five as well.
+    pub fn tag_list(&self, now: SystemTime) -> Vec<RecordTag> {
+        let performed = self
+            .launch_graph
+            .as_ref()
+            .filter(|_| now >= self.completed_at);
+        record_tag_list(performed, &self.tags)
     }
 }
 
