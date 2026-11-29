@@ -38,7 +38,10 @@
 //! * the FLEET METRIC family, whose read states the registry families' account-qualified
 //!   sentence ([`missing_fleet_metric_message`]) while its write states the name alone
 //!   ([`fleet_metric_write_not_found_message`]) — `FleetMetric <metricName> doesn't exist`,
-//!   which is what `UpdateFleetMetric` answers;
+//!   which is what `UpdateFleetMetric` answers. The operation that reports ONE fleet
+//!   metric, `DescribeFleetMetric`, states its half with the family's read sentence behind
+//!   an opening that names the refused call
+//!   ([`describe_fleet_metric_not_found_message`]);
 //! * the THING family, split the same way: every READ of a thing states the
 //!   account-qualified sentence ([`missing_thing_message`]), while the operation that
 //!   WRITES the thing record addressed by name — `UpdateThing` — states the thing name
@@ -169,7 +172,8 @@ pub fn tagged_thing_group_not_found_message(thing_group_name: &str) -> String {
 }
 
 /// How this service states that a `metricName` names no fleet metric this account
-/// holds to a READ of one (`DescribeFleetMetric`, and the tag plane's lookup of one).
+/// holds to a lookup of one — the tag plane's, and the sentence the reporting operation
+/// states behind its own opening ([`describe_fleet_metric_not_found_message`]).
 ///
 /// A fleet metric is a REGISTRY resource of this account like a thing or a thing
 /// group, so a read states the miss the same way: the family noun, the account the
@@ -177,6 +181,37 @@ pub fn tagged_thing_group_not_found_message(thing_group_name: &str) -> String {
 /// it in its own wording ([`fleet_metric_write_not_found_message`]).
 pub fn missing_fleet_metric_message(metric_name: &str) -> String {
     registry_not_found("FleetMetric", metric_name)
+}
+
+/// The opening a refusal carries when the service states WHICH CALL was refused ahead of
+/// what it says about the resource: the fixed words `An error occurred (`, the error code
+/// the same response carries in `x-amzn-errortype`, `) when calling the `, the operation's
+/// name, and ` operation: `, followed by that sentence.
+///
+/// Both variable parts come from the response being built and from the request's target —
+/// the code of the error being answered and the name of the operation answering it.
+fn operation_qualified(code: &str, operation: &str, sentence: &str) -> String {
+    format!("An error occurred ({code}) when calling the {operation} operation: {sentence}")
+}
+
+/// How this service states that a `metricName` names no fleet metric this account holds to
+/// the operation that REPORTS one, `DescribeFleetMetric`.
+///
+/// This operation's refusal names the call it refused ([`operation_qualified`], with the
+/// `ResourceNotFoundException` code the response carries and this operation's name) ahead
+/// of the family's account-qualified sentence ([`missing_fleet_metric_message`]), so the
+/// whole text is that opening plus `FleetMetric `, the account the record would belong to,
+/// `:`, the name the `{metricName}` URI label carried, and ` not found.`
+///
+/// The variable parts are the account id and that name; the lookups the other planes make
+/// of the same family — the tag plane's, and the write half's
+/// ([`fleet_metric_write_not_found_message`]) — keep their own text.
+pub fn describe_fleet_metric_not_found_message(metric_name: &str) -> String {
+    operation_qualified(
+        "ResourceNotFoundException",
+        "DescribeFleetMetric",
+        &missing_fleet_metric_message(metric_name),
+    )
 }
 
 /// How this service states that a `metricName` names no fleet metric this account holds

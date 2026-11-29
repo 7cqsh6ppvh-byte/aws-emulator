@@ -26,11 +26,11 @@
 //!   account's logging OPTIONS for the options document, its logging LEVELS for the
 //!   per-target levels. It interpolates nothing from the request, and it stops being
 //!   answered once the options are set.
-//! * A refusal's `message` is the SERVICE's own sentence. A client library's rendering of an
-//!   error (`An error occurred (<Code>) when calling the <Operation> operation: <message>`)
-//!   is built by that library around this member, so the member never carries it:
-//!   `DescribeFleetMetric`'s 404 states the fleet-metric family's account-qualified sentence
-//!   alone.
+//! * A refusal's `message` is the sentence the REFUSING OPERATION states, not one every
+//!   operation of a family shares: `DescribeFleetMetric`'s 404 opens by naming the call it
+//!   refused and its error code and then states the fleet-metric family's account-qualified
+//!   sentence, while the readers of the other registry families state their family's
+//!   sentence alone.
 //!
 //! Each table spans what its rule generalises over — the form and length of the identifier
 //! within the modelled constraint, HOW a name came to be absent (never created, or removed by
@@ -81,10 +81,13 @@ const NOT_CONFIGURED_OPTIONS_MESSAGE: &str =
 const NOT_CONFIGURED_LEVELS_MESSAGE: &str =
     "SetV2LoggingOptions was not previously called. No logging levels have been set.";
 
-/// How a client LIBRARY renders a refusal around the service's own `message`. The opening of
-/// that rendering, which a wire `message` must never carry: a client that found it there
-/// would print it twice.
-const CLIENT_RENDERING_OPENING: &str = "An error occurred (";
+/// The opening `DescribeFleetMetric`'s not-found `message` carries ahead of the
+/// fleet-metric family's sentence: it names the error code the same response carries in
+/// `x-amzn-errortype` and the operation that was refused. A reader of another registry
+/// family states no such opening.
+const REFUSED_FLEET_METRIC_READ_OPENING: &str =
+    "An error occurred (ResourceNotFoundException) when calling the DescribeFleetMetric \
+     operation: ";
 
 /// A SigV4 `Authorization` header whose credential scope names the `iot` signing name: the
 /// scope is how the router picks the claiming service. The signature itself is never checked
@@ -622,8 +625,10 @@ async fn the_v2_logging_not_configured_refusal_names_the_artifact_it_addresses()
     }
 }
 
-/// RULE: a refusal's `message` is the service's OWN sentence — the fleet-metric family's
-/// account-qualified one here — and never a client library's rendering of an error around it.
+/// RULE: the sentence a miss is stated in belongs to the operation that refuses it — the
+/// read of ONE fleet metric opens by naming the refused call and its code and then states
+/// the fleet-metric family's account-qualified sentence, while a reader of another registry
+/// family states its family's sentence alone.
 #[tokio::test]
 async fn a_fleet_metric_miss_states_the_services_own_sentence() {
     let emulator = Emulator::new();
@@ -648,17 +653,29 @@ async fn a_fleet_metric_miss_states_the_services_own_sentence() {
             Some(NOT_FOUND),
             "case {case:?}: expected ResourceNotFoundException, got {refused:?}"
         );
-        let expected = format!("FleetMetric {ACCOUNT_ID}:{metric_name} not found.");
+        let expected = format!(
+            "{REFUSED_FLEET_METRIC_READ_OPENING}FleetMetric {ACCOUNT_ID}:{metric_name} not \
+             found."
+        );
         assert_eq!(
             refused.message(),
             Some(expected.clone()),
             "case {case:?}: expected {expected:?}, got {refused:?}"
         );
-        let message = refused.message().unwrap_or_default();
-        assert!(
-            !message.contains(CLIENT_RENDERING_OPENING),
-            "case {case:?}: the wire message carries no client-library rendering, got \
-             {message:?}"
+
+        // The opening is THIS operation's, not every registry reader's: a thing group the
+        // account holds none of is still stated as that family's sentence alone.
+        // `ThingGroupName` is `^[a-zA-Z0-9:_-]+$`, so this name is the group family's own
+        // rather than the metric name above.
+        let group_name = "no-such-group";
+        let group = emulator
+            .call("GET", &format!("/thing-groups/{group_name}"), None)
+            .await;
+        let group_expected = format!("ThingGroup {ACCOUNT_ID}:{group_name} not found.");
+        assert_eq!(
+            group.message(),
+            Some(group_expected.clone()),
+            "case {case:?}: expected {group_expected:?}, got {group:?}"
         );
     }
 }

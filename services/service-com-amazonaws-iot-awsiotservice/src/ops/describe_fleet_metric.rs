@@ -168,7 +168,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Reported from the stored record, member for member, so a reader and the create
         // that wrote it cannot drift; a name the account holds no metric under is the
-        // modelled `ResourceNotFoundException` (HTTP 404).
+        // modelled `ResourceNotFoundException` (HTTP 404), worded as this operation words
+        // one — the opening that names the refused call, then the fleet-metric family's
+        // account-qualified sentence (`crate::state::not_found`).
         let described = state
             .lock()
             .fleet_metrics
@@ -176,9 +178,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(crate::state::RegisteredFleetMetric::to_description);
         described.ok_or_else(|| {
             DescribeFleetMetricErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: Some(crate::state::missing_fleet_metric_message(
-                    &input.metric_name,
-                )),
+                message: Some(
+                    crate::state::not_found::describe_fleet_metric_not_found_message(
+                        &input.metric_name,
+                    ),
+                ),
             })
             .into()
         })

@@ -768,7 +768,10 @@ async fn a_metric_the_account_does_not_hold_is_refused_in_each_wording() {
     });
 
     for name in names {
-        let read_wording = format!("FleetMetric {ACCOUNT_ID}:{name} not found.");
+        let read_wording = format!(
+            "An error occurred (ResourceNotFoundException) when calling the \
+             DescribeFleetMetric operation: FleetMetric {ACCOUNT_ID}:{name} not found."
+        );
         let write_wording = format!("FleetMetric {name} doesn't exist");
 
         for (operation, reply, expected) in [
@@ -1003,7 +1006,11 @@ async fn an_aggregation_the_index_cannot_compute_is_refused() {
         );
         assert_eq!(
             described.error_message(),
-            format!("FleetMetric {ACCOUNT_ID}:{metric_name} not found."),
+            format!(
+                "An error occurred (ResourceNotFoundException) when calling the \
+                 DescribeFleetMetric operation: FleetMetric {ACCOUNT_ID}:{metric_name} not \
+                 found."
+            ),
             "case {:?}: the read must state the miss, got {}",
             row.case,
             described.text()
