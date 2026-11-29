@@ -192,6 +192,19 @@ const TRUNK_SPEED_KPH: f64 = 85.0;
 const STREET_SPEED_KPH: f64 = 50.0;
 const FOOTPATH_SPEED_KPH: f64 = 5.0;
 
+/// How far travel runs between the junctions it GIVES WAY at, in metres: the block of this
+/// network, measured on the ground.
+///
+/// The grid locates its carriageways in degrees ([`ROAD_SPACING_DEG`]), and a degree of
+/// longitude is a shorter distance than a degree of latitude everywhere but the equator, so
+/// the lines of the grid that run north-south close up as a journey moves away from it —
+/// down to a few metres apart near the poles. The junctions a traveller has to give way at
+/// are a BLOCK apart on the ground instead: a run keeps its priority through crossings that
+/// sit closer together than that, so one class of road carries travel at one pace whichever
+/// way a run heads and wherever on the globe it runs (`GridRoad::crossings` in
+/// [`road_graph`]).
+const BLOCK_LENGTH_M: f64 = ROAD_SPACING_DEG * METRES_PER_DEGREE_LAT;
+
 /// Seconds a traveller loses at ONE at-grade junction of a road of each class — the second
 /// half of what travelling a road takes, beside its posted speed ([`junction_delay_of`]).
 ///
@@ -1437,11 +1450,12 @@ fn inherit_endpoint_roads(path: &mut [PathVertex]) {
 /// What a traveller of `mode` gives up at one at-grade junction of a road of `class`, in
 /// seconds.
 ///
-/// A road does not carry travel at its posted speed from end to end: the grid puts a
-/// crossing road every [`ROAD_SPACING_DEG`], and a vehicle gives way at each of them it is
-/// not grade-separated from. So the pace a journey makes is a property of the CLASS of road
-/// it runs on and not of its speed limit alone — see [`MOTORWAY_JUNCTION_DELAY_S`],
-/// [`TRUNK_JUNCTION_DELAY_S`] and [`STREET_JUNCTION_DELAY_S`].
+/// A road does not carry travel at its posted speed from end to end: other roads of the
+/// network cross it, and a vehicle gives way at those of them it is not grade-separated
+/// from — at most one per [`BLOCK_LENGTH_M`] of travel. So the pace a journey makes is a
+/// property of the CLASS of road it runs on and not of its speed limit alone — see
+/// [`MOTORWAY_JUNCTION_DELAY_S`], [`TRUNK_JUNCTION_DELAY_S`] and
+/// [`STREET_JUNCTION_DELAY_S`].
 ///
 /// A journey ON FOOT gives up nothing at any of them: a walker crosses a road of this
 /// network when the traffic on it allows rather than queueing for its turn, so what paces a

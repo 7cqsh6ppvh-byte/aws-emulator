@@ -14,10 +14,11 @@
 //!   — strictly longer than the straight line for any pair that is not axis-aligned;
 //! * a route's duration is the sum of its stretches at the pace of the road each one runs
 //!   on — its posted speed, held down to the travel mode's own top speed, less what is
-//!   given up at the junctions the grid puts every road spacing along it — so the speed a
-//!   journey implies is a pace of the network's roads, it is higher on the roads that are
-//!   posted higher and lose less at a crossing, and a journey long enough to be worth
-//!   reaching the fast classes for implies more of a speed than a short one that cannot.
+//!   given up at the junctions it gives way at, one per block of travel at most — so the
+//!   speed a journey implies is a pace of the network's roads, it is higher on the roads
+//!   that are posted higher and lose less at a crossing, and a journey long enough to be
+//!   worth reaching the fast classes for implies more of a speed than a short one that
+//!   cannot.
 //!
 //! The tables span what the rule generalises over: separation (hundreds of metres to
 //! hundreds of kilometres), bearing (east-west, north-south, diagonal), hemisphere, the
@@ -143,18 +144,18 @@ fn top_speed_kph(mode: &str) -> f64 {
 }
 
 /// The pace, in metres per second, that travel of `mode` makes along a road posted at
-/// `posted_kph` whose junctions cost `delay_s` each, on an EAST-WEST run at `latitude` —
-/// where the grid's crossings are closest together and so the pace is at its lowest.
-fn pace_mps(posted_kph: f64, delay_s: f64, mode: &str, latitude: f64) -> f64 {
+/// `posted_kph` whose junctions cost `delay_s` each: its free-flow speed less what it gives
+/// up at those junctions, which a run gives way at once per BLOCK of travel at most
+/// ([`BLOCK_M`]). It is a property of the road and of the traveller, so it is the same pace
+/// whichever way the run heads and wherever on the globe it runs.
+pub(crate) fn pace_mps(posted_kph: f64, delay_s: f64, mode: &str) -> f64 {
     let free_flow = (posted_kph * KPH_TO_MPS).min(top_speed_kph(mode) * KPH_TO_MPS);
-    let block_m = block_m(latitude);
-    block_m / (block_m / free_flow + delay_s)
+    BLOCK_M / (BLOCK_M / free_flow + delay_s)
 }
 
-/// Metres between two neighbouring crossings of an east-west road at `latitude`.
-fn block_m(latitude: f64) -> f64 {
-    ROAD_SPACING_DEG * 111_320.0 * latitude.to_radians().cos()
-}
+/// Metres a traveller runs between the junctions it gives way at, as `src/state.rs` holds
+/// it (`BLOCK_LENGTH_M`): the grid's spacing measured on the ground.
+pub(crate) const BLOCK_M: f64 = ROAD_SPACING_DEG * METRES_PER_DEGREE_LAT;
 
 /// The slowest and the fastest pace, in metres per second, travel of `mode` can make on
 /// this network at `latitude`.
@@ -164,13 +165,13 @@ fn block_m(latitude: f64) -> f64 {
 /// the numbered roads, so its slowest pace is a street's — posted at
 /// [`STREET_SPEED_KPH`] and giving way at every block — and its fastest a motorway's,
 /// which loses nothing at a crossing.
-fn speed_bounds_mps(mode: &str, latitude: f64) -> (f64, f64) {
+fn speed_bounds_mps(mode: &str) -> (f64, f64) {
     let top = top_speed_kph(mode) * KPH_TO_MPS;
     if mode == "Pedestrian" {
         return (top, top);
     }
     (
-        pace_mps(STREET_SPEED_KPH, STREET_JUNCTION_DELAY_S, mode, latitude),
+        pace_mps(STREET_SPEED_KPH, STREET_JUNCTION_DELAY_S, mode),
         (MOTORWAY_SPEED_KPH * KPH_TO_MPS).min(top),
     )
 }
@@ -228,8 +229,7 @@ async fn every_cell_is_a_path_of_the_road_graph_and_the_time_it_takes_on_it() {
                     "case {case:?}: travelling {distance} m takes time, got {duration}"
                 );
                 let implied = distance as f64 / duration as f64;
-                let (slowest, fastest) =
-                    speed_bounds_mps(mode, origin[1].abs().max(destination[1].abs()));
+                let (slowest, fastest) = speed_bounds_mps(mode);
                 assert!(
                     implied >= slowest - 0.5 && implied <= fastest + 0.5,
                     "case {case:?}: {distance} m in {duration} s implies {implied:.2} m/s, outside \
@@ -250,7 +250,7 @@ async fn a_journey_worth_taking_the_fast_roads_implies_more_of_a_speed_than_a_lo
     let router = routes_service();
 
     for mode in ["Car", "Truck", "Scooter", "Pedestrian"] {
-        let (slowest, top) = speed_bounds_mps(mode, 49.3);
+        let (slowest, top) = speed_bounds_mps(mode);
         let mut speeds: Vec<(&str, f64)> = Vec::new();
         for (pair, origin, destination) in [PAIRS[0], PAIRS[3], PAIRS[4]] {
             let case = format!("{mode}, {pair}");
@@ -330,7 +330,7 @@ async fn the_duration_of_a_run_is_its_length_at_the_pace_of_the_road_it_runs_on(
         .await;
         let (distance, duration) = (int(&cell, "Distance", case), int(&cell, "Duration", case));
         let implied = distance as f64 / duration as f64;
-        let pace = pace_mps(posted_kph, delay_s, "Car", latitude);
+        let pace = pace_mps(posted_kph, delay_s, "Car");
         assert!(
             (implied - pace).abs() <= 1.0,
             "case {case:?}: a run along this road is travelled at the {pace:.2} m/s it carries \
@@ -429,24 +429,25 @@ async fn the_matrix_cell_and_the_direct_route_report_the_same_traversal() {
 pub(crate) const TRUNK_EVERY: i64 = 100;
 
 /// Metres per degree of latitude, as `src/state.rs` holds it (`METRES_PER_DEGREE_LAT`).
-const METRES_PER_DEGREE_LAT: f64 = 110_574.0;
+pub(crate) const METRES_PER_DEGREE_LAT: f64 = 110_574.0;
 
 /// The shortest journey near `latitude` that can join the numbered network at all: the
 /// closer together of the two orientations' access points, because a journey shorter than
-/// that has no way onto a through-road at either of its ends whichever way it runs.
-fn shortest_journey_that_joins_a_through_road_m(latitude: f64) -> f64 {
-    let along_a_parallel = TRUNK_EVERY as f64 * block_m(latitude);
+/// that has no way onto a through-road at either of its ends whichever way it runs. The
+/// access points sit [`TRUNK_EVERY`] grid roads apart ALONG the road they are on, so the
+/// ones on a road running east-west close up with the grid's lines of longitude.
+pub(crate) fn shortest_journey_that_joins_a_through_road_m(latitude: f64) -> f64 {
+    let along_a_parallel =
+        TRUNK_EVERY as f64 * ROAD_SPACING_DEG * 111_320.0 * latitude.to_radians().cos().abs();
     let along_a_meridian = TRUNK_EVERY as f64 * ROAD_SPACING_DEG * METRES_PER_DEGREE_LAT;
     along_a_parallel.min(along_a_meridian)
 }
 
-/// The quickest pace, in metres per second, that travel of `mode` makes along a LOCAL
-/// STREET: a north-south run, where the grid's crossings are furthest apart and so the least
-/// is given up at them. Nothing confined to the streets covers ground faster than this.
-fn fastest_street_pace_mps(mode: &str) -> f64 {
-    let free_flow = (STREET_SPEED_KPH * KPH_TO_MPS).min(top_speed_kph(mode) * KPH_TO_MPS);
-    let block = ROAD_SPACING_DEG * METRES_PER_DEGREE_LAT;
-    block / (block / free_flow + STREET_JUNCTION_DELAY_S)
+/// The pace, in metres per second, that travel of `mode` makes along a LOCAL STREET: posted
+/// at [`STREET_SPEED_KPH`] and giving way at a junction every block. Nothing confined to the
+/// streets covers ground faster than this.
+pub(crate) fn street_pace_mps(mode: &str) -> f64 {
+    pace_mps(STREET_SPEED_KPH, STREET_JUNCTION_DELAY_S, mode)
 }
 
 /// Whether `position` sits on LOCAL STREETS in both axes rather than on one of the numbered
@@ -488,7 +489,7 @@ const JOURNEYS: [(&str, [f64; 2], [f64; 2]); 10] = [
 #[tokio::test]
 async fn a_journey_travels_the_through_roads_only_once_it_is_long_enough_to_join_them() {
     let router = routes_service();
-    let street_pace = fastest_street_pace_mps("Car");
+    let street_pace = street_pace_mps("Car");
 
     for (case, origin, destination) in JOURNEYS {
         assert!(
@@ -567,6 +568,172 @@ async fn sole_connection(
         "case {case:?}: an origin and one waypoint make one connection, got {connections:?}"
     );
     connections[0].clone()
+}
+
+// ---------------------------------------------------------------------------
+// One pace per road, whichever way a run heads and wherever on the globe it is
+// ---------------------------------------------------------------------------
+
+/// The coordinate of the LOCAL STREET of the network nearest `coordinate`: the road a run
+/// below is driven along. Every road at a multiple of [`TRUNK_EVERY`] is numbered and posted
+/// faster than a street, and every [`FOOTPATH_EVERY`]th meridian road the numbered classes
+/// leave over carries no vehicle (`class_of` in `src/state.rs`), so neither is one.
+fn street_line(coordinate: f64, meridian: bool) -> f64 {
+    let mut index = road_index(coordinate);
+    while index.rem_euclid(TRUNK_EVERY) == 0 || (meridian && index.rem_euclid(FOOTPATH_EVERY) == 0) {
+        index += 1;
+    }
+    road_line(index)
+}
+
+/// Places the network has roads in, one per row: six latitudes from the equator to the
+/// arctic, in both hemispheres and both signs of longitude. A degree of longitude is worth
+/// 111.3 km at the first and 41 km at the last, which is what the rule below generalises
+/// over.
+const PLACES: [(&str, [f64; 2]); 6] = [
+    ("on the equator, the Congo basin", [23.0, 0.0]),
+    ("in the tropics, the Sahel", [3.0, 15.0]),
+    ("in the southern hemisphere, inland New South Wales", [147.0, -33.0]),
+    ("in the mid latitudes, the Great Plains", [-100.0, 39.0]),
+    ("where the fixtures were recorded, Seattle", [-122.33, 47.61]),
+    ("in the far north, Finnish Lapland", [26.0, 68.4]),
+];
+
+/// How far each run below covers, in metres: a journey well short of the spacing of the
+/// numbered network's access points at every latitude in [`PLACES`], so each row is
+/// confined to the local streets and is paced by them alone.
+const RUN_M: f64 = 700.0;
+
+/// A journey takes its length at the pace of the roads it runs on, and that pace is a
+/// property of the ROAD and the traveller: one class of road carries travel at one pace
+/// whichever way a run heads and wherever on the globe it runs.
+///
+/// A road's pace is its posted speed less what travel gives up at the junctions it gives way
+/// at, and those sit a BLOCK apart on the ground. The grid locates its carriageways in
+/// degrees, and a degree of longitude is a shorter distance the further from the equator it
+/// is measured, so counting a run's junctions off that degree interval instead would make
+/// one and the same street run slower the more of it heads east-west and the nearer the
+/// poles it runs — at the last row's latitude, less than half the pace of the first row's.
+///
+/// Each row is driven as a one-stop journey through `OptimizeWaypoints`, whose connection
+/// carries "the total distance of travel for this connection" and the travel duration of it;
+/// with one connection and no rest, wait or service time configured, the response's own
+/// `Distance`, `Duration` and `TimeBreakdown.TravelDuration` are the sums over that one
+/// connection, so each row checks those too.
+#[tokio::test]
+async fn one_class_of_road_carries_travel_at_one_pace_whichever_way_a_run_heads() {
+    let router = routes_service();
+    let pace = street_pace_mps("Car");
+    // The matching hops at the two ends are the only part of a reported distance that is not
+    // travel along the road the run follows, and a match moves a position at most half the
+    // grid spacing in each axis.
+    let slack_m = 2.0 * ROAD_SPACING_DEG * 111_320.0;
+
+    for (place, [longitude, latitude]) in PLACES {
+        let mut paces: Vec<(String, f64)> = Vec::new();
+        // The same run along a road running east-west and along one running north-south:
+        // the two bearings the roads of this network run on.
+        let latitude_line = street_line(latitude, false);
+        let longitude_line = street_line(longitude, true);
+        let half_lon = RUN_M / 2.0 / (111_320.0 * latitude_line.to_radians().cos());
+        let half_lat = RUN_M / 2.0 / METRES_PER_DEGREE_LAT;
+        // Across the run's own road, each end sits midway between two roads of the crossing
+        // orientation, so it is matched onto the road the run follows rather than onto one
+        // crossing it.
+        let runs: [(&str, [f64; 2], [f64; 2]); 2] = [
+            (
+                "east-west",
+                [between_roads(longitude - half_lon), latitude_line],
+                [between_roads(longitude + half_lon), latitude_line],
+            ),
+            (
+                "north-south",
+                [longitude_line, between_roads(latitude - half_lat)],
+                [longitude_line, between_roads(latitude + half_lat)],
+            ),
+        ];
+
+        for (bearing, from, to) in runs {
+            let case = format!("{place}, {bearing}");
+            let (distance, travel_duration, total_distance, total_duration, travel_breakdown) =
+                sole_journey(&router, from, to, &case).await;
+            let run_m = great_circle_m(from, to);
+            assert!(
+                (distance as f64 - run_m).abs() <= slack_m,
+                "case {case:?}: the journey runs along one road from end to end, so it covers \
+                 the {run_m:.0} m between its ends, got {distance}"
+            );
+            assert!(
+                travel_duration > 0,
+                "case {case:?}: travelling {distance} m takes time, got {travel_duration}"
+            );
+            assert_eq!(
+                (total_distance, total_duration, travel_breakdown),
+                (distance, travel_duration, travel_duration),
+                "case {case:?}: the totals of a journey of one connection are that connection's \
+                 {distance} m and {travel_duration} s, got {total_distance} m and \
+                 {total_duration} s with {travel_breakdown} s of travel"
+            );
+            let implied = distance as f64 / travel_duration as f64;
+            assert!(
+                (implied - pace).abs() <= 0.15,
+                "case {case:?}: a street carries travel at {pace:.2} m/s, so a run along one \
+                 implies that pace, got {distance} m in {travel_duration} s, i.e. {implied:.2} m/s"
+            );
+            paces.push((case, implied));
+        }
+
+        let (east_west, north_south) = (&paces[0], &paces[1]);
+        assert!(
+            (east_west.1 - north_south.1).abs() <= 0.15,
+            "case {place:?}: the same run along the same class of road is paced the same \
+             whichever way it heads, got {:.2} m/s for {:?} and {:.2} m/s for {:?}",
+            east_west.1,
+            east_west.0,
+            north_south.1,
+            north_south.0
+        );
+    }
+}
+
+/// What `OptimizeWaypoints` answers a one-stop journey with: its sole connection's
+/// `Distance` and `TravelDuration`, and the response's own `Distance`, `Duration` and
+/// `TimeBreakdown.TravelDuration`.
+async fn sole_journey(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    origin: [f64; 2],
+    destination: [f64; 2],
+    case: &str,
+) -> (i64, i64, i64, i64, i64) {
+    let (status, answer, _) = post(
+        router,
+        OPTIMIZE,
+        &json!({
+            "Origin": origin,
+            "OriginOptions": { "Id": "depot" },
+            "Destination": destination,
+            "DestinationOptions": { "Id": "stop" },
+            "TravelMode": "Car",
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+    let connections = answer["Connections"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: Connections is required, got {answer:?}"));
+    assert_eq!(
+        connections.len(),
+        1,
+        "case {case:?}: an origin and a destination make one connection, got {connections:?}"
+    );
+    let connection = connections[0].clone();
+    (
+        int(&connection, "Distance", case),
+        int(&connection, "TravelDuration", case),
+        int(&answer, "Distance", case),
+        int(&answer, "Duration", case),
+        int(&answer["TimeBreakdown"], "TravelDuration", case),
+    )
 }
 
 // ---------------------------------------------------------------------------

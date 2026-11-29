@@ -12,8 +12,9 @@
 //!   its endpoints, which no road of the network follows;
 //! * its DURATION is each stretch's length at the posted speed of the road THAT stretch
 //!   runs on, held down to the travel mode's own top speed wherever the mode cannot keep up
-//!   with the road, PLUS what the stretch gives up at the junctions it crosses — which is
-//!   most of what a short journey on the local streets takes.
+//!   with the road, PLUS what the stretch gives up at the junctions it gives way at — one
+//!   per block of travel at most ([`GridRoad::crossings`]), which is most of what a short
+//!   journey on the local streets takes.
 //!
 //! That is why the two hang together the way a road answer does: a leg long enough to be
 //! worth reaching the fast classes for travels most of its length near their posted speed,
@@ -102,12 +103,19 @@ impl GridRoad {
             .max(f64::MIN_POSITIVE)
     }
 
-    /// How many roads of the crossing orientation a run of this road from `from` to `to`
-    /// passes through: the grid puts one every [`ROAD_SPACING_DEG`] along the axis this
-    /// road runs on, so a run meets that many junctions.
-    fn crossings(self, from: Position, to: Position) -> f64 {
+    /// How many junctions a run of this road from `from` to `to` GIVES WAY at.
+    ///
+    /// The grid puts a crossing road every [`ROAD_SPACING_DEG`] along the axis this road
+    /// runs on, so that many of them cross the run — but a run gives way at most once per
+    /// BLOCK it travels ([`BLOCK_LENGTH_M`]). Those degrees are a shorter distance on the
+    /// ground the further from the equator the run is, and a traveller keeps its priority
+    /// through the crossings that sit closer together than a block, so what a run gives up
+    /// follows from how far it travels rather than from which way it heads or how near the
+    /// poles it runs: one class of road carries travel at one pace everywhere.
+    fn crossings(self, from: Position, to: Position, length_m: f64) -> f64 {
         let axis = self.orientation.axis();
-        ((to[axis] - from[axis]).abs() / ROAD_SPACING_DEG).max(0.0)
+        let crossed = (to[axis] - from[axis]).abs() / ROAD_SPACING_DEG;
+        crossed.min(length_m / BLOCK_LENGTH_M).max(0.0)
     }
 
     /// What travelling this road from `from` to `to` takes, in seconds: the `length_m` of
@@ -127,7 +135,7 @@ impl GridRoad {
         top_speed_mps: f64,
     ) -> f64 {
         length_m / self.pace(top_speed_mps)
-            + self.crossings(from, to) * junction_delay_of(self.class(), mode)
+            + self.crossings(from, to, length_m) * junction_delay_of(self.class(), mode)
     }
 
     /// The coordinate this road runs at, in degrees: its longitude where it runs
