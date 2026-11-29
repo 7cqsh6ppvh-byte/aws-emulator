@@ -89,6 +89,16 @@ pub const ACTIVITY_STREAM_POLICY_UNLOCKING: &str = "unlocking-policy";
 pub const ACTIVITY_STREAM_ENGINE_MESSAGE: &str =
     "This operation is supported for RDS for Oracle and Microsoft SQL Server.";
 
+/// The sentence a start is refused with when its `KmsKeyId` names the account's DEFAULT RDS
+/// key: a database activity stream is encrypted under a CUSTOMER MANAGED key, and the Amazon
+/// Web Services managed key this service encrypts resources under when a request names none
+/// ([`default_storage_encryption_key_id`]) is not one of those.
+///
+/// A statement about the key the request asked for, with no variable part: it names neither
+/// the key nor the resource, so the whole sentence is fixed text.
+pub const ACTIVITY_STREAM_DEFAULT_KMS_KEY_MESSAGE: &str =
+    "Activity Streams cannot use Default RDS KMS key.";
+
 /// How the ARN member all three activity-stream operations address their resource by is named
 /// in a refusal of the VALUE it carried: `ResourceArn`, the member each of them declares
 /// (`smithy_query(query="operation", operation="ModifyActivityStream")`), spelled as the model
@@ -656,9 +666,20 @@ pub enum ActivityStreamDeliveryRefusal {
 #[derive(Debug, Clone)]
 enum ActivityStreamSubject {
     /// A DB cluster, keyed in [`ComAmazonawsRdsAmazonrdsv19State::db_clusters`].
-    Cluster(RegionalKey),
+    Cluster {
+        /// The stored key of the cluster.
+        key: RegionalKey,
+        /// The DB cluster IDENTIFIER the `ResourceArn` named — the handle a refusal about
+        /// the cluster names it by, as the request spelled it.
+        named: String,
+    },
     /// A DB instance, keyed in [`ComAmazonawsRdsAmazonrdsv19State::db_instances`].
-    Instance(RegionalKey),
+    Instance {
+        /// The stored key of the instance.
+        key: RegionalKey,
+        /// The DB instance IDENTIFIER the `ResourceArn` named, used the same way.
+        named: String,
+    },
 }
 
 impl ComAmazonawsRdsAmazonrdsv19State {
@@ -675,9 +696,12 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     /// Each miss is worded the way this front door words the FAULT the call raises for that
     /// resource: the cluster's `DBClusterNotFoundFault` in the
     /// `<resource type> not found: <named>` form its association and snapshot siblings answer
-    /// with ([`db_cluster_not_found_colon_message`]), carrying the ARN the request wrote, and
-    /// the instance's by the handle the ARN names, as the audit policy write above words it —
-    /// so the two activity-stream calls cannot drift from their siblings. The Data API
+    /// with ([`db_cluster_not_found_colon_message`]), and the instance's in the sibling form
+    /// the audit policy write above words it with — so the two activity-stream calls cannot
+    /// drift from their siblings. Either way the variable part is the resource's own
+    /// IDENTIFIER, which is what every other caller of those two templates interpolates: a
+    /// request that addressed the resource by ARN is answered about the resource the ARN
+    /// names, not about the ARN. The Data API
     /// toggles raise a DIFFERENT fault for a cluster they cannot resolve
     /// (`ResourceNotFoundFault`), which Amazon RDS words its own way
     /// ([`data_api_cluster_not_found_message`]).
@@ -694,6 +718,9 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         let Some(parsed) = parse_rds_resource_arn(resource_arn) else {
             return Err(unusable());
         };
+        // The resource the ARN names is its resource-name segment — the identifier — which
+        // is also the handle a refusal about that resource names it by.
+        let named = parsed.identifier.to_string();
         // The stored key of the resource the ARN names, folded the way every key of both
         // stores is ("stored as a lowercase string").
         let key = (region.to_string(), parsed.identifier.to_ascii_lowercase());
@@ -723,10 +750,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
                     .is_none_or(|record| record.arn() != resource_arn)
                 {
                     return Err(ActivityStreamDeliveryRefusal::ClusterNotFound(
-                        db_cluster_not_found_colon_message(resource_arn),
+                        db_cluster_not_found_colon_message(&named),
                     ));
                 }
-                Ok(ActivityStreamSubject::Cluster(key))
+                Ok(ActivityStreamSubject::Cluster { key, named })
             }
             tags::TaggedKind::DbInstance => {
                 if self
@@ -735,10 +762,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
                     .is_none_or(|record| record.arn() != resource_arn)
                 {
                     return Err(ActivityStreamDeliveryRefusal::InstanceNotFound(
-                        db_instance_not_found_colon_message(parsed.identifier),
+                        db_instance_not_found_colon_message(&named),
                     ));
                 }
-                Ok(ActivityStreamSubject::Instance(key))
+                Ok(ActivityStreamSubject::Instance { key, named })
             }
             // The kind was narrowed to the two above before the lookup.
             _ => Err(unusable()),
@@ -763,10 +790,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         apply_immediately: bool,
     ) -> Result<ActivityStreamDelivery, ActivityStreamDeliveryRefusal> {
         match self.activity_stream_subject(region, resource_arn)? {
-            ActivityStreamSubject::Cluster(key) => {
+            ActivityStreamSubject::Cluster { key, named } => {
                 let Some(record) = self.db_clusters.get_mut(&key) else {
                     return Err(ActivityStreamDeliveryRefusal::ClusterNotFound(
-                        db_cluster_not_found_colon_message(resource_arn),
+                        db_cluster_not_found_colon_message(&named),
                     ));
                 };
                 // The engine has to have a stream to start, and the cluster has to be in a
@@ -801,10 +828,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
                 record.activity_stream = Some(stream);
                 Ok(started)
             }
-            ActivityStreamSubject::Instance(key) => {
+            ActivityStreamSubject::Instance { key, named } => {
                 let Some(record) = self.db_instances.get_mut(&key) else {
                     return Err(ActivityStreamDeliveryRefusal::InstanceNotFound(
-                        db_instance_not_found_colon_message(resource_arn),
+                        db_instance_not_found_colon_message(&named),
                     ));
                 };
                 if !instance_engine_has_activity_stream(&record.engine) {
@@ -861,10 +888,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         apply_immediately: bool,
     ) -> Result<ActivityStreamDelivery, ActivityStreamDeliveryRefusal> {
         match self.activity_stream_subject(region, resource_arn)? {
-            ActivityStreamSubject::Cluster(key) => {
+            ActivityStreamSubject::Cluster { key, named } => {
                 let Some(record) = self.db_clusters.get_mut(&key) else {
                     return Err(ActivityStreamDeliveryRefusal::ClusterNotFound(
-                        db_cluster_not_found_colon_message(resource_arn),
+                        db_cluster_not_found_colon_message(&named),
                     ));
                 };
                 if record.status != DB_CLUSTER_STATUS_AVAILABLE {
@@ -885,10 +912,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
                 stream.stop(apply_immediately);
                 Ok(stream.delivery(&resource_id))
             }
-            ActivityStreamSubject::Instance(key) => {
+            ActivityStreamSubject::Instance { key, named } => {
                 let Some(record) = self.db_instances.get_mut(&key) else {
                     return Err(ActivityStreamDeliveryRefusal::InstanceNotFound(
-                        db_instance_not_found_colon_message(resource_arn),
+                        db_instance_not_found_colon_message(&named),
                     ));
                 };
                 if record.status != DB_INSTANCE_STATUS_AVAILABLE {

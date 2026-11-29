@@ -773,13 +773,15 @@ async fn a_resource_arn_that_names_nothing_in_the_region_is_not_found() {
             ),
             expect_error(case, stop(&router, arn, Some(true)).await, 404, code),
         ] {
-            // The cluster's fault names the ARN the request carried and the instance's the
-            // handle that ARN names, which is how each of this front door's two resource
-            // families words a reference it could not resolve.
+            // Either fault names the resource by the handle the ARN names — its own
+            // identifier — which is how each of this front door's two resource families
+            // words a reference it could not resolve, whatever spelling the request
+            // addressed it in. The table in `activity_stream_target_refusals` is the one
+            // that spans that rule.
+            let named = arn.rsplit(':').next().expect("an ARN carries a resource");
             let expected = if *code == "DBClusterNotFoundFault" {
-                format!("DBCluster not found: {arn}")
+                format!("DBCluster not found: {named}")
             } else {
-                let named = arn.rsplit(':').next().expect("an ARN carries a resource");
                 format!("DBInstance not found: {named}")
             };
             assert_member(case, &refused, "Message", &expected);

@@ -235,6 +235,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let kms_key_id = input.kms_key_id;
         crate::state::check_not_empty("KmsKeyId", &kms_key_id)
             .map_err(StartActivityStreamError::invalid_parameter_value)?;
+        // A database activity stream is encrypted under a CUSTOMER MANAGED key: the Amazon
+        // Web Services managed key this service encrypts a resource under when its request
+        // names none — the account's default RDS key — is not one Amazon RDS will encrypt a
+        // stream with, whichever of the four spellings `KmsKeyId` admits names it
+        // ([`crate::state::names_account_default_rds_key`]). That is a rule about the VALUE
+        // the request carried rather than about the resource it names, so it is answered
+        // before the `ResourceArn` target is resolved: a request that names both an
+        // unusable key and a resource this account does not hold is told about its key.
+        if crate::state::names_account_default_rds_key(ctx, &region, &kms_key_id).await {
+            return Err(StartActivityStreamError::invalid_parameter_combination(
+                crate::state::ACTIVITY_STREAM_DEFAULT_KMS_KEY_MESSAGE,
+            ));
+        }
         // `KmsKeyId` is "the Amazon Web Services KMS key identifier for encrypting messages
         // in the database activity stream", so the stream is encrypted only under a key KMS
         // ANSWERS for. The key is resolved against this emulator's own KMS over the

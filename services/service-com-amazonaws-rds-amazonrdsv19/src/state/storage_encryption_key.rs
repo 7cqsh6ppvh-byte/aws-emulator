@@ -49,6 +49,44 @@ pub async fn resolved_storage_encryption_key_id(
     managed_master_secret::resolve_key_arn(ctx, region, named).await
 }
 
+/// Whether `named` is the account's default RDS key ALIAS itself: the alias name AWS
+/// publishes for that key ([`RDS_DEFAULT_KEY_ALIAS`]), or a KMS ARN whose resource segment is
+/// that alias — the two of the four spellings `KmsKeyId` admits that say so on their face.
+fn names_rds_default_key_alias(named: &str) -> bool {
+    if named == RDS_DEFAULT_KEY_ALIAS {
+        return true;
+    }
+    let fields: Vec<&str> = named.splitn(6, ':').collect();
+    matches!(
+        fields.as_slice(),
+        ["arn", _partition, "kms", _region, _account, resource]
+            if *resource == RDS_DEFAULT_KEY_ALIAS
+    )
+}
+
+/// Whether the key reference `named` names the account's DEFAULT RDS key — the Amazon Web
+/// Services managed key the account's `aws/rds` alias points at
+/// ([`default_storage_encryption_key_id`]) — in any of the four spellings `KmsKeyId` admits
+/// ("the key ARN, key ID, alias ARN, or alias name for the KMS key").
+///
+/// The alias name and the alias ARN say so on their face
+/// ([`names_rds_default_key_alias`]); a key ARN or a key ID is judged by what it RESOLVES to,
+/// through the one key resolution this crate has ([`resolved_storage_encryption_key_id`]), so
+/// a request naming that key by its own identity is judged the same as one naming it by
+/// alias. A reference KMS does not resolve stands as given and so matches nothing but the
+/// alias, which keeps the answer grounded in what KMS said.
+pub async fn names_account_default_rds_key(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    named: &str,
+) -> bool {
+    if names_rds_default_key_alias(named) {
+        return true;
+    }
+    let resolved = resolved_storage_encryption_key_id(ctx, region, named).await;
+    resolved == default_storage_encryption_key_id(ctx, region).await
+}
+
 /// The `KmsKeyId` to STORE for a resource created with `requested` and `storage_encrypted`.
 ///
 /// The key the request named is resolved to its own ARN
