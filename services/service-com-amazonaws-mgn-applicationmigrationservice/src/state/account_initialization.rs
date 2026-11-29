@@ -19,6 +19,15 @@
 //! gated operations serving, while every other account stays refused until something records
 //! it.
 //!
+//! Those creations are IAM WRITES MADE FOR THE CALLER, so IAM judges each of them against
+//! the identity the request signed with, exactly as it judges the IAM call a caller makes
+//! itself: a principal whose policies do not allow the write creates nothing through this
+//! operation either, and the initialization concludes in the same modelled failure as one
+//! IAM refused for any other reason. So an initialization is attempted with the caller's
+//! permission for each write decided first ([`crate::service::authorization::permits`]),
+//! and only a resource the account ALREADY holds needs no such permission, there being
+//! nothing left to create.
+//!
 //! IAM is the OWNER of those resources, so this module keeps none of them: it asks IAM
 //! for them the way any emulated service reaches another, over the in-process callback
 //! ([`smithy_server_runtime::OperationContext::callback`]), and every decision below is
@@ -66,6 +75,24 @@ pub const SERVER_INSTANCE_PROFILES: &[&str] = &[
 /// instance profile is only usable by an EC2 instance, so the role it holds has to trust
 /// the EC2 service principal, or nothing the account launches can assume it.
 const SERVER_TRUST_PRINCIPAL: &str = "ec2.amazonaws.com";
+
+/// The IAM action that creates a service-linked role, which IAM requires of the identity a
+/// create is made for ("to allow an IAM entity to create a service-linked role, you must
+/// add the `iam:CreateServiceLinkedRole` permission", IAM's service-linked role
+/// permissions).
+const ACTION_CREATE_SERVICE_LINKED_ROLE: &str = "iam:CreateServiceLinkedRole";
+
+/// The IAM actions one server instance profile is made of: the role an instance assumes
+/// through the profile, the profile itself, and the binding between them — each judged
+/// against the resource it addresses ([`profile_writes`]).
+const ACTION_CREATE_ROLE: &str = "iam:CreateRole";
+const ACTION_CREATE_INSTANCE_PROFILE: &str = "iam:CreateInstanceProfile";
+const ACTION_ADD_ROLE_TO_INSTANCE_PROFILE: &str = "iam:AddRoleToInstanceProfile";
+
+/// The path IAM files a role a create does not state one for under, which is the path the
+/// ARN of such a role carries (`CreateRole$Path`: "if it is not included, it defaults to a
+/// slash").
+const DEFAULT_PATH: &str = "/";
 
 /// How the service words an initialization that could not establish what it needs: the
 /// fixed text of the sentence, whose variable part is WHICH resources failed.
@@ -154,8 +181,10 @@ impl InitializationFailure {
 /// established.
 ///
 /// Call it with this service's store NOT held: it asks IAM, which serves that question on
-/// this same emulator.
-pub async fn establish_account_initialization(
+/// this same emulator. `engine` is this emulator's shared engine, which is where the
+/// policies in force on the caller are read from for the writes made on its behalf.
+pub async fn establish_account_initialization<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> InitializationFailure {
@@ -169,10 +198,11 @@ pub async fn establish_account_initialization(
     let label = ::service_common::arn::region_label(region).unwrap_or(super::DEFAULT_REGION);
     let client = ::service_common::iam_client::iam_client(ctx, label);
 
-    let service_linked_role = establish_service_linked_role(&client).await;
+    let service_linked_role = establish_service_linked_role(engine, ctx, &client).await;
     let mut instance_profiles = Establishment::Established;
     for name in SERVER_INSTANCE_PROFILES {
-        instance_profiles = instance_profiles.weaker(establish_instance_profile(&client, name).await);
+        instance_profiles = instance_profiles
+            .weaker(establish_instance_profile(engine, ctx, &client, name).await);
     }
 
     InitializationFailure {
@@ -183,11 +213,26 @@ pub async fn establish_account_initialization(
 
 /// Establish the account's service-linked role for this service: ask IAM for it, create it
 /// where IAM reports none, and conclude from a second read.
-async fn establish_service_linked_role(client: &::aws_sdk_iam::Client) -> Establishment {
+async fn establish_service_linked_role<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    client: &::aws_sdk_iam::Client,
+) -> Establishment {
     match reported_service_linked_role(client).await {
         Some(true) => return Establishment::Established,
         None => return Establishment::Unknown,
         Some(false) => {}
+    }
+    // The account holds none, so one has to be CREATED — and creating it is an IAM write
+    // made for the caller, which IAM decides against the caller's own policies. A caller
+    // IAM does not allow it establishes nothing, so there is nothing to attempt.
+    if !crate::service::authorization::permits(
+        engine,
+        ctx,
+        ACTION_CREATE_SERVICE_LINKED_ROLE,
+        &service_linked_role_resource(),
+    ) {
+        return Establishment::Failed;
     }
     // The role's NAME is IAM's to pick (it publishes one per service principal), so the
     // create names only the principal and the read below names only the path.
@@ -234,7 +279,9 @@ async fn reported_service_linked_role(client: &::aws_sdk_iam::Client) -> Option<
 
 /// Establish one of [`SERVER_INSTANCE_PROFILES`]: ask IAM for it, create the role and the
 /// profile that holds it where IAM reports none, and conclude from a second read.
-async fn establish_instance_profile(
+async fn establish_instance_profile<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
     client: &::aws_sdk_iam::Client,
     name: &str,
 ) -> Establishment {
@@ -242,6 +289,15 @@ async fn establish_instance_profile(
         Some(true) => return Establishment::Established,
         None => return Establishment::Unknown,
         Some(false) => {}
+    }
+    // Each of the writes below is made for the caller, so each needs the caller's own
+    // permission for it; a profile one of them is withheld for cannot be completed, and
+    // the ones that WOULD be allowed are not attempted either, so a refused attempt
+    // establishes nothing rather than half a profile.
+    if profile_writes(name).iter().any(|(action, resource)| {
+        !crate::service::authorization::permits(engine, ctx, action, resource)
+    }) {
+        return Establishment::Failed;
     }
     // Three writes make one instance profile a server can run under: the role itself, the
     // profile, and the binding between them. Each refusal is only logged — a role the
@@ -330,6 +386,39 @@ fn log_write_refusal<E: ::std::error::Error + 'static, R: ::std::fmt::Debug>(
     );
 }
 
+/// The ARN the create of this service's own service-linked role is judged against: the role
+/// IAM would file for this service principal — under the path IAM reserves for a
+/// service-linked role, carrying the name IAM publishes for that principal — which is the
+/// resource a grant for such a create names.
+///
+/// Where IAM publishes no name for the principal, every role under that path is addressed
+/// instead, the name being IAM's to pick.
+fn service_linked_role_resource() -> String {
+    let path = iam::service_linked_role_path(SERVICE_PRINCIPAL);
+    let name = iam::published_service_linked_role_name(SERVICE_PRINCIPAL).unwrap_or("*");
+    iam::role_arn(&path, name)
+}
+
+/// The IAM writes one server instance profile is made of, each with the resource IAM
+/// decides it against: the role an instance assumes, the profile itself, and the binding
+/// that puts the role in it, which addresses the profile.
+///
+/// The same three writes [`establish_instance_profile`] makes, in the same order, so the
+/// permission asked for is the permission used.
+fn profile_writes(name: &str) -> [(&'static str, String); 3] {
+    [
+        (ACTION_CREATE_ROLE, iam::role_arn(DEFAULT_PATH, name)),
+        (
+            ACTION_CREATE_INSTANCE_PROFILE,
+            iam::instance_profile_arn(DEFAULT_PATH, name),
+        ),
+        (
+            ACTION_ADD_ROLE_TO_INSTANCE_PROFILE,
+            iam::instance_profile_arn(DEFAULT_PATH, name),
+        ),
+    ]
+}
+
 /// The trust policy of a server role: the one statement that lets an EC2 instance assume
 /// it through the instance profile that holds it.
 ///
@@ -399,6 +488,40 @@ mod tests {
                 refusal.as_ref().and_then(|refusal| refusal.reason.as_deref()),
                 expected.map(|_| VALIDATION_OTHER),
                 "case {case:?}: the refusal must carry the modelled reason, got {refusal:?}"
+            );
+        }
+    }
+
+    /// RULE: every IAM write an initialization makes is judged against the resource that
+    /// write ADDRESSES — the service-linked role create against the role IAM files for this
+    /// service's principal, and each profile write against the role, the profile, or the
+    /// profile a role is put into.
+    #[test]
+    fn each_write_is_judged_against_the_resource_it_addresses() {
+        let addressed = service_linked_role_resource();
+        let path = iam::service_linked_role_path(SERVICE_PRINCIPAL);
+        assert!(
+            addressed.contains(&path),
+            "case \"the service-linked role\": expected a role under {path:?}, got \
+             {addressed:?}"
+        );
+        for name in SERVER_INSTANCE_PROFILES {
+            let writes = profile_writes(name);
+            let expected = [
+                (ACTION_CREATE_ROLE, iam::role_arn(DEFAULT_PATH, name)),
+                (
+                    ACTION_CREATE_INSTANCE_PROFILE,
+                    iam::instance_profile_arn(DEFAULT_PATH, name),
+                ),
+                (
+                    ACTION_ADD_ROLE_TO_INSTANCE_PROFILE,
+                    iam::instance_profile_arn(DEFAULT_PATH, name),
+                ),
+            ];
+            assert_eq!(
+                writes, expected,
+                "case {name:?}: expected each write judged against the entity it addresses, \
+                 got {writes:?}"
             );
         }
     }

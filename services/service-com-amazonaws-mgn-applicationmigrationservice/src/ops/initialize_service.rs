@@ -8,9 +8,10 @@
 //! the account's IAM (`crate::state::establish_account_initialization`) and records the
 //! caller's account as initialized. An attempt IAM refuses records nothing and is answered
 //! with the modelled `ValidationException` (HTTP 400, `reason` `other`) naming which
-//! resources could not be created. Idempotent — the resources an earlier call established
-//! are reported as established and the flag is a set membership, so a second call changes
-//! nothing and still answers 204.
+//! resources could not be created — and those creations being IAM writes made FOR the
+//! caller, a caller IAM does not allow one of them establishes nothing through it either.
+//! Idempotent — the resources an earlier call established are reported as established and
+//! the flag is a set membership, so a second call changes nothing and still answers 204.
 //!
 //! The account this emulator SERVES is already recorded as initialized when its store comes
 //! into existence (`crate::state::InitializedAccounts`): it is onboarded to this service for
@@ -193,7 +194,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // established are reported as established, so a repeat changes nothing and still
         // answers 204.
         let region = crate::state::request_region(ctx.parts());
-        let failure = crate::state::establish_account_initialization(ctx, &region).await;
+        let failure =
+            crate::state::establish_account_initialization(&*self.engine, ctx, &region).await;
         if let Some(refusal) = failure.refusal() {
             crate::state::audit(
                 ctx.parts(),

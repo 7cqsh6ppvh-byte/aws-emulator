@@ -34,6 +34,10 @@
 //!    answer alike: an explicit `Deny` wins, otherwise an `Allow` about the request grants
 //!    it, and with neither the request falls to IAM's default deny.
 //!
+//! That same evaluation also answers a question this service has to put about an action of
+//! ANOTHER service: a write this service makes in the account's IAM on the caller's behalf
+//! is the CALLER's write, so [`permits`] asks whether the caller's own policies allow it.
+//!
 //! Only the store LOOKUPS live here; neither the decision nor the sentence does. The
 //! lookups stay in the service crate because hoisting them into `service-common` would make
 //! every service that depends on that crate link the IAM and STS service crates. WHICH IAM
@@ -115,58 +119,70 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     // signing name, so the action a refusal names is the one the request signed for.
     let action = iam::iam_action(crate::state::ARN_NAMESPACE, operation);
     let caller = caller(engine, ctx);
-    // The principal spellings travel with the request because that is what a statement's
-    // `Principal` element would be matched against; an identity-based document states no
-    // such element, and this service publishes no resource-based policy (see the module
-    // docs), so the decision below rests on the action and the resource.
-    let request = iam::Request::new(&action, resource, &caller.principals);
-    let identity_said = iam::identity_decision(&caller.documents, &request);
-    // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
-    // refuses the request whatever else the principal carries — including a grant this
-    // emulator cannot read, which only lifts the DEFAULT deny of a request no readable
-    // statement allows (see the module docs).
-    if identity_said == Decision::Denied {
-        return Err(refuse(
-            ctx,
-            operation,
-            &caller.arn,
-            &action,
-            resource,
-            iam::IDENTITY_POLICY_EXPLICIT_DENY,
-        ));
-    }
-    let granted =
-        iam::is_allowed(identity_said, Decision::NotStated) || caller.identity_is_unbounded();
-    if !granted {
-        return Err(refuse(
-            ctx,
-            operation,
-            &caller.arn,
-            &action,
-            resource,
-            &iam::no_identity_policy_allows(&action),
-        ));
-    }
-    // "A permissions boundary sets the maximum permissions that an identity-based policy
-    // can grant" (IAM, permissions boundaries): a grant the boundary does not also allow
-    // is not a permission the principal has. The account's own credential carries none.
-    if let Some(boundary) = &caller.boundary {
-        let reason = match iam::identity_decision(::std::slice::from_ref(boundary), &request) {
-            Decision::Allowed => return Ok(()),
-            // An explicit deny is a fact about the boundary document, so the refusal names
-            // it; a boundary that merely states nothing withheld the grant the
-            // identity-based policies gave.
-            Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
-            Decision::NotStated => iam::no_permissions_boundary_allows(&action),
-        };
-        return Err(refuse(
+    match decide(&caller, &action, resource) {
+        Ok(()) => Ok(()),
+        Err(reason) => Err(refuse(
             ctx,
             operation,
             &caller.arn,
             &action,
             resource,
             &reason,
-        ));
+        )),
+    }
+}
+
+/// Whether the policies in force let this request's caller perform `action` on `resource`,
+/// where `action` is an IAM action of ANY service — `iam:CreateRole`, say, for an IAM
+/// resource this service creates in the account on the caller's behalf.
+///
+/// The same decision [`authorize`] takes, asked as a question: a write this service makes
+/// FOR the caller is the CALLER's write, so IAM permits it exactly when the caller's own
+/// policies permit it. It records nothing, because the call it is part of answers with its
+/// own operation's modelled failure rather than with IAM's refusal.
+#[must_use]
+pub fn permits<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    action: &str,
+    resource: &str,
+) -> bool {
+    decide(&caller(engine, ctx), action, resource).is_ok()
+}
+
+/// Whether the policies in force on `caller` allow `action` on `resource`, and WHICH of
+/// IAM's rules refused it when they do not — the one evaluation every decision above reads.
+fn decide(caller: &Caller, action: &str, resource: &str) -> Result<(), String> {
+    // The principal spellings travel with the request because that is what a statement's
+    // `Principal` element would be matched against; an identity-based document states no
+    // such element, and this service publishes no resource-based policy (see the module
+    // docs), so the decision below rests on the action and the resource.
+    let request = iam::Request::new(action, resource, &caller.principals);
+    let identity_said = iam::identity_decision(&caller.documents, &request);
+    // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
+    // refuses the request whatever else the principal carries — including a grant this
+    // emulator cannot read, which only lifts the DEFAULT deny of a request no readable
+    // statement allows (see the module docs).
+    if identity_said == Decision::Denied {
+        return Err(iam::IDENTITY_POLICY_EXPLICIT_DENY.to_string());
+    }
+    let granted =
+        iam::is_allowed(identity_said, Decision::NotStated) || caller.identity_is_unbounded();
+    if !granted {
+        return Err(iam::no_identity_policy_allows(action));
+    }
+    // "A permissions boundary sets the maximum permissions that an identity-based policy
+    // can grant" (IAM, permissions boundaries): a grant the boundary does not also allow
+    // is not a permission the principal has. The account's own credential carries none.
+    if let Some(boundary) = &caller.boundary {
+        return match iam::identity_decision(::std::slice::from_ref(boundary), &request) {
+            Decision::Allowed => Ok(()),
+            // An explicit deny is a fact about the boundary document, so the refusal names
+            // it; a boundary that merely states nothing withheld the grant the
+            // identity-based policies gave.
+            Decision::Denied => Err(iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string()),
+            Decision::NotStated => Err(iam::no_permissions_boundary_allows(action)),
+        };
     }
     Ok(())
 }

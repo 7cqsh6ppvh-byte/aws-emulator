@@ -61,3 +61,40 @@ Fixed vs variable parts of the message: "Failed to create SLR or instance profil
 3. Observe step task#1: POST /InitializeService against the mgn endpoint.
 4. The emulator answers HTTP 204, empty body, with neither x-amzn-errortype nor content-length; the recorded AWS response is HTTP 400 with x-amzn-errortype: ValidationException, a content-length matching the body, and a com.amazon.mgn#ValidationException body with reason OTHER and message "Failed to create SLR or instance profiles".
 5. Re-replay mgn-account-bootstrap#task#1 after the fix to confirm the 400 / ValidationException path, the errortype header and the Content-Length header are all produced.
+
+## Resolution (Cause 1 of 1 declined for the replayed instance; the failure path it is about is extended)
+
+The handler defect this report describes does not exist in the current tree: `InitializeService`
+establishes the account's service-linked role and the two server instance profiles in the IAM
+service that owns them, records the account as initialized only once IAM reports all three, and
+answers an attempt that could not establish them with the modelled `ValidationException` — HTTP 400,
+`x-amzn-errortype: ValidationException`, a body carrying the `__type` discriminator, the modelled
+`reason`, and the sentence naming WHICH of those resources could not be created, framed with that
+body's own `content-length`.
+
+What this change adds is the condition that failure was missing: those creates are IAM writes made
+FOR the caller, so IAM decides each of them against the identity-based policies in force on the
+principal the request signed with. Before it, the establishment drove every write through the
+emulator's own root credentials and consulted the caller's identity nowhere, so a caller IAM does
+not allow to create a service-linked role or an instance profile was told initialization succeeded.
+Now `iam:CreateServiceLinkedRole` on the role IAM files for this service's principal, and
+`iam:CreateRole` / `iam:CreateInstanceProfile` / `iam:AddRoleToInstanceProfile` on each server
+profile's own entities, are decided through the one shared evaluation this service's authorization
+gate uses, and a write the caller may not make establishes nothing.
+
+The cause is DECLINED for the REPLAYED instance: the recorded 400 is a fact about the recorded
+account and identity (their service-linked role and instance profiles could not be created there),
+while the replayed call on this emulator presents a credential neither STS nor IAM holds a record for
+— the account's own published credential, which carries no identity-based policy — against an IAM
+store holding no obstruction, so all three resources ARE established and the model's own success
+code for that is 204. Refusing a call whose work succeeded would be a refusal fitted to one
+recording. Every condition that does make the establishment fail is served as the modelled refusal:
+a caller whose policies do not allow the IAM writes (`Failed to create SLR or instance profiles`, the
+recorded sentence; `Failed to create instance profiles`; `Failed to create SLR`), and an account at
+IAM's role or instance-profile quota. The replay key
+`mgn|InitializeService|4xx->2xx|$headers.content-length` therefore remains unmatched by design.
+
+Tests added: `tests/all/initialization_caller_permissions.rs`, a table over which of those IAM
+writes the caller's documents cover and in which form of grant, asserting the status, the error type,
+the body, which resources IAM reports afterwards and whether the account ended up initialized; plus a
+unit test pinning that each write is judged against the resource it addresses.
