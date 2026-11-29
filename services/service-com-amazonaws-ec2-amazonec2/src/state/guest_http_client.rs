@@ -40,7 +40,8 @@
 use ::std::collections::BTreeMap;
 
 use ::service_common::instance_metadata_service::{
-    written_out, Invocation, TransferOutcome, COULD_NOT_CONNECT, HTTP_RETURNED_ERROR, WRITE_ERROR,
+    lines_of, written_out, Invocation, TransferOutcome, COULD_NOT_CONNECT, FIRST_ERROR_STATUS,
+    HTTP_RETURNED_ERROR, WRITE_ERROR,
 };
 use ::service_common::posix_shell_session::{ProgramFiles, ProgramStreams};
 
@@ -54,10 +55,6 @@ const FETCHED: i32 = 0;
 /// "2  Failed to initialize" (the curl manual's exit codes), which is what this client answers
 /// for a form it does not perform.
 const NOT_PERFORMED: i32 = 2;
-
-/// The lowest status the server answers that is an error of the request or of the server, which
-/// is what `--fail` reports rather than serving.
-const FIRST_ERROR_STATUS: u16 = 400;
 
 /// The port a request that names none is made to: the one the scheme states.
 const DEFAULT_PORT: i32 = 80;
@@ -276,17 +273,6 @@ fn answer_of(
         output,
         errors,
     }
-}
-
-/// The lines `written` carries, as the session writes a program's output line by line: a text
-/// ending in a line break describes no line after the break, and a text with no break at all is
-/// still the one line it wrote.
-fn lines_of(written: &str) -> Vec<String> {
-    let mut lines: Vec<String> = written.split('\n').map(str::to_string).collect();
-    if lines.last().is_some_and(String::is_empty) {
-        lines.pop();
-    }
-    lines
 }
 
 /// What this request came to, as the variables a write-out format names stand for.

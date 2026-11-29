@@ -34,7 +34,7 @@ use super::ec2_instance_managed_nodes::{
 const RUN_SHELL_SCRIPT: &str = "AWS-RunShellScript";
 
 /// The `CommandInvocationStatus` values that are terminal (`Command$StatusDetails`).
-const TERMINAL: &[&str] = &["Success", "Cancelled", "Failed", "TimedOut"];
+pub(crate) const TERMINAL: &[&str] = &["Success", "Cancelled", "Failed", "TimedOut"];
 
 /// How long a case looks for an invocation to finish, far longer than the span the clock owes
 /// that move after.
@@ -212,6 +212,28 @@ pub(crate) async fn read_in_guest(
     instance_id: &str,
     commands: &[String],
 ) -> String {
+    let invocation = settled_invocation(emulator, case, instance_id, commands).await;
+    assert_eq!(
+        invocation["Status"].as_str().unwrap_or_default(),
+        "Success",
+        "case {case:?}: expected the read to succeed in the guest, got {invocation}"
+    );
+    invocation["StandardOutputContent"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Send `commands` to the node's guest through Run Command, and answer the INVOCATION once the
+/// agent in that guest has brought it to a terminal status — the whole report, so a suite about
+/// what the script ANSWERED reads its status, its response code and both of its streams off one
+/// place.
+pub(crate) async fn settled_invocation(
+    emulator: &Emulator,
+    case: &str,
+    instance_id: &str,
+    commands: &[String],
+) -> Value {
     let (status, answered) = emulator
         .ssm(
             REGION,
@@ -262,14 +284,7 @@ pub(crate) async fn read_in_guest(
         );
         let reached = invocation["Status"].as_str().unwrap_or_default().to_string();
         if TERMINAL.contains(&reached.as_str()) {
-            assert_eq!(
-                reached, "Success",
-                "case {case:?}: expected the read to succeed in the guest, got {invocation}"
-            );
-            return invocation["StandardOutputContent"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
+            return invocation;
         }
         assert!(
             Instant::now() < deadline,
