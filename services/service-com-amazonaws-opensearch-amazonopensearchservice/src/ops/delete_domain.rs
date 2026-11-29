@@ -188,6 +188,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (region, arn) = (domain.region.clone(), domain.arn.clone());
         drop(store);
         crate::state::encryption_grant::settle_domain_grant(&*self.engine, &region, &arn, None);
+        // The domain's nodes go with it, so their presence in the account's VPC goes too: the
+        // interfaces the service placed for them are given back, with the addresses they
+        // held, in the inventory the service that OWNS network interfaces answers from
+        // ([`crate::state::ec2_domain_interfaces`]) — which is what lets a client take the
+        // subnets the domain sat in away again. Reached with THIS store released, as the
+        // grant above is.
+        crate::state::ec2_domain_interfaces::settle_domain_node_interfaces(&*self.engine);
 
         Ok(answer)
     }

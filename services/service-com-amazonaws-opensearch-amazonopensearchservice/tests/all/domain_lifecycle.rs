@@ -253,6 +253,21 @@ impl Emulator {
         emulator
     }
 
+    /// The same emulator with Amazon EC2 mounted on the SAME shared engine, so a suite can
+    /// create the VPC, subnets and security groups a domain's placement names through that
+    /// service's OWN operations — and read the network interfaces the service places for a
+    /// VPC-access domain's data nodes back through its own `DescribeNetworkInterfaces`, the
+    /// inventory those interfaces live in — rather than by hand-building either.
+    pub(crate) fn with_network() -> Self {
+        let mut emulator = Self::new();
+        emulator.router.register_service(
+            service_com_amazonaws_ec2_amazonec2::EmulatedService::new(std::sync::Arc::clone(
+                &emulator.engine,
+            )),
+        );
+        emulator
+    }
+
     /// The same emulator with the Certificate Manager service mounted on the SAME shared
     /// engine, so a suite can bring the certificate a domain's custom endpoint is served
     /// under into that service through its own `ImportCertificate` — the store this service

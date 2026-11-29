@@ -135,6 +135,15 @@ aws-sdk-sns = { version = "1", default-features = false }
 # reads it in the store `service-quotas` answers `GetServiceQuota` from — the way the IAM,
 # Cognito, S3, CloudWatch Logs, KMS and Certificate Manager stores above are read.
 service-com-amazonaws-servicequotas-servicequotasv20190624 = { workspace = true }
+# The Amazon EC2 store, which holds the account's network interfaces: a VPC-access
+# domain's data nodes are reached on one service-managed interface each, in the subnets
+# its `VPCOptions` names, and an interface is EC2's resource — so
+# `state::ec2_domain_interfaces` writes them into the very inventory
+# `ec2:DescribeNetworkInterfaces` answers from, the way the IAM, Cognito, S3, CloudWatch
+# Logs, KMS and Certificate Manager stores above are reached. Reached as a store rather
+# than over the callback because an interface a SERVICE manages is not one any EC2
+# operation can be asked to create.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # The digest the id of a package the SERVICE publishes is derived from
 # (`state::published_package_id`): a published package is addressed by a stable,
 # opaque `pkg-<hex>` id, so it is a digest of what the package IS rather than a

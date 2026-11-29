@@ -1059,6 +1059,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &arn,
             encryption.as_ref(),
         );
+        // A domain created with `VPCOptions` runs inside the account's VPC, so the service
+        // places the elastic network interface each of its data nodes is reached on into the
+        // subnets the request named — in the inventory the service that OWNS network
+        // interfaces answers from ([`crate::state::ec2_domain_interfaces`]). Reached here,
+        // with this store released, for the reason the grant above is: the interfaces live
+        // in another service's store and no call holds two at once.
+        crate::state::ec2_domain_interfaces::settle_domain_node_interfaces(&*self.engine);
         // This create is also the write that gives the service a CLUSTER to measure, so it
         // starts the sampler publishing the domain's own `AWS/ES` gauges — from here, with
         // this store released, for the same reason the grant is taken here. At most one

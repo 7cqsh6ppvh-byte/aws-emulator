@@ -209,6 +209,9 @@ mod vpc_endpoints;
 /// The network a VPC endpoint is placed in: which VPC and Availability Zone each of its
 /// subnets is in, resolved against the service that owns subnets.
 pub mod vpc_network;
+/// The elastic network interfaces a VPC-access domain's data nodes are reached at, written
+/// into the inventory the service that OWNS network interfaces answers from.
+pub mod ec2_domain_interfaces;
 
 /// Which analyzer an index's field mappings may name, and the refusal of one nothing
 /// configures.

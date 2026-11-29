@@ -1035,7 +1035,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             merged.arn.clone(),
             merged.encryption_at_rest_options.clone(),
         );
-        store.domains.insert(name, merged);
+        store.domains.insert(name.clone(), merged);
         drop(store);
         crate::state::encryption_grant::settle_domain_grant(
             &*self.engine,
@@ -1043,6 +1043,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &arn,
             encryption.as_ref(),
         );
+        // A VPC-access domain's data nodes are reached on one service-managed network
+        // interface each, so a change to the domain's placement, its node count or its
+        // security groups is a change to those interfaces
+        // ([`crate::state::ec2_domain_interfaces`]). A change to a CLUSTER-SHAPING option
+        // ([`CLUSTER_SHAPING_OPTIONS`], the ones a blue/green deployment re-provisions the
+        // cluster for) gives the domain new nodes, so its interfaces are REPLACED and the
+        // addresses they held do not come back; every other change leaves the nodes standing
+        // and only reconciles what governs them. Reached with THIS store released, as the
+        // grant above is.
+        if touched
+            .iter()
+            .any(|option| CLUSTER_SHAPING_OPTIONS.contains(option))
+        {
+            crate::state::ec2_domain_interfaces::replace_domain_node_interfaces(
+                &*self.engine,
+                &name,
+            );
+        } else {
+            crate::state::ec2_domain_interfaces::settle_domain_node_interfaces(&*self.engine);
+        }
         Ok(UpdateDomainConfigOutput {
             domain_config,
             // A dry run was not asked for, so there are no dry-run results to report.

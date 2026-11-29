@@ -332,7 +332,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             domain.mark_cloned_blue_green_change();
         }
 
-        Ok(UpgradeDomainOutput {
+        let answer = UpgradeDomainOutput {
             upgrade_id: Some(run.upgrade_id),
             domain_name: Some(domain.domain_name.clone()),
             // The versions the request named, echoed: what the call asked for, whether
@@ -354,6 +354,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .latest_change()
                     .map(crate::state::ConfigChange::to_details)
             },
-        })
+        };
+
+        // An upgrade RE-PROVISIONS the cluster, so a VPC-access domain's data nodes are new
+        // nodes once it has run: the network interfaces they are reached on are replaced,
+        // with addresses drawn while the cluster being upgraded still holds its own
+        // ([`crate::state::ec2_domain_interfaces`]). A check performs no upgrade, so it
+        // replaces nothing. Reached with THIS store released: the interfaces live in another
+        // service's store and no call holds two at once.
+        drop(store);
+        if !perform_check_only {
+            crate::state::ec2_domain_interfaces::replace_domain_node_interfaces(
+                &*self.engine,
+                &input.domain_name,
+            );
+        }
+        Ok(answer)
     }
 }
