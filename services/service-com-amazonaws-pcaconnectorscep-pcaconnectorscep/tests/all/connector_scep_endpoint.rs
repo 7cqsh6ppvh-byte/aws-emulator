@@ -24,6 +24,16 @@
 //! bracketed IPv6 literal, and one of AWS's own hostnames), the Region, whether the create
 //! named a VPC endpoint, which of the two published addressings the SCEP request is sent
 //! to, the connector's status, and the SCEP operation named.
+//!
+//! The second rule here is that the address announced on the emulator's own endpoint carries
+//! the access path the create chose, as the published host does, and that a connector serves
+//! only at the address of its own access path there too
+//! (`the_address_announced_on_the_emulators_own_endpoint_carries_the_access_path`,
+//! `connectors_differing_only_in_vpc_endpoint_are_announced_differently_locally`,
+//! `a_connector_serves_only_at_the_local_address_of_its_own_access_path`). Those rows differ
+//! along the access path the create chose — absent, and both published `@length` bounds of
+//! `VpcEndpointId` — and the access path the address dialled names: the other one, another
+//! VPC endpoint, and none at all.
 
 use std::sync::Arc;
 
@@ -349,7 +359,12 @@ async fn the_published_endpoint_is_an_address_of_the_emulator_the_caller_reached
             .await;
 
         let expected = if row.emulators_own {
-            scep::state::local_connector_endpoint(row.authority, row.region, &id)
+            scep::state::local_connector_endpoint(
+                row.authority,
+                row.region,
+                &id,
+                row.vpc_endpoint_id,
+            )
         } else {
             scep::state::connector_endpoint(row.region, &id, row.vpc_endpoint_id)
         };
@@ -539,6 +554,7 @@ async fn the_scep_plane_refuses_what_it_cannot_serve() {
         authority,
         region,
         "99999999-8888-7777-6666-555544443333",
+        None,
     );
 
     // The rows: what is wrong with the request, the URL it is sent to, and the status that
@@ -595,5 +611,271 @@ async fn the_scep_plane_refuses_what_it_cannot_serve() {
             answer.content_type, CA_CERTIFICATE_CONTENT_TYPE,
             "case {case:?}: a refusal must not be served as a certificate"
         );
+    }
+}
+
+/// One row of the emulator's-own-endpoint table: the address the create request reached, the
+/// Region it was signed for, and the access path the create chose.
+#[derive(Debug)]
+struct LocalAddressRow {
+    name: &'static str,
+    authority: &'static str,
+    region: &'static str,
+    vpc_endpoint_id: Option<&'static str>,
+}
+
+/// The table: both access paths, both published `@length` bounds of `VpcEndpointId` (13 and
+/// 22, pattern `^vpce-[0-9a-f]{8}([0-9a-f]{9})?$`, from smithy_query operation
+/// CreateConnector), several distinct endpoint ids, the shapes the emulator's own endpoint
+/// takes and four Regions.
+fn local_address_rows() -> Vec<LocalAddressRow> {
+    vec![
+        LocalAddressRow {
+            name: "no VpcEndpointId, an IPv4 loopback literal with a port",
+            authority: "127.0.0.1:9297",
+            region: "eu-west-1",
+            vpc_endpoint_id: None,
+        },
+        LocalAddressRow {
+            name: "the 13-character lower @length bound, a loopback name with another port",
+            authority: "localhost:14100",
+            region: "us-west-2",
+            vpc_endpoint_id: Some("vpce-0123abcd"),
+        },
+        LocalAddressRow {
+            name: "the 22-character upper @length bound, a bracketed IPv6 loopback literal",
+            authority: "[::1]:9297",
+            region: "ap-southeast-2",
+            vpc_endpoint_id: Some("vpce-0123abcd456789abc"),
+        },
+        LocalAddressRow {
+            name: "another 22-character endpoint id, another port",
+            authority: "127.0.0.1:35059",
+            region: "eu-central-1",
+            vpc_endpoint_id: Some("vpce-fedcba9887654321f"),
+        },
+    ]
+}
+
+/// The address announced on the EMULATOR'S OWN endpoint carries the access path the create
+/// chose, exactly as the published SCEP host does — and that address serves.
+///
+/// `VpcEndpointId`: "If you don't supply a value, by default Connector for SCEP creates a
+/// connector accessible over the public internet. If you provide a VPC endpoint ID, creates a
+/// connector accessible only through that specific VPC endpoint" (smithy_query operation
+/// CreateConnector). The choice is observable only on `Endpoint`, so it has to be observable
+/// on whichever address `Endpoint` is announced on — the emulator's own endpoint included,
+/// which is the address a served emulator announces to every caller.
+#[tokio::test]
+async fn the_address_announced_on_the_emulators_own_endpoint_carries_the_access_path() {
+    for row in local_address_rows() {
+        let emulator = Emulator::new();
+        let (ca_arn, ca_certificate) = emulator
+            .active_private_ca(row.region, "scep-local-access-path")
+            .await;
+        let mut request = json!({"CertificateAuthorityArn": ca_arn});
+        if let Some(vpce) = row.vpc_endpoint_id {
+            request["VpcEndpointId"] = json!(vpce);
+        }
+        let arn = emulator
+            .active_connector(row.name, row.authority, row.region, request)
+            .await;
+        let id = connector_id_of(&arn).to_string();
+        let endpoint = emulator
+            .reported_endpoint(row.name, row.authority, row.region, &arn)
+            .await;
+
+        let expected = scep::state::local_connector_endpoint(
+            row.authority,
+            row.region,
+            &id,
+            row.vpc_endpoint_id,
+        );
+        assert_eq!(
+            endpoint, expected,
+            "case {row:?}: expected the Endpoint {expected:?}, got {endpoint:?}"
+        );
+        assert!(
+            endpoint.starts_with(&format!("https://{}/", row.authority))
+                && endpoint.contains(&id)
+                && !endpoint.contains("amazonaws.com"),
+            "case {row:?}: a caller that reached the emulator's own endpoint must be given an \
+             address on that endpoint naming the connector {id:?}, got {endpoint:?}"
+        );
+        match row.vpc_endpoint_id {
+            Some(vpce) => assert!(
+                endpoint.contains(&format!("/{vpce}/")),
+                "case {row:?}: a connector accessible only through the VPC endpoint {vpce:?} \
+                 must be announced at an address naming that endpoint, got {endpoint:?}"
+            ),
+            None => assert!(
+                !endpoint.contains("vpce-"),
+                "case {row:?}: a connector accessible over the public internet must be \
+                 announced at an address naming no VPC endpoint, got {endpoint:?}"
+            ),
+        }
+
+        // Every reader agrees, and the address does not move between reads.
+        let again = emulator
+            .reported_endpoint(row.name, row.authority, row.region, &arn)
+            .await;
+        let listed = emulator
+            .listed_endpoint(row.name, row.authority, row.region, &arn)
+            .await;
+        assert_eq!(
+            (again.as_str(), listed.as_str()),
+            (endpoint.as_str(), endpoint.as_str()),
+            "case {row:?}: every reader must report the one Endpoint {endpoint:?}, got \
+             {again:?} and {listed:?}"
+        );
+
+        // The announced address is an address that SERVES: the whole point of carrying the
+        // access path is that the connector is reached through it.
+        let answer = emulator
+            .fetch(&format!("{endpoint}?operation=GetCACert"))
+            .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {row:?}: expected 200 from GetCACert at the announced {endpoint:?}, got {} / \
+             {:?}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        let served = identity_of_der(&answer.body, row.name);
+        let held = identity_of_pem(&ca_certificate, row.name);
+        assert_eq!(
+            served, held,
+            "case {row:?}: expected the certificate of {ca_arn:?} (subject, serial) {held:?}, \
+             got {served:?}"
+        );
+    }
+}
+
+/// Two connectors that differ ONLY in `VpcEndpointId` are announced at addresses that differ
+/// in more than the connector id on the emulator's own endpoint too, and two different VPC
+/// endpoints give two different addresses.
+#[tokio::test]
+async fn connectors_differing_only_in_vpc_endpoint_are_announced_differently_locally() {
+    let authority = "127.0.0.1:9297";
+    let region = "eu-west-1";
+    let emulator = Emulator::new();
+    let (ca_arn, _held) = emulator
+        .active_private_ca(region, "scep-local-distinct")
+        .await;
+
+    // Same CA, same Region, same address reached: the ONLY difference between these creates is
+    // the access path.
+    let paths: &[Option<&str>] = &[
+        None,
+        Some("vpce-0123abcd"),
+        Some("vpce-0123abcd456789abc"),
+        Some("vpce-fedcba9887654321f"),
+    ];
+
+    let mut templates: Vec<(Option<&str>, String)> = Vec::new();
+    for path in paths {
+        let case = format!("VpcEndpointId={path:?}");
+        let mut request = json!({"CertificateAuthorityArn": ca_arn});
+        if let Some(vpce) = path {
+            request["VpcEndpointId"] = json!(vpce);
+        }
+        let arn = emulator
+            .active_connector(&case, authority, region, request)
+            .await;
+        let endpoint = emulator
+            .reported_endpoint(&case, authority, region, &arn)
+            .await;
+        // The connector id is necessarily different between two connectors, so it is factored
+        // out: what is compared is everything else the announced address carries.
+        templates.push((*path, endpoint.replace(connector_id_of(&arn), "<id>")));
+    }
+
+    for (index, (path, template)) in templates.iter().enumerate() {
+        for (other_path, other) in templates.iter().skip(index + 1) {
+            assert_ne!(
+                template, other,
+                "case VpcEndpointId={path:?} vs {other_path:?}: two connectors whose creates \
+                 named different access paths must be announced at different addresses, but \
+                 both reported {template:?} once the connector id is factored out"
+            );
+        }
+    }
+}
+
+/// A connector serves only at the address of ITS OWN access path on the emulator's own
+/// endpoint: the address with no VPC endpoint in it serves no connector restricted to one, and
+/// an address naming a VPC endpoint serves neither a public connector nor one restricted to
+/// another endpoint.
+#[tokio::test]
+async fn a_connector_serves_only_at_the_local_address_of_its_own_access_path() {
+    let authority = "127.0.0.1:9297";
+    let region = "eu-west-1";
+    let emulator = Emulator::new();
+    let (ca_arn, _held) = emulator
+        .active_private_ca(region, "scep-local-access-path-only")
+        .await;
+
+    // One connector per access path, each ACTIVE, so a refusal below can only be about the
+    // address and never about the status.
+    let mut connectors: Vec<(Option<&str>, String)> = Vec::new();
+    for path in [None, Some("vpce-0123abcd"), Some("vpce-0123abcd456789abc")] {
+        let case = format!("a connector created with VpcEndpointId={path:?}");
+        let mut request = json!({"CertificateAuthorityArn": ca_arn});
+        if let Some(vpce) = path {
+            request["VpcEndpointId"] = json!(vpce);
+        }
+        let arn = emulator
+            .active_connector(&case, authority, region, request)
+            .await;
+        connectors.push((path, arn));
+    }
+
+    // The rows: for each connector, the access paths an address on this endpoint can name and
+    // the status each is answered with — 200 for the one the connector was announced at, and
+    // 404 for every address this service published for it.
+    let dialled: &[Option<&str>] = &[
+        None,
+        Some("vpce-0123abcd"),
+        Some("vpce-0123abcd456789abc"),
+        Some("vpce-deadbeef"),
+    ];
+    for (created, arn) in &connectors {
+        for path in dialled {
+            let case = format!(
+                "a connector created with VpcEndpointId={created:?}, dialled at an address \
+                 naming {path:?}"
+            );
+            let url = format!(
+                "{}?operation=GetCACert",
+                scep::state::local_connector_endpoint(
+                    authority,
+                    region,
+                    connector_id_of(arn),
+                    *path,
+                )
+            );
+            let expected = if path == created { 200 } else { 404 };
+            let answer = emulator.fetch(&url).await;
+            assert_eq!(
+                answer.status, expected,
+                "case {case:?}: expected {expected} from {url:?}, got {} / {:?}",
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+            if expected == 200 {
+                assert_eq!(
+                    answer.content_type, CA_CERTIFICATE_CONTENT_TYPE,
+                    "case {case:?}: expected the DER certificate media type, got {:?}",
+                    answer.content_type
+                );
+            } else {
+                assert_ne!(
+                    answer.content_type, CA_CERTIFICATE_CONTENT_TYPE,
+                    "case {case:?}: an address this service never announced for the connector \
+                     must not be served a certificate, got {:?}",
+                    String::from_utf8_lossy(&answer.body)
+                );
+            }
+        }
     }
 }

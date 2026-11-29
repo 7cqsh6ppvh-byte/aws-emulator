@@ -45,10 +45,11 @@
 //! emulator's OWN endpoint, and the published SCEP host for a client that resolves AWS's own
 //! hostnames.
 //!
-//! A published SCEP host carries the access path the connector was created with as well as its
-//! id, and only the connector published at that whole address is served there
-//! (`ComAmazonawsPcaconnectorscepPcaconnectorscepState::connector_addressed`): a host of this
-//! service's shape that this service published for no connector is claimed here — so the
+//! Either addressing carries the access path the connector was created with as well as its id
+//! — the published host in its labels and DNS suffix, the emulator's own endpoint in its path
+//! — and only the connector published at that whole address is served there
+//! (`ComAmazonawsPcaconnectorscepPcaconnectorscepState::connector_addressed`): an address of
+//! this service's shape that this service published for no connector is claimed here — so the
 //! client is answered by the service that owns the surface rather than by the front door's
 //! "unknown service" — and answered [`NOT_FOUND_STATUS`].
 //!
@@ -176,9 +177,10 @@ impl<Eng: Send + Sync + 'static> ScepDataPlane<Eng> {
             // what makes a client that waited for activation able to enrol.
             store.settle(SystemTime::now());
             // Resolved through the WHOLE address, access path included: a connector serves
-            // only at the address this service published for it, so the public host of a
-            // connector restricted to one VPC endpoint — and a PrivateLink host naming any
-            // other endpoint — names no connector here.
+            // only at the address this service published for it, so an address naming no VPC
+            // endpoint — the public host, or this emulator's own endpoint with no endpoint
+            // segment — names no connector restricted to one, and an address naming another
+            // endpoint names none either.
             let Some(connector) = store.connector_addressed(&addressed) else {
                 return refused(NOT_FOUND_STATUS, "This URL names no SCEP connector.");
             };

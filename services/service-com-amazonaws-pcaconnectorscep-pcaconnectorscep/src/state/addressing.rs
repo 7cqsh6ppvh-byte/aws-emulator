@@ -7,7 +7,8 @@
 //!
 //! * the hosts and URLs a connector is published at — the SCEP host AWS publishes
 //!   ([`connector_endpoint`]), the emulator's own endpoint ([`local_connector_endpoint`]) and
-//!   the choice between them ([`announced_connector_endpoint`]);
+//!   the choice between them ([`announced_connector_endpoint`]), both of which carry the
+//!   access path the create chose ([`AddressedAccessPath`]);
 //! * the reverse readings of those addresses, each the inverse of the function that builds it
 //!   ([`parse_connector_plane_path`], [`connector_addressed_by_host`]), answering which
 //!   connector an address names and over which access path ([`AddressedConnector`],
@@ -70,20 +71,38 @@ pub fn connector_endpoint(
 }
 
 /// One connector's SCEP URL on the EMULATOR'S OWN endpoint:
-/// `https://<authority>/_aws/scep/<region>/<connector-id>`.
+/// `https://<authority>/_aws/scep/<region>[/<vpc-endpoint-id>]/<connector-id>`.
 ///
-/// It carries what the published host carries, with the Region and the connector's id moved
-/// out of the host and into the PATH: a client on the machine this emulator runs on resolves
-/// no `amazonaws.com` name, so the only address it can dial is the endpoint it already
-/// reached, and the plane is named by [`SCEP_HOST_LABEL`] behind the reserved path segment
-/// every data plane this emulator serves on its own endpoint sits under
+/// It carries what the published host carries, with the Region, the access path and the
+/// connector's id moved out of the host and into the PATH: a client on the machine this
+/// emulator runs on resolves no `amazonaws.com` name, so the only address it can dial is the
+/// endpoint it already reached, and the plane is named by [`SCEP_HOST_LABEL`] behind the
+/// reserved path segment every data plane this emulator serves on its own endpoint sits under
 /// (`service_common::data_plane_addressing`) — a path under that segment naming another
 /// plane is never read as this one's.
-pub fn local_connector_endpoint(authority: &str, region: &str, connector_id: &str) -> String {
-    format!(
-        "https://{authority}/{}/{SCEP_HOST_LABEL}/{region}/{connector_id}",
-        ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE
-    )
+///
+/// The access path the create chose is part of this address for the same reason it is part of
+/// the published host ([`connector_endpoint`]): a connector created with no VPC endpoint id is
+/// "accessible over the public internet" and one created with it "accessible only through that
+/// specific VPC endpoint" (the `VpcEndpointId` member's own doc), so the endpoint's id
+/// qualifies the connector's id here exactly as it qualifies the plane's label there. Two
+/// connectors that differ only in that choice therefore report different addresses on this
+/// endpoint too, and each serves only at its own ([`StoredConnector::is_published_at`]).
+pub fn local_connector_endpoint(
+    authority: &str,
+    region: &str,
+    connector_id: &str,
+    vpc_endpoint_id: Option<&str>,
+) -> String {
+    let namespace = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE;
+    match vpc_endpoint_id {
+        Some(vpc_endpoint_id) => format!(
+            "https://{authority}/{namespace}/{SCEP_HOST_LABEL}/{region}/{vpc_endpoint_id}/{connector_id}"
+        ),
+        None => {
+            format!("https://{authority}/{namespace}/{SCEP_HOST_LABEL}/{region}/{connector_id}")
+        }
+    }
 }
 
 /// The `Endpoint` this service ANNOUNCES for a connector, resolved once when the connector
@@ -104,6 +123,12 @@ pub fn local_connector_endpoint(authority: &str, region: &str, connector_id: &st
 /// * a request that addressed one of AWS's own hosts on an emulator served on no port at all
 ///   comes from a client that resolves them, so the connector is announced on the host
 ///   [`connector_endpoint`] builds — which the same plane claims host-style.
+///
+/// WHICH of those addresses is announced is that choice of addressing; WHAT the address
+/// carries is the same either way, the access path the create chose included: the announced
+/// address is the one address the connector's plane then serves at, so a connector restricted
+/// to a VPC endpoint is announced — and reached — only through an address naming that
+/// endpoint, whichever addressing it is announced on.
 pub fn announced_connector_endpoint(
     parts: &::http::request::Parts,
     served_base: &str,
@@ -112,7 +137,9 @@ pub fn announced_connector_endpoint(
     vpc_endpoint_id: Option<&str>,
 ) -> String {
     match reached_emulator_endpoint(parts).or_else(|| served_endpoint_authority(served_base)) {
-        Some(authority) => local_connector_endpoint(&authority, region, connector_id),
+        Some(authority) => {
+            local_connector_endpoint(&authority, region, connector_id, vpc_endpoint_id)
+        }
         None => connector_endpoint(region, connector_id, vpc_endpoint_id),
     }
 }
@@ -181,16 +208,19 @@ impl AddressedConnector {
 /// endpoint id it is "accessible over the public internet" and with one "accessible only
 /// through that specific VPC endpoint" (the `VpcEndpointId` member's own doc). So the address
 /// a request used carries that choice, and the record says which choice was made.
+///
+/// Both addressings this service publishes express that choice, so it is readable off either:
+/// the published host by its DNS suffix and the endpoint label in front of the Region
+/// ([`connector_addressed_by_host`]), the emulator's own endpoint by the segment that
+/// qualifies the connector's id ([`parse_connector_plane_path`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddressedAccessPath {
-    /// The EMULATOR'S OWN endpoint ([`local_connector_endpoint`]): the one address a client
-    /// that resolves no `amazonaws.com` name can dial, so it expresses no access path of its
-    /// own and every connector announced there is reached there.
-    EmulatorEndpoint,
-    /// The public SCEP host ([`connector_endpoint`] with no VPC endpoint id), which is where a
-    /// connector accessible over the public internet serves.
+    /// An address naming no VPC endpoint — the public SCEP host ([`connector_endpoint`] with
+    /// no VPC endpoint id), or the emulator's own endpoint with no endpoint segment — which is
+    /// where a connector accessible over the public internet serves.
     Public,
-    /// A PrivateLink SCEP host qualified by this VPC endpoint id, which is where a connector
+    /// An address qualified by this VPC endpoint id — a PrivateLink SCEP host, or the
+    /// emulator's own endpoint with that id in the path — which is where a connector
     /// accessible only through that specific VPC endpoint serves.
     VpcEndpoint(String),
 }
@@ -210,23 +240,39 @@ pub fn addresses_connector_plane(path: &str) -> bool {
 /// one [`local_connector_endpoint`] mints there.
 ///
 /// The inverse of that function, so what is recognised is exactly what is published: the
-/// Region segment has to be one an ARN of this service can carry ([`is_region_shaped`]) and
-/// the id segment has to be the last one, bar an empty trailing segment — a URL a client
-/// pasted with its trailing slash.
+/// Region segment has to be one an ARN of this service can carry ([`is_region_shaped`]), the
+/// access path is read off the segment that qualifies the connector's id, and the id segment
+/// has to be the last one, bar an empty trailing segment — a URL a client pasted with its
+/// trailing slash.
 pub fn parse_connector_plane_path(path: &str) -> Option<AddressedConnector> {
     use ::service_common::data_plane_addressing::first_segment;
     let (region, rest) = first_segment(connector_plane_path(path)?)?;
     if !is_region_shaped(region) {
         return None;
     }
-    let (connector_id, rest) = first_segment(rest)?;
-    if connector_id.is_empty() || rest != "/" {
+    let (segment, rest) = first_segment(rest)?;
+    if segment.is_empty() {
+        return None;
+    }
+    // Beneath the Region the access path is named AHEAD of the connector's own id, the way the
+    // published host puts the VPC endpoint id in front of the Region: one segment is the id of
+    // a connector reached over the public internet, and two are the VPC endpoint id the
+    // connector is reached through followed by that id.
+    let (access_path, connector_id, rest) = match first_segment(rest) {
+        Some((connector_id, rest)) if !connector_id.is_empty() => (
+            AddressedAccessPath::VpcEndpoint(segment.to_string()),
+            connector_id,
+            rest,
+        ),
+        _ => (AddressedAccessPath::Public, segment, rest),
+    };
+    if rest != "/" {
         return None;
     }
     Some(AddressedConnector {
         region: region.to_string(),
         connector_id: connector_id.to_string(),
-        access_path: AddressedAccessPath::EmulatorEndpoint,
+        access_path,
     })
 }
 
@@ -306,15 +352,18 @@ impl StoredConnector {
     /// `VpcEndpointId` member's own doc), so the access path the record stores is the only one
     /// its plane answers at: a public connector is not reached through any VPC endpoint, and
     /// one restricted to a VPC endpoint is reached neither over the public internet nor
-    /// through another VPC endpoint. The emulator's own endpoint carries no access path at all
-    /// ([`AddressedAccessPath::EmulatorEndpoint`]) — it is the single address a local client
-    /// can dial, and the address every connector is announced on there.
+    /// through another VPC endpoint. The rule is the RECORD's rather than any one addressing's,
+    /// so it holds on both addressings this service announces a connector on — the published
+    /// SCEP host and the emulator's own endpoint — each of which carries that choice
+    /// ([`announced_connector_endpoint`]).
     ///
-    /// A VPC endpoint id is compared without regard to letter case, because it reaches this
-    /// service as a DNS label of the address and DNS names are case-insensitive.
+    /// A VPC endpoint id is compared without regard to letter case: it reaches this service as
+    /// a label of the address the client dialled — a DNS label of the published host, a path
+    /// segment of the address on the emulator's own endpoint — and DNS names are
+    /// case-insensitive, so one reading covers both rather than the host form being the lenient
+    /// one.
     pub fn is_published_at(&self, access_path: &AddressedAccessPath) -> bool {
         match access_path {
-            AddressedAccessPath::EmulatorEndpoint => true,
             AddressedAccessPath::Public => self.vpc_endpoint_id.is_none(),
             AddressedAccessPath::VpcEndpoint(addressed) => self
                 .vpc_endpoint_id
