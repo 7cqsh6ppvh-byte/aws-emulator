@@ -177,25 +177,32 @@ pub(super) fn is_context_path(path: &str) -> bool {
     path.starts_with("$$")
 }
 
-/// Evaluate `expression` against `root`, which must select exactly one value — ASL
-/// paths are reference paths.
+/// Evaluate `expression` against `root` as the Amazon States Language reads a PATH.
 ///
 /// The expression is a CALLER's, so what it may ask for is bounded BEFORE the engine
-/// evaluates it, because a node list the engine has already built cannot be refused
-/// after the fact: it must be no longer than [`MAX_PATH_CHARS`] and it must be a
-/// REFERENCE path — `$`, `.name`, `['name']`, `[index]`, at most
-/// [`MAX_PATH_SEGMENTS`] of them — which is what the Amazon States Language's own
-/// paths are ("a Path with syntax limited so that it can identify only a single
-/// node"). A reference path identifies ONE node, so the cost of evaluating it is its
-/// segment count and does NOT grow with the size of the document: a descendant
-/// (`..`), a wildcard, a union or a filter would walk the whole document, or multiply
-/// the node list by its own length, and is refused here.
+/// evaluates it: it must be no longer than [`MAX_PATH_CHARS`] and it must be a path this
+/// service follows — `$`, `.name`, `['name']`, `[index]`, `[*]`, at most
+/// [`MAX_PATH_SEGMENTS`] of them ([`path_segments`]). A descendant (`..`), a union, a
+/// slice or a filter would walk the whole document, or multiply the node list by its own
+/// length, and is refused.
 ///
-/// That guard is STRUCTURAL, not textual: the engine is handed
-/// [`canonical_path`]'s rendering of the segments the validator produced, never the
-/// caller's own text, so no syntax the validator does not produce can reach the
-/// engine however the caller's text would otherwise have parsed. The node count is
-/// still checked afterwards, as defence in depth.
+/// What such a path SELECTS is one node or several, and which of the two is the path's
+/// own shape: a path of single-node segments alone is a REFERENCE path ("a Path with
+/// syntax limited so that it can identify only a single node"), so it answers the one
+/// node it names and the absence of one; a path carrying the WILDCARD names every node
+/// its segments match, so it answers the LIST of those nodes in document order — which
+/// is the value a field that takes a Path (an `InputPath`, an `OutputPath`, a payload
+/// template's `"<name>.$"`) is given. A `ResultPath` is a reference path by the
+/// language's own definition, and is read as one wherever it is applied
+/// ([`set_at_reference_path`]).
+///
+/// The guard is STRUCTURAL, not textual: the engine is handed [`canonical_path`]'s
+/// rendering of the segments the parse produced, never the caller's own text, so no
+/// syntax the parse does not produce can reach the engine however the caller's text would
+/// otherwise have parsed. A wildcard's node list is bounded by the document it is
+/// evaluated against — a state's data, which this service bounds at
+/// [`MAX_PAYLOAD_BYTES`] — and the nodes it really built are charged as the work they
+/// were ([`work_meter`]).
 pub(super) fn select_path(expression: &str, root: &Value) -> Result<Option<Value>, Failure> {
     if expression.len() > MAX_PATH_CHARS {
         return Err(runtime(format!(
@@ -204,14 +211,14 @@ pub(super) fn select_path(expression: &str, root: &Value) -> Result<Option<Value
         )));
     }
     // Parsing the path and following its segments is work the definition asked for, and
-    // a reference path identifies one node, so what it costs is the length of the path
-    // itself ([`work_meter`]).
+    // a single-node path identifies one node, so what it costs is the length of the path
+    // itself ([`work_meter`]); a wildcard's own nodes are charged below.
     if !spend_work(u64::try_from(expression.len()).unwrap_or(u64::MAX)) {
         return Err(out_of_work());
     }
-    let segments = reference_segments(expression).map_err(|why| {
+    let segments = path_segments(expression).map_err(|why| {
         runtime(format!(
-            "'{expression}' is not a reference path this service evaluates: {why}"
+            "'{expression}' is not a path this service evaluates: {why}"
         ))
     })?;
     let canonical = canonical_path(&segments);
@@ -221,6 +228,16 @@ pub(super) fn select_path(expression: &str, root: &Value) -> Result<Option<Value
         ))
     })?;
     let nodes = parsed.query(root);
+    if selects_many(&segments) {
+        if !spend_work(u64::try_from(nodes.len()).unwrap_or(u64::MAX)) {
+            return Err(out_of_work());
+        }
+        // The path selects a LIST, so the value is that list however many nodes matched:
+        // one that matched none selected the list of no nodes rather than nothing at all.
+        return Ok(Some(Value::Array(
+            nodes.into_iter().cloned().collect::<Vec<Value>>(),
+        )));
+    }
     match nodes.len() {
         1 => Ok(nodes.first().cloned()),
         // The document does not carry this path, which is an ANSWER for ASL's
@@ -233,32 +250,112 @@ pub(super) fn select_path(expression: &str, root: &Value) -> Result<Option<Value
     }
 }
 
-/// One segment of a reference path.
+/// Whether `segments` name a list of nodes rather than one node: a path carrying the
+/// wildcard or a filter does, and a path of single-node segments alone does not.
+fn selects_many(segments: &[Segment]) -> bool {
+    segments
+        .iter()
+        .any(|segment| matches!(segment, Segment::Wildcard | Segment::Filter(_)))
+}
+
+/// One segment of a path.
 pub(super) enum Segment {
     Key(String),
     Index(usize),
+    /// The wildcard (`[*]`, `.*`): every member of the object, or every entry of the
+    /// array, the segment is applied to. A path carrying one selects a LIST
+    /// ([`select_path`]), so it is no segment of a REFERENCE path
+    /// ([`reference_segments`]).
+    Wildcard,
+    /// A FILTER selector (`[?(@.Name == 'bucket')]`): the members of the value the
+    /// segment is applied to whose own value compares as the expression says
+    /// ([`Filter`]). It selects a LIST as the wildcard does, so it is no segment of a
+    /// reference path either.
+    Filter(Filter),
+}
+
+/// The ONE comparison a filter selector this service follows makes: what it reads out of
+/// each member of the value the selector is applied to, the comparison it makes, and the
+/// literal it compares against.
+///
+/// A filter is evaluated over the members of the ONE value its segment is applied to, so
+/// what it costs is the size of that value — bounded, as a wildcard's node list is, by
+/// the document the path is evaluated against ([`select_path`]). What it may compare is
+/// held to this one shape for the same reason the other selectors are held to theirs: a
+/// comparison of a RELATIVE path against a LITERAL reads one value per member and
+/// answers, while an expression over two paths, a function or a conjunction of them
+/// would walk the document again per member.
+pub(super) struct Filter {
+    /// The segments of the relative path (`@`, `@.Name`, `@['a'][0]`) the comparison
+    /// reads out of each member; empty for `@` itself, the member as a whole.
+    at: Vec<Segment>,
+    /// The comparison the expression wrote, as the JSONPath operator it is.
+    comparison: &'static str,
+    /// The literal the comparison is against.
+    literal: Value,
 }
 
 /// Split a reference path (`$`, `$.a.b`, `$['a'][0]`) into its segments.
 ///
-/// The path text comes from a definition the model bounds only at 1 MiB, so the
-/// number of segments is capped at [`MAX_PATH_SEGMENTS`]: a reference path names a
-/// place in a document, so it is short, and a longer one is refused rather than
-/// walked.
-///
-/// A segment names exactly ONE place, which is what makes a reference path's cost its
-/// segment count: the wildcard `*` and a comma-separated union are therefore refused
-/// here in both the `.name` and the `['name']` form, since either one would select a
-/// list of nodes whose length the path text does not bound.
+/// A reference path is "a Path with syntax limited so that it can identify only a single
+/// node", which is what the language's `ResultPath` is: the WILDCARD and a FILTER are
+/// therefore refused here, in every form they are written in, as a comma-separated union
+/// already is — each names a list of nodes rather than one place. A field that takes a
+/// PATH reads the same text through [`path_segments`] instead, where those selectors are
+/// segments of their own.
 pub(super) fn reference_segments(path: &str) -> Result<Vec<Segment>, String> {
+    let segments = path_segments(path)?;
+    if selects_many(&segments) {
+        return Err(format!(
+            "'{path}' carries a selector over the members of a value, and a reference path names \
+             one place rather than a list of them"
+        ));
+    }
+    Ok(segments)
+}
+
+/// Split a PATH (`$`, `$.a.b`, `$['a'][0]`, `$.a[*].b`, `$.a[?(@.b == 'c')]`) into its
+/// segments.
+///
+/// The path text comes from a definition the model bounds only at 1 MiB, so the
+/// number of segments is capped at [`MAX_PATH_SEGMENTS`]: a path names a place, or the
+/// places one selector spans, in a document — so it is short, and a longer one is
+/// refused rather than walked.
+///
+/// A segment is one of three things: a name or an index, which names exactly ONE place; a
+/// WILDCARD, which names the members of the one value it is applied to; or a FILTER, which
+/// names the members of that value its own comparison holds for ([`Filter`]). So the node
+/// list a path builds is bounded by the document it is evaluated against — while a
+/// comma-separated union, a descendant (`..`) and a slice are refused in both the `.name`
+/// and the `['name']` form, since each would select a list of nodes whose length neither
+/// the path text nor the document bounds.
+pub(super) fn path_segments(path: &str) -> Result<Vec<Segment>, String> {
+    segments_of(path, Nesting::Outer)
+}
+
+/// Whether the path being split is the one a field was written with, or the RELATIVE one
+/// inside a filter's own comparison.
+///
+/// What it decides is that a filter's comparison reads a path of plain segments: so this
+/// split descends into a filter's own text exactly ONCE, whatever a caller nests, and the
+/// parse cannot be walked into this thread's stack by a path that nests selectors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Nesting {
+    Outer,
+    InAFilter,
+}
+
+/// [`path_segments`], told whether it is splitting the path a field was written with or
+/// the relative path inside a filter ([`Nesting`]).
+fn segments_of(path: &str, nesting: Nesting) -> Result<Vec<Segment>, String> {
     let mut rest = path
         .strip_prefix('$')
-        .ok_or_else(|| format!("'{path}' is not a reference path: one begins with '$'"))?;
+        .ok_or_else(|| format!("'{path}' is not a path: one begins with '$'"))?;
     let mut segments = Vec::new();
     while !rest.is_empty() {
         if segments.len() >= MAX_PATH_SEGMENTS {
             return Err(format!(
-                "'{path}' names more than the {MAX_PATH_SEGMENTS} reference-path segments this \
+                "'{path}' names more than the {MAX_PATH_SEGMENTS} path segments this \
                  service follows"
             ));
         }
@@ -270,10 +367,17 @@ pub(super) fn reference_segments(path: &str) -> Result<Vec<Segment>, String> {
             if name.is_empty() {
                 return Err(format!("'{path}' carries an empty member name"));
             }
+            // `.*` is the wildcard written in the dot form: every member of the value it
+            // is applied to.
+            if name == WILDCARD {
+                segments.push(Segment::Wildcard);
+                rest = tail;
+                continue;
+            }
             if name.contains(SELECTOR_CHARS) {
                 return Err(format!(
-                    "'{path}' carries the member name '{name}', and a reference path names one \
-                     member rather than a wildcard or a list of them"
+                    "'{path}' carries the member name '{name}', and a path names one member, or \
+                     the wildcard, rather than a list of them"
                 ));
             }
             segments.push(Segment::Key(name.to_string()));
@@ -281,12 +385,31 @@ pub(super) fn reference_segments(path: &str) -> Result<Vec<Segment>, String> {
             continue;
         }
         if let Some(tail) = rest.strip_prefix('[') {
-            let end = tail
-                .find(']')
+            // The subscript ends at the first `]` OUTSIDE a quoted string, because a
+            // quoted member name and a filter's own literal may carry one.
+            let end = closing_bracket(tail)
                 .ok_or_else(|| format!("'{path}' has an unclosed '['"))?;
             let (inside, tail) = tail.split_at(end);
             rest = &tail[1..];
             let inside = inside.trim();
+            if inside == WILDCARD {
+                segments.push(Segment::Wildcard);
+                continue;
+            }
+            // `?` opens a FILTER expression over the members of the value this segment is
+            // applied to — in the path a field was written with. A filter's own
+            // comparison reads a path of plain segments, so one written inside that
+            // relative path names no selector this service follows.
+            if inside.starts_with(FILTER) {
+                if nesting == Nesting::InAFilter {
+                    return Err(format!(
+                        "'{path}' carries the filter '{inside}', and a filter's comparison reads a \
+                         member of each entry rather than another filter"
+                    ));
+                }
+                segments.push(Segment::Filter(filter_of(path, inside)?));
+                continue;
+            }
             let quoted = inside
                 .strip_prefix('\'')
                 .and_then(|value| value.strip_suffix('\''))
@@ -298,57 +421,241 @@ pub(super) fn reference_segments(path: &str) -> Result<Vec<Segment>, String> {
             match quoted {
                 // A subscript still carrying a quote or a comma inside the quotes it
                 // was stripped of is a UNION of names, which selects as many nodes as
-                // it lists; `*` is the wildcard. Neither names one place, so neither
-                // is a reference path, whatever the two outer quotes suggest.
+                // it lists. It names neither one place nor the members of one value, so
+                // it is no segment of a path this service follows, whatever the two outer
+                // quotes suggest.
                 Some(name) if name.contains(SELECTOR_CHARS) => {
                     return Err(format!(
-                        "'{path}' carries the subscript '{inside}', and a reference path names one \
-                         member rather than a wildcard or a list of them"
+                        "'{path}' carries the subscript '{inside}', and a path names one member, \
+                         or the wildcard, rather than a list of them"
                     ));
                 }
                 Some(name) => segments.push(Segment::Key(name.to_string())),
                 None => {
                     let index = inside
                         .parse::<usize>()
-                        .map_err(|_| format!("'{path}' carries the subscript '{inside}', which is neither a quoted member name nor an array index"))?;
+                        .map_err(|_| format!("'{path}' carries the subscript '{inside}', which is neither a quoted member name, an array index, the wildcard nor a filter"))?;
                     segments.push(Segment::Index(index));
                 }
             }
             continue;
         }
         return Err(format!(
-            "'{path}' is not a reference path: a segment is either '.name' or '[...]'"
+            "'{path}' is not a path: a segment is either '.name' or '[...]'"
         ));
     }
     Ok(segments)
 }
 
-/// The characters a member name of a reference path may not carry, because each one
-/// turns a single-node selector into one that selects a list: the wildcard `*`, the
-/// union separator `,` and the two quotes a union's members are written in.
+/// Where the subscript `tail` opened closes: the `]` that matches it — outside a quoted
+/// string, whose own escapes are read as the string carries them, and outside any
+/// subscript nested in it, which is what a filter's own relative path carries
+/// (`?(@['key'] == 'a')`). `None` for a subscript nothing closes.
+fn closing_bracket(tail: &str) -> Option<usize> {
+    let bytes = tail.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut nested = 0usize;
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        match quote {
+            Some(_) if byte == b'\\' => at += 1,
+            Some(opened) if byte == opened => quote = None,
+            Some(_) => {}
+            None if byte == b'\'' || byte == b'"' => quote = Some(byte),
+            None if byte == b'[' => nested += 1,
+            None if byte == b']' => match nested {
+                0 => return Some(at),
+                _ => nested -= 1,
+            },
+            None => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The FILTER the subscript `inside` writes (`?(@.Name == 'bucket')`, `?@.Name == 1`), or
+/// why it is not one this service follows.
+///
+/// `path` is the whole path, which every refusal names so a cause says which path carried
+/// the expression.
+fn filter_of(path: &str, inside: &str) -> Result<Filter, String> {
+    let expression = inside
+        .strip_prefix(FILTER)
+        .unwrap_or(inside)
+        .trim();
+    // A filter's expression may be written inside one pair of parentheses, which is the
+    // form the AWS SDKs' own examples write: `?(@.a == 'b')` and `?@.a == 'b'` are the
+    // same expression.
+    let expression = expression
+        .strip_prefix('(')
+        .and_then(|open| open.strip_suffix(')'))
+        .unwrap_or(expression)
+        .trim();
+    let (at, comparison) = comparison_in(expression).ok_or_else(|| {
+        format!(
+            "'{path}' carries the filter '{inside}', and a filter this service follows compares a \
+             member of each entry against a literal"
+        )
+    })?;
+    let (read, literal) = expression.split_at(at);
+    let literal = literal_of(path, inside, &literal[comparison.len()..])?;
+    let read = read.trim().strip_prefix(RELATIVE).ok_or_else(|| {
+        format!(
+            "'{path}' carries the filter '{inside}', whose comparison reads something other than \
+             a member of each entry ('{RELATIVE}')"
+        )
+    })?;
+    // What the comparison READS out of each entry is a path into that entry, so it is the
+    // same reading as a path into the state's own data — and it must name ONE value, or
+    // there is nothing to compare: a selector over the entry's own members is refused
+    // here as it is in a reference path, and a filter nested in it is refused by the split
+    // itself ([`Nesting`]).
+    let at = segments_of(&format!("${read}"), Nesting::InAFilter).map_err(|why| {
+        format!("'{path}' carries the filter '{inside}', whose comparison reads {why}")
+    })?;
+    if selects_many(&at) {
+        return Err(format!(
+            "'{path}' carries the filter '{inside}', whose comparison reads a selector over the \
+             members of each entry rather than one value of it"
+        ));
+    }
+    Ok(Filter {
+        at,
+        comparison,
+        literal,
+    })
+}
+
+/// Where the comparison of the filter expression `expression` is, and which comparison it
+/// is; `None` for an expression carrying none.
+///
+/// The scan skips what a quoted string carries, so an operator written inside a literal is
+/// part of that literal.
+fn comparison_in(expression: &str) -> Option<(usize, &'static str)> {
+    let bytes = expression.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        match quote {
+            Some(_) if byte == b'\\' => {
+                at += 2;
+                continue;
+            }
+            Some(opened) if byte == opened => quote = None,
+            Some(_) => {}
+            None if byte == b'\'' || byte == b'"' => quote = Some(byte),
+            None if byte.is_ascii() => {
+                if let Some(comparison) = COMPARISONS
+                    .iter()
+                    .find(|comparison| expression[at..].starts_with(**comparison))
+                {
+                    return Some((at, comparison));
+                }
+            }
+            None => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The literal the filter `inside` of `path` compares against: a quoted string, a number,
+/// a flag or null — the JSON values a comparison is written against.
+fn literal_of(path: &str, inside: &str, text: &str) -> Result<Value, String> {
+    let text = text.trim();
+    let refused = || {
+        format!(
+            "'{path}' carries the filter '{inside}', whose comparison is against '{text}' rather \
+             than against a literal string, number, flag or null"
+        )
+    };
+    if let Some(quoted) = text
+        .strip_prefix('\'')
+        .and_then(|value| value.strip_suffix('\''))
+        .or_else(|| {
+            text.strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+        })
+    {
+        return unescaped(quoted).map(Value::String).ok_or_else(refused);
+    }
+    match text {
+        "true" => Ok(Value::Bool(true)),
+        "false" => Ok(Value::Bool(false)),
+        "null" => Ok(Value::Null),
+        number => number
+            .parse::<::serde_json::Number>()
+            .map(Value::Number)
+            .map_err(|_| refused()),
+    }
+}
+
+/// `quoted`, the inside of a filter's quoted literal, as the text it stands for: the two
+/// quotes and the backslash are the escapes such a literal carries. `None` for text
+/// carrying an escape this does not read, which is a literal rather than a value.
+fn unescaped(quoted: &str) -> Option<String> {
+    let mut text = String::with_capacity(quoted.len());
+    let mut characters = quoted.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            text.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some(escaped @ ('\\' | '\'' | '"')) => text.push(escaped),
+            _ => return None,
+        }
+    }
+    Some(text)
+}
+
+/// The comparisons a filter expression may be written with, longest first so `<=` is not
+/// read as `<`: the JSONPath operators, which are the comparisons the language's own
+/// `Choice` rules make too.
+const COMPARISONS: &[&str] = &["==", "!=", "<=", ">=", "<", ">"];
+
+/// What opens a filter expression inside a subscript.
+const FILTER: &str = "?";
+
+/// What a filter's comparison reads each member of the value it is applied to by.
+const RELATIVE: &str = "@";
+
+/// The subscript that names every member of the value it is applied to.
+const WILDCARD: &str = "*";
+
+/// The characters a member name of a path may not carry, because each one turns a
+/// selector of one member into one that selects a list the path text does not bound: the
+/// union separator `,` and the two quotes a union's members are written in. The wildcard
+/// `*` is here too, so a name is the one member it spells: the wildcard is read as the
+/// whole subscript it is ([`path_segments`]) rather than as part of a name.
 pub(super) const SELECTOR_CHARS: &[char] = &['*', ',', '\'', '"'];
 
-/// The canonical reference path for `segments`: `$['name'][0]`, with every member
-/// name quoted and every quote and backslash inside it escaped.
+/// The canonical path for `segments`: `$['name'][0][*][?@['a'] == 'b']`, with every
+/// member name quoted and every quote and backslash inside it escaped.
 ///
 /// This is the ONLY expression handed to the JSONPath engine. The caller's path text
-/// is validated into segments and then WRITTEN OUT again from them, so the engine
+/// is parsed into segments and then WRITTEN OUT again from them, so the engine
 /// evaluates a path this module produced rather than one a caller wrote: a text that
-/// would otherwise have parsed as a union, a wildcard, a slice or a filter cannot
-/// reach it, and the node list it builds is bounded by the segment count the
-/// validator counted.
+/// would otherwise have parsed as a union, a descendant, a slice or a filter over
+/// anything but one member of each entry cannot reach it, and the node list it builds is
+/// bounded by the segments the parse counted over the document they are applied to.
 pub(super) fn canonical_path(segments: &[Segment]) -> String {
     let mut path = String::from("$");
+    write_segments(&mut path, segments);
+    path
+}
+
+/// Write `segments` onto `path`, which already carries what they are applied to: the
+/// root for a whole path, and the entry a filter's comparison reads out of.
+fn write_segments(path: &mut String, segments: &[Segment]) {
     for segment in segments {
         match segment {
             Segment::Key(key) => {
                 path.push_str("['");
-                for character in key.chars() {
-                    if character == '\\' || character == '\'' {
-                        path.push('\\');
-                    }
-                    path.push(character);
-                }
+                path.push_str(&quoted_text(key));
                 path.push_str("']");
             }
             Segment::Index(index) => {
@@ -356,9 +663,41 @@ pub(super) fn canonical_path(segments: &[Segment]) -> String {
                 path.push_str(&index.to_string());
                 path.push(']');
             }
+            Segment::Wildcard => path.push_str("[*]"),
+            Segment::Filter(filter) => {
+                path.push_str("[?");
+                path.push_str(RELATIVE);
+                write_segments(path, &filter.at);
+                path.push(' ');
+                path.push_str(filter.comparison);
+                path.push(' ');
+                path.push_str(&written_literal(&filter.literal));
+                path.push(']');
+            }
         }
     }
-    path
+}
+
+/// `text` as the inside of a single-quoted JSONPath string: every quote and backslash
+/// escaped, so the text stands for itself rather than closing the literal.
+fn quoted_text(text: &str) -> String {
+    let mut written = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character == '\\' || character == '\'' {
+            written.push('\\');
+        }
+        written.push(character);
+    }
+    written
+}
+
+/// The literal `value` as a filter's comparison is written against it: a string in single
+/// quotes, and every other JSON value as its own text.
+fn written_literal(value: &Value) -> String {
+    match value {
+        Value::String(text) => format!("'{}'", quoted_text(text)),
+        other => other.to_string(),
+    }
 }
 
 /// `raw` with `result` placed at the reference path `path`.
@@ -387,6 +726,12 @@ pub(super) fn set_at_reference_path(raw: &Value, path: &str, result: Value) -> R
 /// language reports ([`unable_to_apply_step`]): the step itself, and the document it
 /// could not be applied to.
 ///
+/// Every segment names ONE place, because a result is placed through a REFERENCE path
+/// ([`set_at_reference_path`]) — the only caller, whose parse refuses a selector over the
+/// members of a value ([`reference_segments`]): a wildcard and a filter name those members
+/// rather than a place to put one, so neither reaches here for any path and each is
+/// reported as the step it is.
+///
 /// Walked ITERATIVELY, so the descent costs no stack: the path's segment count is a
 /// caller's choice, and [`MAX_PATH_SEGMENTS`] bounds the WORK rather than having to
 /// bound the recursion depth.
@@ -398,6 +743,8 @@ pub(super) fn assign(
     let mut cursor = target;
     for segment in segments {
         cursor = match segment {
+            Segment::Wildcard => return Err(unable_to_apply_step(WILDCARD, cursor)),
+            Segment::Filter(_) => return Err(unable_to_apply_step(FILTER, cursor)),
             Segment::Key(key) => {
                 if cursor.is_null() {
                     *cursor = Value::Object(Map::new());

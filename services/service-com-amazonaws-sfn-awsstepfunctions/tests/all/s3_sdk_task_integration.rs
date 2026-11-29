@@ -10,8 +10,8 @@
 //! arrives as the TEXT its bytes are, under the `Body` member the operation binds its
 //! payload to, so a state reads a JSON object with `States.StringToJson` exactly as it
 //! does on the real service — while a refusal is reported as the error that service's
-//! own client raises. An operation whose answer this emulator does not read as that
-//! operation's output members is not run, and nothing is synthesised for it.
+//! own client raises. An operation whose request this emulator binds to none of that
+//! service's REST bindings is not run, and nothing is synthesised for it.
 //!
 //! The call is made wherever the `Task` state SITS, which the last table below is
 //! about: in the child branch of a DISTRIBUTED `Map` state, each item's own call
@@ -22,7 +22,7 @@
 //!
 //! The rows span what the rule generalises over: what the object holds (a JSON
 //! document, plain text, an empty object), which operation the `Resource` names (a
-//! read, a write, one that is not read as output members), whether the object is
+//! read, a write, one no request is bound for), whether the object is
 //! there at all and — for the Map table — how many items there are, which of them
 //! address an object nobody stored, and how the threshold is stated.
 //!
@@ -205,8 +205,8 @@ async fn an_sdk_s3_write_stores_the_object() {
 /// What an S3 call this emulator does not serve as a `Task` state's work reports.
 ///
 /// The rows differ along why: an object that is not there, which S3 itself refuses, and
-/// an operation whose restXml answer is not read as that operation's output members,
-/// which is not run at all.
+/// an operation whose request this emulator binds to none of that service's REST
+/// bindings, which is not run at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_s3_call_that_cannot_be_served_says_so() {
     // (case, the Resource, its parameters, the error the state must report)
@@ -218,9 +218,9 @@ async fn an_s3_call_that_cannot_be_served_says_so() {
             "S3.NoSuchKeyException",
         ),
         (
-            "a listing, whose answer is not read as output members",
-            "arn:aws:states:::aws-sdk:s3:listObjectsV2",
-            json!({ "Bucket": BUCKET }),
+            "an operation no request of this emulator's is bound for",
+            "arn:aws:states:::aws-sdk:s3:getObjectTorrent",
+            json!({ "Bucket": BUCKET, "Key": "sdk/absent" }),
             RUNTIME_ERROR,
         ),
         (

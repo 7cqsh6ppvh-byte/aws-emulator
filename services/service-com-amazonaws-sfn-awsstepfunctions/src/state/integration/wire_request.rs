@@ -427,6 +427,17 @@ impl Rest {
                 None | Some(Value::Null) => Vec::new(),
                 Some(value) => super::xml_body::request(member, namespace, value, lists)?,
             },
+            // The binding of an ANSWER whose body is the operation's whole output
+            // document ([`Body::XmlDocument`]): a REQUEST's own document is rooted in the
+            // element the invoked model's INPUT shape names, which this table states for
+            // no operation, so no request body is written from it.
+            Body::XmlDocument { .. } => {
+                return Err(format!(
+                    "this emulator binds no '{}' request to an XML document of its own \
+                     members",
+                    self.operation
+                ))
+            }
         };
         Ok(Wired {
             method: self.method,
@@ -438,7 +449,11 @@ impl Rest {
             // member this protocol carries as one.
             media_type: match self.request_body {
                 Body::XmlMember { .. } => Some(REST_XML_CONTENT_TYPE),
-                Body::Document | Body::Member(_) | Body::Text(_) | Body::Empty => None,
+                Body::Document
+                | Body::Member(_)
+                | Body::Text(_)
+                | Body::XmlDocument { .. }
+                | Body::Empty => None,
             },
         })
     }
@@ -504,6 +519,19 @@ impl Rest {
                         members.insert(member.to_string(), document);
                     }
                 }
+                // The body IS the operation's output document, carried as XML: the
+                // members that document holds are the answer's own, so they are reported
+                // beside the ones the status and the headers carry — the same reading
+                // [`Body::Document`] has of a JSON one. A body that is no XML document at
+                // all carries no member of this operation's, and nothing is invented for
+                // one.
+                Body::XmlDocument { lists } => {
+                    if let Some(Value::Object(carried)) =
+                        super::xml_body::answered(&answered.payload, lists)
+                    {
+                        members.extend(carried);
+                    }
+                }
             }
         }
         Value::Object(members)
@@ -550,7 +578,7 @@ impl Rest {
             Body::Member(member) | Body::Text(member) | Body::XmlMember { member, .. } => {
                 Some(member)
             }
-            Body::Document | Body::Empty => None,
+            Body::Document | Body::XmlDocument { .. } | Body::Empty => None,
         }
     }
 }

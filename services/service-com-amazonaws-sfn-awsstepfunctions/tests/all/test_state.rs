@@ -290,25 +290,25 @@ async fn test_state_answers_what_the_single_state_produced() {
             error: Some("States.Runtime"),
         },
         StateCase {
-            // Only a REFERENCE path "can identify only a single node": a wildcard
-            // walks every child, so it is refused rather than answered with whichever
-            // child the document happens to carry.
-            case: "a wildcard is not a reference path",
+            // A field that takes a PATH takes a JSONPath, and a wildcard names every
+            // child of the value it is applied to: the path selects the LIST of those
+            // children, which is what the state is then run on.
+            case: "a wildcard selects the list of every member",
             definition: r#"{"Type":"Pass","InputPath":"$.*","End":true}"#,
             input: Some(r#"{"only":1}"#),
-            status: "FAILED",
-            output: None,
+            status: "SUCCEEDED",
+            output: Some("[1]"),
             next_state: None,
-            error: Some("States.Runtime"),
+            error: None,
         },
         StateCase {
-            case: "a wildcard subscript is not a reference path",
+            case: "a wildcard subscript selects the list of every entry",
             definition: r#"{"Type":"Pass","InputPath":"$[*]","End":true}"#,
-            input: Some("[1]"),
-            status: "FAILED",
-            output: None,
+            input: Some("[1,2]"),
+            status: "SUCCEEDED",
+            output: Some("[1,2]"),
             next_state: None,
-            error: Some("States.Runtime"),
+            error: None,
         },
         StateCase {
             // A union selects as many nodes as it lists, and a path's text does not

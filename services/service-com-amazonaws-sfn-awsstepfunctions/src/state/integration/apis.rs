@@ -450,15 +450,12 @@ pub const APIS: &[Api] = &[
 /// here. Each entry's wire facts are stated beside the operations it is called for, in a
 /// file of that service's own, for the reason [`APIS`] is one list: those facts are the
 /// invoked model's, which this crate cannot read.
-///
-/// Amazon S3 is not here: the set of its operations a call is made for is narrower than
-/// the operations its bindings carry ([`S3_SDK_OPERATIONS`]), so [`read`] reaches its
-/// entry through that reading rather than through this table.
 pub(super) static AWS_SDK_APIS: &[&Api] = &[
     &cloudfront::CLOUDFRONT_API,
     &account::ACCOUNT_API,
     &apigatewayv2::APIGATEWAYV2_API,
     &rds::RDS_API,
     &ec2::EC2_API,
+    &s3::S3_API,
     &secretsmanager::SECRETSMANAGER_API,
 ];

@@ -368,11 +368,7 @@ fn a_resource_names_the_call_its_action_does() {
 /// discoverable against something.
 #[test]
 fn both_names_of_every_called_service_are_the_same_letters() {
-    for api in APIS
-        .iter()
-        .chain(std::iter::once(&S3_API))
-        .chain(AWS_SDK_APIS.iter().copied())
-    {
+    for api in APIS.iter().chain(AWS_SDK_APIS.iter().copied()) {
         let case = api.namespace;
         // The AWS SDK family's `Resource` names the service by its SDK id lower-cased
         // ([`Api::sdk_token`]), so the name its errors carry is that same token with the

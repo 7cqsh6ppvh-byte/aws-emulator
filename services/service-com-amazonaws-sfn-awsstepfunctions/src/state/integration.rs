@@ -858,6 +858,18 @@ pub enum Body {
         /// The list members of that document ([`Lists`]).
         lists: Lists,
     },
+    /// Every member no path, query or header binding carries, as one XML DOCUMENT: what
+    /// a `restXml` service's ANSWER carries the operation's whole output as, rooted in
+    /// the element that output shape names. The members that document holds are the
+    /// answer's own, so they are reported beside the ones the status and the headers
+    /// carry rather than under a member of their own — the same reading
+    /// [`Body::Document`] has of a JSON one.
+    XmlDocument {
+        /// The WRAPPED list members of that document ([`Lists`]). A FLATTENED list
+        /// (`xmlFlattened`) sits under no wrapper at all, and is reported as the list it
+        /// is by its own member's kind instead ([`member_kinds::Kind::Flattened`]).
+        lists: Lists,
+    },
     /// Nothing: every member of this operation is bound somewhere else.
     Empty,
 }
@@ -1228,23 +1240,81 @@ pub const PUT_OBJECT_OPERATION: &str = "PutObject";
 const HEAD_BUCKET_OPERATION: &str = "HeadBucket";
 /// See [`HEAD_BUCKET_OPERATION`].
 const DELETE_OBJECT_OPERATION: &str = "DeleteObject";
+/// See [`HEAD_BUCKET_OPERATION`].
+const HEAD_OBJECT_OPERATION: &str = "HeadObject";
+/// See [`HEAD_BUCKET_OPERATION`].
+const COPY_OBJECT_OPERATION: &str = "CopyObject";
+/// See [`HEAD_BUCKET_OPERATION`].
+const LIST_BUCKETS_OPERATION: &str = "ListBuckets";
 
-/// The S3 operations a `Task` state's AWS SDK integration call IS made for.
+/// The members of one integration's ANSWER whose kind is not the text its wire form
+/// carried, each with the kind the invoked model gives it ([`member_kinds::Kinds`]).
 ///
-/// Each is an operation whose answer this emulator reads as the operation's own
-/// output: `GetObject` binds the object's bytes as its output's `httpPayload`, and
-/// `PutObject`, `HeadBucket` and `DeleteObject` answer no body at all, so the headers
-/// their answers carry ARE their output members. A LISTING's answer is a restXml
-/// document whose elements this emulator does not read as that operation's output
-/// members, so a `Task` naming it is reported as work nothing was run for rather than
-/// answered with that document's text — the dataset read that DOES consume it reads the
-/// text itself ([`super::item_reader`]).
-const S3_SDK_OPERATIONS: &[&str] = &[
-    GET_OBJECT_OPERATION,
-    PUT_OBJECT_OPERATION,
-    HEAD_BUCKET_OPERATION,
-    DELETE_OBJECT_OPERATION,
+/// Keyed by the service's ARN namespace and the OPERATION the `Resource`'s action named,
+/// because what a member of an answer holds is the invoked OPERATION's own fact however
+/// the `Resource` spelled the action that named it. An integration with no entry carries
+/// no such member: an AWS JSON answer gives every member its own type, and the REST
+/// answers bound here that carry text alone are text throughout.
+///
+/// Amazon S3's are read from its own model
+/// (`smithy_query(query="operation",operation="ListObjectsV2,HeadObject,GetObject,
+/// DeleteObject,HeadBucket",model_path="services/service-com-amazonaws-s3-amazons3/
+/// smithy-model/com-amazonaws-s3-amazons3.json")`): the listing's `Contents` and
+/// `CommonPrefixes` are `xmlFlattened` lists and its `KeyCount` and `MaxKeys` are
+/// integers beside the `IsTruncated` boolean, each entry of `Contents` carries the
+/// object's `Size` (a long, `smithy_query(query="shape",shape="Object")`), `HeadObject`
+/// and `GetObject` bind `ContentLength` (a long) and `LastModified` (an instant, in the
+/// `http-date` form a header carries) with the `DeleteMarker` and `BucketKeyEnabled`
+/// booleans and the `MissingMeta`, `PartsCount` and `TagCount` integers, `DeleteObject`
+/// binds the same `DeleteMarker`, and `HeadBucket` binds the `AccessPointAlias` boolean.
+const ANSWER_KINDS: &[(&str, member_kinds::Kinds)] = &[
+    (
+        S3_LIST_OBJECTS_INTEGRATION,
+        &[
+            ("Contents", member_kinds::Kind::Flattened),
+            ("CommonPrefixes", member_kinds::Kind::Flattened),
+            ("KeyCount", member_kinds::Kind::Number),
+            ("MaxKeys", member_kinds::Kind::Number),
+            ("Size", member_kinds::Kind::Number),
+            ("IsTruncated", member_kinds::Kind::Flag),
+        ],
+    ),
+    (S3_HEAD_OBJECT_INTEGRATION, S3_OBJECT_METADATA_KINDS),
+    (S3_GET_OBJECT_INTEGRATION, S3_OBJECT_METADATA_KINDS),
+    (
+        S3_DELETE_OBJECT_INTEGRATION,
+        &[("DeleteMarker", member_kinds::Kind::Flag)],
+    ),
+    (
+        S3_HEAD_BUCKET_INTEGRATION,
+        &[("AccessPointAlias", member_kinds::Kind::Flag)],
+    ),
 ];
+
+/// The kinds the two reads of one object's metadata share: `HeadObject`'s output is
+/// `GetObject`'s "except that there is no response body", so the members their answers
+/// carry are the same members of the same kinds.
+const S3_OBJECT_METADATA_KINDS: member_kinds::Kinds = &[
+    ("ContentLength", member_kinds::Kind::Number),
+    ("MissingMeta", member_kinds::Kind::Number),
+    ("PartsCount", member_kinds::Kind::Number),
+    ("TagCount", member_kinds::Kind::Number),
+    ("DeleteMarker", member_kinds::Kind::Flag),
+    ("BucketKeyEnabled", member_kinds::Kind::Flag),
+    ("LastModified", member_kinds::Kind::HttpDate),
+];
+
+/// The integrations [`ANSWER_KINDS`] states those kinds for, as that table is keyed:
+/// S3's own namespace and the operation named.
+const S3_LIST_OBJECTS_INTEGRATION: &str = "s3:ListObjectsV2";
+/// See [`S3_LIST_OBJECTS_INTEGRATION`].
+const S3_HEAD_OBJECT_INTEGRATION: &str = "s3:HeadObject";
+/// See [`S3_LIST_OBJECTS_INTEGRATION`].
+const S3_GET_OBJECT_INTEGRATION: &str = "s3:GetObject";
+/// See [`S3_LIST_OBJECTS_INTEGRATION`].
+const S3_DELETE_OBJECT_INTEGRATION: &str = "s3:DeleteObject";
+/// See [`S3_LIST_OBJECTS_INTEGRATION`].
+const S3_HEAD_BUCKET_INTEGRATION: &str = "s3:HeadBucket";
 
 /// The member a dataset read reports the answer's BODY under: `GetObject`'s own
 /// `Body`, which that operation binds as its `httpPayload`, and — for the listing,
@@ -1260,7 +1330,11 @@ pub const DATASET_BODY: &str = "Body";
 /// conversion — only where the request goes and how the answer's body comes back.
 #[must_use]
 pub fn dataset_call(operation: &str) -> Option<Call> {
-    let rest = S3_API.rest(operation)?;
+    // The LISTING a dataset read makes is bound apart from the one a `Task` state's own
+    // call is ([`s3::S3_DATASET_REST`]): the reader reads the listing's document itself,
+    // so its answer comes back as that document's TEXT rather than as the operation's
+    // output members. Every other dataset call is bound exactly as the task's is.
+    let rest = s3::dataset_rest(operation).or_else(|| S3_API.rest(operation))?;
     Some(Call {
         api: &S3_API,
         // S3 is reached through the AWS SDK family alone, which is the family a dataset
@@ -1276,6 +1350,9 @@ pub fn dataset_call(operation: &str) -> Option<Call> {
         form_maps: &[],
         sdk_envelope: false,
         epoch_millis: &[],
+        // Nothing reports this answer as a state's result, so its members are read by the
+        // reader that asked for them rather than reported as the operation's own.
+        answer_kinds: &[],
         targets: None,
         invokes: None,
         endpoint: None,
@@ -1346,6 +1423,11 @@ pub struct Call {
     /// reports in whole epoch milliseconds ([`EPOCH_MILLIS_MEMBERS`]). Empty for every
     /// call that converts nothing.
     pub epoch_millis: &'static [&'static str],
+    /// The members of this call's RESPONSE whose kind is not the text its wire form
+    /// carried — a header field, an element of an XML document — each reported as the
+    /// value the invoked model types it as ([`ANSWER_KINDS`]). Empty for every call whose
+    /// answer carries each member as the value it is.
+    pub answer_kinds: member_kinds::Kinds,
     /// Where this call's request names the resource it acts ON, for the integrations
     /// whose target is named by the request ([`TARGET_RESOURCES`]); `None` for a call
     /// no such entry is carried for.
@@ -2349,7 +2431,7 @@ pub fn read(resource: &str) -> Result<Call, String> {
     // service's ARN namespace, the AWS SDK one by the name the SDKs give it
     // ([`Api::sdk_token`]), and two services are reached through the AWS SDK family
     // ALONE ([`sdk_or_optimized_api`]).
-    let api = sdk_or_optimized_api(aws_sdk, service, action, &shown)?;
+    let api = sdk_or_optimized_api(aws_sdk, service, &shown)?;
     // The run-a-job pattern is performed for the integrations [`RUN_A_JOB`] names
     // the reporting and stopping calls of; the callback pattern waits for a
     // `SendTaskSuccess` nothing inside the execution makes.
@@ -2428,6 +2510,9 @@ pub fn read(resource: &str) -> Result<Call, String> {
             api.sdk_id
         ));
     }
+    // What KIND each member of the ANSWER is, is the invoked operation's own fact, so it
+    // holds for both families: the entry is read under the operation named.
+    let answer_kinds = kinds_of(ANSWER_KINDS, &format!("{}:{operation}", api.namespace));
     Ok(Call {
         api,
         // Which family the `Resource` read as is what names a refusal of this call.
@@ -2449,6 +2534,7 @@ pub fn read(resource: &str) -> Result<Call, String> {
         // family's is the invoked operation's own members.
         sdk_envelope: !aws_sdk,
         epoch_millis,
+        answer_kinds,
         // What the call acts ON is the same resource whichever family named it, so
         // the entry is read for both.
         targets: TARGET_RESOURCES
@@ -2474,33 +2560,17 @@ pub fn read(resource: &str) -> Result<Call, String> {
 /// A service AWS publishes no OPTIMIZED integration for is named by the family's own
 /// token and by nothing else, so `arn:aws:states:::<its namespace>:<action>` names no
 /// `Task` state's work: those services' wire facts are stated apart from [`APIS`] — the
-/// table the optimized family is looked up in — and are reached here. Amazon S3's
-/// `Resource` of that form is a `Map` state's `ItemReader` and `ResultWriter` instead,
-/// which read and write their dataset through [`dataset_call`].
+/// table the optimized family is looked up in — and are reached here. Amazon S3 is one of
+/// them: a `Resource` of that form names a `Map` state's `ItemReader` or `ResultWriter`
+/// instead, which read and write their dataset through [`dataset_call`].
 ///
-/// `action` is the action the `Resource` named, for the one service whose set of CALLED
-/// operations is narrower than the operations its bindings carry; `shown` is the
-/// `Resource` as a cause may echo it ([`super::asl::echoed`]).
+/// `shown` is the `Resource` as a cause may echo it ([`super::asl::echoed`]).
 fn sdk_or_optimized_api(
     aws_sdk: bool,
     service: &str,
-    action: &str,
     shown: &str,
 ) -> Result<&'static Api, String> {
-    // S3 is called only for the operations whose ANSWER this emulator reads as that
-    // operation's own output members.
-    if aws_sdk && service == S3_API.sdk_token() {
-        let named = operation_of(action);
-        if !S3_SDK_OPERATIONS.contains(&named.as_str()) {
-            return Err(format!(
-                "'{shown}' names the '{named}' operation of {}, whose answer this emulator does \
-                 not read as that operation's own output members, so nothing was run for it",
-                S3_API.sdk_id
-            ));
-        }
-        return Ok(&S3_API);
-    }
-    // Every other service reached through the AWS SDK family alone is looked up in the
+    // Every service reached through the AWS SDK family alone is looked up in the
     // table of those services, under that family's own token for it. Each is called for
     // the operations its own bindings carry, which the REST reading below holds every
     // operation of a REST service to ([`read`]); an AWS JSON or FORM service in it binds
@@ -2607,6 +2677,7 @@ fn http_invoke(shown: &str, action: &str) -> Result<Call, String> {
         form_maps: &[],
         sdk_envelope: false,
         epoch_millis: &[],
+        answer_kinds: &[],
         targets: None,
         invokes: None,
         endpoint: Some(EndpointTask::Http),
@@ -2665,6 +2736,9 @@ fn direct_invocation(function: &str, shown: &str) -> Result<Call, String> {
         // the optimized integration reports ([`reported_result`]).
         sdk_envelope: false,
         epoch_millis: &[],
+        // The function's own payload is the answer, read as the document it holds rather
+        // than as members of an operation's output.
+        answer_kinds: &[],
         targets: TARGET_RESOURCES
             .iter()
             .find(|entry| entry.integration == LAMBDA_INVOKE_INTEGRATION),
@@ -2713,6 +2787,19 @@ fn form_maps_of(integration: &str) -> &'static [FormMap] {
         .iter()
         .find(|(named, _)| *named == integration)
         .map_or(&[][..], |(_, maps)| *maps)
+}
+
+/// The member KINDS `table` names for `integration`, and none for one with no entry —
+/// the same reading again, over what the invoked model types each member of an answer as
+/// ([`member_kinds::Kinds`]).
+fn kinds_of(
+    table: &'static [(&'static str, member_kinds::Kinds)],
+    integration: &str,
+) -> member_kinds::Kinds {
+    table
+        .iter()
+        .find(|(named, _)| *named == integration)
+        .map_or(&[][..], |(_, kinds)| *kinds)
 }
 
 /// The call that reports the job `job` started under `job_id`, and its request.
@@ -2887,6 +2974,7 @@ fn pattern_call(api: &'static Api, family: Family, operation: &str) -> Call {
         form_maps: &[],
         sdk_envelope: false,
         epoch_millis: &[],
+        answer_kinds: &[],
         targets: None,
         invokes: None,
         endpoint: None,
@@ -2948,7 +3036,7 @@ pub fn called_work(resource_type: &str, action: &str) -> Option<(&'static str, S
         Some((AWS_SDK_SEGMENT, service)) => (true, service),
         _ => (false, resource_type),
     };
-    let api = sdk_or_optimized_api(aws_sdk, service, action, resource_type).ok()?;
+    let api = sdk_or_optimized_api(aws_sdk, service, resource_type).ok()?;
     Some((api.sdk_id, operation_of(action)))
 }
 
@@ -3836,12 +3924,19 @@ pub async fn call_api_as(
                 Ok(document) => match function_error(call, &document, &answered.payload) {
                     Some(failed) => Err(failed),
                     None if call.invokes.is_some() => Ok(invocation_payload(call, &document)),
-                    None if call.sdk_envelope => Ok(with_sdk_envelope(
-                        in_epoch_millis(document, call.epoch_millis),
-                        &answered,
-                        call.rest,
-                    )),
-                    None => Ok(in_epoch_millis(document, call.epoch_millis)),
+                    None => {
+                        // Each member the answer carried as TEXT — a header field, an
+                        // element of an XML document — is reported as the value the
+                        // invoked model types it as ([`in_kinds`]), so what the state
+                        // reads is that operation's own output member rather than the
+                        // text its wire form carried.
+                        let document =
+                            in_epoch_millis(in_kinds(document, call.answer_kinds), call.epoch_millis);
+                        match call.sdk_envelope {
+                            true => Ok(with_sdk_envelope(document, &answered, call.rest)),
+                            false => Ok(document),
+                        }
+                    }
                 },
                 other => other,
             }
@@ -4537,6 +4632,11 @@ mod api_gateway;
 /// The BODY of a call to a service whose protocol carries a payload member as an XML
 /// document.
 mod xml_body;
+
+/// What KIND the invoked model gives a member of an answer whose wire form is text, and
+/// the reading of that text as the value the member is.
+mod member_kinds;
+pub use member_kinds::*;
 
 /// How one call's REQUEST is rendered for the wire: the invoked operation's own
 /// document, the HTTP request a REST protocol binds it to, and the fields a FORM

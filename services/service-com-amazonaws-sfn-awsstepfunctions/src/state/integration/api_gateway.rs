@@ -212,6 +212,7 @@ pub(super) fn read_invoke(
         form_maps: &[],
         sdk_envelope: false,
         epoch_millis: &[],
+        answer_kinds: &[],
         targets: None,
         invokes: None,
         endpoint: Some(EndpointTask::ApiGateway),
