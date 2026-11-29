@@ -33,6 +33,20 @@
 //!   for: an alarm fires because every datapoint of its evaluation range breached, so a
 //!   capacity computed from the newest of them alone would leave the metric past the target for
 //!   the rest of the same breach.
+//! * that capacity is an ABSOLUTE capacity, so it belongs to the capacity the series it was
+//!   computed from was MEASURED at: a measurement the evaluation read over a span the policy
+//!   moved the capacity during or after still reports the series at the capacity that movement
+//!   started from, so it asks for no more than that movement already delivered and the control
+//!   loop comes to REST rather than re-applying the same correction until the registered
+//!   `MaxCapacity` absorbs it
+//!   ([`a_measurement_taken_before_the_policys_own_movement_moves_nothing`]).
+//!
+//! * that capacity is an ABSOLUTE capacity, so it belongs to the capacity the series it was
+//!   computed from was MEASURED at: a reading a movement of the target has already been made for
+//!   goes on asking for the capacity that movement provided, which is what makes a CLOSED loop —
+//!   one whose series responds to the capacity under it — converge on the fixed point its target
+//!   value states and come to rest there instead of walking on to the registered `MaxCapacity`
+//!   ([`converges_and_rests`]).
 //!
 //! Every case goes through the front door a client uses — the table, the target, the policy,
 //! the alarm state and the read-back of the provisioned capacity are all requests. The only
@@ -1892,4 +1906,223 @@ async fn a_withheld_reading_is_answered_at_the_capacity_it_was_measured_at() {
             activities(&emulator, &target, case).await,
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// A CLOSED loop converges on the capacity the target value asks for, and stops
+// ---------------------------------------------------------------------------
+//
+// The whole control loop over a series that RESPONDS to the capacity, which is what a client
+// sizing a resource with target tracking has: the series each row publishes is the load it offers
+// divided by the capacity serving it, so once the policy has moved the capacity to the fixed
+// point of `current * measured / TargetValue` the series reads the target value itself.
+//
+// From there the loop is at REST, and it stays at rest for as long as the metric is held there:
+// the metric is on neither side of the thresholds the pair of alarms watches, so nothing new is
+// triggered, and the breach the policy already answered goes on reporting the reading the
+// evaluation that raised it graded — a reading taken at the capacity the resource held BEFORE
+// that movement, which asks for exactly the capacity the movement set. So the invocations a
+// standing `ALARM` goes on raising ask for nothing, and the capacity the client reads is the
+// fixed point. `MaxCapacity` is a bound and not a destination: a loop that answered its own
+// earlier reading against the capacity that reading had already bought would climb to that bound
+// on every invocation and report the client's own safety limit as where the metric settled, which
+// is why each row asserts the capacity it rests at is strictly INSIDE the window it registered.
+//
+// Each row is its own test, so the rows wait for their clocks side by side, and each watches for
+// longer than the cadence at which a standing alarm raises its actions again — the watch has to
+// cover an invocation beyond the one that moved the capacity for the rest to mean anything.
+
+/// How long a converged row is WATCHED, with its loop kept closed throughout.
+///
+/// Longer than the span an alarm that HOLDS `ALARM` raises the actions its state names again in,
+/// so the watch covers at least one invocation of the policy after the one that moved the
+/// capacity. Nothing in the emulator sleeps for it: the watch is this test re-reading the
+/// resource and publishing what the capacity it reads produces.
+const CONVERGED_WATCH: Duration = Duration::from_secs(70);
+
+/// How often that watch reads the capacity and publishes the reading it produces.
+const CONVERGED_POLL: Duration = Duration::from_secs(1);
+
+/// One closed loop to pin: the load it offers, and where that load comes to rest.
+struct ConvergenceRow {
+    /// The resource, the window it is registered with, the target value, the direction the first
+    /// breach drives, the reading the series takes at the capacity it starts from
+    /// (`offered_load / starting`) and the capacity the loop converges on.
+    row: ExecutionRow,
+    /// The load the published series divides by the capacity serving it — the quantity a closed
+    /// loop holds constant while the capacity under it moves.
+    offered_load: f64,
+}
+
+/// The rows differ along what the rule generalises over: the direction the loop converges from
+/// (a scale out and a scale in), the load offered, the target value, the capacity the resource
+/// starts at, and where the fixed point sits in the registered window.
+const CONVERGENCE_CATALOG: &[ConvergenceRow] = &[
+    // The shape a client sizing an ECS service has: a load of 400 against a 50% target rests at
+    // 400 / 50 = 8 tasks, reached from 2 (where the series reads 200). A loop that re-answered
+    // that 200 would ask for 32 and be held at the ceiling of 20.
+    ConvergenceRow {
+        row: ExecutionRow {
+            case: "a load of 400 converging on a 50% target",
+            tracked: Tracked::EcsCpu,
+            starting: 2,
+            min: 1,
+            max: 20,
+            target_value: 50.0,
+            measured: 200.0,
+            direction: Direction::Out,
+            capacity: 8,
+        },
+        offered_load: 400.0,
+    },
+    // Another load and another target, from a single task: 240 against 60% rests at 4 tasks.
+    ConvergenceRow {
+        row: ExecutionRow {
+            case: "a load of 240 converging on a 60% target",
+            tracked: Tracked::EcsCpu,
+            starting: 1,
+            min: 1,
+            max: 10,
+            target_value: 60.0,
+            measured: 240.0,
+            direction: Direction::Out,
+            capacity: 4,
+        },
+        offered_load: 240.0,
+    },
+    // Converging DOWNWARD: a load of 100 on 20 tasks reads 5%, under the buffered target the
+    // scale-in alarm watches, and rests at 100 / 50 = 2 tasks. A loop that re-answered that 5%
+    // from the two tasks it bought would ask for one and sit on the floor.
+    ConvergenceRow {
+        row: ExecutionRow {
+            case: "a load of 100 converging down onto a 50% target",
+            tracked: Tracked::EcsCpu,
+            starting: 20,
+            min: 1,
+            max: 40,
+            target_value: 50.0,
+            measured: 5.0,
+            direction: Direction::In,
+            capacity: 2,
+        },
+        offered_load: 100.0,
+    },
+];
+
+/// The reading a load of `offered` produces at `capacity` units serving it.
+fn reading_at(offered: f64, capacity: i64) -> f64 {
+    offered / f64::from(i32::try_from(capacity.max(1)).unwrap_or(i32::MAX))
+}
+
+/// Publish ONE datapoint of the tracked series, stamped at the instant of the call, the way a
+/// client publishing what it measures right now publishes it.
+async fn publish_reading(emulator: &Emulator, resource: &str, value: f64, case: &str) {
+    let (status, body) = emulator
+        .call_cloudwatch(
+            "PutMetricData",
+            json!({
+                "Namespace": ANSWERED_NAMESPACE,
+                "MetricData": [{
+                    "MetricName": ANSWERED_METRIC,
+                    "Dimensions": [{"Name": "Resource", "Value": resource}],
+                    "Value": value,
+                }],
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected PutMetricData to answer 200, got {status} {body:?}"
+    );
+}
+
+/// Drive one closed loop: converge, then hold the metric at the target and watch.
+async fn converges_and_rests(converging: &ConvergenceRow) {
+    let row = &converging.row;
+    let case = row.case;
+    let emulator = Emulator::empty();
+    let resource = "tracked";
+    let resource_id = given_resource(&emulator, row, resource).await;
+    let target = target_of(row, &resource_id);
+    register_window(&emulator, &target, (row.min, row.max), case).await;
+    put_answered_policy(&emulator, row, &target, resource).await;
+
+    // The row's own arithmetic, stated as the test reads it: the load it offers reads the target
+    // value exactly at the capacity it converges on, and that capacity is inside the window it
+    // registered rather than at either bound.
+    let at_rest = reading_at(converging.offered_load, row.capacity);
+    assert!(
+        (at_rest - row.target_value).abs() < 1e-9,
+        "case {case:?}: expected a load of {} at {} units to read the target value {}, got \
+         {at_rest}",
+        converging.offered_load,
+        row.capacity,
+        row.target_value
+    );
+    assert!(
+        row.capacity > row.min && row.capacity < row.max,
+        "case {case:?}: expected the fixed point {} to be inside the registered window {}..{}",
+        row.capacity,
+        row.min,
+        row.max
+    );
+
+    // The load as it reads at the capacity the resource starts from, published into every window
+    // the policy's alarms grade: the breach that starts the loop.
+    publish_answered_load(&emulator, row, resource).await;
+    await_alarm(&emulator, row.direction.alarm_kind(), case).await;
+    let converged = await_capacity(&emulator, row, resource, row.capacity).await;
+    assert_eq!(
+        converged, row.capacity,
+        "case {case:?}: expected a load of {} against a target of {} to converge on {}, got \
+         {converged} (activities {:?})",
+        converging.offered_load,
+        row.target_value,
+        row.capacity,
+        activities(&emulator, &target, case).await,
+    );
+
+    // And it RESTS there with the loop kept closed: every pass reads the capacity the resource
+    // holds and publishes what that capacity makes of the offered load — the target value itself
+    // — so a loop that went on answering the reading it has already answered is caught moving
+    // the capacity inside this watch.
+    let deadline = Instant::now() + CONVERGED_WATCH;
+    loop {
+        let held = capacity_of(&emulator, row, resource).await;
+        publish_reading(
+            &emulator,
+            resource,
+            reading_at(converging.offered_load, held),
+            case,
+        )
+        .await;
+        assert_eq!(
+            held, row.capacity,
+            "case {case:?}: expected the capacity to hold at {} while the metric it produces was \
+             held at the target value {}, got {held} (alarms {:?}, activities {:?})",
+            row.capacity,
+            row.target_value,
+            alarm_states(&emulator).await,
+            activities(&emulator, &target, case).await,
+        );
+        if Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(CONVERGED_POLL).await;
+    }
+}
+
+#[tokio::test]
+async fn a_load_of_400_converges_on_eight_tasks_and_stops() {
+    converges_and_rests(&CONVERGENCE_CATALOG[0]).await;
+}
+
+#[tokio::test]
+async fn a_load_of_240_converges_on_four_tasks_and_stops() {
+    converges_and_rests(&CONVERGENCE_CATALOG[1]).await;
+}
+
+#[tokio::test]
+async fn a_load_of_100_converges_down_onto_two_tasks_and_stops() {
+    converges_and_rests(&CONVERGENCE_CATALOG[2]).await;
 }
