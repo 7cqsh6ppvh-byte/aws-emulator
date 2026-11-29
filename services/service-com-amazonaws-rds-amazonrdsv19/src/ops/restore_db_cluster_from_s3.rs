@@ -696,6 +696,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let key = (region.clone(), identifier.clone());
 
+        // Every `AssociatedRoles` entry names a role Amazon RDS has to be able to TAKE ON,
+        // exactly as the one `AddRoleToDBCluster` records does, so a role whose trust policy
+        // does not let this service assume it is the same `InvalidParameterValue` whichever
+        // call records it. Asked before the store's guard is taken, because the answer is
+        // IAM's.
+        crate::state::check_cluster_role_trust(ctx, &region, &associated_roles)
+            .await
+            .map_err(RestoreDBClusterFromS3Error::invalid_parameter_value)?;
+
         // What this restore is REFUSED for in THIS service's state, decided under the store's
         // guard — which is then released, because minting the master user's secret and
         // opening the restored cluster's engine endpoint are awaited work.

@@ -158,6 +158,46 @@ pub fn check_cluster_role_feature_names(
     Ok(())
 }
 
+/// Hold every `AssociatedRoles` entry a DB cluster is being created or restored WITH to the
+/// trust the association needs, the way `AddRoleToDBCluster` holds the one association it makes
+/// ([`crate::ops::add_role_to_db_cluster`]): the role has to be one this account's IAM holds
+/// that `rds.amazonaws.com` may assume ([`RDS_SERVICE_PRINCIPAL`]).
+///
+/// An entry is a role association exactly as that call makes one, so the question asked of it is
+/// the same one: an association lets the engine ACT UNDER the role, and a role Amazon RDS cannot
+/// take on leaves it with nothing to act under — whichever call recorded the entry. A create or
+/// restore that took such an entry would report a cluster acting under a role it can never
+/// assume, and would leave the two calls disagreeing about one association.
+///
+/// `Err` carries the sentence the FIRST entry it refuses is refused with
+/// ([`ROLE_NOT_TRUSTED_MESSAGE`], the Query API's `InvalidParameterValue`), and is answered
+/// BEFORE the feature names are held to the engine's published list
+/// ([`check_cluster_role_feature_names`]), the order that one call takes the two halves of an
+/// integration in.
+///
+/// The grounds are [`service_common::iam_role::role_is_unassumable`]'s: only an answer IAM gave
+/// refuses, so an emulator with no IAM mounted, and an answer this could not read, let the
+/// entry stand.
+pub async fn check_cluster_role_trust(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    roles: &[DBClusterAssociatedRole],
+) -> Result<(), &'static str> {
+    for role in roles {
+        if ::service_common::iam_role::role_is_unassumable(
+            ctx,
+            region,
+            &role.role_arn,
+            RDS_SERVICE_PRINCIPAL,
+        )
+        .await
+        {
+            return Err(ROLE_NOT_TRUSTED_MESSAGE);
+        }
+    }
+    Ok(())
+}
+
 /// The engine's `DBEngineDescription`, as the published engine catalogue reports it
 /// (`aurora-postgresql` → `Aurora (PostgreSQL)`), for the sentences that name the engine
 /// that way rather than by its product name ([`engine_display_name`], which is

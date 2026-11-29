@@ -682,6 +682,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.engine_version.as_deref(),
         )
         .map_err(CreateDBClusterError::invalid_parameter_combination)?;
+        // Every `AssociatedRoles` entry names a role Amazon RDS has to be able to TAKE ON,
+        // exactly as the one `AddRoleToDBCluster` records does: the entry is the same
+        // association, so a role whose trust policy does not let this service assume it is the
+        // same `InvalidParameterValue` whichever call records it — and the ROLE is answered
+        // before the feature name, the order that call takes the two halves of an integration
+        // in.
+        crate::state::check_cluster_role_trust(ctx, &region, &associated_roles)
+            .await
+            .map_err(CreateDBClusterError::invalid_parameter_value)?;
         // Every `AssociatedRoles` entry is held to the `SupportedFeatureNames` of the engine
         // version the cluster will RUN, exactly as `AddRoleToDBCluster` holds the one
         // association it makes: the entry is the same association, so a feature name that

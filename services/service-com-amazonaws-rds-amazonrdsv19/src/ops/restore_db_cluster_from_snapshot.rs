@@ -639,6 +639,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // Every `AssociatedRoles` entry names a role Amazon RDS has to be able to TAKE ON,
+        // exactly as the one `AddRoleToDBCluster` records does, so a role whose trust policy
+        // does not let this service assume it is the same `InvalidParameterValue` whichever
+        // call records it. Asked before the store's guard is taken, because the answer is
+        // IAM's.
+        crate::state::check_cluster_role_trust(ctx, &region, &associated_roles)
+            .await
+            .map_err(RestoreDBClusterFromSnapshotError::invalid_parameter_value)?;
+
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
         // 501 is the honest answer, never a fabricated cluster.
