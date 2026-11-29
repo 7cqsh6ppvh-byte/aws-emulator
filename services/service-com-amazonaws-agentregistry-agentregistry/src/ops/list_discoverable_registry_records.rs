@@ -199,6 +199,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let max_results = crate::state::page_size(input.max_results, PAGE_SIZE_BOUNDS)
             .map_err(ListDiscoverableRegistryRecordsErrorModeled::ValidationException)?;
 
+        // Resume exactly after the record the previous page stopped on, so no record
+        // is repeated or skipped. A token minted for another registry is refused.
+        //
+        // Whether the request carries a resumption token this service could have issued
+        // for the registry it NAMES is settled from the request alone: the token's own
+        // payload names a registry, and the request names one too — read out of the
+        // `RegistryIdentifier` the same way the resource the decision below is taken
+        // against is ([`crate::state::registry_id_from_identifier`]) — so nothing here
+        // needs the store. Decided for the same reason, and in the same place, as the
+        // filters and the page size above: whether a request is well formed never
+        // depends on who asked or on what the store holds, so this refusal is not
+        // pre-empted by the authorization gate or by the registry lookup.
+        let start_after = match input.next_token.as_deref() {
+            Some(token) => match decode_next_token(
+                token,
+                crate::state::registry_id_from_identifier(&input.registry_id),
+            ) {
+                Some(after) => Some(after),
+                None => {
+                    return Err(
+                        ListDiscoverableRegistryRecordsErrorModeled::ValidationException(
+                            crate::state::cannot_parse(
+                                "nextToken is not a pagination token this service issued for this registry.",
+                            ),
+                        )
+                        .into(),
+                    )
+                }
+            },
+            None => None,
+        };
+
         // Whether IAM lets this caller list this registry's discoverable records is
         // decided BEFORE the registry is resolved, so an unauthorized caller is told
         // nothing about it — not even whether it exists. The registry the request NAMES is
@@ -216,25 +248,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             &input.registry_id,
         )?;
-
-        // Resume exactly after the record the previous page stopped on, so no record
-        // is repeated or skipped. A token minted for another registry is refused.
-        let start_after = match input.next_token.as_deref() {
-            Some(token) => match decode_next_token(token, &registry.registry_id) {
-                Some(after) => Some(after),
-                None => {
-                    return Err(
-                        ListDiscoverableRegistryRecordsErrorModeled::ValidationException(
-                            crate::state::cannot_parse(
-                                "nextToken is not a pagination token this service issued for this registry.",
-                            ),
-                        )
-                        .into(),
-                    )
-                }
-            },
-            None => None,
-        };
 
         let mut matching = registry
             .discoverable_records()

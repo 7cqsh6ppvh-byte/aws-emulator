@@ -34,6 +34,11 @@
 //! resource an allow is scoped to (every resource, every registry of the account, this
 //! registry, another registry), whether the registry EXISTS, and the identifier form the
 //! request names it with.
+//!
+//! The last two tables are about what this decision does NOT pre-empt: whether a request is
+//! well formed is a property of the REQUEST, so a request outside a modelled bound, and one
+//! carrying a resumption token this service did not issue for the registry it names, is
+//! refused `400 ValidationException` whoever asked and whatever the store holds.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -926,5 +931,231 @@ async fn a_malformed_request_is_refused_before_the_authorization_decision() {
             "ValidationException",
             "case {case:?}: expected ValidationException, got {answer}"
         );
+    }
+}
+
+/// A second registry the store holds, so a resumption token this service DID issue can be
+/// replayed against a registry it was not issued for.
+const SECOND_REGISTRY: &str = "othrreg000002";
+
+/// A second discoverable record per registry: a page of one is truncated only while a
+/// record it has not served remains, and a truncated page is what carries a token.
+const SECOND_RECORD_ID: &str = "rec000000002";
+
+/// 2026-01-01T00:00:00Z, the instant the records seeded below were created.
+const SEEDED_AT_SECS: i64 = 1_767_225_600;
+
+/// `ValidationExceptionReason$CannotParse`, the reason this service states for a request
+/// value it cannot parse at all (`smithy_query(query="shape",
+/// shape="ValidationExceptionReason")`).
+const REASON_CANNOT_PARSE: &str = "CannotParse";
+
+/// The whole sentence the list read refuses a resumption token it did not issue for the
+/// registry the request names with.
+const TOKEN_NOT_ISSUED: &str =
+    "nextToken is not a pagination token this service issued for this registry.";
+
+/// A router over the identity stores and a store holding TWO registries, each with two
+/// discoverable records — so a page of one truncates in either and carries a token of its
+/// own — plus the assumed-role session every row below signs as.
+fn router_with_two_paginable_registries() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let (router, engine) = router_with_identity();
+    let seeded_at = ::aws_smithy_types::DateTime::from_secs(SEEDED_AT_SECS);
+    seed_record(
+        &engine,
+        REGISTRY,
+        Seeded::new(
+            SECOND_RECORD_ID,
+            "payments-agent",
+            "AGENT",
+            "1.0.0",
+            "APPROVED",
+            seeded_at,
+        ),
+    );
+    for record_id in [RECORD_ID, SECOND_RECORD_ID] {
+        seed_record(
+            &engine,
+            SECOND_REGISTRY,
+            Seeded::new(
+                record_id,
+                "orders-mcp",
+                "MCP",
+                "1.0.0",
+                "APPROVED",
+                seeded_at,
+            ),
+        );
+    }
+    given_session(&engine);
+    (router, engine)
+}
+
+/// The `nextToken` the list read of `registry` mints for a page of one: a token this
+/// service really issued, taken from the page it truncated rather than spelled by hand.
+async fn issued_token(router: &MultiServiceRouter, registry: &str) -> String {
+    let (status, answer) = call_as(
+        router,
+        SESSION_KEY_ID,
+        &list_path(registry),
+        &json!({ "maxResults": 1 }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {registry:?}: a first page must be served, got {status} {answer}"
+    );
+    answer["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {registry:?}: a truncated page must carry a token: {answer}"))
+        .to_string()
+}
+
+/// RULE: whether a request is well formed is a property of the REQUEST, so the list read's
+/// resumption token — which must be one this service issued for the registry the request
+/// NAMES, a comparison of the token's own payload with the identifier the request carries
+/// — is settled before the caller is authorized and before the registry is resolved: one
+/// token this service did not issue meets one answer, `400 ValidationException` with reason
+/// `CannotParse`, whoever asked and whatever the store holds, and is never pre-empted by
+/// the 403 of a caller no policy allows or the 404 of a registry the store does not hold.
+///
+/// The rows span what the rule generalises over: the form of the unissued token (a value
+/// that is no token at all, a record id, hex carrying no token payload, a token in another
+/// encoding, and a token this service DID issue for ANOTHER registry), the registry the
+/// request names (two the store holds and one it does not) and the caller (one allowed
+/// every action of this service and one no policy allows). The contrast rows are the SAME
+/// token against the registry it WAS issued for, which is well formed and therefore does
+/// meet the caller's own 403 and the store's own page.
+#[tokio::test]
+async fn a_resumption_token_is_refused_before_the_caller_is_authorized_or_the_registry_is_resolved()
+{
+    let allow_all = allow(json!("agent-registry:*"));
+    // Mint one genuine token per registry, as a caller that may read both.
+    let (minting_router, minting_engine) = router_with_two_paginable_registries();
+    given_role_policy(&minting_engine, Some(&allow_all));
+    let first_token = issued_token(&minting_router, REGISTRY).await;
+    let second_token = issued_token(&minting_router, SECOND_REGISTRY).await;
+
+    // (case, the token the request carries, the registry that token resumes in — `None`
+    // for a value this service never issued for any registry)
+    let tokens: Vec<(&str, String, Option<&str>)> = vec![
+        (
+            "a value that is no token at all",
+            "not-a-token".to_string(),
+            None,
+        ),
+        ("a record id sent as a token", RECORD_ID.to_string(), None),
+        (
+            "hex carrying no token payload",
+            "ffff".to_string(),
+            None,
+        ),
+        (
+            // `nextToken` is modelled a plain string, so a caller may send a token of any
+            // shape; one in an encoding this service does not mint tokens in is a token it
+            // did not mint.
+            "a token in another encoding",
+            "cGFnZQ".to_string(),
+            None,
+        ),
+        (
+            "a token this service issued for the first registry",
+            first_token,
+            Some(REGISTRY),
+        ),
+        (
+            "a token this service issued for the second registry",
+            second_token,
+            Some(SECOND_REGISTRY),
+        ),
+    ];
+    // (case, the registry the request names)
+    let registries: [(&str, &str); 3] = [
+        ("a registry the store holds", REGISTRY),
+        ("a second registry the store holds", SECOND_REGISTRY),
+        ("a registry the store does not hold", ABSENT_REGISTRY),
+    ];
+    // (case, the document in force on the caller, whether it allows this read)
+    let callers: [(&str, Option<Value>, bool); 2] = [
+        (
+            "a caller allowed every action of this service",
+            Some(allow_all.clone()),
+            true,
+        ),
+        ("a caller no policy allows", None, false),
+    ];
+
+    for (token_case, token, issued_for) in &tokens {
+        for (registry_case, registry) in registries {
+            for (caller_case, document, allowed) in &callers {
+                let case = format!("{token_case} against {registry_case} as {caller_case}");
+                // A fresh store, session and policy per row: no row can pass on
+                // another's write.
+                let (router, engine) = router_with_two_paginable_registries();
+                given_role_policy(&engine, document.as_ref());
+                let (status, answer) = call_as(
+                    &router,
+                    SESSION_KEY_ID,
+                    &list_path(registry),
+                    &json!({ "nextToken": token }),
+                )
+                .await;
+
+                if *issued_for == Some(registry) {
+                    // The token names a position in the registry the request names, so the
+                    // request is well formed and the answer is the caller's and the store's.
+                    if *allowed {
+                        assert_eq!(
+                            status, 200,
+                            "case {case:?}: a token issued for this registry must resume it, \
+                             got {status} {answer}"
+                        );
+                        assert!(
+                            answer.get("registryRecords").is_some(),
+                            "case {case:?}: a served page must report registryRecords, got \
+                             {answer}"
+                        );
+                    } else {
+                        assert_refusal(
+                            &case,
+                            status,
+                            &answer,
+                            &refusal_message(
+                                "ListDiscoverableRegistryRecords",
+                                registry,
+                                &session_arn(),
+                                Refusal::DefaultDeny,
+                            ),
+                        );
+                    }
+                    continue;
+                }
+
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected 400, got {status} {answer}"
+                );
+                assert_eq!(
+                    error_code(&answer),
+                    "ValidationException",
+                    "case {case:?}: expected ValidationException, got {answer}"
+                );
+                assert_eq!(
+                    answer["reason"].as_str().unwrap_or_default(),
+                    REASON_CANNOT_PARSE,
+                    "case {case:?}: expected the CannotParse reason, got {answer}"
+                );
+                assert_eq!(
+                    stated(&answer),
+                    TOKEN_NOT_ISSUED,
+                    "case {case:?}: expected the token refusal's own sentence, got {answer}"
+                );
+                // The refusal reports no page and nothing of the registry's existence.
+                assert!(
+                    answer.get("registryRecords").is_none(),
+                    "case {case:?}: a refused read must report no registryRecords, got {answer}"
+                );
+            }
+        }
     }
 }
