@@ -167,11 +167,17 @@
 use super::types::*;
 use crate::service::archived_container::archived_picture::{picture_at, PictureBudget};
 use crate::state::{
-    date_time_millis, epoch_millis, fragment_covers_instant, service_state, FragmentCursor,
-    StoredFragment, StreamLookupError, TimestampOrigin, NO_DATA_RETENTION_MESSAGE,
+    date_time_millis, epoch_millis, fragment_covers_instant, service_state, CursorScope,
+    FragmentCursor, StoredFragment, StreamLookupError, TimestampOrigin, NO_DATA_RETENTION_MESSAGE,
     TIMESTAMP_RANGE_ORDER_MESSAGE,
 };
 use std::io::Cursor;
+
+/// The result set this operation pages over: the instants it samples across one
+/// window. The model documents this member as "the `GetImages:NextToken` from a
+/// previously truncated response", so a token any other operation minted is not
+/// one of this operation's at all.
+const SCOPE: CursorScope = CursorScope::ImagePage;
 
 /// The widest window one request may span, in milliseconds: `EndTimestamp` is
 /// documented as "If the time range between StartTimestamp and EndTimestamp is more
@@ -526,12 +532,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // Where this page starts, and over WHICH instants. A token "specifies where
             // to start paginating the next set of Images" of the query that minted it, so
-            // every member that determines that set — the stream, the selector, the
-            // window, and the sampling interval the instants are computed at — is bound
-            // into it: a continuation that re-states one of them differently names another
-            // set than the offset indexes into and is refused, and the optional interval a
-            // continuation leaves out is the one the token was minted with, never a fresh
-            // default that would collapse the set and report the walk complete.
+            // every member that determines that set — the operation whose results it is,
+            // the stream, the selector, the window, and the sampling interval the instants
+            // are computed at — is bound into it: a continuation that re-states one of them
+            // differently names another set than the offset indexes into and is refused, a
+            // token minted for another paginated operation's results is no token of this
+            // one's, and the optional interval a continuation leaves out is the one the
+            // token was minted with, never a fresh default that would collapse the set and
+            // report the walk complete.
             let (offset, interval) = match input.next_token.as_deref() {
                 None => (0, requested_interval),
                 Some(token) => {
@@ -539,7 +547,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // cut from, so it is held to the same documented floor a request's
                     // own is: a token naming an interval no sampling could have used is
                     // not one this service minted.
-                    let minted = FragmentCursor::decode(token).filter(|cursor| {
+                    let minted = FragmentCursor::decode(token, SCOPE).filter(|cursor| {
                         cursor
                             .interval_millis
                             .is_none_or(|millis| millis >= MIN_SAMPLING_INTERVAL_MILLIS)
@@ -609,6 +617,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let next_offset = offset.saturating_add(sampled.len());
             let next_token = (next_offset < instants.len()).then(|| {
                 FragmentCursor {
+                    scope: SCOPE,
                     stream_name: stream.name.clone(),
                     origin,
                     start_millis,

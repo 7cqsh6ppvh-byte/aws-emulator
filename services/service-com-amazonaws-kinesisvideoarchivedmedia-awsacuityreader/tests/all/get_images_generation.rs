@@ -29,7 +29,7 @@ use std::sync::Arc;
 use service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader as archived_media;
 
 use archived_media::state::{
-    from_epoch_millis, service_state, ArchivedStream, FragmentCursor, StoredFragment,
+    from_epoch_millis, service_state, ArchivedStream, CursorScope, FragmentCursor, StoredFragment,
     TimestampOrigin,
 };
 
@@ -1708,6 +1708,7 @@ async fn a_continuation_that_names_another_set_than_its_token_is_refused() {
     // as the interval its instants were sampled at, pointing one instant in.
     let token_sampled_at = |interval: i64| {
         FragmentCursor {
+            scope: CursorScope::ImagePage,
             stream_name: IMAGES_STREAM.to_string(),
             origin: TimestampOrigin::Producer,
             start_millis: from * 1000,
@@ -1823,6 +1824,273 @@ async fn a_continuation_that_names_another_set_than_its_token_is_refused() {
                 );
             }
             Outcome::Refused(sentence) => {
+                let (code, message) = reported(&response);
+                assert_eq!(
+                    code, INVALID_ARGUMENT,
+                    "case {case:?}: expected {INVALID_ARGUMENT}, got {code:?}"
+                );
+                assert_eq!(
+                    message, sentence,
+                    "case {case:?}: expected {sentence:?}, got {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// How a `NextToken` presented to an operation is answered.
+#[derive(Debug)]
+enum Continuation {
+    /// Served, the page resuming at this result — the fragment number for a fragment
+    /// listing, the sampled instant in milliseconds from the epoch for an image page.
+    Resumes(String),
+    /// Refused HTTP 400 `InvalidArgumentException` carrying this sentence.
+    Rejected(&'static str),
+}
+
+/// The first result a page carries, as the operation `path` addresses reports it: the
+/// fragment number of a fragment listing's first fragment, the sampled instant of an
+/// image page's first image.
+fn resumed_at(path: &str, response: &http::Response<bytes::Bytes>) -> Option<String> {
+    if path == "/listFragments" {
+        return body_json(response)["Fragments"][0]["FragmentNumber"]
+            .as_str()
+            .map(str::to_string);
+    }
+    images(response)
+        .first()
+        .map(|image| image_millis(image).to_string())
+}
+
+/// RULE: a `NextToken` is a cursor over the result set of the ONE operation whose output
+/// carried it — the model documents each paginated operation's token as its own
+/// (`ListFragmentsInput$NextToken` is "the ListFragmentsOutput$NextToken from a
+/// previously truncated response", `GetImagesInput$NextToken` "the `GetImages:NextToken`
+/// from a previously truncated response") — so a token minted by another operation is no
+/// pagination token of this one's and is refused HTTP 400 `InvalidArgumentException`,
+/// whatever stream, timestamp field or window it agrees with, while the operation that
+/// minted it resumes its own set from it.
+///
+/// The rows differ along which operation minted the token and which is presented it, and
+/// — for the cross-operation rows — along how much of the request the token already
+/// agrees with: the stream alone, the whole selector re-stated, and a token carrying no
+/// sampling interval, which is what a fragment listing's own cursor also carries.
+#[tokio::test]
+async fn a_next_token_is_a_cursor_of_the_operation_that_minted_it() {
+    let harness = harness();
+    // The image window: three instants, one sampling interval apart.
+    let images_from = producer_secs(0);
+    let images_to = images_from + 2;
+    let interval = 1_000i64;
+    // The listing window: every seeded fragment of the same stream.
+    let list_from = producer_secs(0);
+    let list_to = producer_secs(SEEDED_FRAGMENTS - 1) + 1;
+    let seeded_fragment = |index: u64| (FRAGMENT_BASE + index).to_string();
+    let producer_selector = |start_secs: i64, end_secs: i64| {
+        serde_json::json!({
+            "FragmentSelectorType": "PRODUCER_TIMESTAMP",
+            "TimestampRange": { "StartTimestamp": start_secs, "EndTimestamp": end_secs },
+        })
+    };
+
+    // The token each operation really minted, taken from its own first page.
+    let first_images = with(
+        &request(IMAGES_STREAM, "PRODUCER_TIMESTAMP", images_from, images_to, "JPEG"),
+        serde_json::json!({ "SamplingInterval": interval, "MaxResults": 1 }),
+    );
+    let response = harness.post("/getImages", &first_images).await;
+    assert_eq!(
+        response.status().as_u16(),
+        200,
+        "the first image page must be served, got {} with body {:?}",
+        response.status(),
+        String::from_utf8_lossy(response.body())
+    );
+    let image_token = body_json(&response)["NextToken"]
+        .as_str()
+        .expect("the first page of a three-instant window carries a NextToken")
+        .to_string();
+
+    let first_listing = serde_json::json!({
+        "StreamName": IMAGES_STREAM,
+        "MaxResults": 1,
+        "FragmentSelector": producer_selector(list_from, list_to),
+    });
+    let response = harness.post("/listFragments", &first_listing).await;
+    assert_eq!(
+        response.status().as_u16(),
+        200,
+        "the first fragment page must be served, got {} with body {:?}",
+        response.status(),
+        String::from_utf8_lossy(response.body())
+    );
+    let list_token = body_json(&response)["NextToken"]
+        .as_str()
+        .expect("a one-fragment page of a three-fragment archive carries a NextToken")
+        .to_string();
+
+    // A token of `scope`'s result set over the same stream and window, pointing one
+    // result in — the cursor the named operation itself would have minted.
+    let crafted = |scope: CursorScope, from_secs: i64, to_secs: i64, sampled: Option<i64>| {
+        FragmentCursor {
+            scope,
+            stream_name: IMAGES_STREAM.to_string(),
+            origin: TimestampOrigin::Producer,
+            start_millis: from_secs * 1000,
+            end_millis: to_secs * 1000,
+            offset: 1,
+            interval_millis: sampled,
+        }
+        .encode()
+    };
+
+    // (case, the operation the token is presented to, the request body, the answer)
+    let rows: Vec<(&str, &str, serde_json::Value, Continuation)> = vec![
+        (
+            "the image page's own token, back on the image page",
+            "/getImages",
+            with(
+                &request(
+                    IMAGES_STREAM,
+                    "PRODUCER_TIMESTAMP",
+                    images_from,
+                    images_to,
+                    "JPEG",
+                ),
+                serde_json::json!({ "NextToken": image_token.clone(), "MaxResults": 1 }),
+            ),
+            Continuation::Resumes((images_from * 1000 + interval).to_string()),
+        ),
+        (
+            "the fragment listing's own token, back on the fragment listing",
+            "/listFragments",
+            serde_json::json!({
+                "StreamName": IMAGES_STREAM,
+                "MaxResults": 1,
+                "NextToken": list_token.clone(),
+            }),
+            Continuation::Resumes(seeded_fragment(1)),
+        ),
+        (
+            "the image page's token on the fragment listing, with the stream alone",
+            "/listFragments",
+            serde_json::json!({
+                "StreamName": IMAGES_STREAM,
+                "MaxResults": 1,
+                "NextToken": image_token.clone(),
+            }),
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "the image page's token on the fragment listing, with its window re-stated",
+            "/listFragments",
+            serde_json::json!({
+                "StreamName": IMAGES_STREAM,
+                "MaxResults": 1,
+                "NextToken": image_token.clone(),
+                "FragmentSelector": producer_selector(images_from, images_to),
+            }),
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "an image-page token whose query named no sampling interval, on the listing",
+            "/listFragments",
+            serde_json::json!({
+                "StreamName": IMAGES_STREAM,
+                "MaxResults": 1,
+                "NextToken": crafted(CursorScope::ImagePage, list_from, list_to, None),
+                "FragmentSelector": producer_selector(list_from, list_to),
+            }),
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "the fragment listing's token on the image page, over the listing's window",
+            "/getImages",
+            with(
+                &request(
+                    IMAGES_STREAM,
+                    "PRODUCER_TIMESTAMP",
+                    list_from,
+                    list_to,
+                    "JPEG",
+                ),
+                serde_json::json!({ "NextToken": list_token.clone(), "MaxResults": 1 }),
+            ),
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "a fragment-listing token over the image page's own window, on the image page",
+            "/getImages",
+            with(
+                &request(
+                    IMAGES_STREAM,
+                    "PRODUCER_TIMESTAMP",
+                    images_from,
+                    images_to,
+                    "JPEG",
+                ),
+                serde_json::json!({
+                    "NextToken": crafted(
+                        CursorScope::FragmentListing,
+                        images_from,
+                        images_to,
+                        None,
+                    ),
+                    "MaxResults": 1,
+                }),
+            ),
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "a fragment-listing token sampled like an image page's, on the image page",
+            "/getImages",
+            with(
+                &request(
+                    IMAGES_STREAM,
+                    "PRODUCER_TIMESTAMP",
+                    images_from,
+                    images_to,
+                    "JPEG",
+                ),
+                serde_json::json!({
+                    "NextToken": crafted(
+                        CursorScope::FragmentListing,
+                        images_from,
+                        images_to,
+                        Some(interval),
+                    ),
+                    "SamplingInterval": interval,
+                    "MaxResults": 1,
+                }),
+            ),
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+    ];
+
+    for (case, path, body, answer) in rows {
+        let response = harness.post(path, &body).await;
+        let status = match answer {
+            Continuation::Resumes(_) => 200,
+            Continuation::Rejected(_) => 400,
+        };
+        assert_eq!(
+            response.status().as_u16(),
+            status,
+            "case {case:?}: expected HTTP {status}, got {} with body {:?}",
+            response.status(),
+            String::from_utf8_lossy(response.body())
+        );
+        match answer {
+            // Served from the token's own set, resumed at the token's own offset.
+            Continuation::Resumes(expected) => {
+                let resumed = resumed_at(path, &response);
+                assert_eq!(
+                    resumed,
+                    Some(expected.clone()),
+                    "case {case:?}: expected the page to resume at {expected:?}, got {resumed:?}"
+                );
+            }
+            Continuation::Rejected(sentence) => {
                 let (code, message) = reported(&response);
                 assert_eq!(
                     code, INVALID_ARGUMENT,

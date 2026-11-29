@@ -124,9 +124,15 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    date_time_millis, service_state, to_date_time, FragmentCursor, StreamLookupError,
+    date_time_millis, service_state, to_date_time, CursorScope, FragmentCursor, StreamLookupError,
     TimestampOrigin, TIMESTAMP_RANGE_ORDER_MESSAGE,
 };
+
+/// The result set this operation pages over: its own listing's matching
+/// fragments. The model documents this member as
+/// "the ListFragmentsOutput$NextToken from a previously truncated response", so
+/// a token any other operation minted is not one of this operation's at all.
+const SCOPE: CursorScope = CursorScope::FragmentListing;
 
 /// The page size `ListFragments` uses when the request names no `MaxResults`.
 ///
@@ -270,13 +276,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Where this page starts, and what it selects on: the token when the
-        // request continues a previous page, else the request's own selector. A
-        // continuation that re-states the selector must re-state the one the
-        // token was issued for: another stream or range names another listing
-        // than the token's offset indexes into.
+        // request continues a previous page, else the request's own selector. The
+        // token must be one THIS operation minted — a token of another
+        // paginated operation's result set indexes into a differently computed
+        // set and is no pagination token here — and a continuation that
+        // re-states the selector must re-state the one the token was issued
+        // for: another stream or range names another listing than the token's
+        // offset indexes into.
         let cursor = match input.next_token.as_deref() {
             Some(token) => {
-                let Some(cursor) = FragmentCursor::decode(token) else {
+                let Some(cursor) = FragmentCursor::decode(token, SCOPE) else {
                     return Err(invalid("NextToken is not a valid pagination token".to_string()));
                 };
                 if cursor.stream_name != stream.name {
@@ -313,6 +322,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(invalid(TIMESTAMP_RANGE_ORDER_MESSAGE.to_string()));
                 }
                 FragmentCursor {
+                    scope: SCOPE,
                     stream_name: stream.name.clone(),
                     origin,
                     start_millis,

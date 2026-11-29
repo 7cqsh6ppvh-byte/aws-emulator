@@ -1410,20 +1410,64 @@ pub enum StreamLookupError {
     NotFound(String),
 }
 
+/// WHICH operation's result set a [`FragmentCursor`] indexes into.
+///
+/// Each paginated operation documents its `NextToken` as its OWN output's
+/// (`ListFragmentsOutput$NextToken` for a fragment listing, `GetImages:NextToken`
+/// for a page of images), so the two token families are disjoint even when both
+/// name the same stream and window: a listing's offset counts matching
+/// fragments, an image page's counts sampled instants. The scope is encoded into
+/// every token and checked on every decode, so a token one operation minted is
+/// not readable as the other's cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorScope {
+    /// A page of one stream's matching archived fragments: the set
+    /// `ListFragments` enumerates.
+    FragmentListing,
+    /// A page of the instants sampled across one window: the set `GetImages`
+    /// renders images for.
+    ImagePage,
+}
+
+impl CursorScope {
+    /// The value this scope is written into a token under.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FragmentListing => "fragments",
+            Self::ImagePage => "images",
+        }
+    }
+
+    /// The scope a token carries, or `None` when the value is not one this
+    /// service writes.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "fragments" => Some(Self::FragmentListing),
+            "images" => Some(Self::ImagePage),
+            _ => None,
+        }
+    }
+}
+
 /// A pagination cursor over one stream's archive, carried in `NextToken`.
 ///
 /// Self-describing, so a replayed token continues where the previous page
 /// stopped without the service holding per-token server state: it carries
 /// EVERY request member that determines the result set its offset indexes into
-/// — the stream it was issued for, the selector the first page used (the model
-/// makes `FragmentSelector` optional precisely because a continuation re-uses
-/// the selector the token remembers), and, for a page of sampled instants, the
-/// sampling interval those instants were computed at — plus the offset the next
-/// page starts at. A token "specifies where to start paginating the next set"
-/// of ONE query's results, so a continuation is served against the set the
-/// token names, never against a differently shaped one.
+/// — the operation whose results that set is, the stream it was issued for, the
+/// selector the first page used (the model makes `FragmentSelector` optional
+/// precisely because a continuation re-uses the selector the token remembers),
+/// and, for a page of sampled instants, the sampling interval those instants
+/// were computed at — plus the offset the next page starts at. A token
+/// "specifies where to start paginating the next set" of ONE query's results,
+/// so a continuation is served against the set the token names, never against a
+/// differently shaped one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FragmentCursor {
+    /// The operation whose result set this cursor's offset indexes into.
+    pub scope: CursorScope,
     /// The name of the stream the token was issued for.
     pub stream_name: String,
     /// The timestamp field the first page selected on.
@@ -1451,6 +1495,7 @@ impl FragmentCursor {
     #[must_use]
     pub fn encode(&self) -> String {
         let mut json = ::serde_json::json!({
+            "p": self.scope.as_str(),
             "s": self.stream_name,
             "o": self.origin.as_str(),
             "f": self.start_millis,
@@ -1465,13 +1510,26 @@ impl FragmentCursor {
         ::aws_smithy_types::base64::encode(json.to_string())
     }
 
-    /// Decode a `NextToken` produced by [`Self::encode`], or `None` when it is
-    /// not one.
+    /// Decode a `NextToken` [`Self::encode`] produced FOR `scope`, or `None`
+    /// when it is not one.
+    ///
+    /// The scope is part of what makes a token this cursor: each operation's
+    /// `NextToken` is documented as its own output's, so a token minted for
+    /// another operation's result set — whatever stream and window it names — is
+    /// no pagination token of the caller's operation and decodes to nothing.
+    /// A cursor that comes back therefore always carries `scope`: the caller has
+    /// no second check to make, and the field is what a page's next cursor is
+    /// minted under.
     #[must_use]
-    pub fn decode(token: &str) -> Option<Self> {
+    pub fn decode(token: &str, scope: CursorScope) -> Option<Self> {
         let raw = ::aws_smithy_types::base64::decode(token).ok()?;
         let json: ::serde_json::Value = ::serde_json::from_slice(&raw).ok()?;
+        let minted_for = CursorScope::parse(json.get("p")?.as_str()?)?;
+        if minted_for != scope {
+            return None;
+        }
         Some(Self {
+            scope: minted_for,
             stream_name: json.get("s")?.as_str()?.to_string(),
             origin: TimestampOrigin::parse(json.get("o")?.as_str()?)?,
             start_millis: json.get("f")?.as_i64()?,
