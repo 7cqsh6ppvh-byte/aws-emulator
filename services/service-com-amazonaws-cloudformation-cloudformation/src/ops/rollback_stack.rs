@@ -389,10 +389,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // stack there — the state `ContinueUpdateRollback` resumes from — and
                         // what those services are still holding is kept, because that is what
                         // a resumed rollback has to put back.
-                        stack.fail_transition(
+                        //
+                        // The rollback is STILL IN FLIGHT, though: an operation is in flight
+                        // from the call that opened it until the clock makes its conclusion
+                        // due, whichever way that conclusion went, so the failure this call's
+                        // own walk reached is HELD and reported at that instant
+                        // ([`crate::state::StoredStack::hold_failed_deployment`], which is how
+                        // a failed update reports its own failure). That is what leaves a
+                        // client watching the stack from after this call the rollback's
+                        // `UPDATE_ROLLBACK_IN_PROGRESS` status, the refused resource's own
+                        // failure event and only then the terminal status — rather than a
+                        // rollback that was over before it was answered.
+                        stack.hold_failed_deployment(
                             ::std::time::SystemTime::now(),
                             status::UPDATE_ROLLBACK_FAILED,
                             failure,
+                            // An owning service's refusal, not a pre-deployment validation's
+                            // verdict and not a diagnostic of CloudFormation's own: the
+                            // resources' own events carry it.
+                            false,
+                            false,
+                            &reverted.transitions,
                         );
                         stack.unreverted_rollback = Some(plan);
                     }

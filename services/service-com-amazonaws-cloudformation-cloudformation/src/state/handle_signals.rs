@@ -241,6 +241,7 @@ fn report_the_signal(
             &signal.status,
             &signal.unique_id,
         )),
+        None,
         resource_properties,
         operation_id,
         client_request_token,

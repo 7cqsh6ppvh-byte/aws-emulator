@@ -107,6 +107,9 @@ impl RefusedReplacement {
             physical_resource_id: self.physical_resource_id.clone(),
             status: resource_status::UPDATE_FAILED.to_string(),
             reason: Some(self.reason()),
+            // Nothing was configured: CloudFormation refused the replacement before asking
+            // the owning service for anything ([`super::detailed_status`]).
+            detailed_status: None,
             resource_properties: None,
         };
         if !rolled_back {

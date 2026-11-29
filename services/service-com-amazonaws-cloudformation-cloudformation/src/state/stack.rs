@@ -1380,6 +1380,10 @@ impl StoredStack {
             STACK_RESOURCE_TYPE,
             resource_status,
             resource_status_reason,
+            // The stack's own status change reports no detailed status of a resource's
+            // configuration: there is no resource being configured
+            // ([`super::detailed_status`]).
+            None,
             // The stack's own event reports no `ResourceProperties`: the stack is not a
             // resource the template declared properties for.
             None,
@@ -1407,6 +1411,7 @@ impl StoredStack {
         resource_type: &str,
         resource_status: &str,
         resource_status_reason: Option<String>,
+        detailed_status: Option<&'static str>,
         resource_properties: Option<String>,
         operation_id: Option<String>,
         client_request_token: Option<String>,
@@ -1422,6 +1427,7 @@ impl StoredStack {
             timestamp: at,
             resource_status: resource_status.to_string(),
             resource_status_reason,
+            detailed_status,
             resource_properties,
             client_request_token,
             // A transition, not a validation result ([`Self::record_validation_failure`]).
@@ -1466,6 +1472,7 @@ impl StoredStack {
             timestamp: at,
             resource_status: String::new(),
             resource_status_reason: None,
+            detailed_status: None,
             resource_properties: None,
             client_request_token,
             validation: Some(validation),
@@ -1694,6 +1701,7 @@ impl StoredStack {
             let physical_resource_id = event.physical_resource_id.clone();
             let status = event.status.clone();
             let reason = event.reason.clone();
+            let detailed_status = event.detailed_status;
             let resource_properties = event.resource_properties.clone();
             self.record_resource_event(
                 at,
@@ -1702,6 +1710,7 @@ impl StoredStack {
                 &resource_type,
                 &status,
                 reason,
+                detailed_status,
                 resource_properties,
                 walk.operation_id.clone(),
                 walk.client_request_token.clone(),
@@ -1882,6 +1891,7 @@ impl StoredStack {
             resource_type,
             resource_status::DELETE_FAILED,
             Some(reason.to_string()),
+            None,
             None,
             operation_id,
             client_request_token,
@@ -2363,6 +2373,9 @@ impl StoredStack {
                 physical_resource_id: Some(self.stack_id.clone()),
                 status: phase.to_string(),
                 reason: None,
+                // The stack's own phase configures no resource, so it reports no detailed
+                // status ([`super::detailed_status`]).
+                detailed_status: None,
                 // The stack is not a resource the template declared properties for.
                 resource_properties: None,
             },
@@ -2928,6 +2941,7 @@ impl StoredStack {
                         &barrier.resource_type,
                         resource_status::CREATE_FAILED,
                         Some(reason.to_string()),
+                        None,
                         None,
                         self.pending
                             .as_ref()

@@ -1283,6 +1283,10 @@ async fn a_create_reports_an_event_for_every_resource_it_provisions() {
         let mut expected: Vec<(String, String)> = Vec::new();
         for (logical_id, _, _) in case.resources {
             expected.push((CREATE_COMPLETE.to_string(), (*logical_id).to_string()));
+            // The three in-progress records of a finished create: the one that opens it, the
+            // one that reports it initiated in the owning service, and the one that reports
+            // the configuration it was initiated with applied.
+            expected.push((CREATE_IN_PROGRESS.to_string(), (*logical_id).to_string()));
             expected.push((CREATE_IN_PROGRESS.to_string(), (*logical_id).to_string()));
             expected.push((CREATE_IN_PROGRESS.to_string(), (*logical_id).to_string()));
         }
@@ -1303,8 +1307,8 @@ async fn a_create_reports_an_event_for_every_resource_it_provisions() {
                 .collect();
             assert_eq!(
                 of_resource.len(),
-                3,
-                "case {:?}: expected three events for {logical_id}, got {of_resource:?}",
+                4,
+                "case {:?}: expected four events for {logical_id}, got {of_resource:?}",
                 case.case
             );
             // ONE resource's own events are ordered: its create completes after it opened.
@@ -1315,6 +1319,7 @@ async fn a_create_reports_an_event_for_every_resource_it_provisions() {
                     .collect::<Vec<String>>(),
                 vec![
                     CREATE_COMPLETE.to_string(),
+                    CREATE_IN_PROGRESS.to_string(),
                     CREATE_IN_PROGRESS.to_string(),
                     CREATE_IN_PROGRESS.to_string(),
                 ],
@@ -1339,11 +1344,11 @@ async fn a_create_reports_an_event_for_every_resource_it_provisions() {
             }
             // `PhysicalResourceId` is "the name or unique identifier associated with the
             // physical instance of the resource": the event that OPENS the create (the
-            // oldest of the three) has no instance to name yet, so it reports none, and the
+            // oldest of the four) has no instance to name yet, so it reports none, and the
             // ones after it name the instance CloudFormation generated a name for.
             let (opening, once_created) = of_resource
                 .split_last()
-                .expect("three events, asserted just above");
+                .expect("four events, asserted just above");
             assert!(
                 opening
                     .physical_resource_id
@@ -1467,6 +1472,9 @@ async fn an_update_and_a_delete_report_events_only_for_the_resources_they_act_on
                 (UPDATE_IN_PROGRESS.to_string(), "Changed".to_string()),
                 (CREATE_COMPLETE.to_string(), "Added".to_string()),
                 (CREATE_IN_PROGRESS.to_string(), "Added".to_string()),
+                (CREATE_IN_PROGRESS.to_string(), "Added".to_string()),
+                // The record the created resource owes once the configuration it was created
+                // with is applied, which carries `DetailedStatus` `CONFIGURATION_COMPLETE`.
                 (CREATE_IN_PROGRESS.to_string(), "Added".to_string()),
                 (
                     UPDATE_COMPLETE_CLEANUP_IN_PROGRESS.to_string(),

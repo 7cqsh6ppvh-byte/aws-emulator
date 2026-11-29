@@ -100,6 +100,10 @@ pub struct PlannedEvent {
     pub status: String,
     /// `StackEvent$ResourceStatusReason`.
     pub reason: Option<String>,
+    /// `StackEvent$DetailedStatus`, which only the record that reports a resource's
+    /// configuration applied carries ([`super::detailed_status`]); every other record of a
+    /// walk reports none.
+    pub detailed_status: Option<&'static str>,
     /// `StackEvent$ResourceProperties`.
     pub resource_properties: Option<String>,
     /// Whether this event has been recorded on the stack's log already: the walk's events
@@ -114,6 +118,7 @@ impl PlannedEvent {
             physical_resource_id: transition.physical_resource_id.clone(),
             status: transition.status.clone(),
             reason: transition.reason.clone(),
+            detailed_status: transition.detailed_status,
             resource_properties: transition.resource_properties.clone(),
             recorded: false,
         }

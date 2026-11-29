@@ -637,6 +637,7 @@ impl super::StoredStack {
             resource_status,
             Some(reason.to_string()),
             None,
+            None,
             operation_id,
             client_request_token,
         );
@@ -810,6 +811,7 @@ impl super::StoredStack {
             resource_type,
             resource_status,
             Some(signal_received(signal_status, unique_id)),
+            None,
             resource_properties,
             operation_id,
             client_request_token,

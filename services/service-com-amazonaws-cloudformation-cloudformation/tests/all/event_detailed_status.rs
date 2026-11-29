@@ -3,14 +3,17 @@
 //! WHICH recorded event of a stack carries `StackEvent$DetailedStatus`, end to end over the
 //! awsQuery wire.
 //!
-//! RULE: a recorded event reports `DetailedStatus` `VALIDATION_FAILED` exactly when the status
-//! it reports was reached because a PRE-DEPLOYMENT VALIDATION failed the operation ("template
-//! validation failed because of invalid properties in the template. The ResourceStatusReason
-//! field shows what properties are defined incorrectly"), and reports no `DetailedStatus` at
-//! all on every other event — so a client can tell a deployment CloudFormation refused at its
-//! validation stage from one that failed for any other reason. The decision belongs to the
-//! event and not to the reader, so `DescribeStackEvents` and `DescribeEvents` report the same
-//! value for the same event.
+//! RULE: a recorded event reports the `DetailedStatus` of the stage its status was reached
+//! at: `VALIDATION_FAILED` exactly when the status it reports was reached because a
+//! PRE-DEPLOYMENT VALIDATION failed the operation ("template validation failed because of
+//! invalid properties in the template. The ResourceStatusReason field shows what properties
+//! are defined incorrectly"), `CONFIGURATION_COMPLETE` on the one in-progress record a
+//! resource whose create or update the operation FINISHED owes once its configuration has been
+//! applied, and no `DetailedStatus` at all on every other event — so a client can tell a
+//! deployment CloudFormation refused at its validation stage from one that failed for any
+//! other reason, and can see a resource's configuration finish ahead of its stabilisation. The
+//! decision belongs to the event and not to the reader, so `DescribeStackEvents` and
+//! `DescribeEvents` report the same value for the same event.
 //!
 //! The rows differ along what the rule generalises over: WHICH stage ended the operation — the
 //! property validation, the existence check, the owning service's own refusal of a resource,
@@ -45,11 +48,19 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{resource_status
 /// `[CONFIGURATION_COMPLETE, VALIDATION_FAILED]`).
 pub(crate) const VALIDATION_FAILED: &str = "VALIDATION_FAILED";
 
+/// ...and the one a resource's own in-progress record carries once the configuration the
+/// operation asked for has been applied, from the same enum.
+const CONFIGURATION_COMPLETE: &str = "CONFIGURATION_COMPLETE";
+
 /// The two `EventType` values the rows below read a detailed status off, from the model's
 /// `EventType` enum: the stack's own status change, and the result of a pre-deployment
 /// validation ("Validation errors - Failures from CloudFormation Early Validations").
 const STACK_EVENT: &str = "STACK_EVENT";
 const VALIDATION_ERROR: &str = "VALIDATION_ERROR";
+
+/// ...and the `EventType` of a record that reports a stage of a resource's provisioning:
+/// "Progress events - Status updates during stack operation execution."
+const PROGRESS_EVENT: &str = "PROGRESS_EVENT";
 
 /// The log-group name the collision rows are about: held by CloudWatch Logs itself before the
 /// create, so it is a name held OUTSIDE CloudFormation.
@@ -111,6 +122,13 @@ struct Row {
     stack_events: &'static [(&'static str, &'static str)],
     /// ...and as `DescribeEvents` reports them, `(LogicalResourceId, EventType)`.
     operation_events: &'static [(&'static str, &'static str)],
+    /// The events that must carry [`CONFIGURATION_COMPLETE`] as `DescribeStackEvents`
+    /// reports them, `(LogicalResourceId, ResourceStatus)`: one per resource whose create
+    /// this row FINISHED, which for every row whose operation failed before any resource was
+    /// created is none at all.
+    configured_events: &'static [(&'static str, &'static str)],
+    /// ...and as `DescribeEvents` reports the same records, `(LogicalResourceId, EventType)`.
+    configured_operation_events: &'static [(&'static str, &'static str)],
     /// The logical id of the resource whose OWN event reports a `CREATE_FAILED`, or `None`
     /// where nothing was asked of any owning service: a validation stage runs before
     /// provisioning, so no resource of the template has an event that could carry the
@@ -149,6 +167,8 @@ fn rows() -> Vec<Row> {
                 ("detailed-status-property", STACK_EVENT),
                 ("Param", VALIDATION_ERROR),
             ],
+            configured_events: &[],
+            configured_operation_events: &[],
             refused_resource: None,
         },
         Row {
@@ -163,6 +183,8 @@ fn rows() -> Vec<Row> {
                 ("detailed-status-kept", STACK_EVENT),
                 ("Param", VALIDATION_ERROR),
             ],
+            configured_events: &[],
+            configured_operation_events: &[],
             refused_resource: None,
         },
         Row {
@@ -177,6 +199,8 @@ fn rows() -> Vec<Row> {
                 ("detailed-status-conflict", STACK_EVENT),
                 ("Group", VALIDATION_ERROR),
             ],
+            configured_events: &[],
+            configured_operation_events: &[],
             refused_resource: None,
         },
         Row {
@@ -188,6 +212,8 @@ fn rows() -> Vec<Row> {
             settles_in: status::ROLLBACK_COMPLETE,
             stack_events: &[],
             operation_events: &[],
+            configured_events: &[],
+            configured_operation_events: &[],
             refused_resource: Some("Group"),
         },
         Row {
@@ -199,6 +225,8 @@ fn rows() -> Vec<Row> {
             settles_in: status::ROLLBACK_COMPLETE,
             stack_events: &[],
             operation_events: &[],
+            configured_events: &[],
+            configured_operation_events: &[],
             refused_resource: Some("Notifications"),
         },
         Row {
@@ -212,6 +240,8 @@ fn rows() -> Vec<Row> {
             settles_in: status::ROLLBACK_COMPLETE,
             stack_events: &[],
             operation_events: &[],
+            configured_events: &[],
+            configured_operation_events: &[],
             refused_resource: None,
         },
         Row {
@@ -223,6 +253,10 @@ fn rows() -> Vec<Row> {
             settles_in: status::CREATE_COMPLETE,
             stack_events: &[],
             operation_events: &[],
+            // The one resource it creates: its configuration was applied, so its own
+            // in-progress record reports that stage ahead of its completion.
+            configured_events: &[("Topic", resource_status::CREATE_IN_PROGRESS)],
+            configured_operation_events: &[("Topic", PROGRESS_EVENT)],
             refused_resource: None,
         },
     ]
@@ -337,6 +371,19 @@ fn expected(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     expected
 }
 
+/// The first two members of every scanned event that reports `detailed` — the scans answer
+/// them sorted, so this keeps that order.
+fn pairs_carrying(
+    scanned: &[(String, String, String)],
+    detailed: &str,
+) -> Vec<(String, String)> {
+    scanned
+        .iter()
+        .filter(|(_, _, reported)| reported == detailed)
+        .map(|(left, right, _)| (left.clone(), right.clone()))
+        .collect()
+}
+
 /// Every row: the events that carry `VALIDATION_FAILED` are exactly the ones a pre-deployment
 /// validation failure reached, in both readers of the log.
 #[tokio::test]
@@ -371,48 +418,57 @@ async fn only_a_validation_failure_carries_a_detailed_status() {
         );
 
         // What `DescribeStackEvents` reports: the stack's own failure event carries the
-        // detailed status where a validation is what reached that status, and nothing carries
-        // one otherwise.
+        // detailed status where a validation is what reached that status, a resource whose
+        // create the operation finished carries the one that reports its configuration
+        // applied, and nothing else carries one.
         let carrying = stack_events_carrying_a_detailed_status(&router, case, row.stack).await;
-        let as_pairs: Vec<(String, String)> = carrying
-            .iter()
-            .map(|(logical_id, event_status, _)| (logical_id.clone(), event_status.clone()))
-            .collect();
+        let as_pairs = pairs_carrying(&carrying, VALIDATION_FAILED);
         assert_eq!(
             as_pairs,
             expected(row.stack_events),
-            "case {case:?}: expected exactly those stack events to carry a detailed status, \
+            "case {case:?}: expected exactly those stack events to carry {VALIDATION_FAILED}, \
              got {carrying:?}"
         );
-        for (logical_id, event_status, detailed) in &carrying {
-            assert_eq!(
-                detailed, VALIDATION_FAILED,
-                "case {case:?}: expected the {logical_id}/{event_status} event to report \
-                 {VALIDATION_FAILED}, got {detailed:?}"
-            );
-        }
+        let as_pairs = pairs_carrying(&carrying, CONFIGURATION_COMPLETE);
+        assert_eq!(
+            as_pairs,
+            expected(row.configured_events),
+            "case {case:?}: expected exactly those stack events to carry \
+             {CONFIGURATION_COMPLETE}, got {carrying:?}"
+        );
+        assert!(
+            carrying.iter().all(|(_, _, detailed)| detailed
+                == VALIDATION_FAILED
+                || detailed == CONFIGURATION_COMPLETE),
+            "case {case:?}: expected every detailed status reported to be one of the two the \
+             model declares, got {carrying:?}"
+        );
 
         // ...and the OTHER reader of the same log agrees, event for event: the detailed status
         // belongs to the event, so the stack's own failure event and the validation result
         // recorded beside it both report it there too.
         let reported = operation_events_carrying_a_detailed_status(&router, case, row.stack).await;
-        let as_pairs: Vec<(String, String)> = reported
-            .iter()
-            .map(|(logical_id, event_type, _)| (logical_id.clone(), event_type.clone()))
-            .collect();
+        let as_pairs = pairs_carrying(&reported, VALIDATION_FAILED);
         assert_eq!(
             as_pairs,
             expected(row.operation_events),
-            "case {case:?}: expected exactly those operation events to carry a detailed \
-             status, got {reported:?}"
+            "case {case:?}: expected exactly those operation events to carry \
+             {VALIDATION_FAILED}, got {reported:?}"
         );
-        for (logical_id, event_type, detailed) in &reported {
-            assert_eq!(
-                detailed, VALIDATION_FAILED,
-                "case {case:?}: expected the {logical_id}/{event_type} event to report \
-                 {VALIDATION_FAILED}, got {detailed:?}"
-            );
-        }
+        let as_pairs = pairs_carrying(&reported, CONFIGURATION_COMPLETE);
+        assert_eq!(
+            as_pairs,
+            expected(row.configured_operation_events),
+            "case {case:?}: expected exactly those operation events to carry \
+             {CONFIGURATION_COMPLETE}, got {reported:?}"
+        );
+        assert!(
+            reported.iter().all(|(_, _, detailed)| detailed
+                == VALIDATION_FAILED
+                || detailed == CONFIGURATION_COMPLETE),
+            "case {case:?}: expected every detailed status reported to be one of the two the \
+             model declares, got {reported:?}"
+        );
 
         // The row really failed where it says it did: a validation stage runs before anything
         // is asked of any owning service, so no resource of the template reports a failure of

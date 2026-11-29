@@ -418,10 +418,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // the owning services hold is still what the failed update put there — the
                 // outstanding plan this resumption read is still on the stack, so a further
                 // resumption asks for the same revert again.
-                stack.fail_transition(
+                //
+                // Reported when the clock makes THIS resumption's conclusion due, exactly as
+                // the rollback it resumes reports its own
+                // ([`crate::state::StoredStack::hold_failed_deployment`]): the resumption is
+                // in flight from this call until then, so a client watching the stack from
+                // after the call reads its `UPDATE_ROLLBACK_IN_PROGRESS` status, the refused
+                // resource's own failure event and only then the terminal status.
+                stack.hold_failed_deployment(
                     ::std::time::SystemTime::now(),
                     status::UPDATE_ROLLBACK_FAILED,
                     failure,
+                    // An owning service's refusal, not a pre-deployment validation's verdict
+                    // and not a diagnostic of CloudFormation's own.
+                    false,
+                    false,
+                    &reverted.transitions,
                 );
             }
         }

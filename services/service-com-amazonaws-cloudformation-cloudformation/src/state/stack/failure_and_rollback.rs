@@ -405,6 +405,7 @@ impl StoredStack {
                     physical_resource_id: event.physical_resource_id.clone(),
                     status: event.status.clone(),
                     reason: event.reason.clone(),
+                    detailed_status: event.detailed_status,
                     resource_properties: event.resource_properties.clone(),
                 })
             })
@@ -574,6 +575,9 @@ impl StoredStack {
                 &resource_type,
                 resource_status::UPDATE_COMPLETE,
                 Some(RESOURCE_SKIPPED_DURING_UPDATE_ROLLBACK.to_string()),
+                // The resource was SKIPPED: nothing configured it, so its completion
+                // reports no detailed status ([`super::super::detailed_status`]).
+                None,
                 None,
                 Some(operation_id.clone()),
                 client_request_token.clone(),

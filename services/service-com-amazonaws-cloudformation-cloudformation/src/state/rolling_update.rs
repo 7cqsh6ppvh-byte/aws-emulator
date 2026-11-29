@@ -777,6 +777,7 @@ impl super::StoredStack {
             &plan.resource_type,
             super::resource_status::UPDATE_FAILED,
             Some(reason.to_string()),
+            None,
             resource_properties,
             operation_id,
             client_request_token,

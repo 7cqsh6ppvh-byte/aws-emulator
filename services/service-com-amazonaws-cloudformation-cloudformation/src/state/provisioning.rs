@@ -964,6 +964,10 @@ pub struct ResourceTransition {
     /// resource" — the owning service's refusal for a failed transition, and nothing for
     /// one that succeeded.
     pub reason: Option<String>,
+    /// `StackEvent$DetailedStatus`: the stage of the resource's provisioning this transition
+    /// reports finishing, for the one transition that reports one
+    /// ([`super::detailed_status`]).
+    pub detailed_status: Option<&'static str>,
     /// `StackEvent$ResourceProperties`: "BLOB of the properties used to create the
     /// resource" — the properties document the template declares for it, which is what the
     /// deployment asked the owning service for.
@@ -984,6 +988,7 @@ impl ResourceTransition {
             physical_resource_id: super::physical_resource_id(resource),
             status: status.to_string(),
             reason: None,
+            detailed_status: None,
             resource_properties: resource.properties_blob(),
         }
     }
@@ -1016,6 +1021,40 @@ impl ResourceTransition {
         }
     }
 
+    /// The transition that reports the resource CONFIGURED: the in-progress event
+    /// CloudFormation records once the configuration the deployment asked for is with the
+    /// service that owns the resource and what is left is the resource becoming consistent
+    /// there ([`super::RESOURCE_EVENTUAL_CONSISTENCY_CHECK`]).
+    ///
+    /// This is the record that carries `DetailedStatus`
+    /// [`super::detailed_status::CONFIGURATION_COMPLETE`] — the one transition of a
+    /// provisioning that reports a detailed status at all. `status` is the one the
+    /// transition's earlier records carried.
+    fn configured(resource: &StoredResource, status: &str) -> Self {
+        Self {
+            reason: Some(super::RESOURCE_EVENTUAL_CONSISTENCY_CHECK.to_string()),
+            detailed_status: Some(super::detailed_status::CONFIGURATION_COMPLETE),
+            ..Self::finished(resource, status, None)
+        }
+    }
+
+    /// Record BOTH transitions a resource whose create the owning service ACCEPTED owes, in
+    /// the order the walk makes them: the create was initiated there ([`Self::initiated`]),
+    /// and the configuration it was initiated with is applied ([`Self::configured`]).
+    ///
+    /// Appended one at a time, holding no pair of them in the caller's frame: the walk that
+    /// calls this is one async state machine over every resource of a template, and what it
+    /// keeps live across the calls it makes is what takes a deployment of a wide template
+    /// past the thread's stack.
+    fn record_initiated_and_configured(
+        transitions: &mut Vec<Self>,
+        resource: &StoredResource,
+        status: &str,
+    ) {
+        transitions.push(Self::initiated(resource, status));
+        transitions.push(Self::configured(resource, status));
+    }
+
     /// The transition a resource FINISHED: the status it reached, the identifier it carries
     /// now, and the reason a failure came with.
     fn finished(resource: &StoredResource, status: &str, reason: Option<String>) -> Self {
@@ -1025,6 +1064,7 @@ impl ResourceTransition {
             physical_resource_id: super::physical_resource_id(resource),
             status: status.to_string(),
             reason,
+            detailed_status: None,
             resource_properties: resource.properties_blob(),
         }
     }
@@ -3374,9 +3414,11 @@ pub async fn reconcile(
                     // resource from here on: the record carries `materialised`, which is what
                     // makes a later teardown send the provider the `Delete` it owes.
                     resource.materialised = true;
-                    outcome
-                        .transitions
-                        .push(ResourceTransition::initiated(&resource, reporting.in_progress));
+                    ResourceTransition::record_initiated_and_configured(
+                        &mut outcome.transitions,
+                        &resource,
+                        reporting.in_progress,
+                    );
                     outcome.stabilising.push(Stabilising {
                         awaited: super::stabilising::Awaited::Ready,
                         logical_id: resource.logical_id.clone(),
@@ -3497,9 +3539,11 @@ pub async fn reconcile(
             // mint a second one for a resource that was never replaced — is that the identity
             // of this type is one no deployment can recompute
             // ([`super::StoredStack::deploy_template`]).
-            outcome
-                .transitions
-                .push(ResourceTransition::initiated(&resource, reporting.in_progress));
+            ResourceTransition::record_initiated_and_configured(
+                &mut outcome.transitions,
+                &resource,
+                reporting.in_progress,
+            );
             outcome.transitions.push(ResourceTransition::finished(
                 &resource,
                 reporting.completed,
@@ -3544,9 +3588,11 @@ pub async fn reconcile(
             // created, under the identifier the naming rules computed, so the completion of
             // that record is recorded too.
             None => {
-                outcome
-                    .transitions
-                    .push(ResourceTransition::initiated(&resource, reporting.in_progress));
+                ResourceTransition::record_initiated_and_configured(
+                    &mut outcome.transitions,
+                    &resource,
+                    reporting.in_progress,
+                );
                 outcome.transitions.push(ResourceTransition::finished(
                     &resource,
                     reporting.completed,
@@ -3622,9 +3668,11 @@ pub async fn reconcile(
                     }
                 }
                 resource.materialised = true;
-                outcome
-                    .transitions
-                    .push(ResourceTransition::initiated(&resource, reporting.in_progress));
+                ResourceTransition::record_initiated_and_configured(
+                    &mut outcome.transitions,
+                    &resource,
+                    reporting.in_progress,
+                );
                 // The create was ACCEPTED; whether the resource is usable is the owning
                 // service's to say. A type whose create leaves it coming up answers the
                 // state it is in, and the resource's creation is held open until that

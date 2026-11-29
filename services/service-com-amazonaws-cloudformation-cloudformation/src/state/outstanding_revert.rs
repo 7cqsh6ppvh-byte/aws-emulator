@@ -120,10 +120,21 @@ pub async fn settle_due_rollbacks<Eng: Send + Sync + 'static>(
             // has to put back — the plan the rollback was opened with
             // ([`StoredStack::begin_owed_update_rollback`] holds it as the outstanding one
             // for exactly this, so there is nothing to put back on the stack here).
-            stack.fail_transition(
+            //
+            // Reported when the clock makes the ROLLBACK's own conclusion due and not at the
+            // call that performed it ([`StoredStack::hold_failed_deployment`]): the rollback
+            // is in flight from the instant it was opened until then, whichever way it went,
+            // so a client polling the stack reads `UPDATE_ROLLBACK_IN_PROGRESS` for that span
+            // and then the status the rollback ended in.
+            stack.hold_failed_deployment(
                 SystemTime::now(),
                 status::UPDATE_ROLLBACK_FAILED,
                 failure,
+                // An owning service's refusal, not a pre-deployment validation's verdict and
+                // not a diagnostic of CloudFormation's own.
+                false,
+                false,
+                &reverted.transitions,
             );
         }
     }

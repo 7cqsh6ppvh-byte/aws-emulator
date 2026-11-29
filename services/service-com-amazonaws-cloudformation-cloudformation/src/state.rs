@@ -630,6 +630,10 @@ pub const CAPABILITY_AUTO_EXPAND: &str = "CAPABILITY_AUTO_EXPAND";
 mod resource_status_reasons;
 pub use resource_status_reasons::*;
 
+/// The `DetailedStatus` a stack event carries about one step of a resource's provisioning.
+mod detailed_status;
+pub use detailed_status::*;
+
 /// `StackDriftStatus` for a stack no drift detection has run against yet:
 /// "CloudFormation hasn't checked if the stack differs from its expected template
 /// configuration."
@@ -1980,6 +1984,15 @@ pub struct StoredEvent {
     pub timestamp: SystemTime,
     pub resource_status: String,
     pub resource_status_reason: Option<String>,
+    /// `StackEvent$DetailedStatus`, for an event that reports one: the record that says a
+    /// resource's configuration has been applied carries it
+    /// ([`detailed_status::CONFIGURATION_COMPLETE`]), and so does the failure event of a
+    /// pre-deployment validation — which is marked by [`failed_validation`] rather than here,
+    /// because that stage's verdict is what decides it. [`detailed_status_of`] is the one
+    /// reading of both.
+    ///
+    /// [`failed_validation`]: StoredEvent::failed_validation
+    pub detailed_status: Option<&'static str>,
     /// `StackEvent$ResourceProperties`: "BLOB of the properties used to create the
     /// resource" — carried by a resource-level event, absent on the stack's own.
     pub resource_properties: Option<String>,
@@ -2023,8 +2036,10 @@ pub const DETAILED_STATUS_VALIDATION_FAILED: &str = "VALIDATION_FAILED";
 /// ([`stack_notifications::body_of`]) report the same event's detailed status rather than
 /// deciding it three times.
 pub fn detailed_status_of(event: &StoredEvent) -> Option<&'static str> {
-    (event.validation.is_some() || event.failed_validation)
-        .then_some(DETAILED_STATUS_VALIDATION_FAILED)
+    event.detailed_status.or_else(|| {
+        (event.validation.is_some() || event.failed_validation)
+            .then_some(DETAILED_STATUS_VALIDATION_FAILED)
+    })
 }
 
 /// The bytes of one event that a CALLER sized: its `ResourceProperties` document. Every

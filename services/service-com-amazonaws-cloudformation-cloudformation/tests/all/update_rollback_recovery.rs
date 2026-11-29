@@ -610,6 +610,16 @@ pub(crate) async fn status_of(router: &MultiServiceRouter, stack: &str) -> Strin
     xml_text(&body, "StackStatus").unwrap_or_default()
 }
 
+/// The `StackStatus` a stack reports once the operation in flight on it has SETTLED — looked
+/// at again until it reports one that is not an operation in flight, which is what a client's
+/// own waiter does ([`crate::harness::settled_stack_status`]).
+///
+/// What a rollback ended in is the status it settles on: the rollback is an operation of its
+/// own, in flight from the call that opened it until the clock makes its conclusion due.
+pub(crate) async fn settled_status_of(router: &MultiServiceRouter, stack: &str) -> String {
+    crate::harness::settled_stack_status("the stack settles", router, REGION, stack).await
+}
+
 /// The `StackStatusReason` a stack reports right now.
 pub(crate) async fn reason_of(router: &MultiServiceRouter, stack: &str) -> String {
     let (_, body) = call(router, "DescribeStacks", &[member("StackName", stack)]).await;
@@ -1057,7 +1067,12 @@ async fn a_rollback_the_owning_service_refuses_is_resumed_by_skipping_that_resou
         http_status, 200,
         "expected CreateStack to succeed, got {http_status} {body}"
     );
-    wait_for_the_transition().await;
+    let settled = settled_status_of(&router, stack).await;
+    assert_eq!(
+        settled,
+        status::CREATE_COMPLETE,
+        "expected the stack to be created, got {settled:?}"
+    );
     let (http_status, body) = iam(&router, "GetRole", &[("RoleName", role_name)]).await;
     assert_eq!(
         http_status, 200,
@@ -1088,8 +1103,14 @@ async fn a_rollback_the_owning_service_refuses_is_resumed_by_skipping_that_resou
         "expected the role to be deleted outside CloudFormation, got {http_status} {body}"
     );
 
-    tokio::time::sleep(WAITED_OUT).await;
-    let failed = status_of(&router, stack).await;
+    // The update is held at a wait condition nothing signals, so what fails it is that
+    // wait running out — and the rollback the failure owes is carried out by the next call
+    // that can reach the owning services. Both are waited for by LOOKING AGAIN until the
+    // stack reports a status no operation is in flight in, rather than for a span of this
+    // host's clock: the rollback is an operation of its own, reporting
+    // `UPDATE_ROLLBACK_IN_PROGRESS` until the clock makes its conclusion due, whichever way
+    // that conclusion went, so what the case waits for is the status it ended in.
+    let failed = settled_status_of(&router, stack).await;
     assert_eq!(
         failed,
         status::UPDATE_ROLLBACK_FAILED,
@@ -1117,8 +1138,7 @@ async fn a_rollback_the_owning_service_refuses_is_resumed_by_skipping_that_resou
         http_status, 200,
         "expected ContinueUpdateRollback to be accepted, got {http_status} {body}"
     );
-    wait_for_the_transition().await;
-    let again = status_of(&router, stack).await;
+    let again = settled_status_of(&router, stack).await;
     assert_eq!(
         again,
         status::UPDATE_ROLLBACK_FAILED,
@@ -1142,8 +1162,7 @@ async fn a_rollback_the_owning_service_refuses_is_resumed_by_skipping_that_resou
         http_status, 200,
         "expected the skipping ContinueUpdateRollback to be accepted, got {http_status} {body}"
     );
-    wait_for_the_transition().await;
-    let completed = status_of(&router, stack).await;
+    let completed = settled_status_of(&router, stack).await;
     assert_eq!(
         completed,
         status::UPDATE_ROLLBACK_COMPLETE,

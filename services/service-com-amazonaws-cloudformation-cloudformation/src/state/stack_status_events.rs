@@ -287,6 +287,7 @@ mod tests {
             timestamp: SystemTime::UNIX_EPOCH,
             resource_status: status.to_string(),
             resource_status_reason: reason.map(ToString::to_string),
+            detailed_status: None,
             resource_properties: None,
             client_request_token: token.map(ToString::to_string),
             validation: None,

@@ -324,6 +324,10 @@ impl Denial {
             physical_resource_id: self.physical_resource_id.clone(),
             status: resource_status::UPDATE_FAILED.to_string(),
             reason: Some(self.reason()),
+            // Nothing was configured: the policy in force denied the action before the
+            // service that owns the resource was asked for anything
+            // ([`super::detailed_status`]).
+            detailed_status: None,
             resource_properties: None,
         };
         if !rolled_back {
