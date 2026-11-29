@@ -148,7 +148,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             persistent_app_ui_status, AuditOutcome, PersistentAppUIRecord, MAX_PERSISTENT_APP_UIS,
-            TRANSITION_SPAN,
+            PERSISTENT_APP_UI_ATTACH_SPAN,
         };
 
         let now = ::std::time::SystemTime::now();
@@ -282,7 +282,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ui_types: vec![ui_type.to_string()],
             region,
             // The service has to attach the UI to its target before it serves, so it is
-            // not attached yet and the clock owes it that move.
+            // not attached yet and the clock owes it that move — far enough out that the
+            // client that created the UI still reads this status back
+            // ([`crate::state::PERSISTENT_APP_UI_ATTACH_SPAN`]).
             status: persistent_app_ui_status::STARTING.to_string(),
             // "The author ID for the persistent application user interface object."
             // (`PersistentAppUI$AuthorId` doc): the principal this request was signed
@@ -292,7 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_modified_time: now,
             last_state_change_reason: None,
             tags: input.tags.unwrap_or_default(),
-            attached_due_at: Some(now + TRANSITION_SPAN),
+            attached_due_at: Some(now + PERSISTENT_APP_UI_ATTACH_SPAN),
         };
 
         // What is answered is what was stored, so a caller sees exactly what a later
