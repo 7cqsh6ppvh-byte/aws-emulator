@@ -130,26 +130,46 @@ async fn a_put_past_the_tag_count_is_the_front_ends_bad_request() {
     let (router, engine) = emulator();
     provision(&engine, CATALOG, AGREEMENT, &[PRODUCT]);
 
-    // (case, the product addressed, how many tags). The rows span how far past the
-    // limit a set is and whether the target itself resolves: the count bound belongs
-    // to the layer ahead of the handler, so a set past it is refused for its size
-    // whatever the store holds.
-    let rows: Vec<(&str, &str, usize)> = vec![
-        ("one entry past the limit, target held", PRODUCT, MAX_TAGS_PER_RESOURCE + 1),
+    // (case, the product addressed, the agreement named, how many tags). The rows
+    // span how far past the limit a set is and whether the target itself resolves —
+    // including a request naming neither a held agreement nor a held product, which
+    // the target check would refuse with its own 404: the count bound belongs to the
+    // layer ahead of the handler, so a set past it is refused for its size whatever
+    // the store holds.
+    let rows: Vec<(&str, &str, &str, usize)> = vec![
         (
-            "one entry past the limit, target not held",
-            "prod-nothing-holds",
+            "one entry past the limit, target held",
+            PRODUCT,
+            AGREEMENT,
             MAX_TAGS_PER_RESOURCE + 1,
         ),
-        ("twice the limit, target held", PRODUCT, MAX_TAGS_PER_RESOURCE * 2),
         (
-            "far past the limit, target not held",
+            "one entry past the limit, product not held",
             "prod-nothing-holds",
+            AGREEMENT,
+            MAX_TAGS_PER_RESOURCE + 1,
+        ),
+        (
+            "one entry past the limit, neither segment held",
+            "prod-nothing-holds",
+            "agmt-nothing-holds",
+            MAX_TAGS_PER_RESOURCE + 1,
+        ),
+        (
+            "twice the limit, target held",
+            PRODUCT,
+            AGREEMENT,
+            MAX_TAGS_PER_RESOURCE * 2,
+        ),
+        (
+            "far past the limit, neither segment held",
+            "prod-nothing-holds",
+            "agmt-nothing-holds",
             MAX_TAGS_PER_RESOURCE * 4,
         ),
     ];
 
-    for (case, product_id, count) in rows {
+    for (case, product_id, agreement_id, count) in rows {
         let tags = pairs("key", count);
         assert_eq!(
             tags.len(),
@@ -162,7 +182,7 @@ async fn a_put_past_the_tag_count_is_the_front_ends_bad_request() {
             CATALOG,
             product_id,
             &json!({
-                "agreementId": AGREEMENT,
+                "agreementId": agreement_id,
                 "deploymentParameter": { "name": "TooManyTags", "secretString": "s" },
                 "tags": as_json(&tags),
             }),

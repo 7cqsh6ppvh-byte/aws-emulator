@@ -774,16 +774,16 @@ impl ComAmazonawsMarketplacedeploymentAwsmpdeploymentparametersserviceState {
     /// Which segment of the target `(catalog, productId, agreementId)` this
     /// account does not hold, or `None` when the whole target resolves.
     ///
-    /// ONE order, for every request: the resource the request's URI PATH
-    /// addresses is resolved FIRST and the member its BODY carries second. The
-    /// path addresses the product inside the catalog (`catalog` and `productId`
-    /// are the two `@httpLabel` members of
-    /// `POST /catalogs/{catalog}/products/{productId}/deployment-parameters`)
-    /// while `agreementId` is a body member, so `productId` is the segment
-    /// reported whenever no agreement this account holds in the catalog covers
-    /// that product — the case a request naming neither a held product nor a held
-    /// agreement falls in — and `agreementId` only once the product itself
-    /// resolves and the agreement the body names is not one that covers it.
+    /// ONE order, for every request: the AGREEMENT the write is targeted by is
+    /// resolved FIRST, and the product it covers second. `PutDeploymentParameter`
+    /// "creates or updates a deployment parameter and is targeted by catalog and
+    /// agreementId" (`smithy_query(query="doc",shape="PutDeploymentParameter")`),
+    /// so the agreement the request's body names is the resource that grants the
+    /// write and the one a 404 blames whenever this account does not hold it in
+    /// the catalog — the case a request naming neither a held agreement nor a
+    /// held product falls in. `productId`, the resource the URI path addresses
+    /// inside the resolved agreement, is reported only once that agreement
+    /// resolves and does not cover the product.
     ///
     /// Nothing else about a request bears on the segment reported: the order is
     /// the same whatever else the body carries (tags, an idempotency token, an
@@ -796,14 +796,13 @@ impl ComAmazonawsMarketplacedeploymentAwsmpdeploymentparametersserviceState {
         product_id: &str,
         agreement_id: &str,
     ) -> Option<&'static str> {
-        if self.holds_target(catalog, product_id, agreement_id) {
-            return None;
+        if !self.holds_agreement(catalog, agreement_id) {
+            return Some("AgreementId");
         }
-        Some(if self.holds_product(catalog, product_id) {
-            "AgreementId"
-        } else {
-            "ProductId"
-        })
+        if !self.holds_target(catalog, product_id, agreement_id) {
+            return Some("ProductId");
+        }
+        None
     }
 
     /// Materialise the expiry the clock has already made due at `now`: drop every
