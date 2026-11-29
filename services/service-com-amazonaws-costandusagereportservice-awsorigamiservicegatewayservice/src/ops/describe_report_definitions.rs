@@ -157,13 +157,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// Each report on the page is the stored record projected onto the wire shape by
     /// [`crate::state::StoredReport::wire_definition`] — the definition as supplied plus
     /// the members the service itself populates — rather than the supplied definition
-    /// alone.
+    /// alone. Among those members is the status of the report's last delivery, so the page
+    /// is built after every delivery the reports' schedules had already made due has been
+    /// performed ([`crate::state::materialise_due_deliveries`]).
     async fn handle(
         &self,
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // Every delivery this account's reports were already OWED is performed before the
+        // page is built, so the delivery status each definition is served with is the
+        // outcome of the deliveries their schedules had made due as of this instant — a
+        // change the clock owed whether or not anybody read, never one this read caused.
+        // See `crate::state::delivery`.
+        crate::state::materialise_due_deliveries(&*self.engine);
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DescribeReportDefinitionsErrorModeled::InternalErrorException(
                 InternalErrorException {

@@ -30,8 +30,12 @@ hex = { workspace = true }
 # so a token this service did not issue is refused rather than served.
 service-common = { path = "../common" }
 # The destination bucket of a report definition, and the POLICY on it: the delivery grant a
-# definition is accepted under is read from the object store that owns the bucket.
+# definition is accepted under is read from the object store that owns the bucket, and a
+# delivery of the report writes its manifest into that same store.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The calendar months a delivered report's billing period runs between, so the period a
+# delivery covers is the calendar's rather than a count of days kept here.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

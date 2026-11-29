@@ -28,8 +28,10 @@
 //! What this module does NOT judge is whether the named bucket is THERE: the bucket lives
 //! in Amazon S3, not in this service's state, and a refusal here has to be grounded in a
 //! policy that was actually read — so a bucket this emulator's object store does not hold
-//! is left to the delivery that would later find it missing, which this service reports as
-//! the delivery status of the report.
+//! is left to the delivery that later finds it missing, which this service reports as the
+//! delivery status of the report ([`super::materialise_due_deliveries`], which judges the
+//! same destination through [`delivery_destination`] when the report's schedule makes a
+//! delivery due).
 
 use crate::ops::types::{ReportDefinition, ValidationException};
 
@@ -94,6 +96,55 @@ pub fn delivery_source_arn() -> String {
     ::engine::emulator_arn("cur", CONTROL_PLANE_REGION, "definition/*")
 }
 
+/// What this emulator's object store holds for the destination a definition names, and what
+/// that destination's own policy says about the delivery.
+///
+/// The one reading of the destination both the operations that accept a definition and the
+/// delivery itself take, so the precondition a definition is accepted under and the outcome
+/// a delivery of it reports cannot drift apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryDestination {
+    /// No object store is reachable from this engine, so NOTHING about the destination is
+    /// established: neither a refusal nor a delivery outcome can be grounded in it.
+    Unreadable,
+    /// The object store holds no bucket of that name.
+    Missing,
+    /// The store holds the bucket, and its policy grants the delivery every action the
+    /// delivery performs.
+    Granted,
+    /// The store holds the bucket, and its policy grants at least one of those actions to
+    /// nobody — a destination the report could not be written to.
+    Ungranted,
+}
+
+/// Read the destination of `definition` out of the object store that owns it.
+///
+/// The object store is read, the one document the decision is about is taken out of it, and
+/// the lock is released before the policy is evaluated: the two services' stores are never
+/// held at once.
+pub fn delivery_destination<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    definition: &ReportDefinition,
+) -> DeliveryDestination {
+    let Some(objects) = ::service_com_amazonaws_s3_amazons3::state::service_state(engine) else {
+        return DeliveryDestination::Unreadable;
+    };
+    let policy = {
+        let store = objects.lock();
+        match store.bucket(&definition.s3_bucket) {
+            // A bucket this emulator holds either carries a policy or carries none, and a
+            // bucket with none grants nothing — which is exactly the recorded refusal.
+            Some(bucket) => bucket.policy.clone().unwrap_or_default(),
+            None => return DeliveryDestination::Missing,
+        }
+    };
+    if grants_delivery(&policy, definition) {
+        DeliveryDestination::Granted
+    } else {
+        DeliveryDestination::Ungranted
+    }
+}
+
 /// Judge the destination bucket's own POLICY, the way the service does before it accepts a
 /// definition: `Ok(())` when the policy grants [`DELIVERY_SERVICE_PRINCIPAL`] every
 /// delivery action on the resource that action is performed on, and the modelled
@@ -105,25 +156,12 @@ pub fn validate_delivery_grant<Eng: Send + Sync + 'static>(
     engine: &Eng,
     definition: &ReportDefinition,
 ) -> Result<(), ValidationException> {
-    let Some(objects) = ::service_com_amazonaws_s3_amazons3::state::service_state(engine) else {
-        return Ok(());
-    };
-    // The object store is read, the one document this decision is about is taken out of it,
-    // and the lock is released before the policy is evaluated: the two services' stores are
-    // never held at once.
-    let policy = {
-        let store = objects.lock();
-        match store.bucket(&definition.s3_bucket) {
-            // A bucket this emulator holds either carries a policy or carries none, and a
-            // bucket with none grants nothing — which is exactly the recorded refusal.
-            Some(bucket) => bucket.policy.clone().unwrap_or_default(),
-            None => return Ok(()),
-        }
-    };
-    if grants_delivery(&policy, definition) {
-        return Ok(());
+    match delivery_destination(engine, definition) {
+        DeliveryDestination::Unreadable
+        | DeliveryDestination::Missing
+        | DeliveryDestination::Granted => Ok(()),
+        DeliveryDestination::Ungranted => Err(delivery_grant_missing(definition)),
     }
-    Err(delivery_grant_missing(definition))
 }
 
 /// Whether `policy` grants the delivery: EVERY action the delivery performs, each on the
@@ -173,14 +211,14 @@ fn grants_delivery(policy: &str, definition: &ReportDefinition) -> bool {
 /// way that service names one, and ending in the key separator because what is written under
 /// the prefix is a path and not the prefix itself: a policy that grants the bucket's objects
 /// (`arn:aws:s3:::<bucket>/*`) covers it, while one that grants an unrelated prefix does not.
+/// The prefix itself is the one the delivery writes below
+/// ([`super::delivery_prefix`]), so the path the grant is judged on is the path the report's
+/// files land under.
 fn delivered_object_arn(definition: &ReportDefinition) -> String {
-    let prefix = definition.s3_prefix.trim_matches('/');
-    let key = if prefix.is_empty() {
-        String::new()
-    } else {
-        format!("{prefix}/")
-    };
-    ::service_com_amazonaws_s3_amazons3::state::object_arn(&definition.s3_bucket, &key)
+    ::service_com_amazonaws_s3_amazons3::state::object_arn(
+        &definition.s3_bucket,
+        &super::delivery_prefix(definition),
+    )
 }
 
 /// The modelled 400 for a destination bucket whose policy does not grant the delivery.

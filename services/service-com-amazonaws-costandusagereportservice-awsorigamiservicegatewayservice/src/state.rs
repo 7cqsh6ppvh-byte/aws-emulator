@@ -15,7 +15,7 @@
 //! a caller wrote for itself.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 pub use ::service_common::page_tokens::PageTokenKey;
 
@@ -23,6 +23,11 @@ pub use ::service_common::page_tokens::PageTokenKey;
 /// `ReportDefinition` judges before it stores one.
 mod delivery_grant;
 pub use delivery_grant::*;
+
+/// The DELIVERY of a report into the destination its definition names, and the status of it
+/// every read of that definition reports.
+mod delivery;
+pub use delivery::*;
 
 use crate::ops::types::{
     ReportDefinition, ReportStatus, ResourceNotFoundException, Tag, ValidationException,
@@ -274,11 +279,12 @@ impl TagLimitExceeded {
 /// The last delivery of a report: when the report was delivered and how that delivery
 /// ended.
 ///
-/// What [`StoredReport::delivery_status`] reports as the modelled `ReportStatus`. Nothing
-/// in this service's modelled surface delivers a report — delivery is the billing
-/// pipeline's, not an API call's — so a report created through `PutReportDefinition`
-/// holds none until a delivery is recorded against it, and a read of such a report states
-/// the delivery-status dictionary with [`NO_DELIVERY`] in both of its keys.
+/// What [`StoredReport::delivery_status`] reports as the modelled `ReportStatus`. No API
+/// call delivers a report — delivery is work the SERVICE does, on the schedule a definition
+/// it accepts starts ([`StoredReport::next_delivery_due`]) — so a report holds no delivery
+/// until that schedule has made one due and [`materialise_due_deliveries`] has performed it,
+/// and a read of such a report states the delivery-status dictionary with [`NO_DELIVERY`] in
+/// both of its keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportDelivery {
     /// The instant the report was delivered, reported through [`report_timestamp`].
@@ -309,6 +315,16 @@ pub struct StoredReport {
     pub created_at: SystemTime,
     /// The last delivery of this report, or `None` while it has never been delivered.
     pub last_delivery: Option<ReportDelivery>,
+    /// When the next delivery of this report falls due, or `None` for a report no delivery
+    /// is scheduled for.
+    ///
+    /// The schedule is started by the operations that accept a definition — the destination
+    /// the next delivery is judged against is the one the definition now names — and a
+    /// delivery it has made due is performed by [`materialise_due_deliveries`], which
+    /// schedules the one after it. Measured against the clock of the emulator this store
+    /// belongs to ([`::service_common::clock`]), never the process clock, so a caller that
+    /// has to observe both sides of the span can cross it deliberately.
+    pub next_delivery_due: Option<Instant>,
 }
 
 impl StoredReport {
@@ -322,6 +338,7 @@ impl StoredReport {
             tags: BTreeMap::new(),
             created_at: SystemTime::now(),
             last_delivery: None,
+            next_delivery_due: None,
         };
         stored.merge_tags(tags)?;
         Ok(stored)

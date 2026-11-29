@@ -173,6 +173,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::validate_delivery_grant(&*self.engine, &input.report_definition)
             .map_err(ModifyReportDefinitionErrorModeled::ValidationException)?;
 
+        // When the next delivery of the updated report falls due, read off the emulator's
+        // clock before this service's store is locked.
+        let delivery_due = crate::state::delivery_falls_due(&*self.engine);
+
         let mut store = state.lock();
 
         let Some(at) = store.position(&input.report_name) else {
@@ -208,6 +212,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         store.reports[at].definition = input.report_definition;
+        // The replacement names the destination the next delivery has to be judged against,
+        // so the report's DELIVERY SCHEDULE restarts from this call: the next delivery falls
+        // due a span after the update rather than at an instant the previous definition
+        // earned (`crate::state::delivery`).
+        store.reports[at].schedule_delivery(delivery_due);
 
         Ok(ModifyReportDefinitionOutput {})
     }

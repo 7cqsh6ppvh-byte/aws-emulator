@@ -284,9 +284,11 @@ pub(crate) fn at_epoch_seconds(seconds: u64) -> SystemTime {
 /// `last_delivery`, so a test can pin what the read-back projection makes of a record it
 /// could not reach through the API.
 ///
-/// Seeding is how a DELIVERED report is set up at all: nothing in this service's modelled
-/// surface delivers a report, so no request can put a delivery on one. The definition is
-/// the required members alone, which is what every suite that seeds one needs.
+/// Seeding is how a report with a GIVEN delivery history is set up at all: which delivery a
+/// report holds is the outcome the service's own schedule recorded for it (see
+/// `recorded_report_delivery.rs` for the deliveries the service performs), so no request can
+/// put a chosen one on a report. The record carries no delivery schedule, so the clock owes
+/// it nothing and the history it is seeded with is the one every read reports.
 pub(crate) fn stored_report_at(
     report_name: &str,
     created_at: SystemTime,
@@ -307,6 +309,7 @@ pub(crate) fn stored_report_at(
         tags: BTreeMap::new(),
         created_at,
         last_delivery,
+        next_delivery_due: None,
     }
 }
 

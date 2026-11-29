@@ -146,7 +146,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// ([`crate::state::validate_delivery_grant`]), with `ValidationException`.
     /// Otherwise the definition is stored member for member, with the tags supplied beside
     /// it, and becomes visible to every later read, which reports it through
-    /// [`crate::state::StoredReport::wire_definition`].
+    /// [`crate::state::StoredReport::wire_definition`]. Storing it also starts the report's
+    /// DELIVERY SCHEDULE ([`crate::state::StoredReport::schedule_delivery`]): this service
+    /// writes the report into the destination the definition names, so the first delivery
+    /// falls due a [`crate::state::DELIVERY_INTERVAL`] after this call and every later read
+    /// reports what it did.
     async fn handle(
         &self,
         input: Self::Input,
@@ -170,6 +174,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // See `crate::state::delivery_grant`.
         crate::state::validate_delivery_grant(&*self.engine, &input.report_definition)
             .map_err(PutReportDefinitionErrorModeled::ValidationException)?;
+
+        // When the first delivery of the report this call creates falls due, read off the
+        // emulator's clock before this service's store is locked.
+        let delivery_due = crate::state::delivery_falls_due(&*self.engine);
 
         let mut store = state.lock();
 
@@ -213,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it past the limit refuse the whole creation rather than storing a report with
         // only some of them.
         let tags = input.tags.unwrap_or_default();
-        let report = match crate::state::StoredReport::new(input.report_definition, &tags) {
+        let mut report = match crate::state::StoredReport::new(input.report_definition, &tags) {
             Ok(report) => report,
             Err(over_limit) => {
                 return Err(PutReportDefinitionErrorModeled::ValidationException(
@@ -222,6 +230,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         };
+        // The report's DELIVERY SCHEDULE starts here: this service writes the report into
+        // the destination the definition names, so accepting a definition is taking on a
+        // delivery, and the first one falls due a span after this call rather than during
+        // it. What that delivery then does, and the status every later read reports for it,
+        // is `crate::state::delivery`.
+        report.schedule_delivery(delivery_due);
         store.reports.push(report);
 
         Ok(PutReportDefinitionOutput {})

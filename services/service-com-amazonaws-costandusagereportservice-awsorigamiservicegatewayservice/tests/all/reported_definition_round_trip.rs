@@ -76,8 +76,10 @@ fn text(definition: &Value, member: &str) -> Option<String> {
 /// A stored report holding `definition` under `report_name`, created at `created_at`, with
 /// `last_delivery` recorded against it.
 ///
-/// Seeding is how a delivered report is set up at all: nothing in this service's modelled
-/// surface delivers a report, so the API cannot put a delivery on one.
+/// Seeding is how a report with a GIVEN delivery history is set up: which delivery a report
+/// holds is the outcome the service's own schedule recorded for it, so the API cannot put a
+/// chosen one on a report. The record carries no delivery schedule, so the clock owes it
+/// nothing and the history it is seeded with is the one every read reports.
 fn stored_report(
     report_name: &str,
     definition: &Value,
@@ -105,6 +107,7 @@ fn stored_report(
         tags: BTreeMap::new(),
         created_at,
         last_delivery,
+        next_delivery_due: None,
     }
 }
 
