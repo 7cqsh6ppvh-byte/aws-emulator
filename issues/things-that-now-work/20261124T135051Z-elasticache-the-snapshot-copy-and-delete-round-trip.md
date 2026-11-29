@@ -50,3 +50,42 @@ Model evidence (same model path): Snapshot$SnapshotStatus doc "Valid values: cre
 7. DeleteSnapshot(SnapshotName=<dst>) and poll until gone; DeleteCacheCluster(CacheClusterId=<id>) and poll DescribeCacheClusters until it answers 404 CacheClusterNotFound.
 8. Observe that the whole sequence is instead killed at the per-check time budget (`Error: Check timed out after 60.0s`) with no assertion reached: each of the six stages is still transient on the first read after its starting call, so a 15 s-cadence client pays a full interval per stage.
 9. Re-replay elasticache.snapshot-of-a-single-node-cluster-copies-and-deletes: it must reach its own assertions (or an explicit state verdict) instead of being killed at the budget.
+
+## Resolution (Cause 1 of 1 declined; the convergence rule it disputes is now pinned as a BOUND)
+
+Every answer the flow needs is already served, and every property the check would assert
+already holds. Driven end to end over the wire, the round trip reaches: the cluster
+`available`; the manual snapshot `available`, recording the source `CacheClusterId` with
+exactly one `NodeSnapshot` for a single-node cluster; `CopySnapshot` answering 200 with the
+transient status and the copy settling `available` recording the SAME source cluster with one
+`NodeSnapshot`; both snapshots reported at once; the source removed with the copy still
+`available`; the copy removed; and the cluster answering 404 `CacheClusterNotFound`. That was
+confirmed against the replayed check itself: with this service's transient span temporarily
+shortened below one request round trip (a probe, reverted) the check PASSES every one of its
+own assertions, so none of them is unreachable.
+
+What the report measures is the replayed client's poll cadence against the suite's wall-clock
+budget. The check chains SIX sequential waits and its `_poll` helper reads once, microseconds
+after each starting call, then sleeps its whole `interval_s=15` before looking again: 6 × 15 s
+of sleep against a 60 s per-check budget, whatever the emulator answers. Beating that would
+need a transient span shorter than one request round trip — effectively zero — which is the
+design this crate had before (`await_settled`) and the defect open issue
+`20261114T131431Z-elasticache-transient-lifecycle-windows-are-not-observable-creating.md`
+files, with recorded AWS behaviour for five checks whose first read after a create, a modify
+or a delete must report `creating` / `modifying` / `deleting`, and the state gates
+(`InvalidCacheClusterState`, `InvalidSnapshotState`, `InvalidUserGroupState`) those windows
+carry. The model states no timing, so no budget is a modelled requirement; the modelled
+statuses are.
+
+What landed:
+
+- `services/service-com-amazonaws-elasticache-amazonelasticachev9/tests/all/snapshot_round_trip_convergence_bound.rs`
+  drives the recorded flow and pins the rule the report disputes as a BOUND rather than as
+  "eventually": each stage's starting call must answer with its transient status, and once the
+  owed change is made due the stage must converge on the FIRST read — the suite counts the
+  reads and asserts the whole round trip costs exactly one per stage. A settling path that
+  materialised an owed change only for the call AFTER the one that observed it fails there.
+- `tests/all/harness.rs`: `every_pending_change_due_in` promised to rewrite every due instant
+  a record carries but skipped a cache cluster's `pending_removal`, so the teardown stage of
+  this flow could not be reached without waiting the span out. It now moves that instant too,
+  as it already did for replication groups, snapshots and serverless caches.

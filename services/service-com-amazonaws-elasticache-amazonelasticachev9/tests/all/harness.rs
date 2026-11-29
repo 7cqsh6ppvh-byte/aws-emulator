@@ -78,6 +78,12 @@ pub fn every_pending_change_due_in(emulator: &Emulator, due_in: Duration) {
             if let Some(pending) = cluster.pending_status.as_mut() {
                 pending.due = due;
             }
+            // The REMOVAL a `DeleteCacheCluster` owes is such a due instant too, so a suite
+            // about what the teardown of a cluster costs a client reaches the cluster's
+            // absence the same way it reaches a status.
+            if cluster.pending_removal.is_some() {
+                cluster.pending_removal = Some(due);
+            }
         }
         for group in store.replication_groups.values_mut() {
             if let Some(pending) = group.pending_status.as_mut() {
