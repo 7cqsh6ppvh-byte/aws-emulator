@@ -118,11 +118,29 @@
 //! also where the handler-side refusal in `crate::state` reads its wording from
 //! ([`one_violation_message`]), so both refusal paths read alike.
 //!
-//! One violation class is not worded as a clause at all: a LOG GROUP or LOG STREAM NAME
+//! A clause names the input position by the name the SERVED OPERATION states it under, which
+//! is the member's own spelling everywhere but the scheduled-query surface: the four
+//! operations that address a scheduled query by its `identifier` state that position as
+//! `scheduledQueryName` ([`STATED_MEMBER_NAMES`]), the name the surface holds a scheduled
+//! query's identifier under.
+//!
+//! Two violation classes are not worded as a clause at all. A LOG GROUP or LOG STREAM NAME
 //! longer than the 512 characters the model allows either of them is refused with the
 //! service's own sentence for that pair of names ([`log_name_length_message`]), which the
 //! service answers in place of the envelope because it holds both names to that one bound
-//! itself rather than reporting the member the name arrived on.
+//! itself rather than reporting the member the name arrived on. And an operation that
+//! ADDRESSES one resource of the delivery surface by its identifier pre-flights that
+//! identifier before the modelled walk is reported: a BLANK one names no resource to address,
+//! so it is refused with the fixed sentence that surface states for an identifier it will not
+//! look anything up under ([`BLANK_RESOURCE_ID_MESSAGE`], [`ADDRESSED_DELIVERY_RESOURCES`]),
+//! while an identifier that is there and outside a modelled constraint keeps its clause.
+//!
+//! A third class is worded one way by some operations and the other way by the rest, which is
+//! why WHICH sentence a refusal states is read off the SERVED OPERATION rather than off the
+//! violation: a `queryId` outside the bounds the model declares for one is refused with the
+//! sentence the query reads state that bound with ([`query_id_length_message`],
+//! [`QUERY_ID_SENTENCE_OPERATIONS`]) and with the modelled clause by the log-group listing of
+//! a query, as each one's recorded refusal states it.
 //!
 //! The subject rule is the half `services/common/src/validation.rs` names as "still to
 //! come", and ~26 service crates word it inline today. Migrating them onto one shared
@@ -307,25 +325,200 @@ fn refusal_code(operation: &str) -> Option<&'static str> {
     Some(INVALID_PARAMETER_EXCEPTION)
 }
 
+/// What the operation the request is being served as decides about how a
+/// modelled-constraint refusal of it is WORDED, resolved once where the operation is known
+/// ([`refusal_wording`]) and read back where the refusal is answered.
+///
+/// The framework refuses such a request before any handler runs and hands
+/// [`Service::override_refusal`] the violations ALONE — no request, no operation — so every
+/// per-operation fact that refusal states has to travel there through
+/// [`SERVED_REFUSAL_WORDING`]. Each field is one of those facts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RefusalWording {
+    /// The error code the operation answers a modelled-constraint violation under
+    /// ([`refusal_code`]), or `None` where it declares no refusal error and the framework's
+    /// wording stands.
+    code: Option<&'static str>,
+    /// The input member whose value is the identifier of the one resource this call ADDRESSES,
+    /// for the surface that pre-flights it ([`ADDRESSED_DELIVERY_RESOURCES`]).
+    addressed_resource_member: Option<&'static str>,
+    /// The member this operation states a clause's position under by another name, as
+    /// `(the input member, the name stated)` ([`STATED_MEMBER_NAMES`]).
+    stated_member_name: Option<(&'static str, &'static str)>,
+    /// Whether this operation words a `queryId` outside the bounds the model declares for one
+    /// with the sentence it states that bound with, rather than with a clause
+    /// ([`QUERY_ID_SENTENCE_OPERATIONS`]).
+    words_query_id_bound: bool,
+}
+
+/// How a modelled-constraint refusal of `operation` is worded.
+fn refusal_wording(operation: &str) -> RefusalWording {
+    RefusalWording {
+        code: refusal_code(operation),
+        addressed_resource_member: addressed_resource_member(operation),
+        stated_member_name: stated_member_name(operation),
+        words_query_id_bound: QUERY_ID_SENTENCE_OPERATIONS.binary_search(&operation).is_ok(),
+    }
+}
+
+/// The operations of the DELIVERY surface that address ONE delivery resource by its
+/// identifier, each with the input member that identifier arrives on.
+///
+/// Source: the model, as the crate root's `OPERATIONS.md` lists these operations' inputs — the
+/// delivery reads, writes and deletes each carry exactly one member targeting a delivery
+/// resource identifier (`DeliveryId` as `id`, `DeliverySourceName` and
+/// `DeliveryDestinationName` as `name` or `deliveryDestinationName`). The surface pre-flights
+/// that identifier before it looks anything up, which is why a BLANK one is refused with
+/// [`BLANK_RESOURCE_ID_MESSAGE`] rather than with a clause.
+///
+/// The enumerations (`DescribeDeliveries` and its two siblings) address no resource by
+/// identifier, and `CreateDelivery`'s members name the source and the destination a NEW
+/// delivery connects rather than the resource the call addresses, so neither is here and both
+/// keep the clause.
+///
+/// Sorted by operation, which [`addressed_resource_member`] relies on for `binary_search` and
+/// `wording_tables_are_sorted` pins.
+const ADDRESSED_DELIVERY_RESOURCES: &[(&str, &str)] = &[
+    ("DeleteDelivery", "id"),
+    ("DeleteDeliveryDestination", "name"),
+    ("DeleteDeliveryDestinationPolicy", "deliveryDestinationName"),
+    ("DeleteDeliverySource", "name"),
+    ("GetDelivery", "id"),
+    ("GetDeliveryDestination", "name"),
+    ("GetDeliveryDestinationPolicy", "deliveryDestinationName"),
+    ("GetDeliverySource", "name"),
+    ("PutDeliveryDestination", "name"),
+    ("PutDeliveryDestinationPolicy", "deliveryDestinationName"),
+    ("PutDeliverySource", "name"),
+    ("UpdateDeliveryConfiguration", "id"),
+];
+
+/// The member `operation` addresses its resource by, where it is one of the surfaces that
+/// pre-flight that identifier.
+fn addressed_resource_member(operation: &str) -> Option<&'static str> {
+    ADDRESSED_DELIVERY_RESOURCES
+        .binary_search_by_key(&operation, |(served, _member)| *served)
+        .ok()
+        .and_then(|found| ADDRESSED_DELIVERY_RESOURCES.get(found))
+        .map(|(_served, member)| *member)
+}
+
+/// The fixed sentence the delivery surface refuses a BLANK resource identifier with: the
+/// identifier names no resource for the call to address, so the surface states that it needs a
+/// valid one instead of reporting which modelled constraint the empty value failed.
+///
+/// Fixed text for the class, TRAILING SPACE included: it carries nothing of the request — not
+/// the member the identifier arrived on, and not the value — so the same sentence answers
+/// every operation of that surface.
+const BLANK_RESOURCE_ID_MESSAGE: &str = "Must specify a valid resourceId. ";
+
+/// The `@length` minimum the model declares on every delivery resource identifier
+/// (`DeliveryId` 1..64, `DeliverySourceName` and `DeliveryDestinationName` 1..60): one
+/// character, so an identifier that fails this minimum holds none at all and is BLANK.
+const BLANK_IDENTIFIER_MIN_CHARS: i64 = 1;
+
+/// Whether one violation says the identifier at `member` is BLANK — the condition
+/// [`BLANK_RESOURCE_ID_MESSAGE`] words.
+///
+/// An identifier the request did not carry at all is a different violation class, which the
+/// walk reports at the same member as the absent `@required` member it is, and the clause for
+/// it stands ([`requirement`]).
+fn is_blank_identifier(violation: &Violation, member: &str) -> bool {
+    matches!(violation.kind, ViolationKind::MinLength(min) if min == BLANK_IDENTIFIER_MIN_CHARS)
+        && violation.path == member
+}
+
+/// The members whose POSITION one operation states under another name than the one the input
+/// carries it on, as `(operation, the input member, the name stated)`.
+///
+/// The scheduled-query surface addresses a scheduled query by `identifier` — "the name or ARN
+/// of the scheduled query" — and states that position as `scheduledQueryName`, the name it
+/// holds a scheduled query's identifier under, so a client can map the refusal back to the
+/// scheduled query it named. The entry is per OPERATION because the member name alone does not
+/// identify the surface: `identifier` is also how the S3-table-source operations carry their
+/// own integration-source identifier, and those state the member as it is spelled.
+///
+/// Sorted by operation, like [`ADDRESSED_DELIVERY_RESOURCES`].
+const STATED_MEMBER_NAMES: &[(&str, &str, &str)] = &[
+    ("DeleteScheduledQuery", "identifier", "scheduledQueryName"),
+    ("GetScheduledQuery", "identifier", "scheduledQueryName"),
+    (
+        "GetScheduledQueryHistory",
+        "identifier",
+        "scheduledQueryName",
+    ),
+    ("UpdateScheduledQuery", "identifier", "scheduledQueryName"),
+];
+
+/// The member `operation` states under another name, and the name it states it under.
+fn stated_member_name(operation: &str) -> Option<(&'static str, &'static str)> {
+    STATED_MEMBER_NAMES
+        .binary_search_by_key(&operation, |(served, _member, _stated)| *served)
+        .ok()
+        .and_then(|found| STATED_MEMBER_NAMES.get(found))
+        .map(|(_served, member, stated)| (*member, *stated))
+}
+
+/// `violations` with every clause about `member` stated at `stated` instead
+/// ([`STATED_MEMBER_NAMES`]). Only the POSITION is restated; the constraint each violation
+/// failed is untouched.
+fn restated_at(violations: &[Violation], member: &str, stated: &str) -> Vec<Violation> {
+    violations
+        .iter()
+        .cloned()
+        .map(|mut violation| {
+            if violation.path == member {
+                violation.path = stated.to_string();
+            }
+            violation
+        })
+        .collect()
+}
+
 tokio::task_local! {
-    /// The refusal code of the operation the current request is being served as, set by
-    /// [`OperationScopedRefusal::run`] around that operation's whole run and read back by
-    /// [`EmulatedService::override_refusal`], which the framework hands no request.
+    /// How a modelled-constraint refusal of the operation the current request is being served
+    /// as is worded ([`RefusalWording`]), set by [`OperationScopedRefusal::run`] around that
+    /// operation's whole run and read back by [`EmulatedService::override_refusal`], which the
+    /// framework hands no request.
     ///
-    /// `None` inside the scope means the operation declares no refusal error; absent
+    /// A wording whose code is `None` means the operation declares no refusal error; absent
     /// altogether means the refusal happened outside an operation's run (an
     /// authentication refusal, which the framework words), and both leave the framework's
     /// wording in place.
-    static SERVED_REFUSAL_CODE: Option<&'static str>;
+    static SERVED_REFUSAL_WORDING: RefusalWording;
 }
 
-/// The refusal code of the operation this task is serving, if any.
-fn served_refusal_code() -> Option<&'static str> {
-    SERVED_REFUSAL_CODE.try_with(|code| *code).ok().flatten()
+/// How the operation this task is serving words a refusal, if one is being served.
+fn served_refusal_wording() -> Option<RefusalWording> {
+    SERVED_REFUSAL_WORDING.try_with(|wording| *wording).ok()
+}
+
+/// The whole message a modelled-constraint refusal of the served operation states: the
+/// sentence the operation words that violation class with where it words one
+/// ([`BLANK_RESOURCE_ID_MESSAGE`], [`query_id_length_message`]), and otherwise the envelope of
+/// clauses, stated at the positions that operation names ([`restated_at`]).
+///
+/// `None` declines the refusal and keeps the framework's wording — see [`requirement`].
+fn served_refusal_message(wording: &RefusalWording, violations: &[Violation]) -> Option<String> {
+    if let Some(member) = wording.addressed_resource_member {
+        if violations
+            .iter()
+            .any(|violation| is_blank_identifier(violation, member))
+        {
+            return Some(BLANK_RESOURCE_ID_MESSAGE.to_string());
+        }
+    }
+    if wording.words_query_id_bound && violations.iter().any(is_query_id_length_breach) {
+        return Some(query_id_length_message());
+    }
+    match wording.stated_member_name {
+        Some((member, stated)) => constraint_envelope(&restated_at(violations, member, stated)),
+        None => constraint_envelope(violations),
+    }
 }
 
 /// Serves a request as the operation the generated routing table names, with that
-/// operation's refusal code ([`refusal_code`]) in scope for the whole run.
+/// operation's refusal wording ([`refusal_wording`]) in scope for the whole run.
 ///
 /// It adds nothing else: the request, the service and the context are handed to the
 /// modelled operation unchanged, so deserialization, validation, the handler and the
@@ -353,8 +546,8 @@ impl ErasedOperation for OperationScopedRefusal {
             let Some((operation, op)) = routed else {
                 return svc.definition().routing_error_response(req);
             };
-            SERVED_REFUSAL_CODE
-                .scope(refusal_code(operation), op.run(svc, req, ctx))
+            SERVED_REFUSAL_WORDING
+                .scope(refusal_wording(operation), op.run(svc, req, ctx))
                 .await
         })
     }
@@ -688,11 +881,12 @@ const QUERY_ID_MAX_CHARS: i64 = 256;
 /// match is on any segment of the path, like every other member rule here.
 const QUERY_ID_MEMBERS: &[&str] = &["queryId"];
 
-/// The whole message CloudWatch Logs refuses a `queryId` outside the length bounds
-/// [`QUERY_ID_MIN_CHARS`]..[`QUERY_ID_MAX_CHARS`] the model declares for it with.
+/// The whole message the operations that word a `queryId` outside the length bounds
+/// [`QUERY_ID_MIN_CHARS`]..[`QUERY_ID_MAX_CHARS`] with a sentence of their own refuse it with
+/// ([`QUERY_ID_SENTENCE_OPERATIONS`]).
 ///
-/// The service holds a query id to that ONE bound itself, so the refusal states the KIND of
-/// identifier and the bound rather than a clause naming the member the id arrived on — which
+/// Those operations hold a query id to that ONE bound themselves, so the refusal states the KIND
+/// of identifier and the bound rather than a clause naming the member the id arrived on — which
 /// is why this message carries no `N validation error(s) detected` envelope, the way the log
 /// name bound beside it carries none ([`log_name_length_message`]). One sentence covers both
 /// ends of the bound, because a value shorter than the minimum is a BLANK id. Only the bound
@@ -700,6 +894,25 @@ const QUERY_ID_MEMBERS: &[&str] = &["queryId"];
 fn query_id_length_message() -> String {
     format!("Query id is blank or exceeded max length {QUERY_ID_MAX_CHARS}")
 }
+
+/// The operations that word a `queryId` outside the model's bounds with the sentence above,
+/// rather than with the clause the modelled walk reports.
+///
+/// WHICH of the two an operation states is a property of the OPERATION and not of the member:
+/// the recorded refusals of the query reads that address a RUNNING query by its id state the
+/// sentence, while the recorded refusal of the log-group listing OF a query states the modelled
+/// clause at `queryId` — so `ListLogGroupsForQuery` is not here, and a `queryId` it refuses is
+/// reported the way every other member constraint of this service is. The two lookup-table
+/// writes, whose `queryId` names the query a table is built from, state the sentence the query
+/// reads beside them state.
+///
+/// Sorted, like [`ADDRESSED_DELIVERY_RESOURCES`].
+const QUERY_ID_SENTENCE_OPERATIONS: &[&str] = &[
+    "CreateLookupTable",
+    "GetQueryResults",
+    "StopQuery",
+    "UpdateLookupTable",
+];
 
 /// Whether one violation is a query id outside the bounds the model declares for one.
 fn is_query_id_length_breach(violation: &Violation) -> bool {
@@ -743,17 +956,14 @@ pub(crate) fn constraint_envelope_quoting(
     violations: &[Violation],
     submitted: &SubmittedCollections,
 ) -> Option<String> {
-    // The TWO violation classes this service words as a sentence of its own rather than as a
-    // clause. First: a log group or log stream name past the bound the service holds both to
-    // ([`log_name_length_message`]), which it answers whatever else the request also broke.
+    // The one violation class this service words as a sentence of its own rather than as a
+    // clause wherever it is raised: a log group or log stream name past the bound the service
+    // holds both to ([`log_name_length_message`]), which it answers whatever else the request
+    // also broke. The other such class belongs to the OPERATIONS that word it
+    // ([`query_id_length_message`]), so it is applied where the served operation is known
+    // ([`served_refusal_message`]).
     if violations.iter().any(is_log_name_length_breach) {
         return Some(log_name_length_message());
-    }
-    // Second: a query id outside the bounds the model declares for one, which the service
-    // states as the one sentence it words that bound with ([`query_id_length_message`]), at
-    // either end.
-    if violations.iter().any(is_query_id_length_breach) {
-        return Some(query_id_length_message());
     }
     let clauses: Vec<String> = violations
         .iter()
@@ -821,6 +1031,15 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The ANNOUNCED INTEGRATION ENDPOINTS, which no routing table of the model names either:
     /// a request to the address a read of an integration reports for one of its OpenSearch
     /// Service resources.
+    ///
+    /// AUTHENTICATED by the front door, not served open: this plane declares no auth scheme of
+    /// its own, so the router's pre-dispatch authentication applies to a request claimed for it
+    /// — a credential a registered authenticator recognises, verified against the emulator's
+    /// minted keys, is required before this dispatch is reached, and a request carrying none is
+    /// refused there (`authenticate`/`authenticator_for` in
+    /// `vendor/smithy-server-runtime/src/multi_service_router.rs`). That is the opposite of the
+    /// ingestion plane above, which opts out of signing (`Some(&[])`) because its requests carry
+    /// a bearer credential instead, and verifies that credential itself.
     ///
     /// Unmetered, for the same reason as the ingestion above: such a request names no modelled
     /// operation, so there is no API this account's usage of it would be counted against.
@@ -946,6 +1165,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         // And the announced integration endpoints, for the same reason: the address was
         // published by this service and the plane owns the whole request-to-response step.
+        // It is NOT served unsigned: unlike the ingestion plane above, this plane declares no
+        // auth scheme of its own, which is what the router reads as "the request must
+        // authenticate" — with no scheme known for the route it requires a credential a
+        // registered authenticator recognises and verifies against the emulator's own minted
+        // keys, and refuses a request carrying none before this dispatch is reached
+        // (`authenticate`/`authenticator_for` in
+        // `vendor/smithy-server-runtime/src/multi_service_router.rs`). So the caller of an
+        // announced address is authenticated by the one front door every other request of this
+        // service passes through.
         if integration_endpoints::claims_request(req) {
             return Some(&self.integration_endpoints as &dyn ErasedOperation);
         }
@@ -985,15 +1213,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `constraint_envelope_quoting`). A `@pattern` is stated as AWS publishes the
         // expression for that shape and an enum's value set is listed in ascending order —
         // both rules stated once on `requirement` above, and shared with the handler-side
-        // refusal through `one_violation_message`.
+        // refusal through `one_violation_message`. Two of its facts belong to the SERVED
+        // OPERATION rather than to the violation: which identifier member it addresses its
+        // resource by, whose blank value the delivery surface pre-flights, and which position
+        // it states a clause at — both read off the wording in scope (`RefusalWording`).
         //
         // An authentication refusal keeps the framework's wording: it is not an
         // input-constraint failure, and it is raised before any operation is served.
         match refusal {
-            Refusal::Invalid(violations) => Some(Refused {
-                code: served_refusal_code()?.to_string(),
-                message: constraint_envelope(violations)?,
-            }),
+            Refusal::Invalid(violations) => {
+                let wording = served_refusal_wording()?;
+                Some(Refused {
+                    code: wording.code?.to_string(),
+                    message: served_refusal_message(&wording, violations)?,
+                })
+            }
             _ => None,
         }
     }
@@ -1031,9 +1265,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 mod tests {
     use super::{
         constraint_clause, constraint_envelope, enum_value_set, published_enum_order,
-        published_pattern, refusal_code, served_refusal_code, SubmittedCollections,
-        INVALID_PARAMETER_EXCEPTION, NO_REFUSAL_ERROR_OPERATIONS, PUBLISHED_ENUM_ORDERS,
-        PUBLISHED_PATTERNS, SERVED_REFUSAL_CODE, VALIDATION_EXCEPTION,
+        published_pattern, refusal_code, refusal_wording, served_refusal_message,
+        served_refusal_wording, SubmittedCollections, ADDRESSED_DELIVERY_RESOURCES,
+        BLANK_RESOURCE_ID_MESSAGE, INVALID_PARAMETER_EXCEPTION, NO_REFUSAL_ERROR_OPERATIONS,
+        PUBLISHED_ENUM_ORDERS, PUBLISHED_PATTERNS, QUERY_ID_SENTENCE_OPERATIONS,
+        SERVED_REFUSAL_WORDING, STATED_MEMBER_NAMES, VALIDATION_EXCEPTION,
         VALIDATION_EXCEPTION_OPERATIONS,
     };
     use smithy_server_runtime::{Violation, ViolationKind};
@@ -1124,19 +1360,19 @@ mod tests {
     }
 
     /// Outside an operation's run there is no served operation, so nothing is reworded;
-    /// inside one, the scoped code is what the refusal seam reads.
+    /// inside one, the scoped wording is what the refusal seam reads.
     #[tokio::test]
     async fn the_served_code_is_read_back_only_inside_the_scope() {
         assert_eq!(
-            served_refusal_code(),
+            served_refusal_wording(),
             None,
             "case outside a scope: no operation is being served"
         );
-        let inside = SERVED_REFUSAL_CODE
-            .scope(refusal_code("GetLogEvents"), async {
+        let inside = SERVED_REFUSAL_WORDING
+            .scope(refusal_wording("GetLogEvents"), async {
                 // An await point inside the scope: a task-local survives it.
                 tokio::task::yield_now().await;
-                served_refusal_code()
+                served_refusal_wording().and_then(|wording| wording.code)
             })
             .await;
         assert_eq!(
@@ -1144,14 +1380,209 @@ mod tests {
             Some(INVALID_PARAMETER_EXCEPTION),
             "case inside GetLogEvents' scope: the served operation's code is read back"
         );
-        let declined = SERVED_REFUSAL_CODE
-            .scope(refusal_code("UntagLogGroup"), async {
-                served_refusal_code()
+        let declined = SERVED_REFUSAL_WORDING
+            .scope(refusal_wording("UntagLogGroup"), async {
+                served_refusal_wording().and_then(|wording| wording.code)
             })
             .await;
         assert_eq!(
             declined, None,
             "case inside UntagLogGroup's scope: the operation declares no refusal error"
+        );
+    }
+
+    /// Both per-operation wording tables are searched with `binary_search`, so both must be
+    /// sorted by the operation they key on.
+    #[test]
+    fn wording_tables_are_sorted() {
+        assert!(
+            ADDRESSED_DELIVERY_RESOURCES
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0),
+            "case the addressed-resource table: it must be sorted and hold no duplicate, got \
+             {ADDRESSED_DELIVERY_RESOURCES:?}"
+        );
+        assert!(
+            STATED_MEMBER_NAMES
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0),
+            "case the stated-member table: it must be sorted and hold no duplicate, got \
+             {STATED_MEMBER_NAMES:?}"
+        );
+        assert!(
+            QUERY_ID_SENTENCE_OPERATIONS
+                .windows(2)
+                .all(|pair| pair[0] < pair[1]),
+            "case the query-id sentence table: it must be sorted and hold no duplicate, got \
+             {QUERY_ID_SENTENCE_OPERATIONS:?}"
+        );
+    }
+
+    /// WHICH sentence a `queryId` outside the model's bounds is refused with is the SERVED
+    /// OPERATION's own: the sentence on the operations that state it, and the modelled clause
+    /// on every other operation carrying that member.
+    #[test]
+    fn the_query_id_bound_is_worded_by_the_served_operation() {
+        for (case, kind) in [
+            ("the blank id", ViolationKind::MinLength(1)),
+            ("an id past the maximum", ViolationKind::MaxLength(256)),
+        ] {
+            let violation = Violation {
+                path: "queryId".to_string(),
+                kind,
+                value: Some("257 characters".to_string()),
+                sensitive: false,
+            };
+            for operation in QUERY_ID_SENTENCE_OPERATIONS {
+                let stated = served_refusal_message(
+                    &refusal_wording(operation),
+                    std::slice::from_ref(&violation),
+                );
+                assert_eq!(
+                    stated,
+                    Some("Query id is blank or exceeded max length 256".to_string()),
+                    "case {operation} with {case}: expected the sentence, got {stated:?}"
+                );
+            }
+            let stated = served_refusal_message(
+                &refusal_wording("ListLogGroupsForQuery"),
+                std::slice::from_ref(&violation),
+            );
+            assert!(
+                stated
+                    .as_deref()
+                    .is_some_and(|said| said.starts_with(
+                        "1 validation error detected: Value at 'queryId' failed to satisfy \
+                         constraint: Member must have length"
+                    )),
+                "case the log-group listing with {case}: expected the clause, got {stated:?}"
+            );
+        }
+    }
+
+    /// The two per-operation wording rules: a BLANK identifier the served operation addresses
+    /// its resource by is refused with the surface's own sentence, whatever else the request
+    /// also broke, while an identifier that is there and outside a modelled constraint keeps
+    /// its clause; and a clause is stated at the position the served operation names.
+    #[test]
+    fn the_served_operation_words_its_own_identifier_refusals() {
+        let blank = |member: &str| Violation {
+            path: member.to_string(),
+            kind: ViolationKind::MinLength(1),
+            value: Some(String::new()),
+            sensitive: false,
+        };
+        let outside_pattern = Violation {
+            path: "id".to_string(),
+            kind: ViolationKind::Pattern("^[0-9A-Za-z]+$".to_string()),
+            value: Some(String::new()),
+            sensitive: false,
+        };
+        let absent = Violation {
+            path: "id".to_string(),
+            kind: ViolationKind::MissingRequiredMember,
+            value: None,
+            sensitive: false,
+        };
+
+        // Every operation of the surface, at the member it addresses its resource by: the
+        // fixed sentence, with nothing of the request in it.
+        for &(operation, member) in ADDRESSED_DELIVERY_RESOURCES {
+            let wording = refusal_wording(operation);
+            let stated = served_refusal_message(&wording, &[blank(member)]);
+            assert_eq!(
+                stated.as_deref(),
+                Some(BLANK_RESOURCE_ID_MESSAGE),
+                "case {operation} with a blank {member}: expected \
+                 {BLANK_RESOURCE_ID_MESSAGE:?}, got {stated:?}"
+            );
+        }
+
+        // A blank delivery id breaks its `@pattern` as well, and the sentence answers the
+        // whole refusal rather than one clause of it.
+        let both = [blank("id"), outside_pattern.clone()];
+        let stated = served_refusal_message(&refusal_wording("DeleteDelivery"), &both);
+        assert_eq!(
+            stated.as_deref(),
+            Some(BLANK_RESOURCE_ID_MESSAGE),
+            "case a blank id outside its pattern: expected the one sentence, got {stated:?}"
+        );
+
+        // The same member, NOT blank: the clause stands.
+        let stated = served_refusal_message(
+            &refusal_wording("DeleteDelivery"),
+            std::slice::from_ref(&outside_pattern),
+        );
+        assert_eq!(
+            stated.as_deref(),
+            Some(
+                "1 validation error detected: Value at 'id' failed to satisfy constraint: \
+                 Member must satisfy regular expression pattern: ^[0-9A-Za-z]+$"
+            ),
+            "case an id outside its pattern: expected the clause, got {stated:?}"
+        );
+
+        // An identifier the request did not carry at all keeps the absent-member clause.
+        let stated = served_refusal_message(
+            &refusal_wording("GetDelivery"),
+            std::slice::from_ref(&absent),
+        );
+        assert_eq!(
+            stated.as_deref(),
+            Some(
+                "1 validation error detected: Value at 'id' failed to satisfy constraint: \
+                 Member must not be null"
+            ),
+            "case an absent id: expected the absent-member clause, got {stated:?}"
+        );
+
+        // An operation that addresses no resource by identifier states the clause for the
+        // same violation at the same member.
+        let stated = served_refusal_message(&refusal_wording("CreateDelivery"), &[blank("id")]);
+        assert_eq!(
+            stated.as_deref(),
+            Some(
+                "1 validation error detected: Value at 'id' failed to satisfy constraint: \
+                 Member must have length greater than or equal to 1"
+            ),
+            "case an operation off the addressing surface: expected the clause, got {stated:?}"
+        );
+
+        // The stated position: the scheduled-query surface names its `identifier` member
+        // `scheduledQueryName`, and the S3-table-source surface states its own `identifier`
+        // as it is spelled.
+        let over_bound = Violation {
+            path: "identifier".to_string(),
+            kind: ViolationKind::MaxLength(300),
+            value: Some("301 characters".to_string()),
+            sensitive: false,
+        };
+        for &(operation, member, expected_member) in STATED_MEMBER_NAMES {
+            let stated = served_refusal_message(
+                &refusal_wording(operation),
+                std::slice::from_ref(&over_bound),
+            );
+            let expected = format!(
+                "1 validation error detected: Value at '{expected_member}' failed to satisfy \
+                 constraint: Member must have length less than or equal to 300"
+            );
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected.as_str()),
+                "case {operation} at {member}: expected {expected:?}, got {stated:?}"
+            );
+        }
+        let stated = served_refusal_message(
+            &refusal_wording("DisassociateSourceFromS3TableIntegration"),
+            std::slice::from_ref(&over_bound),
+        );
+        assert_eq!(
+            stated.as_deref(),
+            Some(
+                "1 validation error detected: Value at 'identifier' failed to satisfy \
+                 constraint: Member must have length less than or equal to 300"
+            ),
+            "case an S3-table-source identifier: expected the member as spelled, got {stated:?}"
         );
     }
 

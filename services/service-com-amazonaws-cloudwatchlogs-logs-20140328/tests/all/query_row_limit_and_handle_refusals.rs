@@ -53,6 +53,8 @@ use crate::harness::{base_ms, batch, now_ms, without_sdk_envelope, Logs};
 const START: &str = "StartQuery";
 const RESULTS: &str = "GetQueryResults";
 const STOP: &str = "StopQuery";
+/// The third operation whose input names a query id: the log groups one query reads.
+const LIST_GROUPS: &str = "ListLogGroupsForQuery";
 
 /// The modelled error codes the rules name.
 const INVALID_PARAMETER: &str = "InvalidParameterException";
@@ -495,15 +497,25 @@ async fn a_limit_outside_the_members_range_is_refused() {
     }
 }
 
-/// The sentence CloudWatch Logs refuses a `queryId` outside the length bounds the model
-/// declares for one with. The 256 is the `@length` maximum of the model's `QueryId` shape
-/// (1..256), which every `queryId` member of this service targets; one sentence covers both
-/// ends of that bound, because an id shorter than the minimum is a blank one.
+/// The sentence the query reads of this service refuse a `queryId` outside the length bounds
+/// the model declares for one with. The 256 is the `@length` maximum of the model's `QueryId`
+/// shape (1..256), which every `queryId` member of this service targets; one sentence covers
+/// both ends of that bound, because an id shorter than the minimum is a blank one.
 const QUERY_ID_LENGTH_TEXT: &str = "Query id is blank or exceeded max length 256";
 
-/// A `queryId` outside the bounds the model declares for one is refused with the one sentence
-/// this service words that bound with, whichever operation the id arrived on and whichever end
-/// it breaks — while an id AT either bound reaches the handler and is answered by it.
+/// The clause the operations that do NOT state that sentence report the same breach with: the
+/// position and the requirement, and nothing of the submitted id.
+fn query_id_clause(requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value at 'queryId' failed to satisfy constraint: \
+         {requirement}"
+    )
+}
+
+/// A `queryId` outside the bounds the model declares for one is refused with the wording the
+/// SERVED OPERATION states that bound in — the query reads' own sentence, and the modelled
+/// clause on the log-group listing of a query — whichever end the id breaks, while an id AT
+/// either bound reaches the handler and is answered by it.
 #[tokio::test]
 async fn a_query_id_outside_the_modelled_length_bounds_is_refused_with_its_own_sentence() {
     let logs = Logs::new();
@@ -519,21 +531,32 @@ async fn a_query_id_outside_the_modelled_length_bounds_is_refused_with_its_own_s
     )
     .await;
 
-    // Every operation whose input names a query id by the member that targets `QueryId`.
-    let operations = [RESULTS, STOP, "ListLogGroupsForQuery"];
+    // Every operation whose input names a query id by the member that targets `QueryId`, with
+    // the wording it states that bound in: the two query reads state the sentence, and the
+    // log-group listing of a query states the modelled clause.
+    let operations: [(&str, bool); 3] = [(RESULTS, true), (STOP, true), (LIST_GROUPS, false)];
 
-    // (case, an id outside the bounds): the blank id, one character past the maximum, and far
-    // past it.
-    let outside: Vec<(&str, String)> = vec![
-        ("the blank id", String::new()),
+    // (case, an id outside the bounds, the requirement a clause would state): the blank id,
+    // one character past the maximum, and far past it.
+    let outside: Vec<(&str, String, String)> = vec![
+        (
+            "the blank id",
+            String::new(),
+            "Member must have length greater than or equal to 1".to_string(),
+        ),
         (
             "one character past the published maximum",
             "q".repeat(QUERY_ID_MAX_CHARS + 1),
+            format!("Member must have length less than or equal to {QUERY_ID_MAX_CHARS}"),
         ),
-        ("far past the published maximum", "q".repeat(4_000)),
+        (
+            "far past the published maximum",
+            "q".repeat(4_000),
+            format!("Member must have length less than or equal to {QUERY_ID_MAX_CHARS}"),
+        ),
     ];
-    for operation in operations {
-        for (case, query_id) in &outside {
+    for (operation, states_the_sentence) in operations {
+        for (case, query_id, requirement) in &outside {
             let case = format!("{operation}: {case}");
             let (code, message) = logs
                 .refusal(operation, &json!({"queryId": query_id}))
@@ -542,14 +565,20 @@ async fn a_query_id_outside_the_modelled_length_bounds_is_refused_with_its_own_s
                 code, INVALID_PARAMETER,
                 "case {case:?}: expected {INVALID_PARAMETER}, got {code} {message:?}"
             );
+            let expected = if states_the_sentence {
+                QUERY_ID_LENGTH_TEXT.to_string()
+            } else {
+                query_id_clause(requirement)
+            };
             assert_eq!(
-                message, QUERY_ID_LENGTH_TEXT,
-                "case {case:?}: expected {QUERY_ID_LENGTH_TEXT:?}, got {message:?}"
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
             );
         }
 
         // An id AT either published bound is inside them, so the operation's own handler
-        // answers it — for an id it holds no query under, with that operation's refusal.
+        // answers it — for an id it holds no query under, with that operation's refusal, which
+        // for the log-group listing is the bare authorization code with no message at all.
         for (case, query_id) in [
             ("at the published minimum length", "q".to_string()),
             (
@@ -558,9 +587,15 @@ async fn a_query_id_outside_the_modelled_length_bounds_is_refused_with_its_own_s
             ),
         ] {
             let case = format!("{operation}: an id {case}");
-            let (_, message) = logs
-                .refusal(operation, &json!({"queryId": query_id}))
-                .await;
+            let (status, body) = logs.call(operation, &json!({"queryId": query_id})).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} {body}"
+            );
+            let message = body
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             assert_ne!(
                 message, QUERY_ID_LENGTH_TEXT,
                 "case {case:?}: an id inside the bounds is answered by the handler, got \

@@ -227,9 +227,13 @@ fn rows() -> Vec<Row> {
             expected: VALIDATION,
         },
         Row {
-            case: "a delivery id below its minimum length",
+            // The only value below that minimum is the empty string, which the surface
+            // pre-flights as a BLANK resource identifier and refuses with its own sentence
+            // (`crate::refusal_wording_by_operation` pins that rule), so the row that states
+            // a clause names an id PAST the maximum.
+            case: "a delivery id above its maximum length",
             operation: "DeleteDelivery",
-            body: json!({"id": ""}),
+            body: json!({"id": "a".repeat(65)}),
             member: "id",
             expected: VALIDATION,
         },

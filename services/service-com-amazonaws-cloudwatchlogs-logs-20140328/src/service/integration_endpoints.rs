@@ -30,6 +30,17 @@
 //! The OpenSearch query and dashboards protocols are NOT served here: no route answers an index,
 //! a search or a dashboard, and every such request is the `501` above rather than an empty `200`,
 //! so a client cannot mistake an unimplemented route for an implemented one with nothing to say.
+//!
+//! WHO may ask is decided before this module runs, by the one front door every request of this
+//! emulator passes through. This plane declares no auth scheme of its own — it does not implement
+//! `ErasedOperation::auth_schemes`, and never `Some(&[])`, which is the only thing the router
+//! reads as "served unsigned" — so a request claimed for one of these addresses has to present a
+//! credential a registered authenticator recognises and verifies against the emulator's own
+//! minted keys, and one that presents none is refused before this module is reached
+//! (`authenticate` / `authenticator_for` in
+//! `vendor/smithy-server-runtime/src/multi_service_router.rs`). The sibling ingestion plane is
+//! the opposite case: it opts out of signing because its requests carry a bearer credential, and
+//! so it has to verify that credential itself (`crate::service::http_ingestion`).
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};

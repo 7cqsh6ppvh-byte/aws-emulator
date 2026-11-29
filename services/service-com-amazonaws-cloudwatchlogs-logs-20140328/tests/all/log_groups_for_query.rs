@@ -11,7 +11,8 @@
 //!   either ARN form of one), however the start selected them, and reading it changes nothing
 //!   a later caller sees;
 //! * a `queryId` that names no query of this account is an AUTHORIZATION refusal
-//!   (`AccessDeniedException`) carrying no sentence at all, rather than a missing resource;
+//!   (`AccessDeniedException`) carrying no `message` member at all, rather than a missing
+//!   resource;
 //! * a `maxResults` outside the range the model declares for it is refused
 //!   `InvalidParameterException` with the member and the bound the model carries, and every
 //!   value inside that range — both published bounds included — is served.
@@ -219,14 +220,11 @@ async fn a_query_id_that_names_no_query_is_refused_as_unauthorized() {
             code, ACCESS_DENIED,
             "case {case}: expected {ACCESS_DENIED}, got {code} with {body}"
         );
-        let said = body
-            .get("message")
-            .or_else(|| body.get("Message"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        // A refusal with no sentence carries NO `message` member at all, rather than one
+        // holding an empty string.
         assert!(
-            said.is_empty(),
-            "case {case}: the refusal carries no sentence, got {said:?}"
+            body.get("message").is_none() && body.get("Message").is_none(),
+            "case {case}: the refusal carries no message member, got {body}"
         );
     }
 

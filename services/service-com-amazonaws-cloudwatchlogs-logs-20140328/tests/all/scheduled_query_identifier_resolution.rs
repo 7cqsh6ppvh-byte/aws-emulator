@@ -12,7 +12,8 @@
 //! actually removed: a second delete of the same identifier is refused like any other
 //! identifier naming nothing, so a client can tell "this call removed the query" from "nothing
 //! was there". An identifier outside the length the model states for the shape never reaches
-//! that resolution at all: it is refused as a constraint failure on the member.
+//! that resolution at all: it is refused as a constraint failure on the member, stated at the
+//! position this surface names it under (`scheduledQueryName`).
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — and every
@@ -71,10 +72,14 @@ fn not_found_message(identifier: &str) -> String {
 
 /// The sentence a value outside the member's own constraint is refused with — the position and
 /// the requirement, and nothing of the value.
+///
+/// The position is `scheduledQueryName`: this surface addresses a scheduled query by its
+/// `identifier` member and states that position under the name it holds a scheduled query's
+/// identifier by, so a client can map the refusal back to the query it named.
 fn constraint_refusal(requirement: &str) -> String {
     format!(
-        "1 validation error detected: Value at 'identifier' failed to satisfy constraint: \
-         {requirement}"
+        "1 validation error detected: Value at 'scheduledQueryName' failed to satisfy \
+         constraint: {requirement}"
     )
 }
 

@@ -204,12 +204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is an AUTHORIZATION refusal ("You don't have sufficient permissions to perform this
         // action") rather than a missing resource, and it is answered with the bare code: the
         // refusal tells the caller nothing about whether such a query exists elsewhere, which
-        // is why it carries no sentence at all.
+        // is why it states no sentence at all — and a refusal with no sentence carries NO
+        // `message` member, rather than one holding an empty string, so a client that tests
+        // for a message finds none.
         let Some(query) = store.queries.get(&input.query_id) else {
             return Err(ListLogGroupsForQueryErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: Some(String::new()),
-                },
+                AccessDeniedException { message: None },
             )
             .into());
         };
