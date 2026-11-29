@@ -54,6 +54,11 @@ pub(crate) mod validation;
 /// authorization decision the tag operations take before they touch a tag.
 pub mod authorization;
 
+/// Whether the addressed INSTANCE is one this account holds: the decision this service's
+/// gateway takes before a resource NAME inside that instance is judged, and the constraint
+/// such a name is held to once it has been taken.
+pub(crate) mod instance_authorization;
+
 /// The `com-amazonaws-supplychain-galaxypublicapigateway` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///

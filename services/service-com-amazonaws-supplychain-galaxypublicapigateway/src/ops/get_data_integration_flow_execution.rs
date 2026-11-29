@@ -4,9 +4,11 @@
 //! IMPLEMENTED: reports the stored run of one data-integration flow from
 //! [`crate::state`]. The gateway authorizes the call against the addressed INSTANCE
 //! first, so an `instanceId` naming no instance of this account is an
-//! `AccessDeniedException` (403) and not a not-found; within a live instance, a flow the
-//! instance does not hold and an `executionId` that flow does not hold are each a
-//! `ResourceNotFoundException` (404).
+//! `AccessDeniedException` (403) and not a not-found — and not a refusal about the flow
+//! NAME either, which is held to its own modelled constraint only once the instance is
+//! authorized ([`crate::service::instance_authorization`] states that order and the
+//! clause). Within a live instance, a flow the instance does not hold and an
+//! `executionId` that flow does not hold are each a `ResourceNotFoundException` (404).
 //!
 //! ## Shape of an operation
 //!
@@ -181,6 +183,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(crate::state::instance_authorization_failure_message(
                             input.instance_id.as_str(),
                         )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Inside an authorized instance, the flow NAME is held to its own modelled
+        // constraint — the same clause the boundary walk states for every other member,
+        // stated here because this label is judged AFTER the authorization above (see
+        // [`crate::service::instance_authorization`]).
+        if let Some(message) =
+            crate::service::instance_authorization::flow_name_refusal(&input.flow_name)
+        {
+            return Err(
+                GetDataIntegrationFlowExecutionErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
                     },
                 )
                 .into(),

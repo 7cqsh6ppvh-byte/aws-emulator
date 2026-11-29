@@ -24,6 +24,13 @@
 //!   length, a bound on a value, a regular expression, an enumerated value set, the
 //!   uniqueness of a collection's elements — with the bound taken from the MODEL, so the
 //!   number a refusal quotes is the one the model declares and cannot drift from it;
+//! * a regular expression is quoted as the service PUBLISHES it, which is the model's text
+//!   without the whole-value anchors the model writes around it: the `^` / `$` are how
+//!   Smithy turns a find into a whole-string match rather than part of the character
+//!   grammar, so a client that lifts the expression out of the message and re-validates
+//!   locally gets the expression the service advertises. The CHECK still runs the model's
+//!   pattern exactly as written — only this rendering drops the pair, through the tree's one
+//!   reading of it ([`::service_common::validation::unanchored`]);
 //! * the clauses are wrapped in AWS's envelope, which counts them: one violation reads
 //!   `1 validation error detected: …`, several read `N validation errors detected: …`
 //!   joined by `; `.
@@ -90,7 +97,10 @@ fn requirement(path: &str, kind: &ViolationKind) -> Option<String> {
             format!("Member must have value less than or equal to {max}")
         }
         ViolationKind::Pattern(pattern) => {
-            format!("Member must satisfy regular expression pattern: {pattern}")
+            // The expression as the service publishes it: the model's text without the
+            // whole-value anchors it writes around it (see the module docs).
+            let published = ::service_common::validation::unanchored(pattern);
+            format!("Member must satisfy regular expression pattern: {published}")
         }
         ViolationKind::EnumValue(allowed) => {
             format!("Member must satisfy enum value set: [{}]", allowed.join(", "))
@@ -226,14 +236,28 @@ mod tests {
                  greater than or equal to 1",
             ),
             (
-                "a @pattern",
+                // The expression is quoted WITHOUT the whole-value anchors the model writes
+                // around it, which is how the service publishes it.
+                "a @pattern the model anchors at both ends",
                 violation(
                     "instanceId",
                     ViolationKind::Pattern("^[a-f0-9]{8}$".to_string()),
                     Some("NOT-A-UUID"),
                 ),
                 "Value at 'instanceId' failed to satisfy constraint: Member must satisfy \
-                 regular expression pattern: ^[a-f0-9]{8}$",
+                 regular expression pattern: [a-f0-9]{8}",
+            ),
+            (
+                // An expression the model leaves unanchored is quoted exactly as declared:
+                // there is no pair to drop.
+                "a @pattern the model leaves unanchored",
+                violation(
+                    "nextToken",
+                    ViolationKind::Pattern("[a-f0-9]+".to_string()),
+                    Some("ZZ"),
+                ),
+                "Value at 'nextToken' failed to satisfy constraint: Member must satisfy \
+                 regular expression pattern: [a-f0-9]+",
             ),
             (
                 "an enumerated value set",

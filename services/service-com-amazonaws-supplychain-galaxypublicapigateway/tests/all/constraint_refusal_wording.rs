@@ -9,7 +9,14 @@
 //! offending MEMBER PATH and the CONSTRAINT that member violated — the bound taken from
 //! the model — and NOTHING of the value the caller sent. An absent member is the one
 //! exception, reported as the `null` it was, which is a fact of the request's shape rather
-//! than a value. The clauses are carried in AWS's envelope, which counts them.
+//! than a value. The clauses are carried in AWS's envelope, which counts them. A `@pattern`
+//! requirement quotes the expression the service PUBLISHES: the model's text without the
+//! whole-value anchors the model writes around it.
+//!
+//! And the rule that decides WHETHER a request's other members are judged at all: a call
+//! addressed to a resource inside an instance is authorized against that INSTANCE first, so
+//! a well-formed `instanceId` naming no instance of this account is `AccessDeniedException`
+//! (403) with the gateway's sentence, whatever else the request breaks.
 //!
 //! The rows below span the constraint classes this service's own model declares — a
 //! `@range` bound, a `@length` bound on a string and on a payload, a `@pattern`, an
@@ -50,8 +57,30 @@ const EVENT_GROUP_ID_MIN_LENGTH: usize = 1;
 /// wording as a bound the model does express.
 const PUBLISHED_MIN_MAX_RESULTS: i64 = 1;
 
-/// The `@pattern` of the modelled `UUID` shape every `instanceId` targets.
+/// The `@pattern` of the modelled `UUID` shape every `instanceId` and `executionId`
+/// targets, exactly as the model declares it
+/// (`smithy_query(query="shape", shape="UUID", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`).
 const UUID_PATTERN: &str = "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$";
+
+/// The `@pattern` of `DataIntegrationFlowName`, the shape the flow-execution URI's
+/// `flowName` label targets
+/// (`smithy_query(query="operation", operation="GetDataIntegrationFlowExecution")`).
+const FLOW_NAME_PATTERN: &str = "^[A-Za-z0-9-]+$";
+
+/// The published maximum length of `DataIntegrationFlowName`, from the same source.
+const FLOW_NAME_MAX_LENGTH: usize = 256;
+
+/// The `@pattern` of `DataLakeNamespaceName`, the shape the namespace URI's `name` label
+/// targets (`smithy_query(query="operation", operation="CreateDataLakeNamespace")`).
+const NAMESPACE_NAME_PATTERN: &str = "^[a-z0-9_]+$";
+
+/// `pattern` as this service PUBLISHES it, through the tree's one statement of that
+/// rendering (`service_common::validation::unanchored`) — the same reading the service
+/// renders with, so a row cannot pass by agreeing with a second copy of the rule written
+/// here.
+fn published(pattern: &str) -> String {
+    ::service_common::validation::unanchored(pattern)
+}
 
 /// The value set of `DataIntegrationEventType`, in the order the MODEL declares its
 /// members
@@ -91,8 +120,14 @@ impl Emulator {
         Self { router }
     }
 
-    /// Send one request and return its HTTP status and JSON body.
-    async fn send(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    /// Send one request and return its HTTP status, its `x-amzn-errortype` header (the one a
+    /// restJson1 client resolves an error shape from) and its JSON body.
+    async fn send_detailed(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, String, Value) {
         let body_bytes = match &body {
             Some(value) => Bytes::from(serde_json::to_vec(value).expect("serialize request body")),
             None => Bytes::new(),
@@ -108,6 +143,12 @@ impl Emulator {
 
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
+        let error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
         let bytes = response.into_body();
         let parsed = if bytes.is_empty() {
             Value::Null
@@ -119,6 +160,12 @@ impl Emulator {
                 )
             })
         };
+        (status, error_type, parsed)
+    }
+
+    /// Send one request and return its HTTP status and JSON body.
+    async fn send(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let (status, _, parsed) = self.send_detailed(method, path, body).await;
         (status, parsed)
     }
 
@@ -171,6 +218,44 @@ fn clause(path: &str, requirement: &str) -> String {
 /// it.
 fn send_event_path(instance_id: &str) -> String {
     format!("/api-data/data-integration/instance/{instance_id}/data-integration-events")
+}
+
+/// The URI `GetDataIntegrationFlowExecution` is addressed at.
+fn flow_execution_path(instance_id: &str, flow_name: &str, execution_id: &str) -> String {
+    format!(
+        "/api-data/data-integration/instance/{instance_id}/data-integration-flows/{flow_name}\
+         /executions/{execution_id}"
+    )
+}
+
+/// The URI `ListDataIntegrationFlows` is addressed at.
+fn list_flows_path(instance_id: &str) -> String {
+    format!("/api/data-integration/instance/{instance_id}/data-integration-flows")
+}
+
+/// The URI the namespace operations are addressed at.
+fn namespace_path(instance_id: &str, name: &str) -> String {
+    format!("/api/datalake/instance/{instance_id}/namespaces/{name}")
+}
+
+/// An `executionId` of the modelled `UUID` form.
+const VALID_EXECUTION_ID: &str = "00000001-0000-4000-8000-000000000001";
+
+/// A well-formed `instanceId` — the modelled `UUID` shape admits it — that names no
+/// instance of this account.
+const UNKNOWN_INSTANCE: &str = "00000000-0000-4000-8000-000000000000";
+
+/// The canonical account id this emulator serves (`engine::emulator_account_id`).
+const ACCOUNT: &str = "000000000000";
+
+/// The sentence the gateway refuses a call addressed to an instance this account does not
+/// hold with — fixed except for the `instanceId` the request's URI carried and the account
+/// the request was served for.
+fn expected_authorization_failure(instance_id: &str) -> String {
+    format!(
+        "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does not \
+         belong to the account {ACCOUNT}"
+    )
 }
 
 /// RULE: the clause names the member and the constraint, never the value — across every
@@ -292,7 +377,10 @@ async fn a_constraint_refusal_names_the_member_and_the_requirement_only() {
                 .await,
             clause(
                 "instanceId",
-                &format!("Member must satisfy regular expression pattern: {UUID_PATTERN}"),
+                &format!(
+                    "Member must satisfy regular expression pattern: {}",
+                    published(UUID_PATTERN)
+                ),
             ),
             "gggggggg-gggg-gggg-gggg-gggggggggggg".to_string(),
         ),
@@ -391,6 +479,333 @@ async fn an_absent_required_member_is_reported_as_null() {
                 "Value null at '{member}' failed to satisfy constraint: Member must not be null"
             )),
             "case {case:?}: expected the absent-member wording, got {body}"
+        );
+    }
+}
+
+/// RULE: a `@pattern` requirement quotes the expression the service PUBLISHES — the
+/// model's text without the whole-value anchors the model writes around it — so a client
+/// that lifts the expression out of the message and re-validates locally is held to the
+/// expression the service advertises.
+///
+/// The rows span the `@pattern`-carrying label shapes of this service's model and more than
+/// one operation, because the rendering belongs to the service's validation layer rather
+/// than to any handler: `UUID` (the shape `instanceId` and `executionId` target),
+/// `DataIntegrationFlowName` and `DataLakeNamespaceName`. Each row addresses a LIVE
+/// instance except the one whose offending member IS the `instanceId`.
+#[tokio::test]
+async fn a_pattern_requirement_quotes_the_expression_without_the_models_anchors() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    let valid_event = json!({
+        "eventType": DATA_INTEGRATION_EVENT_TYPE_VALUES[0],
+        "eventGroupId": "group-one",
+        "data": "{}",
+    });
+
+    // Rows: (case, the call, the member the clause names, the pattern the model declares
+    // for it).
+    let rows: Vec<(&str, (u16, Value), &str, &str)> = vec![
+        (
+            "the instanceId of a data-plane send",
+            emulator
+                .send(
+                    "POST",
+                    &send_event_path("gggggggg-gggg-gggg-gggg-gggggggggggg"),
+                    Some(valid_event.clone()),
+                )
+                .await,
+            "instanceId",
+            UUID_PATTERN,
+        ),
+        (
+            "an executionId of the right length and the wrong alphabet",
+            emulator
+                .send(
+                    "GET",
+                    &flow_execution_path(
+                        &instance_id,
+                        "orders-flow",
+                        "GGGGGGGG-GGGG-GGGG-GGGG-GGGGGGGGGGGG",
+                    ),
+                    None,
+                )
+                .await,
+            "executionId",
+            UUID_PATTERN,
+        ),
+        (
+            "a flowName carrying a character its shape does not admit",
+            emulator
+                .send(
+                    "GET",
+                    &flow_execution_path(&instance_id, "orders_flow", VALID_EXECUTION_ID),
+                    None,
+                )
+                .await,
+            "flowName",
+            FLOW_NAME_PATTERN,
+        ),
+        (
+            "a namespace name carrying uppercase",
+            emulator
+                .send("PUT", &namespace_path(&instance_id, "Orders"), Some(json!({})))
+                .await,
+            "name",
+            NAMESPACE_NAME_PATTERN,
+        ),
+    ];
+
+    for (case, (status, body), member, pattern) in rows {
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} with {body}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message,
+            one_error(&clause(
+                member,
+                &format!(
+                    "Member must satisfy regular expression pattern: {}",
+                    published(pattern)
+                )
+            )),
+            "case {case:?}: expected the published expression {:?}, got {message:?}",
+            published(pattern)
+        );
+        // The anchored spelling is the model's own, and the service publishes neither it
+        // nor a bare anchor.
+        assert!(
+            !message.contains(pattern) && !message.contains('^') && !message.contains('$'),
+            "case {case:?}: the message must not carry the model's anchors, got {message:?}"
+        );
+    }
+}
+
+/// RULE: a resource NAME inside an instance is held to its modelled constraint only once
+/// the addressed INSTANCE is authorized, so a well-formed `instanceId` naming no instance
+/// of this account is refused `AccessDeniedException` (403) with the gateway's sentence and
+/// the flow name is never judged — whatever that name says.
+///
+/// The rows span the ways a name breaks its shape (`DataIntegrationFlowName`: `@length
+/// 1..256`, `@pattern ^[A-Za-z0-9-]+$`) as well as names the shape admits, so the answer
+/// does not depend on the name at all.
+#[tokio::test]
+async fn an_unknown_instance_is_authorized_before_the_flow_name_is_judged() {
+    let emulator = Emulator::new();
+
+    // Rows differ along HOW the flow name the request carries breaks its modelled
+    // constraint — the expression's alphabet, a percent-escaped character outside it, and
+    // the published length bound — plus one name the shape admits, so the answer is the
+    // same whatever the name says.
+    let rows: [(&str, String); 5] = [
+        (
+            "a name carrying a character the expression does not admit",
+            "orders_flow".to_string(),
+        ),
+        (
+            "a name whose escaped character is outside the expression",
+            "orders%20flow".to_string(),
+        ),
+        (
+            "a name one character past the published maximum length",
+            "f".repeat(FLOW_NAME_MAX_LENGTH + 1),
+        ),
+        (
+            "a name of digits and hyphens, inside the expression",
+            "2026-orders".to_string(),
+        ),
+        (
+            "a name the shape admits that no flow was ever created under",
+            "orders-flow".to_string(),
+        ),
+    ];
+
+    for (case, flow_name) in rows {
+        let (status, error_type, body) = emulator
+            .send_detailed(
+                "GET",
+                &flow_execution_path(UNKNOWN_INSTANCE, &flow_name, VALID_EXECUTION_ID),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (403, "AccessDeniedException"),
+            "case {case:?}: expected 403 AccessDeniedException, got {status} with {body}"
+        );
+        // The header a restJson1 client resolves the error SHAPE from must name it too.
+        assert!(
+            error_type.contains("AccessDeniedException"),
+            "case {case:?}: expected an x-amzn-errortype naming AccessDeniedException, got \
+             {error_type:?}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message,
+            expected_authorization_failure(UNKNOWN_INSTANCE),
+            "case {case:?}: expected the gateway's authorization sentence, got {message:?}"
+        );
+        assert!(
+            !message.contains("validation error") && !message.contains("flowName"),
+            "case {case:?}: the flow name must not be judged at all, got {message:?}"
+        );
+    }
+}
+
+/// RULE, the other side of the one above: the IDENTIFIER labels and the body members are
+/// held to their modelled constraints BEFORE the instance is authorized — a value that is
+/// not of the form the service mints names nothing it could authorize — and a resource name
+/// outside its own constraint under an instance this account DOES hold is still refused as
+/// the bad request it is, with the clause the boundary states.
+#[tokio::test]
+async fn an_identifier_or_body_member_is_judged_before_the_instance_is_authorized() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+
+    // Rows: (case, the call, the message the refusal must carry). The rows naming
+    // UNKNOWN_INSTANCE are the ones that pin the order: the member is refused even though
+    // the instance would not have been authorized.
+    let rows: Vec<(&str, (u16, Value), String)> = vec![
+        (
+            "a malformed executionId under an instance this account does not hold",
+            emulator
+                .send(
+                    "GET",
+                    &flow_execution_path(
+                        UNKNOWN_INSTANCE,
+                        "orders-flow",
+                        "GGGGGGGG-GGGG-GGGG-GGGG-GGGGGGGGGGGG",
+                    ),
+                    None,
+                )
+                .await,
+            one_error(&clause(
+                "executionId",
+                &format!(
+                    "Member must satisfy regular expression pattern: {}",
+                    published(UUID_PATTERN)
+                ),
+            )),
+        ),
+        (
+            "a body member below its modelled length under an instance this account does \
+             not hold",
+            emulator
+                .send(
+                    "POST",
+                    &send_event_path(UNKNOWN_INSTANCE),
+                    Some(json!({
+                        "eventType": DATA_INTEGRATION_EVENT_TYPE_VALUES[0],
+                        "eventGroupId": "",
+                        "data": "{}",
+                    })),
+                )
+                .await,
+            one_error(&clause(
+                "eventGroupId",
+                &format!(
+                    "Member must have length greater than or equal to \
+                     {EVENT_GROUP_ID_MIN_LENGTH}"
+                ),
+            )),
+        ),
+        (
+            "an instanceId of the right length and the wrong alphabet",
+            emulator
+                .send(
+                    "GET",
+                    &flow_execution_path(
+                        "gggggggg-gggg-gggg-gggg-gggggggggggg",
+                        "orders-flow",
+                        VALID_EXECUTION_ID,
+                    ),
+                    None,
+                )
+                .await,
+            one_error(&clause(
+                "instanceId",
+                &format!(
+                    "Member must satisfy regular expression pattern: {}",
+                    published(UUID_PATTERN)
+                ),
+            )),
+        ),
+        (
+            // Shorter than the modelled length as well, so the envelope carries both
+            // clauses the walk found, in the order it found them.
+            "an instanceId shorter than the modelled length",
+            emulator
+                .send(
+                    "GET",
+                    &flow_execution_path("not-a-uuid", "orders-flow", VALID_EXECUTION_ID),
+                    None,
+                )
+                .await,
+            format!(
+                "2 validation errors detected: {}; {}",
+                clause(
+                    "instanceId",
+                    "Member must have length greater than or equal to 36"
+                ),
+                clause(
+                    "instanceId",
+                    &format!(
+                        "Member must satisfy regular expression pattern: {}",
+                        published(UUID_PATTERN)
+                    )
+                ),
+            ),
+        ),
+        (
+            "a flowName outside its pattern under a live instance",
+            emulator
+                .send(
+                    "GET",
+                    &flow_execution_path(&instance_id, "orders_flow", VALID_EXECUTION_ID),
+                    None,
+                )
+                .await,
+            one_error(&clause(
+                "flowName",
+                &format!(
+                    "Member must satisfy regular expression pattern: {}",
+                    published(FLOW_NAME_PATTERN)
+                ),
+            )),
+        ),
+        (
+            "a page size past the modelled maximum under a live instance",
+            emulator
+                .send(
+                    "GET",
+                    &format!(
+                        "{}?maxResults={}",
+                        list_flows_path(&instance_id),
+                        MAX_RESULTS_MAX + 1
+                    ),
+                    None,
+                )
+                .await,
+            one_error(&clause(
+                "maxResults",
+                &format!("Member must have value less than or equal to {MAX_RESULTS_MAX}"),
+            )),
+        ),
+    ];
+
+    for (case, (status, body), expected) in rows {
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} with {body}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the member-and-requirement wording, got {message:?}"
         );
     }
 }
