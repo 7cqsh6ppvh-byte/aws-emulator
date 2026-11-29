@@ -862,22 +862,23 @@ async fn a_matched_set_longer_than_the_page_is_carried_on_a_next_token() {
                  size, got {}",
                 skus.len()
             );
+            let served = skus.len();
             collected.extend(skus);
             pages += 1;
             next_token = page
                 .get("NextToken")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            // The token is present for exactly as long as products remain unreturned.
+            // The token is present for exactly as long as the service FILLS the page it
+            // was asked for: a full page is continued, and the walk ends at the first
+            // page that is not full — which is where the caller learns the set is spent.
             assert_eq!(
                 next_token.is_some(),
-                collected.len() < all.len(),
-                "case MaxResults={page_size} page {pages}: expected a NextToken while \
-                 {} of {} products remain, got {page}",
-                all.len().saturating_sub(collected.len()),
-                all.len()
+                served == usize::try_from(page_size).expect("a small page size"),
+                "case MaxResults={page_size} page {pages}: a page of {served} of \
+                 {page_size} carries a NextToken only when it is full, got {page}"
             );
-            if next_token.is_none() || pages > all.len() {
+            if next_token.is_none() || pages > all.len() + 1 {
                 break;
             }
         }
@@ -2054,9 +2055,11 @@ async fn priced_on_demand_group(
         "case {case}: the lookup must resolve exactly one priced SKU, got {:?}",
         product_skus(&response)
     );
-    assert!(
-        response.get("NextToken").is_none_or(Value::is_null),
-        "case {case}: a one-product answer carries no NextToken, got {response}"
+    assert_eq!(
+        response.get("NextToken").and_then(Value::as_str).is_some(),
+        max_results == Some(1),
+        "case {case}: the answer carries a NextToken exactly when its one product FILLS \
+         the page asked for, got {response}"
     );
     (
         product_sku(&documents[0]),

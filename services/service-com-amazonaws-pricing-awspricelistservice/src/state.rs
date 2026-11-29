@@ -1084,11 +1084,21 @@ pub fn decode_next_token(token: &str, fingerprint: &str) -> Result<usize, Invali
     offset.parse::<usize>().map_err(|_| InvalidToken)
 }
 
-/// One page of `items`: the slice to return, and the token for the page after it
-/// (`None` on the last page).
+/// One page of `items`: the slice to return, and the continuation token that page is
+/// answered with.
 ///
 /// `items` must be the result set of the query `fingerprint` identifies, in a stable
 /// order, so the same token always names the same boundary.
+///
+/// A page the service FILLED — one carrying as many items as the request asked for —
+/// is answered WITH a token, whether or not the result set has further items behind
+/// it; a page that carries fewer items than that is the end of the walk and carries
+/// none. The page size is what the caller asked for, so filling it is all the service
+/// tells the caller about a remainder: a caller learns the walk is over from the first
+/// page that is not full, which is why following the token of an exhausted set answers
+/// an empty page rather than a refusal. A bounded lookup that happens to match exactly
+/// as many items as it asked for is therefore continued like any other full page,
+/// instead of being reported as the last one.
 pub fn paginate<'a, T>(
     items: &'a [T],
     fingerprint: &str,
@@ -1108,7 +1118,7 @@ pub fn paginate<'a, T>(
         .filter(|max| *max > 0)
         .unwrap_or(DEFAULT_MAX_RESULTS);
     let end = items.len().min(offset.saturating_add(limit));
-    let token = (end < items.len()).then(|| encode_next_token(fingerprint, end));
+    let token = (end.saturating_sub(offset) == limit).then(|| encode_next_token(fingerprint, end));
     Ok((&items[offset..end], token))
 }
 

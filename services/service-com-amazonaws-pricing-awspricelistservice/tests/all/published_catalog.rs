@@ -8,6 +8,9 @@
 //! * `GetAttributeValues` enumerates the whole published value set of an attribute, in
 //!   one defined order, and carries a `NextToken` whenever that set outruns the
 //!   requested page — so a client that pages sees every value exactly once.
+//! * a page the service FILLED is continued on a `NextToken` whether or not items
+//!   remain behind it, and a page it did not fill ends the walk — the rule of this
+//!   API's pagination, stated over every paginated read it models.
 //! * every value it publishes is a value some product of the same service carries, so a
 //!   `GetProducts` filter built from the enumeration matches something.
 //! * a filtered `GetProducts` query whose matched set outruns the requested page carries
@@ -29,10 +32,10 @@ use service_com_amazonaws_pricing_awspricelistservice::state::{
 };
 
 use super::pricing_support::{
-    all_attribute_values, all_offer_documents, attribute_values, call, column_of, csv_rows, err,
-    list_member, offer_attribute, offer_dimension_values, offer_documents, ok, product_sku,
-    product_skus, router, router_with_engine, service_entry, split_https_url, JAN_1_2024,
-    JUL_1_2024, MAX_PAGE,
+    all_attribute_values, all_items, all_offer_documents, attribute_values, call, column_of,
+    csv_rows, err, list_member, offer_attribute, offer_dimension_values, offer_documents, ok,
+    product_sku, product_skus, router, router_with_engine, service_entry, split_https_url,
+    JAN_1_2024, JUL_1_2024, MAX_PAGE,
 };
 
 /// Instance types the Price List API publishes `instanceType` values for, across the
@@ -173,7 +176,7 @@ async fn an_attribute_enumeration_spans_pages_and_yields_every_value_once() {
     // Rows differ in page size, including both published bounds of MaxResults on this
     // operation (1..10000, so the whole set in one page) and the largest page the other
     // listings take: each page is the next slice of the same set, and the token is
-    // present for exactly as long as values remain.
+    // present for exactly as long as the service FILLS the page asked for.
     for page_size in [1_i64, 2, 5, 10, MAX_PAGE] {
         let mut walked: Vec<String> = Vec::new();
         let mut body = query.clone();
@@ -188,6 +191,7 @@ async fn an_attribute_enumeration_spans_pages_and_yields_every_value_once() {
                  page size, got {}",
                 values.len()
             );
+            let served = values.len();
             walked.extend(values);
             pages += 1;
             let token = page
@@ -196,18 +200,16 @@ async fn an_attribute_enumeration_spans_pages_and_yields_every_value_once() {
                 .map(str::to_string);
             assert_eq!(
                 token.is_some(),
-                walked.len() < published.len(),
-                "case MaxResults={page_size} page {pages}: expected a NextToken while \
-                 {} of {} values remain, got {page}",
-                published.len().saturating_sub(walked.len()),
-                published.len()
+                served == usize::try_from(page_size).expect("a small page"),
+                "case MaxResults={page_size} page {pages}: a page of {served} of \
+                 {page_size} carries a NextToken only when it is full, got {page}"
             );
             match token {
                 Some(token) => body["NextToken"] = json!(token),
                 None => break,
             }
             assert!(
-                pages <= published.len(),
+                pages <= published.len() + 1,
                 "case MaxResults={page_size}: paging must terminate"
             );
         }
@@ -217,8 +219,8 @@ async fn an_attribute_enumeration_spans_pages_and_yields_every_value_once() {
         );
     }
 
-    // A value set smaller than the page carries no token at all: the token says more
-    // remains, not that the operation is paginated.
+    // A value set smaller than the page carries no token at all: a page the service did
+    // not fill is the end of the walk.
     let small = ok(
         &router,
         "GetAttributeValues",
@@ -1395,18 +1397,18 @@ async fn a_price_query_s_next_token_continues_that_same_filtered_set() {
         body["MaxResults"] = json!(page_size);
         loop {
             let page = ok(&router, "GetProducts", &body).await;
-            walked.extend(offer_documents(&page).iter().map(product_sku));
+            let skus: Vec<String> = offer_documents(&page).iter().map(product_sku).collect();
+            let served = skus.len();
+            walked.extend(skus);
             let token = page
                 .get("NextToken")
                 .and_then(Value::as_str)
                 .map(str::to_string);
             assert_eq!(
                 token.is_some(),
-                walked.len() < matched.len(),
-                "case MaxResults={page_size}: expected a NextToken while {} of {} \
-                 products remain, got {page}",
-                matched.len().saturating_sub(walked.len()),
-                matched.len()
+                served == usize::try_from(page_size).expect("a small page"),
+                "case MaxResults={page_size}: a page of {served} of {page_size} carries \
+                 a NextToken only when it is full, got {page}"
             );
             match token {
                 Some(token) => body["NextToken"] = json!(token),
@@ -1974,6 +1976,7 @@ async fn a_bounded_page_of_any_filtered_set_continues_on_a_token_for_that_set() 
                      size, got {}",
                     skus.len()
                 );
+                let served = skus.len();
                 walked.extend(skus);
                 let token = page
                     .get("NextToken")
@@ -1981,11 +1984,9 @@ async fn a_bounded_page_of_any_filtered_set_continues_on_a_token_for_that_set() 
                     .map(str::to_string);
                 assert_eq!(
                     token.is_some(),
-                    walked.len() < whole.len(),
-                    "case {case}/MaxResults={page_size}: expected a token while {} of {} \
-                     products remain, got {page}",
-                    whole.len().saturating_sub(walked.len()),
-                    whole.len()
+                    served == limit,
+                    "case {case}/MaxResults={page_size}: a page of {served} of \
+                     {page_size} carries a token only when it is full, got {page}"
                 );
                 match token {
                     Some(token) => body["NextToken"] = json!(token),
@@ -2021,5 +2022,211 @@ async fn a_bounded_page_of_any_filtered_set_continues_on_a_token_for_that_set() 
             "case {case}: the token for one page of one query must be the same on every \
              read, got {once} then {twice}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Which page this API continues on a token
+// ---------------------------------------------------------------------------
+
+/// One paginated read of this API, as a row of the page-boundary rule.
+struct PagedRead {
+    case: &'static str,
+    operation: &'static str,
+    /// The output member this read's items arrive in.
+    items_member: &'static str,
+    /// The request that selects the set, WITHOUT `MaxResults`: the rule is about the
+    /// page the caller asks for, so each row is read at several page sizes.
+    body: Value,
+}
+
+/// The rows of the page-boundary rule: every paginated read this API models, each
+/// selecting a set a caller can ask for in one page. They differ in the operation, in
+/// the kind of item paged and in the size of the selected set — one item, a handful,
+/// and more than a small page.
+fn paged_reads() -> Vec<PagedRead> {
+    vec![
+        PagedRead {
+            case: "DescribeServices/AmazonEC2",
+            operation: "DescribeServices",
+            items_member: "Services",
+            body: json!({ "ServiceCode": "AmazonEC2" }),
+        },
+        PagedRead {
+            case: "GetAttributeValues/volumeType",
+            operation: "GetAttributeValues",
+            items_member: "AttributeValues",
+            body: json!({ "ServiceCode": "AmazonEC2", "AttributeName": "volumeType" }),
+        },
+        PagedRead {
+            // The whole on-demand lookup: every attribute that identifies a compute SKU
+            // is pinned, so the set is a single offer.
+            case: "GetProducts/one priced SKU",
+            operation: "GetProducts",
+            items_member: "PriceList",
+            body: json!({
+                "ServiceCode": "AmazonEC2",
+                "Filters": [
+                    { "Type": "TERM_MATCH", "Field": "instanceType", "Value": "t3.nano" },
+                    { "Type": "TERM_MATCH", "Field": "regionCode", "Value": "us-east-1" },
+                    { "Type": "TERM_MATCH", "Field": "operatingSystem", "Value": "Linux" },
+                    { "Type": "TERM_MATCH", "Field": "tenancy", "Value": "Shared" },
+                    { "Type": "TERM_MATCH", "Field": "preInstalledSw", "Value": "NA" },
+                    { "Type": "TERM_MATCH", "Field": "capacitystatus", "Value": "Used" },
+                    {
+                        "Type": "TERM_MATCH",
+                        "Field": "licenseModel",
+                        "Value": "No License required",
+                    },
+                ],
+            }),
+        },
+        PagedRead {
+            // The same platform of the same instance type in every Region it is priced
+            // in: more products than a small page.
+            case: "GetProducts/one platform in every Region",
+            operation: "GetProducts",
+            items_member: "PriceList",
+            body: json!({
+                "ServiceCode": "AmazonEC2",
+                "Filters": [
+                    { "Type": "TERM_MATCH", "Field": "instanceType", "Value": "t3.nano" },
+                    { "Type": "TERM_MATCH", "Field": "operatingSystem", "Value": "Linux" },
+                    { "Type": "TERM_MATCH", "Field": "tenancy", "Value": "Shared" },
+                    { "Type": "TERM_MATCH", "Field": "capacitystatus", "Value": "Used" },
+                    { "Type": "TERM_MATCH", "Field": "preInstalledSw", "Value": "NA" },
+                ],
+            }),
+        },
+        PagedRead {
+            case: "ListPriceLists/AmazonEC2 us-east-1",
+            operation: "ListPriceLists",
+            items_member: "PriceLists",
+            body: json!({
+                "ServiceCode": "AmazonEC2",
+                "CurrencyCode": "USD",
+                "RegionCode": "us-east-1",
+                "EffectiveDate": JUL_1_2024,
+            }),
+        },
+    ]
+}
+
+/// A page the service FILLED is continued on a token — whether or not items remain
+/// behind it — and a page it did not fill ends the walk.
+///
+/// The page size is what the caller asked for, so filling it is all the answer says
+/// about a remainder: a bounded lookup that happens to match exactly as many items as
+/// it asked for is continued like any other full page, and the caller learns the set is
+/// spent from the first page that is not full — which for an exhausted set is an empty
+/// page. The rule is the API's pagination, not one operation's, so it is stated over
+/// every paginated read the service models.
+#[tokio::test]
+async fn a_page_the_service_fills_is_continued_on_a_token() {
+    let router = router();
+
+    for read in paged_reads() {
+        let case = read.case;
+        let whole = all_items(&router, read.operation, &read.body, read.items_member).await;
+        let size = whole.len();
+        let exact_size = i64::try_from(size).expect("a small selected set");
+        assert!(
+            size > 0 && exact_size < MAX_PAGE,
+            "case {case}: the row must select a set a caller can ask for in one page, \
+             got {size}"
+        );
+
+        // Asked for exactly as many items as the set holds: the page is full, so it is
+        // continued even though nothing remains behind it.
+        let mut exact = read.body.clone();
+        exact["MaxResults"] = json!(exact_size);
+        let full = ok(&router, read.operation, &exact).await;
+        assert_eq!(
+            list_member(&full, read.items_member),
+            whole,
+            "case {case}/MaxResults={exact_size}: the page must carry the whole set, got \
+             {full}"
+        );
+        let token = full
+            .get("NextToken")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        assert!(
+            token.is_some(),
+            "case {case}/MaxResults={exact_size}: a page the service filled carries a \
+             NextToken, got {full}"
+        );
+
+        // Following it is the end of the walk: a page the service did not fill, with no
+        // token — never a refusal.
+        let mut after = exact.clone();
+        after["NextToken"] = json!(token.expect("the full page's token"));
+        let end = ok(&router, read.operation, &after).await;
+        assert!(
+            list_member(&end, read.items_member).is_empty(),
+            "case {case}/MaxResults={exact_size}: the page after an exhausted set is \
+             empty, got {end}"
+        );
+        assert!(
+            end.get("NextToken").is_none_or(Value::is_null),
+            "case {case}/MaxResults={exact_size}: a page the service did not fill ends \
+             the walk, got {end}"
+        );
+
+        // Asked for one more than the set holds: the page is not full, so it ends the
+        // walk itself.
+        let roomy_size = exact_size + 1;
+        let mut roomy = read.body.clone();
+        roomy["MaxResults"] = json!(roomy_size);
+        let partial = ok(&router, read.operation, &roomy).await;
+        assert_eq!(
+            list_member(&partial, read.items_member),
+            whole,
+            "case {case}/MaxResults={roomy_size}: the page must carry the whole set, got \
+             {partial}"
+        );
+        assert!(
+            partial.get("NextToken").is_none_or(Value::is_null),
+            "case {case}/MaxResults={roomy_size}: a page the service did not fill carries \
+             no NextToken, got {partial}"
+        );
+
+        // And the walk still yields that set once, in one order, at any page size.
+        for page_size in [1_i64, 2] {
+            let mut body = read.body.clone();
+            body["MaxResults"] = json!(page_size);
+            let mut walked: Vec<Value> = Vec::new();
+            let mut pages = 0usize;
+            loop {
+                let answer = ok(&router, read.operation, &body).await;
+                let items = list_member(&answer, read.items_member);
+                let served = items.len();
+                walked.extend(items);
+                pages += 1;
+                let token = answer
+                    .get("NextToken")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                assert_eq!(
+                    token.is_some(),
+                    served == usize::try_from(page_size).expect("a small page"),
+                    "case {case}/MaxResults={page_size} page {pages}: a page of {served} \
+                     of {page_size} carries a NextToken only when it is full, got {answer}"
+                );
+                match token {
+                    Some(token) => body["NextToken"] = json!(token),
+                    None => break,
+                }
+                assert!(
+                    pages <= size + 1,
+                    "case {case}/MaxResults={page_size}: paging must terminate, got \
+                     {pages} pages of {size} items"
+                );
+            }
+            assert_eq!(
+                walked, whole,
+                "case {case}/MaxResults={page_size}: paging must yield the same set once"
+            );
+        }
     }
 }
