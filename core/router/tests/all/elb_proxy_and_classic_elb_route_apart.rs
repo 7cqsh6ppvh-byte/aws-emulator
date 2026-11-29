@@ -17,9 +17,10 @@
 //! `elb_classic_and_v2_signing_name_routing.rs` — table that rule for requests carrying a
 //! SigV4 credential scope, which is the tier the router reads first. This one covers the
 //! case none of them does: a request with NO credentials at all, whose key comes from the
-//! host label instead, on each of the two endpoint hosts of that family. The claim must
-//! still rest on the path, so an unsigned registry-style client reaches ELB Proxy and an
-//! unsigned query client reaches the front door that owns the shared name.
+//! host label instead, on each of the two endpoint hosts of that family and on one of
+//! neither. The claim must still rest on the path, so an unsigned registry-style client
+//! reaches ELB Proxy, an unsigned query client reaches the front door that owns the shared
+//! name, and a host naming no endpoint of the family reaches nobody.
 //!
 //! A host label resolves to a routing key of its own, and a service answers on the
 //! endpoint its model publishes: an unsigned request whose host names ELB Proxy's own
@@ -51,6 +52,9 @@ const PROXY_PATH: &str = "/service/ELBProxy/operation/ListProxies";
 /// the shared signing name, and ELB Proxy's own `endpointPrefix`.
 const ELB_HOST: &str = "elasticloadbalancing.us-east-1.amazonaws.com";
 const PROXY_HOST: &str = "elb-proxy.us-east-1.amazonaws.com";
+
+/// An endpoint host of neither: no routing key of this family is resolved from it.
+const UNRELATED_HOST: &str = "sqs.us-east-1.amazonaws.com";
 
 /// One unsigned request: the host that resolves its routing key, the path and headers that
 /// name its wire, and the services that must claim it.
@@ -126,6 +130,20 @@ const ROWS: &[Row] = &[
         uri: "/",
         headers: &[("content-type", "application/x-www-form-urlencoded")],
         body: QUERY_BODY,
+        claimed_by: &[],
+    },
+    Row {
+        // The proxy's own wire on a host that names no endpoint of this family: neither
+        // routing key is resolved, so the request reaches nobody — the router's
+        // `404 UnknownService`, not an ambiguity.
+        case: "an unsigned cbor request on an unrelated endpoint host",
+        host: UNRELATED_HOST,
+        uri: PROXY_PATH,
+        headers: &[
+            ("content-type", CBOR_MEDIA_TYPE),
+            ("smithy-protocol", CBOR_PROTOCOL),
+        ],
+        body: CBOR_EMPTY_MAP,
         claimed_by: &[],
     },
     Row {

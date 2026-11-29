@@ -8586,6 +8586,7 @@ dependencies = [
 name = "python-guest-substrate"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "malachite-bigint",
  "nix 0.31.4",
  "rustpython-pylib",
