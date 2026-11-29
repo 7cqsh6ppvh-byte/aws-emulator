@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_detective_amazondetective::state::{
-    GRAPH_NOT_FOUND_MESSAGE, MAX_TAGS_PER_GRAPH,
+    MAX_TAGS_PER_GRAPH, TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -466,7 +466,7 @@ async fn concurrent_tag_resource_calls_lose_no_update() {
 }
 
 #[tokio::test]
-async fn untag_resource_on_a_graph_the_service_does_not_hold_is_the_modelled_404() {
+async fn untag_resource_on_a_graph_the_service_does_not_hold_is_this_surfaces_404() {
     let router = emulator();
 
     // The rows differ along HOW the graph came to be absent, and along how many keys the
@@ -491,13 +491,14 @@ async fn untag_resource_on_a_graph_the_service_does_not_hold_is_the_modelled_404
             );
             assert_eq!(
                 error_code(&answered),
-                "ResourceNotFoundException",
-                "case {case:?}: expected ResourceNotFoundException, got {answered:?}"
+                "NotFoundException",
+                "case {case:?}: expected NotFoundException, got {answered:?}"
             );
             let message = error_message(&answered);
             assert_eq!(
-                message, GRAPH_NOT_FOUND_MESSAGE,
-                "case {case:?}: expected the fixed graph-not-found message, got {message:?}"
+                message, TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
+                "case {case:?}: expected the fixed tagged-resource-not-found message, got \
+                 {message:?}"
             );
             assert!(
                 !message.contains(arn.as_str()),

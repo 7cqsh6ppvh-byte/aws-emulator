@@ -122,7 +122,8 @@ use super::template::{
     CLOUDFRONT_KEY_VALUE_STORE, CLOUDFRONT_MONITORING_SUBSCRIPTION,
     CLOUDFRONT_REALTIME_LOG_CONFIG, CLOUDFRONT_TRUST_STORE, CLOUDFRONT_VPC_ORIGIN,
     CLOUDHSM_CLUSTER,
-    CUSTOMER_PROFILES_DOMAIN, DIRECT_CONNECT_GATEWAY, DIRECT_CONNECT_RESILIENCY_GROUP,
+    CUSTOMER_PROFILES_DOMAIN, DETECTIVE_GRAPH,
+    DIRECT_CONNECT_GATEWAY, DIRECT_CONNECT_RESILIENCY_GROUP,
     DIRECTORY_SERVICE_MICROSOFT_AD, DIRECTORY_SERVICE_SIMPLE_AD,
     DLM_LIFECYCLE_POLICY, ECR_PULL_TIME_UPDATE_EXCLUSION, ECR_SIGNING_CONFIGURATION,
     GAMELIFT_BUILD, GAMELIFT_SCRIPT,
@@ -568,8 +569,10 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::DAX::Cluster",
     "AWS::DAX::ParameterGroup",
     "AWS::DAX::SubnetGroup",
-    // Amazon Detective
-    "AWS::Detective::Graph",
+    // Amazon Detective. The behavior graph itself is created in the owning service
+    // (`super::provisioner::detective_graphs`): Detective's own `CreateGraph` makes it and
+    // draws the ARN the stack publishes.
+    DETECTIVE_GRAPH,
     "AWS::Detective::MemberInvitation",
     // AWS Direct Connect. The gateway that connects a set of virtual interfaces to virtual
     // private gateways, and the resiliency group that manages a set of connections as one

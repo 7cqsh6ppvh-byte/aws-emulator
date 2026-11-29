@@ -237,6 +237,66 @@ impl SerializableStruct for BadRequestException {
     }
 }
 
+/// The `message` member of the synthetic `NotFoundException` error shape.
+static NOT_FOUND_EXCEPTION_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#NotFoundException$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic `NotFoundException` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as `BadRequestException`: the
+/// shape is not in this service's model — Detective's TAGGING surface answers this code for
+/// a resource it does not hold without modelling a shape for it — so it must not collide
+/// with a modeled one. The wire `__type` / `<Code>` comes from
+/// [`OperationError::shape_name`], not from this schema.
+pub static NOT_FOUND_EXCEPTION_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#NotFoundException",
+        "smithy.framework",
+        "NotFoundException",
+    ),
+    ShapeType::Structure,
+    &[&NOT_FOUND_EXCEPTION_MESSAGE],
+);
+
+/// The payload of a `NotFoundException`: which resource could not be resolved.
+#[derive(Debug, Clone)]
+pub struct NotFoundException {
+    pub message: String,
+}
+
+impl NotFoundException {
+    /// A `NotFoundException` carrying `message`.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for NotFoundException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "NotFoundException: {}", self.message)
+    }
+}
+
+impl std::error::Error for NotFoundException {}
+
+impl SerializableStruct for NotFoundException {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&NOT_FOUND_EXCEPTION_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -267,6 +327,17 @@ pub enum Scaffolded<E> {
     /// operation can answer an error its own model does not declare, which is exactly
     /// what this is for — see the module docs.
     BadRequestException(BadRequestException),
+    /// The resource the request named could not be resolved. Renders as HTTP 404 with the
+    /// error code `NotFoundException`.
+    ///
+    /// Detective's TAGGING surface answers this code rather than its modeled
+    /// `ResourceNotFoundException`: an operation bound under `/tags/{ResourceArn}` refuses a
+    /// resource it does not hold with `NotFoundException` at HTTP 404 (recorded behaviour;
+    /// the model's `ListTagsForResource`, `TagResource` and `UntagResource` each declare
+    /// `ResourceNotFoundException` and not this shape). The wrapper is the only place an
+    /// operation can answer an error its own model does not declare, which is exactly what
+    /// this is for — see the module docs.
+    NotFoundException(NotFoundException),
 }
 
 impl<E> Scaffolded<E> {
@@ -300,6 +371,14 @@ impl<E> Scaffolded<E> {
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::BadRequestException(BadRequestException::new(message))
     }
+
+    /// Refuse the request with HTTP 404 `NotFoundException`.
+    ///
+    /// For the surface this service answers with that code rather than with its modeled
+    /// `ResourceNotFoundException`; see the variant's own documentation.
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::NotFoundException(NotFoundException::new(message))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -309,6 +388,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::Modeled(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
             Self::BadRequestException(e) => write!(f, "{e}"),
+            Self::NotFoundException(e) => write!(f, "{e}"),
         }
     }
 }
@@ -322,6 +402,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
             Self::BadRequestException(e) => e.source(),
+            Self::NotFoundException(e) => e.source(),
         }
     }
 }
@@ -337,6 +418,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
             Self::BadRequestException(e) => e,
+            Self::NotFoundException(e) => e,
         }
     }
 
@@ -346,6 +428,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
             Self::BadRequestException(_) => &BAD_REQUEST_EXCEPTION_SCHEMA,
+            Self::NotFoundException(_) => &NOT_FOUND_EXCEPTION_SCHEMA,
         }
     }
 
@@ -359,6 +442,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
             Self::BadRequestException(_) => "BadRequestException",
+            Self::NotFoundException(_) => "NotFoundException",
         }
     }
 
@@ -372,6 +456,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.http_status(),
             Self::ValidationException(_) => 400,
             Self::BadRequestException(_) => 400,
+            Self::NotFoundException(_) => 404,
         }
     }
 
@@ -386,6 +471,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationException(_) => None,
             // Same reason again.
             Self::BadRequestException(_) => None,
+            // Same reason again.
+            Self::NotFoundException(_) => None,
         }
     }
 }

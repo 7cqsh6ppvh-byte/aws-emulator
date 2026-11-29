@@ -511,6 +511,7 @@ use super::template::{
     CODEDEPLOY_DEPLOYMENT_CONFIG, CODEDEPLOY_DEPLOYMENT_GROUP,
     CODEPIPELINE_ACTION_TYPE_IDENTITY, CODEPIPELINE_CUSTOM_ACTION_TYPE, CODEPIPELINE_PIPELINE,
     CODEPIPELINE_WEBHOOK,
+    DETECTIVE_GRAPH,
     DIRECT_CONNECT_GATEWAY, DIRECT_CONNECT_RESILIENCY_GROUP,
     AUTOSCALING_GROUP, CUSTOMER_PROFILES_DOMAIN,
     COGNITO_USER_POOL_GROUP, DEFAULT_SCHEDULE_GROUP, DLM_LIFECYCLE_POLICY, EC2_LAUNCH_TEMPLATE, EC2_SECURITY_GROUP,
@@ -1688,6 +1689,12 @@ pub(super) enum Provisioner {
     /// `GroupARN` that type's `Ref` returns — "Ref returns the group ARN" — which is also
     /// its one published `Fn::GetAtt` attribute and a handle every call on a group takes.
     XrayGroup,
+    /// `AWS::Detective::Graph`: the behavior graph Amazon Detective's own `CreateGraph` makes
+    /// for the calling account and `DeleteGraph` removes. That service DRAWS the `GraphArn`
+    /// this type's `Ref` returns — "Ref returns the ARN of the behavior graph", which is also
+    /// its one published `Fn::GetAtt` attribute and the handle every call on a graph takes —
+    /// so the ARN it answered is the resource's physical id ([`detective_graphs`]).
+    DetectiveGraph,
     /// `AWS::Config::ConfigurationRecorder`: the configuration recorder of AWS Config,
     /// which `PutConfigurationRecorder` creates under the name the template states and
     /// `DeleteConfigurationRecorder` deletes.
@@ -2211,6 +2218,7 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
 
         XRAY_SAMPLING_RULE => Some(Provisioner::XraySamplingRule),
         XRAY_GROUP => Some(Provisioner::XrayGroup),
+        DETECTIVE_GRAPH => Some(Provisioner::DetectiveGraph),
         CONFIG_CONFIGURATION_RECORDER => Some(Provisioner::ConfigConfigurationRecorder),
         CONFIG_DELIVERY_CHANNEL => Some(Provisioner::ConfigDeliveryChannel),
         CONFIG_CONFIG_RULE => Some(Provisioner::ConfigConfigRule),
@@ -3324,6 +3332,11 @@ impl Provisioner {
             // A group is addressed by its name or by the ARN X-Ray minted, and the ARN is
             // this resource's physical id.
             Self::XrayGroup => delete_xray_group(ctx, region, resource).await,
+            // A behavior graph is addressed by the ARN Amazon Detective drew for it, which is
+            // this resource's physical id.
+            Self::DetectiveGraph => {
+                delete_detective_graph(ctx, region, physical_resource_id).await
+            }
             // Each of the three AWS Config types is addressed by its own name, which is
             // this resource's physical id.
             Self::ConfigConfigurationRecorder => {
@@ -3557,6 +3570,10 @@ mod application_signals;
 /// `AWS::CleanRoomsML::TrainingDataset` declares, recorded in the service that owns it so a
 /// client's own reads resolve the ARN the stack publishes.
 mod cleanrooms_ml_training_datasets;
+/// The AMAZON DETECTIVE BEHAVIOR GRAPH arms: the graph an `AWS::Detective::Graph` declares,
+/// created in the service that owns it so a client's own `ListGraphs`, `ListTagsForResource`
+/// and every member call resolve the ARN the stack publishes.
+mod detective_graphs;
 /// The AWS Backup Gateway HYPERVISOR arms: the on-premises host an
 /// `AWS::BackupGateway::Hypervisor` declares, imported into the service that owns it so a
 /// client's own reads — and the gateway a later declaration associates with it — resolve the
@@ -3937,6 +3954,7 @@ use iot_core_device_advisor_suite_definitions::*;
 use bcm_dashboards::*;
 use application_signals::*;
 use cleanrooms_ml_training_datasets::*;
+use detective_graphs::*;
 /// The CloudHSM cluster arms. Visible to the rest of this service's state because the
 /// catalogue of declarable types, the naming rules and the return-value catalogue each key an
 /// entry for the type these arms provision.

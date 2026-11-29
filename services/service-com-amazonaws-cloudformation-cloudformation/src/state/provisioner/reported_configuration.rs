@@ -980,6 +980,12 @@ impl Provisioner {
             Self::XraySamplingRule => describe_sampling_rule(ctx, region, resource).await,
             // X-Ray's own read of ONE group, by the identity that service minted for it.
             Self::XrayGroup => describe_xray_group(ctx, region, resource).await,
+            // Amazon Detective publishes no read of ONE behavior graph's configuration, so
+            // the graph is only confirmed to still be there, out of the listing that service
+            // answers its own graphs in, by the ARN it drew for it.
+            Self::DetectiveGraph => {
+                describe_detective_graph(ctx, region, physical_resource_id).await
+            }
             // AWS Config's own reads of the three resources, each by the name it was
             // created under.
             Self::ConfigConfigurationRecorder => {

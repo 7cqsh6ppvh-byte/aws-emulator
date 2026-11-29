@@ -1446,6 +1446,44 @@ pub(super) const NEPTUNE_GRAPH_ID_PREFIX: &str = "g";
 pub(super) const NEPTUNE_SNAPSHOT_ID_PREFIX: &str = "gs";
 pub(super) const NEPTUNE_GRAPH_ID_DIGITS: usize = 10;
 
+/// The `AWS::<cloudFormationName>::<Resource>` type of an AMAZON DETECTIVE BEHAVIOR GRAPH: the
+/// graph that service's own `CreateGraph` makes for the calling account, which "sets that
+/// account as the administrator account" and is the graph every later Detective call on
+/// members, data sources, tags or investigations is scoped to.
+///
+/// "Ref returns the ARN of the behavior graph" — the type's primary identifier — and
+/// `Fn::GetAtt` reads [`DETECTIVE_GRAPH_ATTRIBUTES`], whose one entry is that SAME ARN: the two
+/// readers of a graph's identity carry one string. Detective DRAWS it (`GraphArn` is
+/// `^arn:aws[-\w]{0,10}?:detective:[-\w]{2,20}?:\d{12}?:graph:[abcdef\d]{32}?$`, so its
+/// resource path is [`DETECTIVE_GRAPH_PATH`] and [`DETECTIVE_GRAPH_ID_DIGITS`] hexadecimal
+/// characters that service assigns, and `CreateGraph` takes no identifier at all), which is why
+/// [`identity_is_service_assigned`] names this type: the identity in force is the one that
+/// service answered.
+pub const DETECTIVE_GRAPH: &str = "AWS::Detective::Graph";
+
+/// Every `Fn::GetAtt` attribute a [`DETECTIVE_GRAPH`] publishes: the ARN of the behavior graph,
+/// which is the one value its own "Return values" section names beside the `Ref` that carries
+/// the same string.
+pub(super) const DETECTIVE_GRAPH_ATTRIBUTES: &[&str] = &[DETECTIVE_GRAPH_ARN_ATTRIBUTE];
+
+/// The name that one attribute is published under, which is also the attribute the arm that
+/// provisions the graph reports Detective's own answer over
+/// ([`crate::state::provisioner::Provisioner::DetectiveGraph`]).
+pub const DETECTIVE_GRAPH_ARN_ATTRIBUTE: &str = "Arn";
+
+/// Amazon Detective's ARN namespace, which is the namespace a behavior graph's ARN carries
+/// (that model's own `awsService.arnNamespace`), and the resource path such an ARN carries
+/// before the id that service drew.
+///
+/// The path is followed by a COLON rather than the `/` most ARNs separate a resource path from
+/// its identifier with: the modelled pattern spells the whole resource field `graph:<id>`.
+pub(super) const DETECTIVE_ARN_NAMESPACE: &str = "detective";
+pub(super) const DETECTIVE_GRAPH_PATH: &str = "graph";
+
+/// How many hexadecimal characters the id inside a behavior graph's ARN carries: 32, which is
+/// the width that pattern's `[abcdef\d]{32}` fixes, so a stand-in is exactly that many.
+pub(super) const DETECTIVE_GRAPH_ID_DIGITS: usize = 32;
+
 /// The prefix a Systems Manager patch-baseline id carries and how many characters follow it:
 /// the ids that service mints read `pb-` and 17 hexadecimal characters, which is the shortest
 /// value its `BaselineId` pattern admits (`^[a-zA-Z0-9_\-:/]{20,128}$`,

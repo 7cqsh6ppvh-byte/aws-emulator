@@ -167,9 +167,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // "Applies tag values to a behavior graph": the graph owns its tag map, so a
-        // tag survives exactly as long as the graph does.
+        // tag survives exactly as long as the graph does. A resource this service does not
+        // hold is this SURFACE's own refusal — the generic `NotFoundException` at HTTP 404,
+        // which the model declares no shape for
+        // ([`crate::scaffolded::Scaffolded::not_found`]).
         let graph = store.graph_mut(&input.resource_arn).ok_or_else(|| {
-            TagResourceErrorModeled::ResourceNotFoundException(crate::state::graph_not_found())
+            crate::scaffolded::Scaffolded::not_found(
+                crate::state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
+            )
         })?;
         // The graph's tag map is finite. The modelled `Tags` 1..50 length bounds ONE
         // request, and this operation MERGES into what is already stored, so the store

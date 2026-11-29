@@ -25,7 +25,7 @@
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_detective_amazondetective::state::{
-    GRAPH_NOT_FOUND_MESSAGE, MAX_TAGS_PER_GRAPH,
+    MAX_TAGS_PER_GRAPH, TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -488,7 +488,7 @@ async fn each_graph_reports_its_own_map() {
 }
 
 #[tokio::test]
-async fn list_tags_for_resource_on_a_graph_the_service_does_not_hold_is_the_modelled_404() {
+async fn list_tags_for_resource_on_a_graph_the_service_does_not_hold_is_this_surfaces_404() {
     let router = emulator();
 
     // A graph that existed and was deleted: its tags go with it.
@@ -540,17 +540,20 @@ async fn list_tags_for_resource_on_a_graph_the_service_does_not_hold_is_the_mode
         );
         assert_eq!(
             error_code(&answered),
-            "ResourceNotFoundException",
-            "case {case:?}: expected ResourceNotFoundException, got {answered:?}"
+            "NotFoundException",
+            "case {case:?}: expected NotFoundException, got {answered:?}"
         );
         let message = error_message(&answered);
-        // The expectation is this service's own fixed constant, which every operation
-        // that resolves a graph shares: what this row pins is that the reader answers
-        // the SAME input-independent sentence the writers do, not the wording itself —
-        // the status and the error code are the wire requirements.
+        // The expectation is this SURFACE's own fixed constant: the operations bound under
+        // `/tags/{ResourceArn}` answer the generic `NotFoundException` and this sentence for
+        // a resource the service does not hold, where the member-administration surface
+        // answers the modelled `ResourceNotFoundException` with its own. What this row pins
+        // is that the reader answers the same input-independent sentence the writers of its
+        // own surface do — the status and the error code are the wire requirements.
         assert_eq!(
-            message, GRAPH_NOT_FOUND_MESSAGE,
-            "case {case:?}: expected the fixed graph-not-found message, got {message:?}"
+            message, TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
+            "case {case:?}: expected the fixed tagged-resource-not-found message, got \
+             {message:?}"
         );
         assert!(
             !message.contains(arn.as_str()),

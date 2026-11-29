@@ -658,6 +658,9 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // service produces for it.
         NEPTUNE_GRAPH_GRAPH => NEPTUNE_GRAPH_GRAPH_ATTRIBUTES,
         NEPTUNE_GRAPH_GRAPH_SNAPSHOT => NEPTUNE_GRAPH_SNAPSHOT_ATTRIBUTES,
+        // An Amazon Detective behavior graph publishes the one value its own "Return values"
+        // section names: the ARN Detective drew for it, which is also what its `Ref` returns.
+        DETECTIVE_GRAPH => DETECTIVE_GRAPH_ATTRIBUTES,
         // Each Amazon Redshift Serverless resource publishes the values that service reports
         // for it, under the prefix its own "Return values" section names — the catalogue living
         // beside the arms that read them off that service's answers
@@ -1611,6 +1614,15 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // that service answered.
         || resource_type == NEPTUNE_GRAPH_GRAPH
         || resource_type == NEPTUNE_GRAPH_GRAPH_SNAPSHOT
+        // An AMAZON DETECTIVE behavior graph is one more: `CreateGraph` takes no identifier at
+        // all — its one member is the tag map — and answers the `GraphArn` that service drew,
+        // whose resource field is `graph:` followed by thirty-two hexadecimal characters
+        // (`GraphArn`:
+        // `^arn:aws[-\w]{0,10}?:detective:[-\w]{2,20}?:\d{12}?:graph:[abcdef\d]{32}?$`). That
+        // ARN is what "Ref returns the ARN of the behavior graph" publishes and what every
+        // later call on a graph takes as its `GraphArn`, and no name CloudFormation decides is
+        // such an ARN, so the identity in force is the one that service answered.
+        || resource_type == DETECTIVE_GRAPH
         // The three Amplify UI Builder entities are three more: each create takes the app and
         // the environment as its URI labels and the entity's NAME in its payload, takes no
         // identifier at all, and answers the `Uuid` that service assigned — the `id` of the

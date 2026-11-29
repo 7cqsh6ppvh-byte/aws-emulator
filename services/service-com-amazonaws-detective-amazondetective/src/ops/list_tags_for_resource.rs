@@ -150,10 +150,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
         // A pure report: it resolves the graph and copies out the map `CreateGraph` and
-        // `TagResource` wrote, changing nothing.
+        // `TagResource` wrote, changing nothing. A resource this service does not hold is
+        // this SURFACE's own refusal — the generic `NotFoundException` at HTTP 404, which
+        // the model declares no shape for ([`crate::scaffolded::Scaffolded::not_found`]) —
+        // rather than the graph surface's modelled `ResourceNotFoundException`.
         let graph = store.graph(&input.resource_arn).ok_or_else(|| {
-            ListTagsForResourceErrorModeled::ResourceNotFoundException(
-                crate::state::graph_not_found(),
+            crate::scaffolded::Scaffolded::not_found(
+                crate::state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
             )
         })?;
 

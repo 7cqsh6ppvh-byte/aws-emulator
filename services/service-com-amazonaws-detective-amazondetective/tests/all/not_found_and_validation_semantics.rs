@@ -34,6 +34,7 @@ use service_com_amazonaws_detective_amazondetective::state::{
     GRAPH_NOT_FOUND_MESSAGE, INVESTIGATION_GRAPH_NOT_FOUND_MESSAGE, INVESTIGATION_ID_LEN,
     INVESTIGATION_RUN_MILLIS, INVITATION_NOT_ACCEPTED_MESSAGE, MANDATORY_DATASOURCE_PACKAGE,
     MAX_TAGS_PER_GRAPH, NO_SUCH_MEMBERSHIP_MESSAGE, RESERVED_TAG_KEY_MESSAGE,
+    TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -70,13 +71,31 @@ struct GraphScopedCall {
 /// resolves the CALLING account's membership rather than the graph, so it words the same
 /// request as a missing membership and discloses nothing about the graph; `DeleteGraph`
 /// states nothing — the recorded delete of a graph that is already gone carries no message
-/// member; every other graph-scoped operation carries the graph-not-found sentence.
+/// member; the operations bound under `/tags/{ResourceArn}` word it as that surface's own
+/// generic not-found; every other graph-scoped operation carries the graph-not-found
+/// sentence.
 fn absent_graph_message(name: &str) -> Option<&'static str> {
     match name {
         "StartInvestigation" | "GetInvestigation" => Some(INVESTIGATION_GRAPH_NOT_FOUND_MESSAGE),
         "RejectInvitation" => Some(NO_SUCH_MEMBERSHIP_MESSAGE),
         "DeleteGraph" => None,
+        "TagResource" | "ListTagsForResource" | "UntagResource" => {
+            Some(TAGGED_RESOURCE_NOT_FOUND_MESSAGE)
+        }
         _ => Some(GRAPH_NOT_FOUND_MESSAGE),
+    }
+}
+
+/// The wire error CODE the operation called `name` refuses an absent graph under.
+///
+/// Every graph-scoped operation answers the modelled `ResourceNotFoundException` — except
+/// the TAGGING surface, whose operations are bound under `/tags/{ResourceArn}` and answer
+/// the generic `NotFoundException` this service's model declares no shape for (recorded
+/// behaviour; see `crate::scaffolded::Scaffolded::not_found`). The status is 404 either way.
+fn absent_graph_code(name: &str) -> &'static str {
+    match name {
+        "TagResource" | "ListTagsForResource" | "UntagResource" => "NotFoundException",
+        _ => "ResourceNotFoundException",
     }
 }
 
@@ -212,8 +231,9 @@ async fn a_graph_the_service_does_not_hold_is_refused_with_its_own_fixed_message
             );
             assert_eq!(
                 error_code(&answered),
-                "ResourceNotFoundException",
-                "case {case:?}: expected ResourceNotFoundException, got {answered:?}"
+                absent_graph_code(call_case.name),
+                "case {case:?}: expected {}, got {answered:?}",
+                absent_graph_code(call_case.name)
             );
             let message = error_message(&answered);
             match absent_graph_message(call_case.name) {

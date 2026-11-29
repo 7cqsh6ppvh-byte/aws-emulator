@@ -1260,6 +1260,13 @@ impl Provisioner {
             // `CreateGroup`'s own `Tags` member takes, so a group a stack creates carries
             // the tags CloudFormation gives it beside the ones the declaration asks for.
             Self::XrayGroup => create_xray_group(ctx, region, resource, propagated).await,
+            // `AWS::Detective::Graph` publishes `Tags` as a LIST of pairs, which `CreateGraph`
+            // takes as the `TagMap` of its own `Tags` member, so a behavior graph a stack
+            // creates carries the tags CloudFormation gives it beside the ones the declaration
+            // asks for.
+            Self::DetectiveGraph => {
+                create_detective_graph(ctx, region, resource, propagated).await
+            }
             // `AWS::MWAA::Environment` publishes `Tags` as a MAP, which is the shape
             // `CreateEnvironment`'s own `Tags` member takes, so an environment a stack
             // creates carries the tags CloudFormation gives it beside the ones the
@@ -1642,6 +1649,17 @@ impl Provisioner {
         // tags and the declaration's and nothing else. `AWS::CloudHSM::Cluster` is one: a
         // cluster a stack creates carries exactly the tags a client can see it asked for.
         let carries_no_system_tags = matches!(self, Self::CloudHsmCluster);
+        // ...and a type whose PROVIDER applies only the tag set the declaration's own tag
+        // property states takes none of the propagated tags at all, rather than all but the
+        // three: CloudFormation hands a resource provider the stack's tags beside its own, and a
+        // provider that carries the declared set alone onto its create records neither of them.
+        // `AWS::Detective::Graph` is one — the behavior graph a stack creates carries exactly
+        // the tags the template asked for, which is what Detective's own `ListTagsForResource`
+        // answers for it — so nothing is propagated to it and the reserved-key question above
+        // never arises.
+        if matches!(self, Self::DetectiveGraph) {
+            return Vec::new();
+        }
         propagated
             .iter()
             .filter(|(key, _)| {

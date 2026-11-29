@@ -3684,6 +3684,36 @@ pub(crate) fn return_values(
             attributes.insert("Id".to_string(), id.clone());
             (id, attributes)
         }
+        // Amazon Detective's own control plane: the behavior graph an `AWS::Detective::Graph`
+        // declares. "Ref returns the ARN of the behavior graph" — the type's primary
+        // identifier — and `Fn::GetAtt` reads that SAME ARN under
+        // [`DETECTIVE_GRAPH_ARN_ATTRIBUTE`], so the two readers of a graph's identity carry
+        // one string rather than a name and an ARN built around it.
+        //
+        // Detective DRAWS that ARN: `CreateGraph` takes no identifier at all — its one member
+        // is the tag map — and answers the `GraphArn` it assigned, whose resource field is
+        // `graph:` and [`DETECTIVE_GRAPH_ID_DIGITS`] hexadecimal characters. So the value here
+        // is a STAND-IN of that form, which `super::provisioning` re-points at the ARN the
+        // create really answered
+        // ([`super::provisioner::Provisioner::DetectiveGraph`]).
+        DETECTIVE_GRAPH => {
+            let arn = ::emulator_server::emulator_arn(
+                DETECTIVE_ARN_NAMESPACE,
+                region,
+                &format!(
+                    "{DETECTIVE_GRAPH_PATH}:{}",
+                    derived_digits(
+                        DETECTIVE_GRAPH,
+                        name,
+                        DETECTIVE_GRAPH_ID_DIGITS,
+                        Alphabet::Lower,
+                    )
+                ),
+            );
+            attributes.insert(DETECTIVE_GRAPH_ARN_ATTRIBUTE.to_string(), arn.clone());
+            (arn, attributes)
+        }
+
         // Amazon Redshift Serverless' own control plane: the namespace an
         // `AWS::RedshiftServerless::Namespace` declares, the compute of one an
         // `AWS::RedshiftServerless::Workgroup` declares and the backup of one an

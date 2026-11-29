@@ -3167,6 +3167,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     "AWS::BedrockAgentCore::WorkloadIdentity",
     // The Clean Rooms ML training dataset, publishing the ARN that service mints for it.
     CLEANROOMSML_TRAINING_DATASET,
+    // The Amazon Detective behavior graph, publishing the one value its type returns: the ARN
+    // Detective draws for it, which is also what its `Ref` resolves to.
+    DETECTIVE_GRAPH,
     // The Amazon Polly PRONUNCIATION LEXICON, publishing the one read-only value its type
     // carries: the `Id` a client reads the lexicon back by, which is the lexicon's ARN — the
     // value its `Ref` returns too.

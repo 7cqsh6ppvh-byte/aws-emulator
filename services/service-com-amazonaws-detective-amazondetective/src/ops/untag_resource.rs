@@ -154,11 +154,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // "Removes tags from a behavior graph": the graph owns its tag map, so the graph
-        // has to resolve before anything is removed — a graph this service does not hold
-        // is the modelled 404, exactly as `TagResource` and `ListTagsForResource` answer
-        // it.
+        // has to resolve before anything is removed — a resource this service does not hold
+        // is this surface's own 404, exactly as `TagResource` and `ListTagsForResource`
+        // answer it.
         let graph = store.graph_mut(&input.resource_arn).ok_or_else(|| {
-            UntagResourceErrorModeled::ResourceNotFoundException(crate::state::graph_not_found())
+            crate::scaffolded::Scaffolded::not_found(
+                crate::state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
+            )
         })?;
         // Removal is keyed: each requested key is dropped if the graph holds it, and
         // every key the request does not name is left exactly as it was. A key the graph

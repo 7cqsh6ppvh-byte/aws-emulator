@@ -174,6 +174,21 @@ pub const GRAPH_NOT_FOUND_MESSAGE: &str = "Graph not found";
 pub const INVESTIGATION_GRAPH_NOT_FOUND_MESSAGE: &str =
     "Graph Not Found. Please check the graphArn provided";
 
+/// The message the TAGGING operations answer a behavior graph this service does not hold
+/// with, and the wire error code they answer it under.
+///
+/// Recorded behaviour: the operations bound under this service's `/tags/{ResourceArn}` URI
+/// word an unresolvable resource as the generic `NotFoundException` at HTTP 404 with this
+/// one fixed sentence — it names neither the graph nor the ARN the caller supplied — where
+/// the member-administration surface answers its modelled `ResourceNotFoundException` with
+/// [`GRAPH_NOT_FOUND_MESSAGE`] and the investigation surface
+/// [`INVESTIGATION_GRAPH_NOT_FOUND_MESSAGE`]. Each surface's refusal is therefore written
+/// exactly once, here, and shared by every operation of that surface. The code is not a
+/// shape this service's model declares, which is why it travels through
+/// [`crate::scaffolded::Scaffolded::not_found`] rather than through an operation's modelled
+/// error enum.
+pub const TAGGED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
+
 /// The message every refusal of a MEMBERSHIP this service does not hold carries.
 ///
 /// Recorded behaviour: whenever an operation cannot resolve the membership it was asked

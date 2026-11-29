@@ -253,6 +253,11 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // identifier it minted ("Ref returns the rule ARN") — the type declares no name a
         // client could name one by.
         RBIN_RULE => "Arn",
+        // An Amazon Detective behavior graph, identified by the ARN that service drew for it
+        // ("Ref returns the ARN of the behavior graph") — the `GraphArn` every call on a graph
+        // takes. The type declares no name at all: an account administers one graph per
+        // Region, and the ARN is the only handle to it.
+        DETECTIVE_GRAPH => DETECTIVE_GRAPH_ARN_ATTRIBUTE,
         // A Direct Connect gateway and a resiliency group are each identified by the
         // identifier AWS Direct Connect minted for them — the `directConnectGatewayId` and the
         // `resiliencyGroupId` every call of that service on the resource takes — which is the
