@@ -114,7 +114,7 @@ pub fn pending(
     }
     let mut event = super::event(
         pool,
-        user,
+        super::Subject::Stored(user),
         &trigger_source(stage),
         super::EVENT_VERSION,
         caller,

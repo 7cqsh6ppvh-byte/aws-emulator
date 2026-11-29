@@ -28,7 +28,10 @@
 //! A pool whose `LambdaConfig` names a `PreAuthentication` function has that function
 //! gate the password sign-in, and one that names a pre-token-generation function has it
 //! gate the tokens a password sign-in or a refresh mints
-//! ([`crate::state::lambda_triggers`]).
+//! ([`crate::state::lambda_triggers`]). An app client that hides user existence answers a
+//! name the pool holds nobody under as a wrong credential rather than as a missing user,
+//! so that attempt is a sign-in event too and reaches the pre-authentication stage before
+//! it is refused.
 //!
 //! Every attempt this call terminates — a completed sign-in or refresh, and every refusal
 //! of one — is also an OBSERVATION of the app client it ran against, published into the
@@ -759,6 +762,25 @@ async fn password_sign_in(
         }
         match decided {
             Decided::Outcome(outcome) => outcome,
+            // An app client that hides user existence reveals nothing about the name the
+            // request presented, so the attempt is a sign-in event of that name: the
+            // pre-authentication trigger "can evaluate and modify user sign-in events"
+            // (`LambdaConfigType$PreAuthentication`) and is reached here, with the event
+            // reporting that the pool holds no user under it, before the attempt is
+            // refused as a wrong credential.
+            Decided::AbsentUser { user_pool_id } => {
+                crate::state::lambda_triggers::fire_pre_authentication(
+                    ctx,
+                    store,
+                    &user_pool_id,
+                    username,
+                    caller,
+                    client_metadata,
+                )
+                .await
+                .map_err(trigger_failed)?;
+                return Err(incorrect_credentials());
+            }
             // The second pass asks for no migration, so this cannot be reached.
             Decided::MigrateUser { .. } => return Err(user_not_found()),
         }
@@ -953,6 +975,11 @@ enum Decided {
     /// The pool holds no such user and names a migrate-user function, so the function
     /// decides whether this username names a user at all.
     MigrateUser { user_pool_id: String },
+    /// The pool holds no user under the name the request presented, and the app client
+    /// HIDES user existence, so the attempt is not answered as a missing user: it is a
+    /// sign-in attempt that reaches the pre-authentication stage for that name and is then
+    /// refused as a wrong credential.
+    AbsentUser { user_pool_id: String },
 }
 
 /// Decide the password sign-in of `username` through `client_id` from the STORED state,
@@ -1012,12 +1039,15 @@ fn decide_password_sign_in(
             return Ok(Decided::MigrateUser { user_pool_id });
         }
         // `PreventUserExistenceErrors=ENABLED` "suppresses messages that might
-        // indicate a valid user exists"; `LEGACY` answers `UserNotFoundException`.
-        return Err(if hides_user_existence {
-            incorrect_credentials()
-        } else {
-            user_not_found()
-        });
+        // indicate a valid user exists", so the attempt is not answered as a missing
+        // user at all: it stays a sign-in attempt of the name presented, which the
+        // pre-authentication stage is reached for before it is refused as a wrong
+        // credential. `LEGACY` answers `UserNotFoundException` instead, and reaches no
+        // later stage of a sign-in.
+        if hides_user_existence {
+            return Ok(Decided::AbsentUser { user_pool_id });
+        }
+        return Err(user_not_found());
     };
     // The stored user's own state is read FIRST, as the administrative sign-in
     // reads it: a user that never confirmed its sign-up, one Amazon Cognito put in

@@ -32,7 +32,10 @@
 //! A pool whose `LambdaConfig` names a `PreAuthentication` function has that function
 //! gate the sign-in, and one that names a pre-token-generation function has it gate the
 //! tokens a completed sign-in mints
-//! ([`crate::state::lambda_triggers`]).
+//! ([`crate::state::lambda_triggers`]). An app client that hides user existence answers a
+//! name the pool holds nobody under as a wrong credential rather than as a missing user,
+//! so that attempt is a sign-in event too and reaches the pre-authentication stage before
+//! it is refused.
 //!
 //!
 //! ## Shape of an operation
@@ -572,6 +575,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
             }
             match decided {
                 Decided::Outcome(outcome) => outcome,
+                // An app client that hides user existence reveals nothing about the name
+                // the request presented, so the attempt is a sign-in event of that name:
+                // the pre-authentication trigger "can evaluate and modify user sign-in
+                // events" (`LambdaConfigType$PreAuthentication`) and is reached here, with
+                // the event reporting that the pool holds no user under it, before the
+                // attempt is refused as a wrong credential.
+                Decided::AbsentUser => {
+                    crate::state::lambda_triggers::fire_pre_authentication(
+                        ctx,
+                        &state,
+                        &input.user_pool_id,
+                        &username,
+                        caller,
+                        client_metadata,
+                    )
+                    .await
+                    .map_err(trigger_failed)?;
+                    return Err(incorrect_credentials());
+                }
                 // The second pass asks for no migration, so this cannot be reached.
                 Decided::MigrateUser => return Err(user_not_found()),
             }
@@ -818,13 +840,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                 return Ok(Decided::MigrateUser);
             }
             // `PreventUserExistenceErrors=ENABLED` "suppresses messages that
-            // might indicate a valid user exists"; `LEGACY` answers
-            // `UserNotFoundException`.
-            return Err(if hides_user_existence {
-                incorrect_credentials()
-            } else {
-                user_not_found()
-            });
+            // might indicate a valid user exists", so the attempt is not answered
+            // as a missing user at all: it stays a sign-in attempt of the name
+            // presented, which the pre-authentication stage is reached for before
+            // it is refused as a wrong credential. `LEGACY` answers
+            // `UserNotFoundException` instead, and reaches no later stage.
+            if hides_user_existence {
+                return Ok(Decided::AbsentUser);
+            }
+            return Err(user_not_found());
         };
         // The stored user's own state is read FIRST, as the client-side sign-in
         // reads it, and read in ONE place for both flows of this operation
@@ -885,6 +909,11 @@ enum Decided {
     /// The pool holds no such user and names a migrate-user function, so the function
     /// decides whether this username names a user at all.
     MigrateUser,
+    /// The pool holds no user under the name the request presented, and the app client
+    /// HIDES user existence, so the attempt is not answered as a missing user: it is a
+    /// sign-in attempt that reaches the pre-authentication stage for that name and is then
+    /// refused as a wrong credential.
+    AbsentUser,
 }
 
 /// `AuthFlow=REFRESH_TOKEN_AUTH` and its `REFRESH_TOKEN` alias on the ADMINISTRATIVE

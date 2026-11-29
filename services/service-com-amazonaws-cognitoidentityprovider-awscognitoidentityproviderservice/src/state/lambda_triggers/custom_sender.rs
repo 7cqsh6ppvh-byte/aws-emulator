@@ -261,7 +261,7 @@ pub fn pending(
     members.insert("code".to_string(), Value::Null);
     let mut event = super::event(
         pool,
-        user,
+        super::Subject::Stored(user),
         &sender.trigger_source(stage),
         &version,
         caller,

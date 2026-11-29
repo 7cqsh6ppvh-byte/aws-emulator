@@ -333,7 +333,7 @@ pub fn post_confirmation(
     let function_arn = pool.lambda_config.post_confirmation.clone()?;
     let event = event(
         pool,
-        user,
+        Subject::Stored(user),
         confirmation.trigger_source(),
         EVENT_VERSION,
         caller,
@@ -349,13 +349,18 @@ pub fn post_confirmation(
 }
 
 /// The pre-authentication invocation a sign-in of `username` in `user_pool_id` owes, or
-/// `None` when the pool configures no pre-authentication function, or holds no such user,
-/// and so nothing is invoked.
+/// `None` when the pool configures no pre-authentication function and so nothing is
+/// invoked.
 ///
 /// "The configuration of a pre authentication trigger in a user pool. This trigger can
 /// evaluate and modify user sign-in events" (`LambdaConfigType$PreAuthentication`): the
 /// sign-in it evaluates has not happened yet, so the operation that fires it is GATED on
 /// what the function answers ([`invoke_gating`]).
+///
+/// The event is about the name the sign-in PRESENTED, which the pool either holds a user
+/// under or does not: the stage is the sign-in attempt itself, so an attempt on a name the
+/// pool holds nobody under is an event too, reported by its `userNotFound` member and
+/// carrying no user attributes.
 ///
 /// Built while the caller still holds the state lock, and invoked by [`invoke`] once that
 /// lock is released.
@@ -368,8 +373,13 @@ pub fn pre_authentication(
     client_metadata: Option<&HashMap<String, String>>,
 ) -> Option<Dispatch> {
     let pool = state.pool(user_pool_id)?;
-    let user = pool.user(username)?;
     let function_arn = pool.lambda_config.pre_authentication.clone()?;
+    // The sign-in presented a name, and the stage is that attempt: a name the pool holds a
+    // user under is the stored user, and one it holds nobody under is the name alone.
+    let subject = match pool.user(username) {
+        Some(user) => Subject::Stored(user),
+        None => Subject::NotFound(username),
+    };
     let mut members = Map::new();
     // "validationData — One or more key-value pairs containing the validation data in the
     // user's sign-in request. You can pass this data to your Lambda function by using the
@@ -382,12 +392,17 @@ pub fn pre_authentication(
             Value::Object(metadata_members(metadata)),
         );
     }
-    // The stage this event reports resolved a stored user, so the sign-in is not one of a
-    // user the pool does not hold.
-    members.insert("userNotFound".to_string(), Value::Bool(false));
+    // "userNotFound — When you set `PreventUserExistenceErrors` to `ENABLED` for your user
+    // pool client, Amazon Cognito populates this boolean" (Amazon Cognito's
+    // pre-authentication event): whether the pool holds a user under the name this sign-in
+    // presented, which is what lets a function see an attempt on an unknown one.
+    members.insert(
+        "userNotFound".to_string(),
+        Value::Bool(subject.not_found()),
+    );
     let event = event(
         pool,
-        user,
+        subject,
         PRE_AUTHENTICATION_SOURCE,
         EVENT_VERSION,
         caller,
@@ -474,7 +489,7 @@ pub fn pre_token_generation(
 
     let event = event(
         pool,
-        user,
+        Subject::Stored(user),
         generation.trigger_source(),
         &event_version(&trigger_version),
         caller,
@@ -528,13 +543,49 @@ fn dispatch(
     }
 }
 
+/// Which account a trigger event is ABOUT: the user the pool holds under the name the
+/// operation resolved, or a name the pool holds no user under at all — which only a stage
+/// reached for an unresolved name has ([`pre_authentication`]).
+#[derive(Debug, Clone, Copy)]
+enum Subject<'state> {
+    /// The stored user, whose attributes and status the event reports.
+    Stored(&'state User),
+    /// A name the pool holds no user under, so the event reports that name and no
+    /// attributes: there is no stored account to read any from.
+    NotFound(&'state str),
+}
+
+impl Subject<'_> {
+    /// The name the event reports the account under.
+    fn username(&self) -> &str {
+        match self {
+            Self::Stored(user) => user.username.as_str(),
+            Self::NotFound(username) => username,
+        }
+    }
+
+    /// What `request.userAttributes` reports: a stored user's own attributes, and none at
+    /// all for a name no user is stored under.
+    fn attributes(&self) -> Map<String, Value> {
+        match self {
+            Self::Stored(user) => user_attributes(user),
+            Self::NotFound(_) => Map::new(),
+        }
+    }
+
+    /// Whether the pool holds NO user under the name this event reports.
+    fn not_found(&self) -> bool {
+        matches!(self, Self::NotFound(_))
+    }
+}
+
 /// The event a user-pool trigger is invoked with: which trigger fired, in which pool, for
-/// which user, on behalf of which caller, with the user's attributes and the stage's own
-/// `members` as the request half of the event.
+/// which account, on behalf of which caller, with that account's attributes and the stage's
+/// own `members` as the request half of the event.
 #[allow(clippy::too_many_arguments)]
 fn event(
     pool: &UserPool,
-    user: &User,
+    subject: Subject<'_>,
     trigger_source: &str,
     version: &str,
     caller: Caller<'_>,
@@ -544,7 +595,7 @@ fn event(
     let mut request = members;
     request.insert(
         "userAttributes".to_string(),
-        Value::Object(user_attributes(user)),
+        Value::Object(subject.attributes()),
     );
     // `ClientMetadata` is "a map of custom key-value pairs that you can provide as input
     // for any custom workflows that this action triggers […] This payload contains a
@@ -564,7 +615,7 @@ fn event(
         // the trigger is configured on.
         "region": pool.region,
         "userPoolId": pool.id,
-        "userName": user.username,
+        "userName": subject.username(),
         "callerContext": {
             "awsSdkVersion": caller.aws_sdk_version.unwrap_or(UNKNOWN_AWS_SDK_VERSION),
             "clientId": caller.client_id.unwrap_or(CLIENT_ID_NOT_APPLICABLE),
@@ -683,6 +734,9 @@ fn invocation_failed_message(trigger: &str, error_class: &str) -> String {
 /// own, which is released before the invocation, so no other request of this service waits
 /// on the function. A pool that configures no such function is answered by nothing being
 /// invoked at all.
+///
+/// `username` is the name the sign-in PRESENTED, held by a user of the pool or not
+/// ([`pre_authentication`]).
 pub async fn fire_pre_authentication(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     store: &::engine::ServiceState<State>,
