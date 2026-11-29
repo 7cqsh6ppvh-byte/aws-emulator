@@ -44,17 +44,21 @@ const RELEASES: [&str; 5] = [
     "OpenSearch_2.19",
 ];
 
-/// Instance types of families the catalog publishes with no engine prerequisite: every
-/// size the burstable previous generation is published in, and one size each of a
-/// general-purpose and a compute-optimized previous generation — families the issue's own
+/// Instance types of families the catalog publishes with no engine prerequisite: two of
+/// the three sizes the burstable previous generation is published in, and one size each of
+/// a general-purpose and a compute-optimized previous generation — families the issue's own
 /// case did not cite, so the rule is read over a set rather than over one family.
+///
+/// The smallest size of the burstable previous generation is NOT here: the service scopes
+/// that one size to the oldest Elasticsearch releases on its own, which is
+/// [`super::burstable_size_release_scope`]'s subject — a size with a published scope is
+/// not a family with none.
 ///
 /// Source of the sizes: `OpenSearchPartitionInstanceType`
 /// (`smithy_query(query="shape",shape="OpenSearchPartitionInstanceType")`), which declares
 /// each of them; that the catalog offers them on every release is what
 /// [`the_catalog_offers_them_on_every_release_it_publishes`] reads off the listing itself.
-const NO_PREREQUISITE: [&str; 5] = [
-    "t2.micro.search",
+const NO_PREREQUISITE: [&str; 4] = [
     "t2.small.search",
     "t2.medium.search",
     "m3.medium.search",

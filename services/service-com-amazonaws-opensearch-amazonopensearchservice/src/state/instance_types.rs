@@ -66,6 +66,16 @@ impl EngineVersion {
     pub fn opensearch_at_least(self, release: (u32, u32)) -> bool {
         self.is_opensearch() && self.at_least(release)
     }
+
+    /// Whether this version is an Elasticsearch release at or BEFORE `X.Y` — the gate
+    /// for something the service offers up to a release and withdraws after it.
+    ///
+    /// OpenSearch 1.0 continues the Elasticsearch 7 line, so every OpenSearch release is
+    /// later than every Elasticsearch one and none of them is at or before such a
+    /// release.
+    pub fn elasticsearch_at_most(self, (major, minor): (u32, u32)) -> bool {
+        !self.is_opensearch() && (self.major, self.minor) <= (major, minor)
+    }
 }
 
 /// An `EngineVersion` read apart, or `None` for a value that is not
@@ -164,6 +174,33 @@ pub(super) const GRAVITON4_SINCE_OPENSEARCH: (u32, u32) = (2, 15);
 /// function of the release the request names rather than one global generation.
 pub(super) const FIFTH_GENERATION_SINCE_ELASTICSEARCH: (u32, u32) = (5, 1);
 
+/// The SMALLEST size the burstable previous generation is published in — a single vCPU
+/// and one gibibyte of memory, the smallest instance this service has ever offered.
+pub(super) const SMALLEST_BURSTABLE_TYPE: &str = "t2.micro.search";
+
+/// The last Elasticsearch release that offers [`SMALLEST_BURSTABLE_TYPE`].
+///
+/// AWS publishes that size as supported on the two oldest Elasticsearch releases alone,
+/// so it is offered up to this release and WITHDRAWN after it — on the later
+/// Elasticsearch releases as much as on the OpenSearch line — while the larger sizes of
+/// the same family keep the family's own scope and stay offered on every release the
+/// service publishes. A release scope is a property of what the service offers, and the
+/// service does not always state it for a whole family: here it is stated for one size.
+pub(super) const SMALLEST_BURSTABLE_UNTIL_ELASTICSEARCH: (u32, u32) = (2, 3);
+
+/// The instance TYPES the service offers on a narrower set of releases than the family
+/// they belong to, each with its OWN published release scope.
+///
+/// Most of the catalog is scoped per family ([`CatalogFamily::releases`]) because a
+/// family arrives whole; a single SIZE can carry a scope of its own, and then that scope
+/// is what decides whether a release offers it ([`instance_type_releases`]). Every size
+/// not named here keeps its family's scope, so this table only ever NARROWS what a
+/// family publishes.
+pub(super) const INSTANCE_TYPE_RELEASE_SCOPES: &[(&str, OfferedReleases)] = &[(
+    SMALLEST_BURSTABLE_TYPE,
+    OfferedReleases::UntilElasticsearch(SMALLEST_BURSTABLE_UNTIL_ELASTICSEARCH),
+)];
+
 /// The instance families neither encryption at rest nor node-to-node encryption is
 /// available on, whatever the engine version
 /// (`InstanceTypeDetails$EncryptionEnabled`). Fine-grained access control requires
@@ -248,7 +285,9 @@ pub(super) const ROLES_DATA_ONLY: &[&str] = &[INSTANCE_ROLE_DATA];
 /// The roles the UltraWarm family serves: the warm tier, and nothing else.
 pub(super) const ROLES_ULTRAWARM_ONLY: &[&str] = &[INSTANCE_ROLE_ULTRAWARM];
 
-/// Which engine releases offer one instance family.
+/// Which engine releases offer one published instance type — stated per FAMILY for most
+/// of the catalog ([`CatalogFamily::releases`]) and per SIZE where the service scopes one
+/// size of a family more narrowly than the family ([`INSTANCE_TYPE_RELEASE_SCOPES`]).
 #[derive(Debug, Clone, Copy)]
 pub(super) enum OfferedReleases {
     /// Every release the service publishes — a family with no published engine
@@ -262,6 +301,23 @@ pub(super) enum OfferedReleases {
     /// From an OpenSearch release onwards, and on no Elasticsearch release: a family
     /// the service publishes for the OpenSearch engine alone.
     SinceOpenSearch((u32, u32)),
+    /// Up to an Elasticsearch release and on no later release of either line: something
+    /// the service offered on the oldest releases and withdrew afterwards, so a release
+    /// past it offers it no longer.
+    UntilElasticsearch((u32, u32)),
+}
+
+impl OfferedReleases {
+    /// Whether `version` is one of these releases. The ONE reading of a published
+    /// release scope, whether the catalog states it for a family or for a single size.
+    pub(super) fn offer(self, version: EngineVersion) -> bool {
+        match self {
+            OfferedReleases::Every => true,
+            OfferedReleases::SinceElasticsearch(release) => version.since_elasticsearch(release),
+            OfferedReleases::SinceOpenSearch(release) => version.opensearch_at_least(release),
+            OfferedReleases::UntilElasticsearch(release) => version.elasticsearch_at_most(release),
+        }
+    }
 }
 
 /// One family of the published instance-type catalog: the instance types the service
@@ -282,15 +338,6 @@ pub(super) struct CatalogFamily {
 }
 
 impl CatalogFamily {
-    /// Whether `version` offers this family.
-    pub(super) fn offered_on(&self, version: EngineVersion) -> bool {
-        match self.releases {
-            OfferedReleases::Every => true,
-            OfferedReleases::SinceElasticsearch(release) => version.since_elasticsearch(release),
-            OfferedReleases::SinceOpenSearch(release) => version.opensearch_at_least(release),
-        }
-    }
-
     /// The instance types of this family the service PUBLISHES, smallest size first.
     ///
     /// The sizes a family is offered in are the catalog's own
@@ -879,11 +926,14 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
         releases: OfferedReleases::SinceElasticsearch(FIFTH_GENERATION_SINCE_ELASTICSEARCH),
     },
     // The burstable previous generation, which the T3 family above succeeded. The service
-    // still publishes it, and it carries no engine prerequisite of its own: a previous
-    // generation is published for every release the service offers it on, both engine lines
-    // alike, so a domain of an OpenSearch release is provisioned on a T2 instance exactly as
-    // an Elasticsearch one is. Its own properties are the family's, not the line's: neither
-    // encryption feature ([`UNENCRYPTED_FAMILIES`]) nor the warm tier
+    // still publishes it, and the FAMILY carries no engine prerequisite of its own: a
+    // previous generation is published for every release the service offers it on, both
+    // engine lines alike, so a domain of an OpenSearch release is provisioned on a T2
+    // instance exactly as an Elasticsearch one is. Its SMALLEST size is the one exception,
+    // and it is the size's rather than the family's: the service offers it up to an early
+    // Elasticsearch release and no later one
+    // ([`INSTANCE_TYPE_RELEASE_SCOPES`]). Its own properties are the family's, not the
+    // line's: neither encryption feature ([`UNENCRYPTED_FAMILIES`]) nor the warm tier
     // ([`BURSTABLE_FAMILIES`]) is available on it, on any release.
     CatalogFamily {
         family: "t2",
@@ -957,30 +1007,43 @@ pub fn publishes_instance_type(instance_type: &str) -> bool {
     catalog_family(instance_type).is_some()
 }
 
+/// The releases that offer `instance_type` ITSELF: its own published scope where the
+/// catalog states one for that size ([`INSTANCE_TYPE_RELEASE_SCOPES`]), and its family's
+/// otherwise. `None` for a value the service publishes no instance type for.
+///
+/// This is the ONE place a published instance type's release scope is resolved, so the
+/// listing, the limits read and the cluster-configuration gates cannot disagree about
+/// which releases offer it.
+pub(super) fn instance_type_releases(instance_type: &str) -> Option<OfferedReleases> {
+    let entry = catalog_family(instance_type)?;
+    Some(
+        INSTANCE_TYPE_RELEASE_SCOPES
+            .iter()
+            .find(|(published, _)| *published == instance_type)
+            .map_or(entry.releases, |(_, scope)| *scope),
+    )
+}
+
 /// Whether `version` offers `instance_type`.
 ///
 /// An instance type is offered when the catalog publishes it and the release asked
-/// about is one its family is offered on, so a family the service introduced for a
-/// later release is not offered on an earlier one.
+/// about is one its published scope carries ([`instance_type_releases`]), so a family
+/// the service introduced for a later release is not offered on an earlier one and a
+/// size the service offers only up to a release is not offered on a later one.
 pub fn offers_instance_type(version: EngineVersion, instance_type: &str) -> bool {
-    catalog_family(instance_type).is_some_and(|entry| entry.offered_on(version))
+    instance_type_releases(instance_type).is_some_and(|releases| releases.offer(version))
 }
 
 /// Every instance type `version` offers, in the order the catalog is published:
 /// family by family in [`catalog_rank`]'s order, each family's instance types smallest
-/// size first, less the families this release does not offer.
+/// size first, less the instance types this release does not offer.
 ///
 /// The order is the catalog's and is stable, so a paged read resumes where the previous
 /// page stopped and element N of the listing is the same instance type on every call.
 pub fn offered_instance_types(version: EngineVersion) -> Vec<&'static str> {
-    let mut families: Vec<&'static CatalogFamily> = INSTANCE_TYPE_CATALOG
-        .iter()
-        .filter(|entry| entry.offered_on(version))
-        .collect();
-    families.sort_by_key(|entry| catalog_rank(entry));
-    families
+    published_instance_types()
         .into_iter()
-        .flat_map(CatalogFamily::published_types)
+        .filter(|instance_type| offers_instance_type(version, instance_type))
         .collect()
 }
 

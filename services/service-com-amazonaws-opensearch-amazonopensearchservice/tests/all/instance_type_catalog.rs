@@ -106,14 +106,29 @@ const PREVIOUS_GENERATION_FAMILIES: [&str; 8] = ["c4", "d2", "i2", "m3", "m4", "
 /// hot-tier families.
 const WARM_FAMILY: &str = "ultrawarm1";
 
-/// The previous-generation BURSTABLE instance types, which the catalog offers on every
-/// release it publishes: the `t3` family succeeded them, and the service still publishes
-/// this one beside it, with no engine prerequisite of its own — so both engine lines offer
-/// them. Read off the published catalog by
+/// The previous-generation BURSTABLE instance types the catalog offers on every release it
+/// publishes: the `t3` family succeeded them, and the service still publishes this one
+/// beside it, with no engine prerequisite of its own — so both engine lines offer them.
+/// Read off the published catalog by
 /// [`the_previous_generation_burstable_family_is_offered_on_every_release`] rather than
 /// asserted against the service's own table.
-pub(crate) const PREVIOUS_GENERATION_BURSTABLE: [&str; 3] =
-    ["t2.micro.search", "t2.small.search", "t2.medium.search"];
+///
+/// The family's smallest size is not among them: the service scopes that one size to the
+/// oldest Elasticsearch releases, which [`WITHDRAWN_SIZES`] states and
+/// [`super::burstable_size_release_scope`] holds.
+pub(crate) const PREVIOUS_GENERATION_BURSTABLE: [&str; 2] =
+    ["t2.small.search", "t2.medium.search"];
+
+/// The sizes the service offers only UP TO a release and withdraws after it: the smallest
+/// size of the burstable previous generation, taken from the suite that owns that scope
+/// rather than restated here.
+///
+/// Stated here because the growth rules below are about the catalog of a RELEASE: a family
+/// is offered from the release it arrived in onwards, so the catalog grows along the
+/// succession except for a size the service has withdrawn.
+/// [`super::burstable_size_release_scope`] owns the scope itself, and the sibling suites
+/// that state a growth rule read this one statement of the exception.
+pub(crate) const WITHDRAWN_SIZES: [&str; 1] = [super::burstable_size_release_scope::SCOPED_SIZE];
 
 /// The families whose instances hold the domain's data and are never master-eligible:
 /// the OpenSearch-optimized ones, and the storage-optimized generations that arrived
@@ -442,8 +457,9 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
     }
 
     // ... while a release that predates NONE of those prerequisites offers the catalog
-    // whole: a family is gated on the release it arrived in and on nothing else — no family
-    // is scoped to an engine LINE — so a current release loses nothing to the gates. The
+    // whole, less the sizes the service has WITHDRAWN ([`WITHDRAWN_SIZES`]): a family is
+    // gated on the release it arrived in and on nothing else — no family is scoped to an
+    // engine LINE — so a current release loses nothing to the gates. The
     // release asked is the newest of the version table rather than a name written here, so
     // the case states the rule rather than one release.
     let newest_release = *VERSIONS
@@ -458,7 +474,10 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
         instance_types(&whole_listing(&emulator, newest_release, "").await)
             .into_iter()
             .collect();
-    let withheld: Vec<&String> = whole.difference(&newest).collect();
+    let withheld: Vec<&String> = whole
+        .difference(&newest)
+        .filter(|instance_type| !WITHDRAWN_SIZES.contains(&instance_type.as_str()))
+        .collect();
     assert!(
         withheld.is_empty(),
         "case {newest_release}: expected a release past every published prerequisite to \
@@ -577,7 +596,8 @@ async fn the_listing_is_the_catalog_the_named_release_offers() {
         );
     }
 
-    // A release offers at least what an earlier release of the succession offers: a family is
+    // A release offers at least what an earlier release of the succession offers, less the
+    // sizes the service has WITHDRAWN ([`WITHDRAWN_SIZES`]): a family is
     // introduced for a release and is offered from it onwards, so the catalog grows along the
     // succession and loses nothing — across the engine-line FORK as well, since a family is
     // gated on the release it arrived in and on nothing else.
@@ -600,7 +620,10 @@ async fn the_listing_is_the_catalog_the_named_release_offers() {
                 instance_types(&whole_listing(&emulator, later, "").await)
                     .into_iter()
                     .collect();
-            let lost: Vec<&String> = earlier_types.difference(&later_types).collect();
+            let lost: Vec<&String> = earlier_types
+                .difference(&later_types)
+                .filter(|instance_type| !WITHDRAWN_SIZES.contains(&instance_type.as_str()))
+                .collect();
             assert!(
                 lost.is_empty(),
                 "case {earlier} -> {later}: expected a release to offer every instance \
@@ -826,17 +849,21 @@ async fn a_feature_available_on_one_release_stays_available_on_a_later_one() {
                     .expect("one entry has one InstanceType");
                 // Every type an earlier listing published is in the later one, across the
                 // engine-line fork as well, so each of them has a successor entry whose
-                // features can be compared with the earlier one's.
+                // features can be compared with the earlier one's — unless the service
+                // WITHDREW the size ([`WITHDRAWN_SIZES`]), which leaves no entry to compare
+                // and no feature to carry over.
                 let case = format!("{instance_type}: {earlier} -> {later}");
-                let successor = later_listing
+                let Some(successor) = later_listing
                     .iter()
                     .find(|candidate| candidate["InstanceType"].as_str() == Some(&instance_type))
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "case {case}: an instance type offered on a release is offered \
-                             on every later one"
-                        )
-                    });
+                else {
+                    assert!(
+                        WITHDRAWN_SIZES.contains(&instance_type.as_str()),
+                        "case {case}: an instance type offered on a release is offered \
+                         on every later one"
+                    );
+                    continue;
+                };
                 for member in members {
                     let before = flag(entry, member, &case);
                     let after = flag(successor, member, &case);
@@ -1017,7 +1044,7 @@ async fn anchored_entries_are_reported_exactly() {
         (
             "Elasticsearch_6.7",
             json!({
-                "InstanceType": "t2.micro.search",
+                "InstanceType": "t2.small.search",
                 "EncryptionEnabled": false,
                 "CognitoEnabled": true,
                 "AppLogsEnabled": true,

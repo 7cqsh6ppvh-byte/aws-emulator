@@ -72,13 +72,16 @@ const ADVANCED_SECURITY_RELEASE: (u32, u32) = (6, 7);
 ///
 /// The expectations are the FAMILY's: the unencrypted previous generations are the `m3`
 /// and `t2` families, and the warm tier is offered on every family except the burstable
-/// ones (`t2`, `t3`, `t4g`) — the warm answer being the one the create path reads.
+/// ones (`t2`, `t3`, `t4g`) — the warm answer being the one the create path reads. The
+/// burstable previous generation is sampled at a size the releases of the table offer:
+/// its smallest size carries a release scope of its own
+/// ([`super::burstable_size_release_scope`]), which is not what this suite reads.
 const CAPABILITIES: [(&str, bool, bool); 11] = [
     ("r5.large.search", true, true),
     ("r5.24xlarge.search", true, true),
     ("m3.medium.search", false, true),
     ("m3.2xlarge.search", false, true),
-    ("t2.micro.search", false, false),
+    ("t2.small.search", false, false),
     ("t3.medium.search", true, false),
     ("t4g.small.search", true, false),
     ("c4.large.search", true, true),

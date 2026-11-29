@@ -63,15 +63,17 @@ fn unavailable_message(requested_type: &str) -> String {
 /// `ListInstanceTypeDetails` reports `WarmEnabled` false for each — which is the same
 /// capability this rule reads). The burstable PREVIOUS generation is among them: it is
 /// offered on this release as every other previous generation is, and the warm tier is no
-/// more available on it than on the burstable families that succeeded it.
-const WITHOUT_WARM_STORAGE: [&str; 9] = [
+/// more available on it than on the burstable families that succeeded it. Its smallest
+/// size is left out because this release does not offer THAT size at all
+/// ([`super::burstable_size_release_scope`] owns its scope), so a request naming it is
+/// answered about the pairing rather than about the warm tier.
+const WITHOUT_WARM_STORAGE: [&str; 8] = [
     "t3.nano.search",
     "t3.micro.search",
     "t3.small.search",
     "t3.medium.search",
     "t3.large.search",
     "t4g.small.search",
-    "t2.micro.search",
     "t2.small.search",
     "t2.medium.search",
 ];

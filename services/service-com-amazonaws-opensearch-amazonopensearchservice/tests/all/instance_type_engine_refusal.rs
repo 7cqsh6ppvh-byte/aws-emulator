@@ -19,7 +19,8 @@
 //! refused create or update stores nothing.
 //!
 //! So the assertions span SETS of inputs: a table of pairings covering every instance
-//! family the published catalog gates on an engine release, on both engine lines,
+//! family the published catalog gates on an engine release and every SIZE it gates on
+//! one of its own, on both engine lines,
 //! each row's premise checked against the catalog the service itself publishes; the
 //! releases that DO offer those families, which answer normally; and every tier of a
 //! cluster configuration that names an instance type, since a domain runs one engine
@@ -39,12 +40,16 @@ use super::domain_lifecycle::{
 ///
 /// A family the catalog carries no engine prerequisite for is offered on every release
 /// the service publishes and contributes no row here — the burstable previous
-/// generation among them, which is [`OFFERED`]'s business on both engine lines.
+/// generation among them, which is [`OFFERED`]'s business on both engine lines, except
+/// for the one SIZE of it the service offers up to an early Elasticsearch release and
+/// withdraws after it: that size is gated on its own rather than with its family, so it
+/// is a row here on each release past the one it was withdrawn at, the later
+/// Elasticsearch line as much as the OpenSearch one.
 ///
 /// Source of the rows: the catalog `ListInstanceTypeDetails` publishes, which
 /// [`the_published_catalog_agrees_about_every_row`] below reads for each row rather
 /// than this suite asserting the gates against themselves.
-const UNOFFERED: [(&str, &str); 8] = [
+const UNOFFERED: [(&str, &str); 10] = [
     ("Elasticsearch_5.1", "ultrawarm1.medium.search"),
     ("Elasticsearch_6.7", "ultrawarm1.xlarge.search"),
     ("Elasticsearch_7.1", "c6g.large.search"),
@@ -53,13 +58,16 @@ const UNOFFERED: [(&str, &str); 8] = [
     ("Elasticsearch_7.10", "or1.large.search"),
     ("OpenSearch_1.3", "or1.medium.search"),
     ("OpenSearch_2.3", "or1.medium.search"),
+    ("Elasticsearch_5.1", "t2.micro.search"),
+    ("OpenSearch_2.11", "t2.micro.search"),
 ];
 
 /// Pairings the service DOES offer, as the counterpart of each row above: the release
 /// each gated family is offered from, a later release of the same line, an ungated
 /// family on an early release, and the previous-generation burstable family — which
 /// carries no engine prerequisite — on both engine lines, the oldest Elasticsearch
-/// release and a current OpenSearch one alike.
+/// release and a current OpenSearch one alike; the one size of that family with a scope
+/// of its own is paired with a release that scope carries.
 const OFFERED: [(&str, &str); 10] = [
     ("Elasticsearch_6.8", "ultrawarm1.medium.search"),
     ("Elasticsearch_7.9", "c6g.large.search"),
@@ -69,7 +77,7 @@ const OFFERED: [(&str, &str); 10] = [
     ("Elasticsearch_5.1", "m5.large.search"),
     ("Elasticsearch_7.10", "t2.medium.search"),
     ("Elasticsearch_1.5", "t2.small.search"),
-    ("OpenSearch_1.0", "t2.micro.search"),
+    ("Elasticsearch_2.3", "t2.micro.search"),
     ("OpenSearch_2.11", "t2.small.search"),
 ];
 
