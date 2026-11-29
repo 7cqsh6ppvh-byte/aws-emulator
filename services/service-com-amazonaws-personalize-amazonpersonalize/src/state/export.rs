@@ -22,13 +22,14 @@
 //! describe reports is a function of the stored due instant and what the export actually
 //! did ([`crate::state::terminal_status`]).
 //!
-//! The COLUMN names of what is written come from the DATASET, never from the request or
-//! from how a record happened to arrive: a dataset "is associated with a dataset type and
-//! has a set of required field and keywords" through the schema `CreateDataset` named, so
-//! every exported value is written under the field spelling that schema declares for it,
-//! whether the record was read in by a dataset import job or put in by the ingestion data
-//! plane ([`export_rows`]). A value whose column the schema declares no field for keeps the
-//! name the record carries.
+//! The COLUMN names of what is written come from the DATASET and from WHERE the record
+//! came from. A dataset "is associated with a dataset type and has a set of required field
+//! and keywords" through the schema `CreateDataset` named, so a row a dataset import job
+//! read in, and a record the ingestion data plane put into a dataset holding ENTITIES
+//! (Items, Users, Actions), are written under the field spelling that schema declares for
+//! them; a record the ingestion data plane put into a dataset holding an interaction STREAM
+//! keeps the column names that record itself carries ([`export_rows`]). A value whose
+//! column the schema declares no field for keeps the name the record carries.
 
 use std::collections::BTreeSet;
 use std::time::SystemTime;
@@ -236,13 +237,20 @@ fn schema_named_row(schema_fields: &[String], row: &Row) -> Row {
 /// The rows `ingestion_mode` exports out of `dataset`: the bulk rows an import job read
 /// into it, the records the ingestion data plane put into it, or both.
 ///
-/// BOTH halves are exported under the column names the DATASET's schema declares
-/// ([`schema_fields`]): a dataset holds one set of fields whichever way its records
-/// arrived, so a client reading an export back addresses every row by the field names it
-/// wrote in the schema, and an `ALL` export carries its two halves under one set of
-/// columns. A column the schema declares no field for — a member of a streamed record the
-/// schema does not name, or a property put under a name no field matches — keeps the name
-/// the record carries.
+/// A row's column names are chosen by WHERE the row came from and WHAT the dataset holds.
+/// The rows a dataset import job read in came out of a file whose header named the
+/// schema's fields, and a record put into a dataset holding ENTITIES is one record of that
+/// entity however it arrived, so both are exported under the column names the DATASET's
+/// schema declares ([`schema_fields`]). A record the ingestion data plane streamed into a
+/// dataset holding INTERACTIONS ([`ingested::holds_event_stream`]) is exported under the
+/// column names the record itself carries: a real-time event is a record of the stream
+/// rather than of the dataset's declared fields, and it carries members — the visit it
+/// belongs to, a property no field names — the schema declares nothing for at all. A column
+/// the schema declares no field for keeps the name the record carries in either case.
+///
+/// So an `ALL` export of an entity dataset carries its two halves under one set of columns,
+/// while an `ALL` export of an interaction dataset carries each half under the names that
+/// half is written with.
 ///
 /// `Err` is the reason the export could not be carried out, ready for the job's failure
 /// state. A pure read of both stores.
@@ -268,7 +276,11 @@ pub fn export_rows(
     }
     if exports_put(ingestion_mode) && rows.len() < budget {
         let put = ingested::put_rows(ingested_store, dataset, budget - rows.len());
-        rows.extend(put.iter().map(|row| schema_named_row(&schema_fields, row)));
+        if ingested::holds_event_stream(dataset) {
+            rows.extend(put);
+        } else {
+            rows.extend(put.iter().map(|row| schema_named_row(&schema_fields, row)));
+        }
     }
     if rows.len() > MAX_EXPORT_ROWS {
         return Err(too_many_rows_message(&dataset.dataset_arn));

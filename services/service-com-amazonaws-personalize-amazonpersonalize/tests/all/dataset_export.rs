@@ -18,12 +18,14 @@
 //! requested kind is refused with `InvalidInputException`, so nothing is ever reported
 //! exported that was not written.
 //!
-//! The second rule: every exported column is named as the DATASET's schema declares the
-//! field it holds, whichever way the record arrived — a row a dataset import job read in
-//! and a record the ingestion data plane put in are both written under the schema's
-//! declared spelling — so a client reading an export back addresses every row by the field
-//! names it wrote in the schema. A column the schema declares no field for keeps the name
-//! the record carries.
+//! The second rule: an exported column is named by WHERE its row came from and WHAT the
+//! dataset holds. A row a dataset import job read in, and a record the ingestion data plane
+//! put into a dataset holding ENTITIES (Items, Users, Actions), are written under the
+//! spelling the DATASET's schema declares for that field — so a client reading them back
+//! addresses them by the field names it wrote in the schema. A record the ingestion data
+//! plane streamed into a dataset holding INTERACTIONS (Interactions, Action_Interactions)
+//! is written under the column names the record itself carries. A column the schema
+//! declares no field for keeps the name the record carries either way.
 //!
 //! The suites are TABLES: the rows vary what the rule generalises over (the dataset type,
 //! the ingestion mode including its default, which half of the dataset holds data, the
@@ -548,9 +550,9 @@ struct ExportCase {
     /// The columns the dataset's schema declares. The first is the one a record of this
     /// type is keyed by, which is what the expectations below name a record with.
     columns: &'static [&'static str],
-    /// The column names a record of this export is keyed by, most specific first: every
-    /// half of a dataset is carried under the schema's own spelling of the field, so a
-    /// case normally names one spelling.
+    /// The column names a record of this export is keyed by, most specific first: a half
+    /// carried under the schema's own spelling of the field and a half carried under the
+    /// record's own names are each named by the spelling that half is written with.
     id_columns: &'static [&'static str],
     /// The CSV imported in bulk, when the case has bulk data.
     bulk: Option<&'static str>,
@@ -576,6 +578,10 @@ const BULK_USERS: &str = "user_id,age\nbulk-user-1,41\nbulk-user-2,52\nbulk-user
 /// Personalize's own documented schemas spell their fields.
 const BULK_USERS_UPPER: &str =
     "USER_ID,AGE\nbulk-user-1,41\nbulk-user-2,52\nbulk-user-3,63\n";
+/// One interaction row imported in bulk, under a header spelling the interactions
+/// schema's fields the way Amazon Personalize's own documented schemas spell them.
+const BULK_INTERACTIONS_UPPER: &str =
+    "USER_ID,ITEM_ID,TIMESTAMP,EVENT_TYPE\nbulk-user-1,bulk-item-1,1763000000,watch\n";
 
 /// The table: one row per (dataset type, ingestion mode, which half holds data, schema
 /// field spelling) the rule generalises over. The recorded case the issue cited —
@@ -763,7 +769,9 @@ const EXPORT_CASES: &[ExportCase] = &[
         case: "interactions, PUT exports the events a tracker of the group ingested",
         dataset_type: "Interactions",
         columns: &["USER_ID", "ITEM_ID", "TIMESTAMP"],
-        id_columns: &["USER_ID"],
+        // The streamed half of an interaction dataset is carried under the record's own
+        // column names, whatever spelling the schema declares its fields in.
+        id_columns: &["user_id"],
         bulk: None,
         ingested: Ingested::Events(&[
             (Some("put-user-1"), "put-item-1"),
@@ -774,11 +782,11 @@ const EXPORT_CASES: &[ExportCase] = &[
         expected: &["put-user-1", "put-user-2"],
         unexpected: &[],
         expected_values: &[
-            ("put-user-1", "ITEM_ID", "put-item-1"),
-            ("put-user-2", "ITEM_ID", "put-item-2"),
+            ("put-user-1", "item_id", "put-item-1"),
+            ("put-user-2", "item_id", "put-item-2"),
             // The instant the caller reported, in the Unix time an interaction record
             // carries it in.
-            ("put-user-1", "TIMESTAMP", "1764000000"),
+            ("put-user-1", "timestamp", "1764000000"),
         ],
     },
 ];
@@ -1347,9 +1355,10 @@ async fn an_export_that_cannot_be_written_is_refused_or_reported_failed() {
 struct ColumnNamingCase {
     case: &'static str,
     dataset_type: &'static str,
-    /// The fields the dataset's schema declares, in the upper snake case Amazon
-    /// Personalize's own documented schemas spell them with, so any rename of a record's
-    /// own columns to the schema's is visible in the header.
+    /// The fields the dataset's schema declares, normally in the upper snake case Amazon
+    /// Personalize's own documented schemas spell them with, so whether a record's own
+    /// columns were renamed to the schema's is visible in the header. One row declares
+    /// them in the record's own spelling instead, which no rename can be read off.
     columns: &'static [&'static str],
     bulk: Option<&'static str>,
     ingested: Ingested,
@@ -1362,14 +1371,14 @@ struct ColumnNamingCase {
     absent_columns: &'static [&'static str],
 }
 
-/// The table: one row per (which half holds data, how the schema and the record spell
-/// their fields, whether an optional member of a record was sent at all) the column-naming
-/// rule generalises over. The first row is the recorded shape the issue cited: one
-/// `PutEvents` event carrying no `userId`, exported with `ingestionMode=PUT` and read back
-/// by the schema's own `EVENT_TYPE` column.
+/// The table: one row per (what the dataset holds, which half holds data, how the schema
+/// and the record spell their fields, whether an optional member of a record was sent at
+/// all) the column-naming rule generalises over. The first row is the recorded shape the
+/// issue cited: one `PutEvents` event carrying no `userId`, exported with
+/// `ingestionMode=PUT` and read back by the record's own `event_type` column.
 const COLUMN_NAMING_CASES: &[ColumnNamingCase] = &[
     ColumnNamingCase {
-        case: "an event sent with no userId is exported under the schema's columns",
+        case: "an event sent with no userId keeps the record's own columns",
         dataset_type: "Interactions",
         columns: &["USER_ID", "ITEM_ID", "TIMESTAMP", "EVENT_TYPE"],
         bulk: None,
@@ -1377,17 +1386,18 @@ const COLUMN_NAMING_CASES: &[ColumnNamingCase] = &[
         ingestion_mode: Some("PUT"),
         folder: "exports/naming-no-user/",
         rows: &[&[
-            ("EVENT_TYPE", "click"),
-            ("ITEM_ID", "put-item-1"),
-            // The visit a real-time interaction belongs to is part of the record but no
-            // field of this schema, so it keeps the name the record carries.
+            ("event_type", "click"),
+            ("item_id", "put-item-1"),
+            // The visit a real-time interaction belongs to is part of the record and no
+            // field of this schema; like every other column of the record, it keeps the
+            // name the record carries.
             ("session_id", "session-0"),
-            ("TIMESTAMP", "1764000000"),
-            // Sent by no one: the column is the schema's, so the cell is empty rather
+            ("timestamp", "1764000000"),
+            // Sent by no one: the column is the record's own, so the cell is empty rather
             // than the column being left out of the file.
-            ("USER_ID", ""),
+            ("user_id", ""),
         ]],
-        absent_columns: &["user_id", "item_id", "timestamp", "event_type"],
+        absent_columns: &["USER_ID", "ITEM_ID", "TIMESTAMP", "EVENT_TYPE"],
     },
     ColumnNamingCase {
         case: "the PUT default exports both events, with and without a user",
@@ -1399,20 +1409,39 @@ const COLUMN_NAMING_CASES: &[ColumnNamingCase] = &[
         folder: "exports/naming-default/",
         rows: &[
             &[
-                ("USER_ID", "put-user-1"),
-                ("ITEM_ID", "put-item-1"),
+                ("user_id", "put-user-1"),
+                ("item_id", "put-item-1"),
                 ("session_id", "session-0"),
             ],
             &[
-                ("USER_ID", ""),
-                ("ITEM_ID", "put-item-2"),
+                ("user_id", ""),
+                ("item_id", "put-item-2"),
                 ("session_id", "session-1"),
             ],
         ],
-        absent_columns: &["user_id", "item_id"],
+        absent_columns: &["USER_ID", "ITEM_ID"],
     },
     ColumnNamingCase {
-        case: "action interactions are renamed to the schema's spelling as well",
+        case: "an interactions schema declaring lower-case fields reads the same way",
+        dataset_type: "Interactions",
+        // The record's own columns are not an artifact of the schema's case: a schema
+        // declaring the very same spelling exports the very same header.
+        columns: &["user_id", "item_id", "timestamp", "event_type"],
+        bulk: None,
+        ingested: Ingested::Events(&[(Some("put-user-1"), "put-item-1")]),
+        ingestion_mode: Some("PUT"),
+        folder: "exports/naming-lower/",
+        rows: &[&[
+            ("user_id", "put-user-1"),
+            ("item_id", "put-item-1"),
+            ("event_type", "click"),
+            ("session_id", "session-0"),
+            ("timestamp", "1764000000"),
+        ]],
+        absent_columns: &["USER_ID", "ITEM_ID"],
+    },
+    ColumnNamingCase {
+        case: "action interactions keep the record's own columns as well",
         dataset_type: "Action_Interactions",
         columns: &["USER_ID", "ACTION_ID", "TIMESTAMP", "EVENT_TYPE"],
         bulk: None,
@@ -1424,14 +1453,76 @@ const COLUMN_NAMING_CASES: &[ColumnNamingCase] = &[
         folder: "exports/naming-actions/",
         rows: &[
             &[
-                ("USER_ID", "put-user-1"),
-                ("ACTION_ID", "put-action-1"),
-                ("EVENT_TYPE", "Taken"),
-                ("TIMESTAMP", "1764000000"),
+                ("user_id", "put-user-1"),
+                ("action_id", "put-action-1"),
+                ("event_type", "Taken"),
+                ("timestamp", "1764000000"),
             ],
-            &[("USER_ID", ""), ("ACTION_ID", "put-action-2")],
+            &[("user_id", ""), ("action_id", "put-action-2")],
         ],
-        absent_columns: &["user_id", "action_id", "event_type"],
+        absent_columns: &["USER_ID", "ACTION_ID", "EVENT_TYPE"],
+    },
+    ColumnNamingCase {
+        case: "an ALL export of an interactions dataset names each half its own way",
+        dataset_type: "Interactions",
+        columns: &["USER_ID", "ITEM_ID", "TIMESTAMP", "EVENT_TYPE"],
+        bulk: Some(BULK_INTERACTIONS_UPPER),
+        ingested: Ingested::Events(&[(Some("put-user-1"), "put-item-1")]),
+        ingestion_mode: Some("ALL"),
+        folder: "exports/naming-interactions-all/",
+        // INFERRED, not recorded: the recordings cover each half on its own (a PUT export
+        // of a stream, a PUT and a BULK export of an entity dataset), so this row is what
+        // the rule composes for the two halves in one file rather than a layout AWS was
+        // observed writing. A later recording of an `ALL` export of an interaction stream
+        // may correct it.
+        rows: &[
+            // The imported row came out of a file whose header named the schema's fields,
+            // so it is carried under them.
+            &[
+                ("USER_ID", "bulk-user-1"),
+                ("ITEM_ID", "bulk-item-1"),
+                ("TIMESTAMP", "1763000000"),
+                ("EVENT_TYPE", "watch"),
+            ],
+            // The streamed record is carried under its own.
+            &[
+                ("user_id", "put-user-1"),
+                ("item_id", "put-item-1"),
+                ("event_type", "click"),
+                ("session_id", "session-0"),
+                ("timestamp", "1764000000"),
+            ],
+        ],
+        // Both spellings are columns of this file, so neither is excluded.
+        absent_columns: &[],
+    },
+    ColumnNamingCase {
+        case: "users PUT into an entity dataset are renamed to the schema's spelling",
+        dataset_type: "Users",
+        columns: &["USER_ID", "AGE"],
+        bulk: None,
+        ingested: Ingested::Users {
+            property: "age",
+            records: &[("put-user-1", "29")],
+        },
+        ingestion_mode: Some("PUT"),
+        folder: "exports/naming-users-put/",
+        rows: &[&[("USER_ID", "put-user-1"), ("AGE", "29")]],
+        absent_columns: &["user_id", "age"],
+    },
+    ColumnNamingCase {
+        case: "items PUT into an entity dataset are renamed to the schema's spelling",
+        dataset_type: "Items",
+        columns: &["ITEM_ID", "PRICE"],
+        bulk: None,
+        ingested: Ingested::Items {
+            property: "price",
+            records: &[("put-item-1", "4.5")],
+        },
+        ingestion_mode: Some("PUT"),
+        folder: "exports/naming-items-put/",
+        rows: &[&[("ITEM_ID", "put-item-1"), ("PRICE", "4.5")]],
+        absent_columns: &["item_id", "price"],
     },
     ColumnNamingCase {
         case: "a BULK export renames the imported rows to the schema's spelling",
@@ -1448,7 +1539,7 @@ const COLUMN_NAMING_CASES: &[ColumnNamingCase] = &[
         absent_columns: &["item_id", "genre"],
     },
     ColumnNamingCase {
-        case: "an ALL export carries both halves under one set of columns",
+        case: "an ALL export of an entity dataset carries both halves under one set of columns",
         dataset_type: "Items",
         columns: &["ITEM_ID", "GENRE"],
         bulk: Some(BULK_ITEMS),
@@ -1470,7 +1561,7 @@ const COLUMN_NAMING_CASES: &[ColumnNamingCase] = &[
 ];
 
 #[tokio::test]
-async fn an_export_names_every_column_as_the_datasets_schema_declares_it() {
+async fn an_export_names_each_column_by_where_its_row_came_from() {
     for case in COLUMN_NAMING_CASES {
         let emulator = Exporter::new();
         emulator.create_bucket().await;

@@ -15,11 +15,16 @@
 //!
 //! Nothing is invented here: every value comes from a record the ingestion data plane
 //! actually stored, under this crate's canonical name for the field it belongs to — the
-//! name every reader of a dataset's rows matches a field by, case-insensitively, and which
-//! a dataset export renames to the spelling that dataset's own schema declares
-//! ([`crate::state::export::export_rows`]). A column of the record's own shape that the
-//! caller sent no value for is an EMPTY cell, so every record of one stream reads the
-//! same way for a client addressing the export by column name.
+//! name every reader of a dataset's rows matches a field by, case-insensitively. A dataset
+//! export renames those columns to the spelling that dataset's own schema declares for the
+//! records of a dataset holding ENTITIES, and keeps the record's own names for the stream a
+//! dataset holding INTERACTIONS carries ([`crate::state::export::export_rows`]). A column
+//! that is part of what every record of a stream IS — the ids it is keyed by, and the
+//! instant and kind of the interaction — is an EMPTY cell when the caller sent no value for
+//! it, so every record of one stream reads the same way for a client addressing the export
+//! by column name. A member that is a value a record may simply not report
+//! ([`EVENT_VALUE_COLUMN`], or a `properties` member) is no column of the records that do
+//! not report it, so it is written only for the records that do.
 
 use std::collections::BTreeMap;
 
@@ -74,6 +79,48 @@ fn columns_of(properties: Option<&::serde_json::Value>) -> Vec<(String, String)>
         .collect()
 }
 
+/// Which STREAM of a dataset group's event trackers a dataset holding one carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamKind {
+    /// The item interactions `PutEvents` streams in.
+    Events,
+    /// The action interactions `PutActionInteractions` streams in.
+    ActionInteractions,
+}
+
+/// The dataset types whose PUT records are an interaction STREAM rather than one record
+/// per entity, each with the stream it carries — the ONE table both the stream dispatch
+/// ([`put_rows`]) and the predicate ([`holds_event_stream`]) read, so a type cannot be
+/// known to one and missed by the other.
+///
+/// Source: the dataset types `CreateDataset` accepts
+/// ([`crate::state::DATASET_TYPE_VALUES`]) — `Interactions` holds the item interactions
+/// `PutEvents` streams in, `Action_Interactions` the action interactions
+/// `PutActionInteractions` streams in; `Items`, `Users` and `Actions` each hold one record
+/// per entity, addressed by the dataset's own ARN ([`entity_collection`]).
+const STREAM_DATASET_TYPES: &[(&str, StreamKind)] = &[
+    ("Interactions", StreamKind::Events),
+    ("Action_Interactions", StreamKind::ActionInteractions),
+];
+
+/// Which stream `dataset` carries, or `None` for a dataset holding one record per entity.
+///
+/// The type is matched the way `CreateDataset` accepts the member
+/// ([`crate::state::is_dataset_type`]), so the answer does not depend on the casing the
+/// request wrote.
+pub fn stream_kind(dataset: &DatasetRecord) -> Option<StreamKind> {
+    STREAM_DATASET_TYPES
+        .iter()
+        .find(|(dataset_type, _)| is_dataset_type(dataset, dataset_type))
+        .map(|(_, kind)| *kind)
+}
+
+/// Whether `dataset` holds an interaction STREAM ([`STREAM_DATASET_TYPES`]) rather than one
+/// record per entity.
+pub fn holds_event_stream(dataset: &DatasetRecord) -> bool {
+    stream_kind(dataset).is_some()
+}
+
 /// The rows the ingestion data plane holds for `dataset`: the records put into it
 /// (`PutItems` / `PutUsers` / `PutActions`) for a dataset holding entities, and the
 /// events its dataset group's own trackers ingested (`PutEvents` /
@@ -114,32 +161,38 @@ pub fn put_rows(
         tracker.dataset_group_arn.as_deref() == Some(dataset.dataset_group_arn.as_str())
     });
     let mut rows = Vec::new();
-    if is_dataset_type(dataset, "Interactions") {
-        for tracker in trackers {
-            if rows.len() >= limit {
-                break;
+    match stream_kind(dataset) {
+        Some(StreamKind::Events) => {
+            for tracker in trackers {
+                if rows.len() >= limit {
+                    break;
+                }
+                rows.extend(
+                    tracker
+                        .events
+                        .iter()
+                        .take(limit - rows.len())
+                        .map(event_row),
+                );
             }
-            rows.extend(
-                tracker
-                    .events
-                    .iter()
-                    .take(limit - rows.len())
-                    .map(event_row),
-            );
         }
-    } else if is_dataset_type(dataset, "Action_Interactions") {
-        for tracker in trackers {
-            if rows.len() >= limit {
-                break;
+        Some(StreamKind::ActionInteractions) => {
+            for tracker in trackers {
+                if rows.len() >= limit {
+                    break;
+                }
+                rows.extend(
+                    tracker
+                        .action_interactions
+                        .iter()
+                        .take(limit - rows.len())
+                        .map(action_interaction_row),
+                );
             }
-            rows.extend(
-                tracker
-                    .action_interactions
-                    .iter()
-                    .take(limit - rows.len())
-                    .map(action_interaction_row),
-            );
         }
+        // A dataset type that names no stream at all: this is reached only for a type
+        // that is neither a stream nor one of the entity types, which returned above.
+        None => {}
     }
     rows
 }
