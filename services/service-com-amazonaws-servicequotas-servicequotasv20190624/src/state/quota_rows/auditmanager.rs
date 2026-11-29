@@ -41,9 +41,13 @@ pub(in crate::state) fn auditmanager_quotas() -> Vec<QuotaRow> {
         auditmanager_plane("L-92B50F18", "Running assessments", 100.0),
         // The in-scope account plane, counted across every assessment of the account
         // rather than per assessment. The sentence the recorded listing states for it is
-        // NOT the class sentence above — the class sentence read over this row's name
-        // diverges from the recorded text — and the text itself is withheld, so the row
-        // publishes none rather than wording of this catalog's own.
-        quota("Accounts in scope across all assessments", 250.0).code("L-BEA222D4"),
+        // NOT the class sentence above: this plane is counted across the Region's
+        // assessments rather than per account per Region, and the sentence states that
+        // Region plane alone, so the row carries its own.
+        quota("Accounts in scope across all assessments", 250.0)
+            .code("L-BEA222D4")
+            .describe(
+                "The maximum number of accounts in scope across all assessments per region",
+            ),
     ]
 }

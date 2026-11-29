@@ -18,13 +18,17 @@ const APPLICATION_SIGNALS_USAGE_SERVICE: &str = "CloudWatch Application Signals"
 /// calls of one operation at.
 ///
 /// Every member of such a row but the operation's own name and the value is the same
-/// across the class: the name is `Rate of <Api> requests`, the window is one second and
-/// the usage metric is that operation's `AWS/Usage` `CallCount` ([`call_count_metric`]).
-/// One constructor fills them so two rows of the class cannot drift apart, the way
-/// [`super::request_rate`] does for the services whose rate rows also publish a
-/// `Description`; the sentence THIS service words its rate quotas with is not among the
-/// data available here, so these rows publish none rather than wording of this catalog's
-/// own.
+/// across the class: the name is `Rate of <Api> requests`, the window is one second, the
+/// usage metric is that operation's `AWS/Usage` `CallCount` ([`call_count_metric`]) and
+/// the sentence is the one this service words the class with, which names the operation
+/// and states the per-second Region plane its calls are counted on. One constructor fills
+/// them so two rows of the class cannot drift apart, the way [`super::request_rate`] does
+/// for the services whose rate rows word the same fact their own way.
+///
+/// SOURCE: the recorded default-quota listing of `application-signals`, whose rate rows
+/// carry exactly that sentence around each row's own operation. It is NOT the sentence
+/// [`super::request_rate_description`] builds — that one names the account beside the
+/// Region — so this service's rows carry their own.
 fn application_signals_request_rate(code: &str, api_name: &str, per_second: f64) -> QuotaRow {
     quota(format!("Rate of {api_name} requests"), per_second)
         .code(code)
@@ -32,6 +36,10 @@ fn application_signals_request_rate(code: &str, api_name: &str, per_second: f64)
         .metric(call_count_metric(
             APPLICATION_SIGNALS_USAGE_SERVICE,
             api_name,
+        ))
+        .describe(&format!(
+            "The maximum number of {api_name} requests you can make per second in this \
+             Region."
         ))
 }
 
@@ -48,6 +56,7 @@ fn application_signals_request_rate(code: &str, api_name: &str, per_second: f64)
 /// rest of that service's catalog.
 pub(in crate::state) fn application_signals_quotas() -> Vec<QuotaRow> {
     vec![
+        application_signals_request_rate("L-661F9404", "ListEntityEvents", 10.0),
         application_signals_request_rate("L-A3B40D72", "ListServiceDependencies", 10.0),
         application_signals_request_rate("L-A7EC90F1", "GetService", 10.0),
         application_signals_request_rate("L-D898488F", "ListAuditFindings", 1.0),

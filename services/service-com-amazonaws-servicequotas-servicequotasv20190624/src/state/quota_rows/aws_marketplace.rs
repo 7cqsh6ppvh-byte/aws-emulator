@@ -44,9 +44,12 @@ fn marketplace_discovery_throttle(code: &str, api_name: &str, calls: f64) -> Quo
 pub(in crate::state) fn aws_marketplace_quotas() -> Vec<QuotaRow> {
     vec![
         marketplace_discovery_throttle("L-04FCBB30", "GetOfferTerms", 5.0),
+        marketplace_discovery_throttle("L-164CB5C5", "SearchFacets", 10.0),
+        marketplace_discovery_throttle("L-472C3436", "ListPurchaseOptions", 5.0),
         marketplace_discovery_throttle("L-5706DECE", "GetListing", 5.0),
         marketplace_discovery_throttle("L-68F80CEA", "GetProduct", 5.0),
         marketplace_discovery_throttle("L-96311249", "SearchListings", 10.0),
+        marketplace_discovery_throttle("L-9ED59CF3", "GetOfferSet", 5.0),
         marketplace_discovery_throttle("L-CD4DC1E4", "GetOffer", 5.0),
         marketplace_discovery_throttle("L-DF8B8977", "ListFulfillmentOptions", 5.0),
     ]

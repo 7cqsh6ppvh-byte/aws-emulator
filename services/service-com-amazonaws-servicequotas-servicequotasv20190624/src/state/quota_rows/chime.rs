@@ -18,12 +18,18 @@ const CHIME_MEETINGS_PLANE: &str = "Amazon Chime SDK meetings";
 ///
 /// Every member of such a row but the operation's own name and the value is the same
 /// across the class: AWS publishes the allowance under the meetings plane, as
-/// `<plane> - <Api> API burst rate in requests per second`, and publishes it as NOT
-/// adjustable. One constructor fills that so two rows of the class cannot drift apart.
-/// The window, the usage metric and the sentence this service words a burst allowance
-/// with are not among the data available here, so these rows publish none of them rather
-/// than members of this catalog's own (the sentence
-/// [`super::api_burst_rate_description`] builds is another service's wording).
+/// `<plane> - <Api> API burst rate in requests per second`, publishes it as NOT
+/// adjustable, and words it with the one sentence this service publishes for the class,
+/// which names the operation and states that the requests are the ADDITIONAL ones one
+/// burst may carry on the account's Region plane. One constructor fills that so two rows
+/// of the class cannot drift apart.
+///
+/// SOURCE: the recorded default-quota listing of `chime`, whose `CreateMeeting` and
+/// `DeleteAttendee` burst rows carry exactly that sentence around their own operation. It
+/// is NOT the sentence [`super::api_burst_rate_description`] builds — that is another
+/// service's wording — so this service's rows carry their own. The window and the usage
+/// metric are not among the data available here, so these rows publish neither rather
+/// than members of this catalog's own.
 fn chime_meetings_api_burst_rate(code: &str, api_name: &str, requests: f64) -> QuotaRow {
     quota(
         format!("{CHIME_MEETINGS_PLANE} - {api_name} API burst rate in requests per second"),
@@ -31,6 +37,10 @@ fn chime_meetings_api_burst_rate(code: &str, api_name: &str, requests: f64) -> Q
     )
     .code(code)
     .fixed()
+    .describe(&format!(
+        "The maximum number of additional {api_name} requests that you can send in one \
+         burst in this account in the current Region."
+    ))
 }
 
 /// Amazon Chime's published default-quota catalog.
@@ -47,18 +57,42 @@ fn chime_meetings_api_burst_rate(code: &str, api_name: &str, requests: f64) -> Q
 pub(in crate::state) fn chime_quotas() -> Vec<QuotaRow> {
     vec![
         chime_meetings_api_burst_rate("L-398B2BD6", "DeleteAttendee", 20.0),
+        chime_meetings_api_burst_rate("L-58F5D62D", "GetMeeting", 20.0),
+        // The burst allowance of the meetings plane's management rate, published across
+        // every meeting management API rather than per operation, and published as NOT
+        // adjustable the way the per-operation allowances of the same plane are. The
+        // sentence the listing states for it is withheld — the per-operation class
+        // sentence names ONE operation, so it is not this row's — and the row therefore
+        // publishes none rather than wording of this catalog's own.
+        quota(
+            format!(
+                "{CHIME_MEETINGS_PLANE} - All meeting management API burst rate in \
+                 requests per second"
+            ),
+            20.0,
+        )
+        .code("L-63907FE3")
+        .fixed(),
         // The VOICE plane, published as calls per second rather than as a count. Its
         // published name states the SDK feature the plane belongs to the way the
         // meetings rows do: a row carries the name AWS publishes under its own code,
-        // prefix included, rather than the shorter phrase that names the plane.
+        // prefix included, rather than the shorter phrase that names the plane. Its
+        // sentence is the one the recorded listing states for it, which counts the calls
+        // per second allowed on EACH Voice Connector of the Region.
         quota(
             "Amazon Chime SDK SIP trunking and voice - calls per second (CPS)",
             1.0,
         )
-        .code("L-B6F2C623"),
+        .code("L-B6F2C623")
+        .describe(
+            "The maximum calls per second (CPS) allowed on each Voice Connector in the \
+             current AWS Region ",
+        ),
         // The meetings plane's management rate, published across every meeting
         // management API rather than per operation, and published as NOT adjustable the
-        // way the burst allowances of the same plane are.
+        // way the burst allowances of the same plane are. Its sentence states the rate of
+        // ALL management requests on the account's Region plane, which is what makes it
+        // this row's own rather than the per-operation class's.
         quota(
             format!(
                 "{CHIME_MEETINGS_PLANE} - All meeting management API rate in requests \
@@ -67,7 +101,11 @@ pub(in crate::state) fn chime_quotas() -> Vec<QuotaRow> {
             10.0,
         )
         .code("L-F147F728")
-        .fixed(),
+        .fixed()
+        .describe(
+            "The maximum rate of all meeting management API requests that you can send \
+             in this account in the current Region.",
+        ),
         chime_meetings_api_burst_rate("L-FE9F896D", "CreateMeeting", 20.0),
     ]
 }

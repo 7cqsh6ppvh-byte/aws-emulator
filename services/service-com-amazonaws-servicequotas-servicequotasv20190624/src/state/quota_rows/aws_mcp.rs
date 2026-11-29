@@ -18,14 +18,20 @@ const AWS_MCP_USAGE_SERVICE: &str = "AWS MCP";
 ///
 /// Every member of such a row but the tool's own name and the value is the same across
 /// the class: AWS publishes the quota as `Rate of <tool> tool requests`, measured in
-/// calls per second rather than counted. One constructor fills that so two rows of the
-/// class cannot drift apart. The window, the usage metric and the sentence this service
-/// words a rate quota with are not among the data available here, so these rows publish
-/// none of them rather than members of this catalog's own.
+/// calls per second rather than counted, and words it with the one sentence this service
+/// publishes for the class, which names the tool and states the account-and-Region plane
+/// its calls are counted on. One constructor fills that so two rows of the class cannot
+/// drift apart. The window and the usage metric are not among the data available here, so
+/// these rows publish neither rather than members of this catalog's own.
 fn mcp_tool_request_rate(code: &str, tool_name: &str, per_second: f64) -> QuotaRow {
     quota(format!("Rate of {tool_name} tool requests"), per_second)
         .code(code)
         .unit("Count/Second")
+        .describe(&format!(
+            "The maximum number of requests per second that you can make to the \
+             {tool_name} tool of the AWS MCP server in this account in the current \
+             region."
+        ))
 }
 
 /// AWS MCP's published default-quota catalog.
@@ -39,6 +45,22 @@ fn mcp_tool_request_rate(code: &str, tool_name: &str, per_second: f64) -> QuotaR
 /// [`super::access_analyzer_quotas`] leaves the rest of that service's catalog.
 pub(in crate::state) fn aws_mcp_quotas() -> Vec<QuotaRow> {
     vec![
+        // The CONNECTION plane of the account, published as NOT adjustable and metered by
+        // the `AWS/Usage` resource count of the connections it holds — so, like the
+        // session plane below, the row carries the window those counts are published
+        // over. The sentence this service words the row with is not among the data
+        // available here, so it publishes none rather than wording of this catalog's own.
+        quota("Concurrent connections per account", 27.0)
+            .code("L-24603EA8")
+            .fixed()
+            .metric(usage_metric(
+                AWS_MCP_USAGE_SERVICE,
+                &[
+                    ("Class", "None"),
+                    ("Resource", "ConcurrentConnection"),
+                    ("Type", "Resource"),
+                ],
+            )),
         // The per-tool rates. SOURCE: the recorded default-quota listing of this code,
         // which publishes each of these four tool rates at ten calls per second — the
         // rate is the row's own published fact, read from the listing per code rather
@@ -49,9 +71,9 @@ pub(in crate::state) fn aws_mcp_quotas() -> Vec<QuotaRow> {
         mcp_tool_request_rate("L-D98B3494", "get_regional_availability", 10.0),
         // The SESSION plane of the account, metered by the `AWS/Usage` resource count of
         // the sessions it holds — so the row also carries the window those counts are
-        // published over. The sentence this service words the row with is not among the
-        // data available here, so it publishes none rather than wording of this
-        // catalog's own.
+        // published over — and worded with the sentence the recorded listing states for
+        // it, which counts the sessions that are ACTIVE at once on the account's Region
+        // plane.
         quota("Concurrent sessions per account", 180.0)
             .code("L-E5DA7401")
             .metric(usage_metric(
@@ -61,6 +83,10 @@ pub(in crate::state) fn aws_mcp_quotas() -> Vec<QuotaRow> {
                     ("Resource", "AccountSessionCount"),
                     ("Type", "Resource"),
                 ],
-            )),
+            ))
+            .describe(
+                "The maximum number of concurrent active sessions per AWS account in the \
+                 current region.",
+            ),
     ]
 }

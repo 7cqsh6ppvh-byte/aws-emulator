@@ -47,9 +47,15 @@ pub(in crate::state) fn autoscaling_plans_quotas() -> Vec<QuotaRow> {
         autoscaling_plans_plane("L-7FAA513E", "Scaling instructions per scaling plan", 500.0)
             .fixed(),
         // The account's scaling plans themselves. The sentence the listing states for
-        // this row is NOT the class sentence above — the class sentence read over this
-        // row's name diverges from the recorded text — and the text itself is withheld,
-        // so the row publishes none rather than wording of this catalog's own.
-        quota("Scaling plans", 100.0).code("L-BD401546"),
+        // this row is NOT the class sentence above: it states the account-and-Region
+        // plane the plans are created on and then says what a scaling plan is, so the row
+        // carries its own.
+        quota("Scaling plans", 100.0)
+            .code("L-BD401546")
+            .describe(
+                "The maximum number of scaling plans that you can create in this account \
+                 in the current Region. A scaling plan tells AWS Auto Scaling how to \
+                 scale a collection of resources.",
+            ),
     ]
 }

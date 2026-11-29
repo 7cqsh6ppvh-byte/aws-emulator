@@ -151,9 +151,10 @@ fn rows() -> Vec<Row> {
             period: None,
             metric: None,
         },
-        // OpenSearch Serverless: the Region's SAML plane and the next-generation capacity
-        // model's collection plane, both fixed and neither carrying a citable sentence,
-        // beside the third policy-document size of the byte-measured class.
+        // OpenSearch Serverless: the Region's SAML plane, published as fixed, and the
+        // next-generation capacity model's collection plane, published as adjustable,
+        // each with the sentence that names the plane it counts, beside the third
+        // policy-document size of the byte-measured class.
         Row {
             service_code: "aoss",
             quota_code: "L-1D4405ED",
@@ -161,7 +162,9 @@ fn rows() -> Vec<Row> {
             value: 50.0,
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some(
+                "The maximum number of SAML providers per account per region.",
+            ),
             period: None,
             metric: None,
         },
@@ -182,8 +185,10 @@ fn rows() -> Vec<Row> {
             quota_name: "Collections per Collection Group (NextGen)",
             value: 10_000.0,
             unit: "None",
-            adjustable: false,
-            description: None,
+            adjustable: true,
+            description: Some(
+                "The maximum number of collections per NextGen collection group.",
+            ),
             period: None,
             metric: None,
         },
@@ -196,7 +201,10 @@ fn rows() -> Vec<Row> {
             value: 10.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of ListServiceDependencies requests you can make per \
+                 second in this Region.",
+            ),
             period: Some((1, "SECOND")),
             metric: Some((
                 "CallCount",
@@ -213,7 +221,10 @@ fn rows() -> Vec<Row> {
             value: 10.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of GetService requests you can make per second in \
+                 this Region.",
+            ),
             period: Some((1, "SECOND")),
             metric: Some((
                 "CallCount",
@@ -286,7 +297,11 @@ fn rows() -> Vec<Row> {
             value: 100.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of scaling plans that you can create in this account \
+                 in the current Region. A scaling plan tells AWS Auto Scaling how to \
+                 scale a collection of resources.",
+            ),
             period: None,
             metric: None,
         },
@@ -329,7 +344,11 @@ fn rows() -> Vec<Row> {
             value: 10.0,
             unit: "Count/Second",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of requests per second that you can make to the \
+                 call_aws tool of the AWS MCP server in this account in the current \
+                 region.",
+            ),
             period: None,
             metric: None,
         },
@@ -340,7 +359,11 @@ fn rows() -> Vec<Row> {
             value: 10.0,
             unit: "Count/Second",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of requests per second that you can make to the \
+                 search_documentation tool of the AWS MCP server in this account in the \
+                 current region.",
+            ),
             period: None,
             metric: None,
         },
@@ -351,7 +374,11 @@ fn rows() -> Vec<Row> {
             value: 10.0,
             unit: "Count/Second",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of requests per second that you can make to the \
+                 get_regional_availability tool of the AWS MCP server in this account in \
+                 the current region.",
+            ),
             period: None,
             metric: None,
         },
@@ -362,7 +389,10 @@ fn rows() -> Vec<Row> {
             value: 180.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of concurrent active sessions per AWS account in the \
+                 current region.",
+            ),
             period: Some((5, "MINUTE")),
             metric: Some((
                 "ResourceCount",
@@ -407,7 +437,10 @@ fn rows() -> Vec<Row> {
             value: 20.0,
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some(
+                "The maximum number of additional CreateMeeting requests that you can \
+                 send in one burst in this account in the current Region.",
+            ),
             period: None,
             metric: None,
         },
@@ -419,7 +452,10 @@ fn rows() -> Vec<Row> {
             value: 20.0,
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some(
+                "The maximum number of additional DeleteAttendee requests that you can \
+                 send in one burst in this account in the current Region.",
+            ),
             period: None,
             metric: None,
         },

@@ -209,7 +209,10 @@ const ROWS: &[Row] = &[
         10.0,
         "None",
         false,
-        None,
+        Some(
+            "The default indexing capacity per account, in OpenSearch Compute Units \
+             (OCUs).",
+        ),
     ),
     row(
         "aoss",
@@ -227,7 +230,10 @@ const ROWS: &[Row] = &[
         96.0,
         "None",
         true,
-        None,
+        Some(
+            "The default max indexing capacity per collection group, in OpenSearch \
+             Compute Units (OCUs).",
+        ),
     ),
     // The geospatial job planes, both published as fixed at the same value under
     // different codes: the code is what tells the two apart.

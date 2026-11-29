@@ -110,7 +110,10 @@ fn rows() -> Vec<Row> {
             value: 5.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of StartDiscovery requests you can make per second in \
+                 this Region.",
+            ),
             period: Some((1, "SECOND")),
             metric: Some((
                 "CallCount",
@@ -126,7 +129,10 @@ fn rows() -> Vec<Row> {
             value: 1.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of ListAuditFindings requests you can make per second \
+                 in this Region.",
+            ),
             period: Some((1, "SECOND")),
             metric: Some((
                 "CallCount",
@@ -207,7 +213,9 @@ fn rows() -> Vec<Row> {
             value: 250.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of accounts in scope across all assessments per region",
+            ),
             period: None,
             metric: None,
         },
@@ -220,7 +228,11 @@ fn rows() -> Vec<Row> {
             value: 100.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of scaling plans that you can create in this account \
+                 in the current Region. A scaling plan tells AWS Auto Scaling how to \
+                 scale a collection of resources.",
+            ),
             period: None,
             metric: None,
         },
@@ -319,7 +331,11 @@ fn rows() -> Vec<Row> {
             value: 10.0,
             unit: "Count/Second",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of requests per second that you can make to the \
+                 retrieve_skill tool of the AWS MCP server in this account in the current \
+                 region.",
+            ),
             period: None,
             metric: None,
         },
@@ -330,7 +346,10 @@ fn rows() -> Vec<Row> {
             value: 180.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum number of concurrent active sessions per AWS account in the \
+                 current region.",
+            ),
             period: Some((5, "MINUTE")),
             metric: Some((
                 "ResourceCount",
@@ -398,7 +417,10 @@ fn rows() -> Vec<Row> {
             value: 10.0,
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some(
+                "The maximum rate of all meeting management API requests that you can \
+                 send in this account in the current Region.",
+            ),
             period: None,
             metric: None,
         },
@@ -410,7 +432,10 @@ fn rows() -> Vec<Row> {
             value: 20.0,
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some(
+                "The maximum number of additional CreateMeeting requests that you can \
+                 send in one burst in this account in the current Region.",
+            ),
             period: None,
             metric: None,
         },
@@ -422,7 +447,10 @@ fn rows() -> Vec<Row> {
             value: 20.0,
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some(
+                "The maximum number of additional DeleteAttendee requests that you can \
+                 send in one burst in this account in the current Region.",
+            ),
             period: None,
             metric: None,
         },
@@ -433,7 +461,10 @@ fn rows() -> Vec<Row> {
             value: 1.0,
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some(
+                "The maximum calls per second (CPS) allowed on each Voice Connector in \
+                 the current AWS Region ",
+            ),
             period: None,
             metric: None,
         },

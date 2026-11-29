@@ -143,7 +143,10 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: false,
-        description: None,
+        description: Some(
+            "The default indexing capacity per account, in OpenSearch Compute Units \
+             (OCUs).",
+        ),
     },
     Row {
         service_code: "aoss",
@@ -153,7 +156,10 @@ const ROWS: &[Row] = &[
         value: 96.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The default max indexing capacity per collection group, in OpenSearch \
+             Compute Units (OCUs).",
+        ),
     },
     // Chime's rates: the voice plane's calls per second (adjustable) and the meetings
     // plane's management rate (fixed), each published under the SDK-prefixed name AWS
@@ -166,7 +172,10 @@ const ROWS: &[Row] = &[
         value: 1.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum calls per second (CPS) allowed on each Voice Connector in the \
+             current AWS Region ",
+        ),
     },
     Row {
         service_code: "chime",
@@ -177,7 +186,10 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: false,
-        description: None,
+        description: Some(
+            "The maximum rate of all meeting management API requests that you can send \
+             in this account in the current Region.",
+        ),
     },
     Row {
         service_code: "chime",
@@ -188,7 +200,10 @@ const ROWS: &[Row] = &[
         value: 20.0,
         unit: "None",
         adjustable: false,
-        description: None,
+        description: Some(
+            "The maximum number of additional CreateMeeting requests that you can send \
+             in one burst in this account in the current Region.",
+        ),
     },
     // The sibling code of the serverless Airflow plane, whose own environment count is
     // published with the sentence that service words it with.
