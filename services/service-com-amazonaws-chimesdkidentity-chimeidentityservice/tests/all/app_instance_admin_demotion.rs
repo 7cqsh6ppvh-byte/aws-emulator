@@ -28,11 +28,18 @@
 //! delete of either side of a promotion is ordered either before the promotion — which is
 //! then refused — or after it — which then takes the promotion with it, leaving the shared
 //! directory with no promotion of a resource this service no longer holds.
+//!
+//! The test at the end of the file pins that the cascade of the delete is what makes a later
+//! read of one of those promotions unserveable: because the RECORD is gone, no read is served
+//! from one however many app instances were deleted in between — including past the point
+//! where this store has forgotten the deletion itself and the instance's ARN reads as an
+//! unknown one again.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state::MAX_DELETED_APP_INSTANCES;
 use service_common::chime_app_instance_admins::AppInstanceAdminDirectory;
 
 use crate::app_instance_bots::bot;
@@ -1002,5 +1009,205 @@ async fn a_delete_racing_a_promotion_leaves_no_promotion_of_the_deleted_resource
                 }
             }
         }
+    }
+}
+
+/// Create and immediately delete `count` further app instances, so that many deletions are
+/// recorded AFTER the one a row is about.
+///
+/// The store remembers at most [`MAX_DELETED_APP_INSTANCES`] deletions and forgets the
+/// oldest first, so this is how a test reaches the state in which the deletion under test is
+/// no longer remembered at all.
+async fn delete_further_app_instances(emulator: &Emulator, label: &str, count: usize) {
+    for n in 0..count {
+        let arn = emulator
+            .app_instance(
+                &format!("filler-{label}-{n}"),
+                &format!("filler-token-{label}-{n}"),
+            )
+            .await;
+        let (status, body) = delete_app_instance(emulator, &arn).await;
+        assert_eq!(
+            status, 204,
+            "case {label:?}: deleting the {n}th further app instance must answer 204, got \
+             {status} {body:?}"
+        );
+    }
+}
+
+/// One row of the stale-promotion table: how many further app-instance deletions separate a
+/// read of a promotion from the delete that was supposed to drop it.
+#[derive(Debug)]
+struct StalePromotionCase {
+    /// Doubles as the prefix of every name and token the row mints, so the rows do not
+    /// collide.
+    label: &'static str,
+    further_deletions: usize,
+    /// What an instance-keyed read of the deleted app instance answers once those deletions
+    /// have happened: the forbidden refusal while the store still remembers the deletion,
+    /// and the unknown-ARN refusal once it has forgotten it.
+    expected_instance_refusal: (u16, &'static str),
+}
+
+/// RULE: `DeleteAppInstance` drops every promotion recorded over the instance it deletes, so
+/// the record itself is gone and no later read is served from one — whatever else the store
+/// has forgotten by then, and however many app instances were deleted in between.
+///
+/// The rows span what the rule generalises over: how long the read is separated from the
+/// delete by, measured in further deletions (none, one, and as many as the store remembers,
+/// which is the point where the deleted ARN reads as an unknown one again and the refusal can
+/// no longer come from the store's memory of the deletion), with both promotable identity
+/// kinds promoted in every row and a live app instance beside them whose own promotion must
+/// survive each row.
+#[tokio::test]
+async fn no_read_is_served_from_a_promotion_a_deleted_app_instance_left_behind() {
+    let cases = [
+        StalePromotionCase {
+            label: "read-straight-after",
+            further_deletions: 0,
+            expected_instance_refusal: (403, "Forbidden"),
+        },
+        StalePromotionCase {
+            label: "read-after-one-more-delete",
+            further_deletions: 1,
+            expected_instance_refusal: (403, "Forbidden"),
+        },
+        StalePromotionCase {
+            label: "read-after-the-deletion-is-forgotten",
+            further_deletions: MAX_DELETED_APP_INSTANCES,
+            expected_instance_refusal: (400, "NotFound"),
+        },
+    ];
+
+    for case in &cases {
+        // One emulator per row: how many deletions the store remembers is state of the
+        // store, so a row that fills that memory must not carry it into the next.
+        let emulator = Emulator::new();
+        let instance = emulator
+            .app_instance(case.label, &format!("{}-token", case.label))
+            .await;
+        // The bystander: a LIVE app instance with an administrator of its own, which no
+        // delete in this row may reach.
+        let bystander = emulator
+            .app_instance(
+                &format!("{}-bystander", case.label),
+                &format!("{}-bystander-token", case.label),
+            )
+            .await;
+        let bystander_admin = mint_identity(
+            &emulator,
+            &bystander,
+            IdentityKind::User,
+            &format!("{}-bystander-admin", case.label),
+        )
+        .await;
+        let (promoted, promoted_body) = promote(&emulator, &bystander, &bystander_admin).await;
+        assert_eq!(
+            promoted, 201,
+            "case {:?}: promoting the bystander's administrator must answer 201, got \
+             {promoted} {promoted_body:?}",
+            case.label
+        );
+
+        // Both identity kinds an app instance can promote, promoted over the instance the
+        // row deletes.
+        let mut admins: Vec<String> = Vec::new();
+        for (kind, id) in [
+            (IdentityKind::User, format!("{}-user", case.label)),
+            (IdentityKind::Bot, format!("{}-bot", case.label)),
+        ] {
+            let admin = mint_identity(&emulator, &instance, kind, &id).await;
+            let (promoted, promoted_body) = promote(&emulator, &instance, &admin).await;
+            assert_eq!(
+                promoted, 201,
+                "case {:?}: promoting {admin} must answer 201, got {promoted} {promoted_body:?}",
+                case.label
+            );
+            admins.push(admin);
+        }
+
+        let (deleted, deleted_body) = delete_app_instance(&emulator, &instance).await;
+        assert_eq!(
+            deleted, 204,
+            "case {:?}: DeleteAppInstance must answer 204, got {deleted} {deleted_body:?}",
+            case.label
+        );
+        delete_further_app_instances(&emulator, case.label, case.further_deletions).await;
+
+        // Which regime the row is in: whether the store still remembers this deletion is
+        // exactly what the row varies, and this read is what pins it — the last row's
+        // refusals below cannot be coming from a remembered deletion.
+        let (instance_read, instance_body) = emulator
+            .call(
+                "GET",
+                &format!("/app-instances/{}", uri_encode(&instance)),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (instance_read, instance_body["Code"].as_str()),
+            (
+                case.expected_instance_refusal.0,
+                Some(case.expected_instance_refusal.1)
+            ),
+            "case {:?}: expected DescribeAppInstance of the deleted instance to answer {:?}, \
+             got {instance_read} {instance_body:?}",
+            case.label,
+            case.expected_instance_refusal
+        );
+
+        // The promotions went with the instance that granted them, so there is no record
+        // for any reader of the role — this service's or the sibling's — to be served from.
+        let left_behind = recorded_admins(&emulator, &instance);
+        assert!(
+            left_behind.is_empty(),
+            "case {:?}: expected no promotion left over the deleted app instance, got \
+             {left_behind:?}",
+            case.label
+        );
+        for admin in &admins {
+            let (described, described_body) = describe_admin(&emulator, &instance, admin).await;
+            assert_eq!(
+                (
+                    described,
+                    described_body["Code"].as_str(),
+                    described_body["Message"].as_str()
+                ),
+                (403, Some("Forbidden"), Some(FORBIDDEN_MESSAGE)),
+                "case {:?}: reading the promotion of {admin} must be refused, got {described} \
+                 {described_body:?}",
+                case.label
+            );
+        }
+        let (listed, listed_body) = list_admins(&emulator, &instance).await;
+        assert_eq!(
+            (listed, listed_body["Code"].as_str()),
+            (
+                case.expected_instance_refusal.0,
+                Some(case.expected_instance_refusal.1)
+            ),
+            "case {:?}: expected listing the deleted instance's administrators to answer \
+             {:?}, got {listed} {listed_body:?}",
+            case.label,
+            case.expected_instance_refusal
+        );
+
+        // And the bystander's promotion is untouched by the delete and by every further
+        // deletion the row made.
+        assert_eq!(
+            recorded_admins(&emulator, &bystander),
+            vec![bystander_admin.clone()],
+            "case {:?}: expected the bystander's promotion kept, got {:?}",
+            case.label,
+            recorded_admins(&emulator, &bystander)
+        );
+        let (bystander_read, bystander_read_body) =
+            describe_admin(&emulator, &bystander, &bystander_admin).await;
+        assert_eq!(
+            bystander_read, 200,
+            "case {:?}: the bystander's administrator must still be readable, got \
+             {bystander_read} {bystander_read_body:?}",
+            case.label
+        );
     }
 }

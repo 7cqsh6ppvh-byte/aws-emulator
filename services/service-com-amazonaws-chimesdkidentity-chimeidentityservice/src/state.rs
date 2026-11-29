@@ -574,6 +574,13 @@ impl ComAmazonawsChimesdkidentityChimeidentityserviceState {
     /// with it, so a later `DescribeAppInstanceUser` or `ListAppInstanceBots` on one of
     /// them resolves to nothing. The idempotency tokens that minted the instance and
     /// its children are released too.
+    ///
+    /// This is the half of the cascade THIS store holds. The rest of what the instance
+    /// owns lives in the directories the chime family shares — the tags of the instance
+    /// and of every child, the published names of its identities, and the promotions
+    /// recorded over it — and those are keyed by type outside this struct, so the caller
+    /// resolves each one and cascades it with the ARNs this call hands back. Nothing the
+    /// deleted instance owned may outlive it in a directory a sibling service reads.
     pub fn remove_app_instance(&mut self, arn: &str) -> Option<AppInstanceRecord> {
         let instance = self.app_instances.remove(arn)?;
         self.record_app_instance_deletion(arn);
