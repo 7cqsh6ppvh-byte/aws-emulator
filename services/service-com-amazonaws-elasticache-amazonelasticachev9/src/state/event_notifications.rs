@@ -30,6 +30,14 @@
 //! notifications exist for waits on its subscriber rather than calling this
 //! service again.
 //!
+//! That waiting is ONE task per store, however many calls are in flight: every
+//! call owes the same work — publish what this store's clock makes due — so a
+//! call that finds the watcher already running adds nothing and starts nothing
+//! ([`NotifierClaim`]). The delivery therefore does not depend on how busy the
+//! service is: no request ever has to leave the completion it just started to
+//! whichever call happens to read the cluster next, which for a client that
+//! waits on its subscriber would be no call at all.
+//!
 //! Split out of [`super`], which holds the clusters and the event log the
 //! notifications are about.
 
@@ -90,11 +98,12 @@ pub const EVENT_SNAPSHOT_COMPLETE: &str = "ElastiCache:SnapshotComplete";
 /// delivers what just happened.
 const MAX_PENDING_NOTIFICATIONS: usize = 500;
 
-/// How many notifications ONE request publishes. Each publish is an in-process
-/// call into Amazon SNS that fans out again to the topic's subscribers, so the
-/// work one request can start is capped; what is left stays queued for the next
-/// call.
-const MAX_NOTIFICATIONS_PER_REQUEST: usize = 50;
+/// How many notifications are taken off the queue at a time. Each publish is an
+/// in-process call into Amazon SNS that fans out again to the topic's
+/// subscribers, so the work started between two looks at the queue is capped: a
+/// request publishes one such batch and leaves the rest to the watcher, which
+/// takes batch after batch until the queue is empty.
+const NOTIFICATION_BATCH: usize = 50;
 
 /// One notification a recorded cluster event owes, waiting to be published.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +208,28 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         let taken = limit.min(self.pending_cluster_notifications.len());
         self.pending_cluster_notifications.drain(..taken).collect()
     }
+
+    /// When the next completion a cluster's ACTIVE notification configuration is
+    /// told about falls due, or `None` when no cluster of this store is waiting
+    /// on one.
+    ///
+    /// What [`publish_when_due`]'s watcher waits for, and — because it is read
+    /// under the same lock that gives the watch back — what decides whether that
+    /// watcher is still needed.
+    pub fn next_notified_completion(&self) -> Option<SystemTime> {
+        self.cache_clusters
+            .values()
+            .filter(|cluster| {
+                cluster.pending_event.is_some()
+                    && cluster.notification_topic_status == NOTIFICATION_STATUS_ACTIVE
+                    && cluster
+                        .notification_topic_arn
+                        .as_deref()
+                        .is_some_and(|arn| topic_region(arn).is_some())
+            })
+            .filter_map(|cluster| cluster.pending_status.as_ref().map(|pending| pending.due))
+            .min()
+    }
 }
 
 /// Publish the notifications this store's clusters owe, and arrange for the ones
@@ -226,14 +257,13 @@ pub async fn deliver_cluster_notifications<Eng: Send + Sync + 'static>(
         // the store's absence with its own modelled fault.
         return;
     };
-    let owed = state
-        .lock()
-        .take_pending_notifications(MAX_NOTIFICATIONS_PER_REQUEST);
+    let owed = state.lock().take_pending_notifications(NOTIFICATION_BATCH);
     publish(ctx.callback(), &owed).await;
     // The completion the clock still owes a configured cluster is published when
     // it falls due, rather than when somebody next calls; see
-    // [`publish_when_due`].
-    publish_when_due(::std::sync::Arc::clone(engine), ctx.callback().clone());
+    // [`publish_when_due`]. The watcher it needs holds the STORE, not this
+    // engine, so nothing of this request is carried into it.
+    publish_when_due(&**engine, ctx.callback().clone());
 }
 
 /// Publish `notifications`, each to the topic it names.
@@ -276,31 +306,22 @@ async fn publish(
     }
 }
 
-/// How many of these settle-and-publish tasks may be in flight at once.
-///
-/// One request starts at most one, and a slot is given back however the task
-/// ends; a request that finds none free leaves the completion to the next call
-/// that reads the cluster, which materialises and publishes it the same way.
-const MAX_TASKS_IN_FLIGHT: usize = 64;
-
 /// How long past the due instant the task below settles, so the completion is
 /// already due when it takes the lock rather than a millisecond short of it.
 const SETTLE_SLACK: Duration = Duration::from_millis(50);
 
-/// How many times one task waits for a due instant: a completion settled while
-/// it waited leaves nothing to wait for, and a cluster whose next completion
-/// falls further out is waited for again, at most this many times, so the task
-/// cannot be kept alive without end.
-const MAX_SETTLE_WAITS: usize = 4;
-
-/// The slots [`MAX_TASKS_IN_FLIGHT`] bounds.
-static TASKS_IN_FLIGHT: ::std::sync::atomic::AtomicUsize =
-    ::std::sync::atomic::AtomicUsize::new(0);
-
-/// Materialise the completion the clock owes a cluster whose notification
-/// configuration is active once it is due, and publish what that raised.
+/// The longest the watcher below waits before looking at the store again.
 ///
-/// Returns at once: the settle runs in a task of its own, because the call that
+/// It waits for the due instant the store put on the earliest completion it owes,
+/// but never in one stretch: a completion raised while it waits — and the work
+/// one call starts while another is still going on is ordinary — is then seen
+/// when IT falls due, whatever order the two due instants are in.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(250);
+
+/// Materialise the completions the clock owes this store's configured clusters as
+/// they fall due, and publish what each of them raised.
+///
+/// Returns at once: the waiting runs in a task of its own, because the call that
 /// started the work (a create, a reboot, an immediate modify, a snapshot) has to
 /// answer while that work is still going on. It exists for the client driven by
 /// these NOTIFICATIONS — such a client waits on its subscriber rather than
@@ -313,95 +334,135 @@ static TASKS_IN_FLIGHT: ::std::sync::atomic::AtomicUsize =
 /// already settled leaves nothing to publish, because the queue is TAKEN and each
 /// notification is therefore published exactly once whichever got there first.
 ///
-/// Its whole life is bounded: one of [`MAX_TASKS_IN_FLIGHT`] slots, at most
-/// [`MAX_SETTLE_WAITS`] waits, and each wait is the span the store itself put on
-/// the completion — never a duration a request chose.
+/// The work is bounded by the store itself rather than by a ceiling on requests:
+/// ONE watcher per store ([`NotifierClaim`]) covers every completion that store
+/// owes, it waits only for due instants the store put on those completions —
+/// never a duration a request chose, and never in one stretch longer than
+/// [`LOOK_AGAIN_AFTER`], so a completion raised while it waits is published when
+/// that one falls due — and it ends as soon as the store owes nothing. So a call
+/// made while the watcher runs starts no second task, and no call is ever left
+/// having to hope that somebody reads the cluster later.
 fn publish_when_due<Eng: Send + Sync + 'static>(
-    engine: ::std::sync::Arc<Eng>,
+    engine: &Eng,
     callback: ::smithy_server_runtime::EmbeddedEmulator,
 ) {
-    // Nothing is owed to a topic, which is every store with no cluster waiting on
-    // a completion its configuration is told about: no task, no slot, no wait.
-    if next_notified_completion(&*engine).is_none() {
-        return;
-    }
-    let Some(slot) = TaskSlot::claim() else {
-        ::tracing::warn!(
-            "{MAX_TASKS_IN_FLIGHT} cluster notification tasks are already in flight; this \
-             completion is published by the next call that reads the cluster"
-        );
+    // Either nothing is owed to a topic — which is every store with no cluster
+    // waiting on a completion its configuration is told about — or the watcher
+    // already running owes exactly this work: no task either way.
+    let Some(mut watching) = NotifierClaim::claim(engine) else {
         return;
     };
     ::tokio::spawn(async move {
-        let _slot = slot;
-        for _ in 0..MAX_SETTLE_WAITS {
-            let Some(due) = next_notified_completion(&*engine) else {
+        let mut settled_at: Option<SystemTime> = None;
+        while let Some(due) = watching.next_completion() {
+            // A completion the settle at its own due instant did not clear is
+            // left to the next call that reads the cluster: the watcher only ever
+            // moves forward, so it cannot spin on one of them.
+            if settled_at.is_some_and(|last| due <= last) {
                 break;
-            };
-            let wait = due
-                .duration_since(SystemTime::now())
-                .unwrap_or_default()
-                .saturating_add(SETTLE_SLACK);
-            ::tokio::time::sleep(wait).await;
-            let owed = match service_state(&*engine) {
-                None => Vec::new(),
-                Some(state) => {
-                    let mut store = state.lock();
-                    store.settle_all(SystemTime::now());
-                    store.take_pending_notifications(MAX_NOTIFICATIONS_PER_REQUEST)
-                }
-            };
-            publish(&callback, &owed).await;
+            }
+            let waiting = due.duration_since(SystemTime::now()).unwrap_or_default();
+            if waiting > Duration::ZERO {
+                // Not due yet: wait, in slices, and look at the store again —
+                // which is what picks up a completion raised meanwhile.
+                ::tokio::time::sleep(
+                    waiting
+                        .min(LOOK_AGAIN_AFTER)
+                        .saturating_add(SETTLE_SLACK),
+                )
+                .await;
+                continue;
+            }
+            settled_at = Some(due);
+            // Everything that fell due is published, a bounded batch at a time,
+            // so a completion is not left undelivered because many fell due
+            // together.
+            let mut owed = watching.settle_and_take();
+            while !owed.is_empty() {
+                publish(&callback, &owed).await;
+                owed = watching.take_owed();
+            }
         }
     });
 }
 
-/// When the next completion a cluster's ACTIVE notification configuration is told
-/// about falls due, or `None` when no cluster of this store is waiting on one.
-fn next_notified_completion<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<SystemTime> {
-    let state = service_state(engine)?;
-    let store = state.lock();
-    store
-        .cache_clusters
-        .values()
-        .filter(|cluster| {
-            cluster.pending_event.is_some()
-                && cluster.notification_topic_status == NOTIFICATION_STATUS_ACTIVE
-                && cluster
-                    .notification_topic_arn
-                    .as_deref()
-                    .is_some_and(|arn| topic_region(arn).is_some())
-        })
-        .filter_map(|cluster| cluster.pending_status.as_ref().map(|pending| pending.due))
-        .min()
+/// The ONE watch over a store's clock-owed completions, held for as long as the
+/// task that took it runs.
+///
+/// Why one: every call this service serves owes the same work — publish what this
+/// store's clock makes due — so a second watcher would wait for the same instants
+/// and find the queue already taken. Holding it in the STORE rather than in a
+/// count of tasks is what makes the delivery independent of how many requests are
+/// in flight.
+struct NotifierClaim {
+    /// The store being watched, reached the way every handler reaches it.
+    state: ::engine::ServiceState<ComAmazonawsElasticacheAmazonelasticachev9State>,
+    /// Whether this claim still has the watch to give back.
+    held: bool,
 }
 
-/// ONE of the [`MAX_TASKS_IN_FLIGHT`] slots, held for as long as the task that
-/// took it runs.
-///
-/// The slot is given back when this is DROPPED, so a task that ends early — or
-/// panics — cannot leak it.
-struct TaskSlot;
+impl NotifierClaim {
+    /// Take the watch over `engine`'s store, or `None` when the store owes no
+    /// completion a configured topic is told about, or another task is already
+    /// watching it.
+    ///
+    /// The look and the take are ONE critical section, so two calls cannot both
+    /// become the watcher.
+    fn claim<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<Self> {
+        // No store: the handler that answered this request has already reported
+        // the store's absence with its own modelled fault.
+        let state = service_state(engine)?;
+        {
+            let mut store = state.lock();
+            if store.cluster_notifier_in_flight || store.next_notified_completion().is_none() {
+                return None;
+            }
+            store.cluster_notifier_in_flight = true;
+        }
+        Some(Self { state, held: true })
+    }
 
-impl TaskSlot {
-    /// Take one slot, or `None` when they are all taken: the count is only ever
-    /// raised from below the ceiling, so two callers cannot both take the last
-    /// one.
-    fn claim() -> Option<Self> {
-        TASKS_IN_FLIGHT
-            .try_update(
-                ::std::sync::atomic::Ordering::SeqCst,
-                ::std::sync::atomic::Ordering::SeqCst,
-                |held| (held < MAX_TASKS_IN_FLIGHT).then_some(held + 1),
-            )
-            .ok()
-            .map(|_| Self)
+    /// When the next completion the watched store owes a configured topic falls
+    /// due, or `None` — in which case the watch is GIVEN BACK here, under the
+    /// same lock that read the store, so a completion created after this cannot
+    /// find a watcher that was about to stop.
+    fn next_completion(&mut self) -> Option<SystemTime> {
+        let mut store = self.state.lock();
+        match store.next_notified_completion() {
+            Some(due) => Some(due),
+            None => {
+                store.cluster_notifier_in_flight = false;
+                self.held = false;
+                None
+            }
+        }
+    }
+
+    /// Materialise what the clock has made due and take the first batch of the
+    /// notifications that raised, oldest first.
+    ///
+    /// The lock is taken for this alone and NEVER held across the publish, which
+    /// is an in-process call into Amazon SNS.
+    fn settle_and_take(&self) -> Vec<ClusterNotification> {
+        let mut store = self.state.lock();
+        store.settle_all(SystemTime::now());
+        store.take_pending_notifications(NOTIFICATION_BATCH)
+    }
+
+    /// Take the next batch of notifications the watched store owes, settling
+    /// nothing: what the batch before it left behind.
+    fn take_owed(&self) -> Vec<ClusterNotification> {
+        self.state.lock().take_pending_notifications(NOTIFICATION_BATCH)
     }
 }
 
-impl Drop for TaskSlot {
+impl Drop for NotifierClaim {
+    /// Give the watch back however the task ended, so a task that stopped early —
+    /// or panicked — cannot leave a store nothing watches.
     fn drop(&mut self) {
-        TASKS_IN_FLIGHT.fetch_sub(1, ::std::sync::atomic::Ordering::SeqCst);
+        if self.held {
+            self.state.lock().cluster_notifier_in_flight = false;
+        }
     }
 }
 

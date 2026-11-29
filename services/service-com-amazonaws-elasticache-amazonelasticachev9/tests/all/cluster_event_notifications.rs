@@ -38,10 +38,11 @@ const NODE_TYPE: &str = "cache.t3.micro";
 /// See [`NODE_TYPE`].
 const LARGER_NODE_TYPE: &str = "cache.t3.small";
 
-/// How long the one case that waits on the DELIVERIES alone polls for, as a
-/// number of polls of [`WAIT_POLL_INTERVAL`] — far longer than the cluster span
-/// this service publishes, so the wait is bounded without being tight.
-const WAIT_POLLS: usize = 60;
+/// How long a case that waits on the DELIVERIES alone polls for, as a number of
+/// polls of [`WAIT_POLL_INTERVAL`] — many times the cluster span this service
+/// publishes, so the wait is bounded while leaving generous room: what is
+/// asserted is that the notification ARRIVES, never how fast the host got there.
+const WAIT_POLLS: usize = 400;
 /// See [`WAIT_POLLS`].
 const WAIT_POLL_INTERVAL: ::std::time::Duration = ::std::time::Duration::from_millis(100);
 
@@ -49,7 +50,7 @@ const WAIT_POLL_INTERVAL: ::std::time::Duration = ::std::time::Duration::from_mi
 /// publish onto it is observable: Amazon SNS "delivers the message to each
 /// endpoint that is subscribed to the topic", and a topic with no subscription
 /// holds no delivery to read back.
-async fn given_topic(emulator: &Emulator, name: &str) -> String {
+pub(crate) async fn given_topic(emulator: &Emulator, name: &str) -> String {
     let client = emulator.sns(REGION);
     let created = client
         .create_topic()
@@ -103,7 +104,7 @@ fn documents_on(emulator: &Emulator, topic_arn: &str) -> Vec<Value> {
 
 /// The published event names delivered on `topic_arn`, each paired with the
 /// cluster the notification names.
-fn events_on(emulator: &Emulator, topic_arn: &str) -> Vec<(String, String)> {
+pub(crate) fn events_on(emulator: &Emulator, topic_arn: &str) -> Vec<(String, String)> {
     documents_on(emulator, topic_arn)
         .into_iter()
         .flat_map(|document| {
@@ -128,7 +129,7 @@ fn events_on(emulator: &Emulator, topic_arn: &str) -> Vec<(String, String)> {
 }
 
 /// Assert one `awsQuery` call was served.
-fn assert_served(case: &str, action: &str, reply: &Reply) {
+pub(crate) fn assert_served(case: &str, action: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 200,
         "case {case}: expected {action} served, got {} with body {}",
@@ -138,7 +139,13 @@ fn assert_served(case: &str, action: &str, reply: &Reply) {
 
 /// Assert `event` was delivered to `topic_arn` naming `cluster`, and nothing
 /// else about the deliveries.
-fn assert_delivered(case: &str, emulator: &Emulator, topic_arn: &str, event: &str, cluster: &str) {
+pub(crate) fn assert_delivered(
+    case: &str,
+    emulator: &Emulator,
+    topic_arn: &str,
+    event: &str,
+    cluster: &str,
+) {
     let delivered = events_on(emulator, topic_arn);
     assert!(
         delivered
@@ -149,7 +156,12 @@ fn assert_delivered(case: &str, emulator: &Emulator, topic_arn: &str, event: &st
 }
 
 /// Assert NO notification naming `event` reached `topic_arn`.
-fn assert_not_delivered(case: &str, emulator: &Emulator, topic_arn: &str, event: &str) {
+pub(crate) fn assert_not_delivered(
+    case: &str,
+    emulator: &Emulator,
+    topic_arn: &str,
+    event: &str,
+) {
     let delivered = events_on(emulator, topic_arn);
     assert!(
         !delivered.iter().any(|(named, _)| named == event),
@@ -811,7 +823,7 @@ async fn a_completion_is_published_without_another_elasticache_call() {
 /// Wait for `event` to be delivered to `topic_arn` for `cluster`, polling only
 /// the DELIVERIES — nothing of the service under test — so what the clock owes is
 /// published by the service rather than by the poll.
-async fn await_event(emulator: &Emulator, topic_arn: &str, event: &str, cluster: &str) {
+pub(crate) async fn await_event(emulator: &Emulator, topic_arn: &str, event: &str, cluster: &str) {
     for _ in 0..WAIT_POLLS {
         if events_on(emulator, topic_arn)
             .iter()

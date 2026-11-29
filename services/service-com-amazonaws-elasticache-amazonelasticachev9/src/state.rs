@@ -4036,6 +4036,13 @@ pub struct ComAmazonawsElasticacheAmazonelasticachev9State {
     /// [`deliver_cluster_notifications`], which every call this service serves
     /// runs once it has answered.
     pub pending_cluster_notifications: Vec<ClusterNotification>,
+    /// Whether a task is already watching this store for the completions its
+    /// clock owes a cluster whose notification configuration is active, so that
+    /// ONE of them does the waiting however many calls are in flight; see
+    /// [`next_notified_completion`](Self::next_notified_completion). Every call
+    /// owes the same work, so the second call to find it set starts nothing
+    /// rather than queueing another waiter.
+    pub cluster_notifier_in_flight: bool,
     /// Every stored RBAC user, keyed by its (lowercased) `UserId` — the
     /// resource's identity in this API — including the built-in `default` user
     /// [`built_in_users`] stocks the store with. A `BTreeMap`, so `DescribeUsers`
@@ -4129,6 +4136,8 @@ impl Default for ComAmazonawsElasticacheAmazonelasticachev9State {
             events: BTreeMap::new(),
             event_seq: 0,
             pending_cluster_notifications: Vec::new(),
+            // Nothing is owed a topic yet, so nothing is watching for it.
+            cluster_notifier_in_flight: false,
             users: built_in_users(),
             cache_engine_versions: published_cache_engine_versions(),
             dns_token_seq: 0,
