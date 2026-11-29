@@ -85,10 +85,7 @@ pub fn gremlin_explain_report(
     let plan = build_plan(traversal, &printed);
 
     let mut report = String::new();
-    let _ = writeln!(report, "{REPORT_RULE}");
-    let _ = writeln!(report, "{}{REPORT_TITLE}", " ".repeat(title_indent()));
-    let _ = writeln!(report, "{REPORT_RULE}");
-    let _ = writeln!(report);
+    banner(&mut report, REPORT_TITLE);
 
     heading(&mut report, "Query String");
     let _ = writeln!(report, "{}", query.trim());
@@ -127,24 +124,34 @@ pub fn gremlin_explain_report(
     report
 }
 
-/// How far the title is indented: centred under the rule it is banners between.
-fn title_indent() -> usize {
+/// The banner a report opens with: `title` centred between two rules, and a blank line
+/// after it. Shared by every report this plane's Gremlin endpoints answer with, so they
+/// are headed alike.
+pub(super) fn banner(report: &mut String, title: &str) {
+    let _ = writeln!(report, "{REPORT_RULE}");
+    let _ = writeln!(report, "{}{title}", " ".repeat(title_indent(title)));
+    let _ = writeln!(report, "{REPORT_RULE}");
+    let _ = writeln!(report);
+}
+
+/// How far the title is indented: centred under the rule it is bannered between.
+fn title_indent(title: &str) -> usize {
     REPORT_RULE
         .chars()
         .count()
-        .saturating_sub(REPORT_TITLE.chars().count())
+        .saturating_sub(title.chars().count())
         / 2
 }
 
 /// One section heading: its name, underlined with as many `=` as the name is long.
-fn heading(report: &mut String, name: &str) {
+pub(super) fn heading(report: &mut String, name: &str) {
     let _ = writeln!(report, "{name}");
     let _ = writeln!(report, "{}", "=".repeat(name.chars().count()));
 }
 
 /// One plan section's body: the Neptune steps the plan is made of, then the steps that are
 /// not Neptune steps at all and are left to the step iterators.
-fn write_plan(report: &mut String, plan: &ExplainPlan, optimized: bool) {
+pub(super) fn write_plan(report: &mut String, plan: &ExplainPlan, optimized: bool) {
     let _ = writeln!(report, "Neptune steps:");
     let _ = writeln!(report, "[");
     let entries = plan_entries(plan, optimized);

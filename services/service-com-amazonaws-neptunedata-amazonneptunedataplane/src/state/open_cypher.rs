@@ -306,6 +306,17 @@ impl Budget {
         }
     }
 
+    /// How many work units this run has charged so far: what it was given, less what it
+    /// has left.
+    ///
+    /// Every charge is taken before one statement read from the store or one value built,
+    /// so this is the MEASURE of the work a run — or, read before and after a part of one,
+    /// that part — really did.
+    #[must_use]
+    pub fn spent(&self) -> usize {
+        self.units.saturating_sub(self.left.get())
+    }
+
     /// Charge `units`, or report the ceiling that stopped the run.
     pub fn charge(&self, units: usize) -> Result<(), QueryFailure> {
         if Instant::now() >= self.deadline {

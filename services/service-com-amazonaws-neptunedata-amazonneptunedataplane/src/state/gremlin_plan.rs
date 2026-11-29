@@ -22,10 +22,13 @@
 //! handed to the renderer by the caller.
 //!
 //! The report itself — the sections, their order and the syntax each plan is printed in —
-//! lives in [`report`].
+//! lives in [`report`]. The PROFILE report, which states the same plan beside what an
+//! evaluation of the traversal measured, lives in [`profile`].
 
+mod profile;
 mod report;
 
+pub use profile::*;
 pub use report::*;
 
 use std::fmt::Write as _;
@@ -597,7 +600,7 @@ const TERMINAL_COUNT_STEP: &str = "CountGlobalStep";
 /// Source: the step classes of Apache TinkerPop. A step this table does not name is
 /// printed by TinkerPop's own naming convention — see [`generic_step`] — so a traversal
 /// using a step not named here is still explained rather than refused.
-fn tinkerpop_step(step: &Call) -> String {
+pub(super) fn tinkerpop_step(step: &Call) -> String {
     let arguments = step.arguments();
     let rendered: Vec<String> = arguments.iter().map(render_argument).collect();
     match step.name.as_str() {

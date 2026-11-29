@@ -42,8 +42,10 @@
 //! reports it. `ExecuteGremlinQuery` EVALUATES the traversal it reads against
 //! [`PropertyGraph`] (see [`gremlin_eval`]) and records the query it answered the same way;
 //! a traversal naming a step that evaluation does not cover yet is answered HTTP 501 rather
-//! than with a result nothing computed, and `ExecuteGremlinProfileQuery` — which reports
-//! what an evaluation MEASURED — still answers 501 for the same reason.
+//! than with a result nothing computed. `ExecuteGremlinProfileQuery` runs that SAME
+//! evaluation and reports what it MEASURED — the span and the work of every step, and the
+//! results it gathered (see [`gremlin_plan::gremlin_profile_report`]) — so its report states
+//! what this engine did and the query it ran is recorded like any other.
 //!
 //! The loader registry is written by the loader endpoints themselves: `StartLoaderJob`
 //! reads the request, refuses one the loader could not act on (an `iamRoleArn` whose

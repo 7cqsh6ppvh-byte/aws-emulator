@@ -39,8 +39,12 @@
 //! step has a host primitive to reach even if one named it. The one allocation a step may
 //! grow, and the time it may spend, are charged against that budget before the work.
 
+mod results_text;
+
+pub use results_text::*;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ::serde_json::Value;
 
@@ -49,7 +53,8 @@ use crate::ops::types::{
 };
 
 use super::gremlin_plan::{
-    is_source_configuration, Argument, Call, Traversal, PREDICATES, TRAVERSAL_ACTIONS,
+    is_source_configuration, tinkerpop_step, Argument, Call, Traversal, PREDICATES,
+    TRAVERSAL_ACTIONS,
 };
 use super::open_cypher::{
     write_refusal_reason, Budget, QueryFailure, QueryRefusal, WriteCeiling, MAX_QUERY_RESULT_ROWS,
@@ -244,6 +249,43 @@ enum Item {
     Data(Value),
 }
 
+/// What ONE step of a traversal measured while it ran.
+///
+/// Every field is read off the run itself — the clock around the step, and the stream and
+/// the budget the step left behind — so a report of these numbers states what this engine
+/// did rather than anything derived from the query text.
+#[derive(Debug, Clone)]
+pub struct StepMetrics {
+    /// The step as Apache TinkerPop names the class it compiles to, which is how a report
+    /// lists it.
+    pub step: String,
+    /// How many traversers the step produced: the size of the stream it handed to the step
+    /// after it.
+    pub count: usize,
+    /// How long the step took.
+    pub elapsed: Duration,
+    /// The work the step charged against the run's budget, which is one unit per statement
+    /// it read from the store and per value it materialised.
+    pub index_ops: usize,
+}
+
+/// One MEASURED run of one traversal: what it answered, and what each part of it spent.
+#[derive(Debug)]
+pub struct MeasuredTraversal {
+    /// The results the traversal answered with, as GraphSON.
+    pub results: Vec<Value>,
+    /// What each step measured, in the order the steps ran.
+    pub steps: Vec<StepMetrics>,
+    /// How long running the steps took.
+    pub execution: Duration,
+    /// How long writing the results took.
+    pub serialization: Duration,
+    /// The work running the steps charged against the run's budget.
+    pub execution_index_ops: usize,
+    /// The work writing the results charged against it.
+    pub serialization_index_ops: usize,
+}
+
 /// The results `traversal` answers with, as GraphSON, after applying whatever it writes to
 /// `graph`.
 ///
@@ -255,6 +297,20 @@ pub fn run_traversal(
     traversal: &Traversal,
     deadline: Instant,
 ) -> Result<Vec<Value>, TraversalFailure> {
+    measured_traversal(graph, traversal, deadline).map(|measured| measured.results)
+}
+
+/// The same run, with what it MEASURED: the one evaluation both the Gremlin query endpoint
+/// and the Gremlin profile endpoint run, so the results a profile reports on are the
+/// results the query endpoint would answer with.
+///
+/// Measuring costs one clock reading and one budget reading per step, which is why there is
+/// one run rather than a measured one and an unmeasured one.
+pub fn measured_traversal(
+    graph: &mut PropertyGraph,
+    traversal: &Traversal,
+    deadline: Instant,
+) -> Result<MeasuredTraversal, TraversalFailure> {
     let writes = traversal
         .steps
         .iter()
@@ -271,26 +327,62 @@ pub fn run_traversal(
         let mut run = Run {
             graph: target,
             budget: Budget::of(MAX_QUERY_WORK_UNITS, deadline),
+            steps: Vec::new(),
         };
-        match run.evaluate(traversal) {
-            Ok(stream) => run.rendered(&stream),
-            Err(failure) => Err(failure),
-        }
+        run.measured(traversal)
     };
-    let rendered = answered?;
+    let measured = answered?;
     if let Some(written) = working {
         *graph = written;
     }
-    Ok(rendered)
+    Ok(measured)
 }
 
-/// One run of one traversal: the graph it reads and writes, and what it may spend.
+/// One run of one traversal: the graph it reads and writes, what it may spend, and what
+/// each of its steps measured.
 struct Run<'graph> {
     graph: &'graph mut PropertyGraph,
     budget: Budget,
+    /// What each step that has run measured, in the order the steps ran.
+    steps: Vec<StepMetrics>,
 }
 
 impl Run<'_> {
+    /// Run `traversal`, write its answer, and report what both took.
+    ///
+    /// The two spans are measured around the two phases themselves, and the work each
+    /// charged is the difference the phase made to the run's budget, so what is reported
+    /// is what this run really spent.
+    fn measured(&mut self, traversal: &Traversal) -> Result<MeasuredTraversal, TraversalFailure> {
+        let started = Instant::now();
+        let stream = self.evaluate(traversal)?;
+        let execution = started.elapsed();
+        let execution_index_ops = self.budget.spent();
+
+        let started = Instant::now();
+        let results = self.rendered(&stream)?;
+        let serialization = started.elapsed();
+        Ok(MeasuredTraversal {
+            results,
+            steps: ::std::mem::take(&mut self.steps),
+            execution,
+            serialization,
+            execution_index_ops,
+            serialization_index_ops: self.budget.spent().saturating_sub(execution_index_ops),
+        })
+    }
+
+    /// Record what one step measured: the stream it produced, the span it ran for since
+    /// `started`, and the work it charged since the budget stood at `charged`.
+    fn record_step(&mut self, step: &Call, produced: usize, started: Instant, charged: usize) {
+        self.steps.push(StepMetrics {
+            step: tinkerpop_step(step),
+            count: produced,
+            elapsed: started.elapsed(),
+            index_ops: self.budget.spent().saturating_sub(charged),
+        });
+    }
+
     /// The stream the last step of `traversal` produced.
     fn evaluate(&mut self, traversal: &Traversal) -> Result<Vec<Item>, TraversalFailure> {
         let mut stream: Vec<Item> = Vec::new();
@@ -309,8 +401,14 @@ impl Run<'_> {
             if is_source_configuration(name) {
                 continue;
             }
+            // What this step measures is read around the step itself: the charge that
+            // admitted it is already taken, and the step before it has already been
+            // recorded, so neither is counted against this one.
+            let started = Instant::now();
+            let charged = self.budget.spent();
             if TRAVERSAL_ACTIONS.contains(&name) {
                 stream = self.action(name, stream)?;
+                self.record_step(step, stream.len(), started, charged);
                 continue;
             }
             stream = match name {
@@ -380,6 +478,7 @@ impl Run<'_> {
                 }
                 .into());
             }
+            self.record_step(step, stream.len(), started, charged);
         }
         Ok(stream)
     }

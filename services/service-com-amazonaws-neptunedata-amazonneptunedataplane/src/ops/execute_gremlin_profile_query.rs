@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ExecuteGremlinProfileQuery
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ExecuteGremlinProfileQuery`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ExecuteGremlinProfileQuery::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Runs the submitted traversal against the graph this engine stores, measures the run and
+//! answers with the profile report of what it measured (`crate::state`'s
+//! `gremlin_profile_report`). The evaluation is the one the Gremlin query endpoint runs, so
+//! the results this report states are the results that endpoint would answer with, and a
+//! traversal naming a step the evaluation does not cover yet is answered HTTP 501 naming
+//! that step rather than with metrics nothing measured.
 //!
 //! ## Shape of an operation
 //!
@@ -191,6 +189,13 @@ impl<Eng> ExecuteGremlinProfileQuery<Eng> {
     }
 }
 
+/// The input members a refusal names, by their wire names (each member's `jsonName`), which
+/// is the name a caller has to see to fix the request from it.
+/// Source: smithy_query(query="operation", operation="ExecuteGremlinProfileQuery").
+const GREMLIN_QUERY_MEMBER: &str = "gremlin";
+const CHOP_MEMBER: &str = "profile.chop";
+const SERIALIZER_MEMBER: &str = "profile.serializer";
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ExecuteGremlinProfileQuery<Eng>
 {
@@ -208,18 +213,255 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ExecuteGremlinProfileQuery` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ExecuteGremlinProfileQueryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ExecuteGremlinProfileQuery"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            record_access(ctx, &input, "store-unavailable");
+            return Err(ExecuteGremlinProfileQueryErrorModeled::FailureByQueryException(
+                crate::state::store_unavailable_failure(),
+            )
+            .into());
+        };
+
+        // The member is required, so it is here — but a blank one carries no query, and a
+        // profile with nothing to run is the parameter being missing.
+        if input.gremlin_query.trim().is_empty() {
+            record_access(ctx, &input, "missing-query");
+            return Err(ExecuteGremlinProfileQueryErrorModeled::MissingParameterException(
+                crate::state::missing_parameter(GREMLIN_QUERY_MEMBER),
+            )
+            .into());
+        }
+
+        // `chop` is where the results string is cut: zero keeps all of it, and a request
+        // that named none is answered at the parameter's own default. A negative one names
+        // no point in a string at all, so it is refused rather than read as one.
+        let chop = match input.chop {
+            None => Some(crate::state::DEFAULT_RESULTS_CHOP),
+            Some(0) => None,
+            Some(characters) if characters > 0 => Some(
+                usize::try_from(characters).unwrap_or(crate::state::DEFAULT_RESULTS_CHOP),
+            ),
+            Some(negative) => {
+                record_access(ctx, &input, "invalid-chop");
+                return Err(ExecuteGremlinProfileQueryErrorModeled::InvalidParameterException(
+                    crate::state::invalid_parameter_range(CHOP_MEMBER, negative, 0, i32::MAX),
+                )
+                .into());
+            }
+        };
+
+        // A serializer names the FORMAT the gathered results are written in, so one this
+        // engine does not write is refused with the formats it does.
+        let serializer = match input.serializer.as_deref() {
+            None => None,
+            Some(named) => match crate::state::result_serializer(named) {
+                Some(serializer) => Some(serializer),
+                None => {
+                    record_access(ctx, &input, "unsupported-serializer");
+                    return Err(
+                        ExecuteGremlinProfileQueryErrorModeled::IllegalArgumentException(
+                            crate::state::unsupported_member_value(
+                                SERIALIZER_MEMBER,
+                                named,
+                                crate::state::GREMLIN_RESULT_SERIALIZERS,
+                            ),
+                        )
+                        .into(),
+                    );
+                }
+            },
+        };
+
+        // READ the query before anything else. What the query says is decided from the
+        // query alone, so a text that is not a traversal is refused here whatever this
+        // engine can go on to do with one that is — each refusal through the modelled
+        // error whose own documentation states that fact, carrying the parser's report of
+        // where it stopped.
+        let traversal = match crate::state::parse_gremlin_traversal(&input.gremlin_query) {
+            Ok(traversal) => traversal,
+            Err(rejection @ crate::state::QueryRejection::Malformed(_)) => {
+                record_access(ctx, &input, "malformed-query");
+                return Err(ExecuteGremlinProfileQueryErrorModeled::MalformedQueryException(
+                    crate::state::malformed_gremlin_query(rejection.reason()),
+                )
+                .into());
+            }
+            Err(rejection @ crate::state::QueryRejection::TooLarge(_)) => {
+                record_access(ctx, &input, "query-too-large");
+                return Err(ExecuteGremlinProfileQueryErrorModeled::QueryTooLargeException(
+                    crate::state::gremlin_query_too_large(rejection.reason()),
+                )
+                .into());
+            }
+            Err(rejection @ crate::state::QueryRejection::TooComplex(_)) => {
+                record_access(ctx, &input, "query-too-complex");
+                return Err(ExecuteGremlinProfileQueryErrorModeled::QueryLimitException(
+                    crate::state::gremlin_query_too_complex(rejection.reason()),
+                )
+                .into());
+            }
+        };
+
+        // The run is CPU-bound and takes the store's lock, so it runs on the blocking pool
+        // rather than on the worker serving this request: the `.await` below is a real
+        // yield point, so health checks, request timeouts and a graceful shutdown go on
+        // working while a traversal runs, and a second request does not park a second
+        // worker waiting for the lock. The run holds the lock for the whole traversal,
+        // which is what makes two concurrent writers apply one whole traversal at a time.
+        let store = state.clone();
+        let text = input.gremlin_query.clone();
+        let running = traversal.clone();
+        let accepted_at = ::std::time::SystemTime::now();
+        let query_id = crate::state::new_query_id();
+        let answered = ::tokio::task::spawn_blocking(move || {
+            let mut held = store.lock();
+            // The span starts when the run does: neither the wait for a free thread nor
+            // the wait for the store's lock comes out of the budget the traversal is
+            // given.
+            let deadline = ::std::time::Instant::now() + crate::state::QUERY_RUN_TIMEOUT;
+            let measured = crate::state::measured_traversal(&mut held.graph, &running, deadline);
+            // A traversal this endpoint RAN is one the engine accepted and finished within
+            // this call, so it is recorded in the Gremlin registry the status family
+            // reports from. A traversal that was never run is not recorded: the engine
+            // accepted no such query.
+            if measured.is_ok() {
+                held.gremlin_queries.record_finished(
+                    query_id,
+                    text,
+                    accepted_at,
+                    ::std::time::SystemTime::now(),
+                );
+            }
+            // The predicates of the graph the traversal RAN AGAINST, read under the same
+            // lock as the run, so the count the report states is the one the run left.
+            let predicate_count = held.graph.distinct_predicate_count();
+            measured.map(|measured| (measured, predicate_count))
+        })
+        .await
+        .unwrap_or_else(|joined| {
+            Err(crate::state::TraversalFailure::Run(
+                crate::state::QueryFailure::Interrupted(format!(
+                    "the Gremlin engine did not finish this traversal: {joined}"
+                )),
+            ))
+        });
+
+        match answered {
+            Ok((measured, predicate_count)) => {
+                let report = crate::state::gremlin_profile_report(
+                    &input.gremlin_query,
+                    &traversal,
+                    &crate::state::ProfileContext {
+                        measured: &measured,
+                        predicate_count,
+                        results: input
+                            .results
+                            .unwrap_or(crate::state::DEFAULT_RESULTS_DISPLAYED),
+                        chop,
+                        serializer,
+                        index_ops: input
+                            .index_ops
+                            .unwrap_or(crate::state::DEFAULT_INDEX_OPS_REPORTED),
+                    },
+                );
+                record_access(ctx, &input, "profiled");
+                Ok(ExecuteGremlinProfileQueryOutput {
+                    // `output` is the `text/plain` report blob the operation answers with.
+                    output: Some(report.into_bytes()),
+                })
+            }
+            Err(failure) => {
+                let refusal = crate::state::traversal_refusal(failure);
+                record_access(ctx, &input, outcome(&refusal));
+                Err(refused(refusal))
+            }
+        }
     }
+}
+
+/// The modelled error one failure is reported through, lifted into this operation's error
+/// channel — or, for a step this engine does not evaluate yet, the 501 naming that step,
+/// which is the one answer that states the truth about it: a profile reports what a run
+/// MEASURED, and a step that did not run measured nothing.
+fn refused(refusal: crate::state::TraversalRefusal) -> ExecuteGremlinProfileQueryError {
+    use crate::state::{QueryRefusal, TraversalRefusal};
+    let modeled = match refusal {
+        TraversalRefusal::NotEvaluated(reason) => {
+            return crate::scaffolded::Scaffolded::NotImplemented(
+                crate::scaffolded::NotImplemented { message: reason },
+            )
+        }
+        TraversalRefusal::Modeled(modeled) => modeled,
+    };
+    match modeled {
+        QueryRefusal::Malformed(payload) => {
+            ExecuteGremlinProfileQueryErrorModeled::MalformedQueryException(payload)
+        }
+        QueryRefusal::Unsupported(payload) => {
+            ExecuteGremlinProfileQueryErrorModeled::UnsupportedOperationException(payload)
+        }
+        QueryRefusal::Constraint(payload) => {
+            ExecuteGremlinProfileQueryErrorModeled::ConstraintViolationException(payload)
+        }
+        QueryRefusal::InvalidParameter(payload) => {
+            ExecuteGremlinProfileQueryErrorModeled::InvalidParameterException(payload)
+        }
+        QueryRefusal::TooLarge(payload) => {
+            ExecuteGremlinProfileQueryErrorModeled::QueryTooLargeException(payload)
+        }
+        QueryRefusal::Limit(payload) => {
+            ExecuteGremlinProfileQueryErrorModeled::QueryLimitException(payload)
+        }
+        QueryRefusal::TimeLimit(payload) => {
+            ExecuteGremlinProfileQueryErrorModeled::TimeLimitExceededException(payload)
+        }
+        QueryRefusal::Memory(payload) => {
+            ExecuteGremlinProfileQueryErrorModeled::MemoryLimitExceededException(payload)
+        }
+        QueryRefusal::Failure(payload) => {
+            ExecuteGremlinProfileQueryErrorModeled::FailureByQueryException(payload)
+        }
+    }
+    .into()
+}
+
+/// How a refused traversal ended, for the access log.
+fn outcome(refusal: &crate::state::TraversalRefusal) -> &'static str {
+    use crate::state::{QueryRefusal, TraversalRefusal};
+    match refusal {
+        TraversalRefusal::NotEvaluated(_) => "step-not-evaluated",
+        TraversalRefusal::Modeled(QueryRefusal::Malformed(_)) => "malformed-query",
+        TraversalRefusal::Modeled(QueryRefusal::Unsupported(_)) => "unsupported",
+        TraversalRefusal::Modeled(QueryRefusal::Constraint(_)) => "constraint",
+        TraversalRefusal::Modeled(QueryRefusal::InvalidParameter(_)) => "invalid-parameter",
+        TraversalRefusal::Modeled(QueryRefusal::TooLarge(_)) => "query-too-large",
+        TraversalRefusal::Modeled(QueryRefusal::Limit(_)) => "query-limit",
+        TraversalRefusal::Modeled(QueryRefusal::TimeLimit(_)) => "time-limit",
+        TraversalRefusal::Modeled(QueryRefusal::Memory(_)) => "write-refused",
+        TraversalRefusal::Modeled(QueryRefusal::Failure(_)) => "engine-failure",
+    }
+}
+
+/// Record one profile request: what was asked (the method, the URI and how long the query
+/// was), who asked (the access key the request presented), and how it ended — refusals
+/// included.
+///
+/// The query itself is deliberately absent: a query carries the caller's own data (the
+/// values it filters on), and a log is a file. Its LENGTH is recorded instead, which is
+/// what tells an oversized request from an empty one, and no secret is recorded (the
+/// access key id is an identifier, never the signing key).
+fn record_access(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    input: &ExecuteGremlinProfileQueryInput,
+    outcome: &'static str,
+) {
+    let parts = ctx.parts();
+    ::tracing::info!(
+        operation = "ExecuteGremlinProfileQuery",
+        method = %parts.method,
+        uri = %parts.uri,
+        query_length = input.gremlin_query.len(),
+        akid = ?::emulator_server::extract_akid(&parts.headers),
+        outcome,
+        "neptunedata execute gremlin profile query"
+    );
 }
