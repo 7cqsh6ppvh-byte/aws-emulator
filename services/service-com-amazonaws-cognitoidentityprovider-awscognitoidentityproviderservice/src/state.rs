@@ -4192,21 +4192,22 @@ pub const HOSTED_LOGO_FILE: &str = "assets/login_logo.png";
 /// `user_pool_id`: `UICustomizationType.ImageUrl`, "A URL path to the hosted
 /// logo image of your UI customization".
 ///
-/// The classic hosted UI serves its static assets from the content delivery
-/// network that fronts them, so the locator is rooted at the CloudFront
-/// distribution that fronts the POOL's hosted UI assets
-/// ([`UserPool::hosted_ui_asset_distribution`]) — held in state, and the asset
-/// domain a read of the pool's Amazon Cognito domain reports — and never at the
-/// endpoint the API request happened to arrive at, which names no asset of this
-/// service. This emulator serves the stored bytes on that same path itself (see
-/// `crate::service`).
+/// A URL a BROWSER then fetches, so it is rooted at the endpoint of this
+/// emulator the request being served reached
+/// ([`reached_endpoint_authority`]) — this emulator serves the stored bytes on
+/// that same path itself (see `crate::service`), so the locator leads back to
+/// where the caller is already talking. A caller that resolves AWS's own
+/// hostnames reaches no endpoint of this emulator and is published the
+/// CloudFront distribution that fronts the POOL's hosted UI assets
+/// ([`UserPool::hosted_ui_asset_distribution`]) instead, which is the authority
+/// AWS itself publishes there
+/// ([`UserPool::to_ui_customization_type`] chooses between the two).
 ///
-/// `asset_domain` is taken only when it LOOKS like a `host[:port]`, so a pool
-/// holding no asset domain publishes no locator rather than one with an empty
-/// authority.
-pub fn hosted_logo_url(asset_domain: &str, user_pool_id: &str, client_id: &str) -> Option<String> {
-    is_host_shaped(asset_domain)
-        .then(|| format!("https://{asset_domain}/{user_pool_id}/{client_id}/{HOSTED_LOGO_FILE}"))
+/// `asset_host` is taken only when it LOOKS like a `host[:port]`, so no locator
+/// is published with an empty or invented authority.
+pub fn hosted_logo_url(asset_host: &str, user_pool_id: &str, client_id: &str) -> Option<String> {
+    is_host_shaped(asset_host)
+        .then(|| format!("https://{asset_host}/{user_pool_id}/{client_id}/{HOSTED_LOGO_FILE}"))
 }
 
 /// The path segment under a level's CSS VERSION that the classic hosted UI
@@ -4220,29 +4221,26 @@ pub const HOSTED_CSS_FILE: &str = "assets/CSS/custom-css.css";
 /// hosted UI customization reports beside the `CSSVersion` it is published
 /// under.
 ///
-/// The stylesheet is published under the asset host that fronts the classic
-/// hosted UI, per pool, per app client and per CSS version, so — exactly as the
-/// logo locator does ([`hosted_logo_url`]) — the URL is rooted at the CloudFront
-/// distribution that fronts the POOL's hosted UI assets
-/// ([`UserPool::hosted_ui_asset_distribution`]) rather than at the endpoint the
-/// API request arrived at. The version it names is the one the stored document
-/// was minted under, so a locator handed out before a later write still names
-/// the document it was handed out for, and this emulator serves that document on
-/// the same path itself (see `crate::service`).
+/// The stylesheet is published per pool, per app client and per CSS version,
+/// and — exactly as the logo locator does ([`hosted_logo_url`]) — the URL is
+/// rooted at the endpoint of this emulator the request being served reached
+/// ([`reached_endpoint_authority`]), falling back to the CloudFront
+/// distribution that fronts the POOL's hosted UI assets for the caller that
+/// reaches no endpoint of this emulator. The version it names is the one the
+/// stored document was minted under, so a locator handed out before a later
+/// write still names the document it was handed out for, and this emulator
+/// serves that document on the same path itself (see `crate::service`).
 ///
-/// `asset_domain` is taken only when it LOOKS like a `host[:port]`, so a pool
-/// holding no asset domain publishes no locator rather than one with an empty
-/// authority.
+/// `asset_host` is taken only when it LOOKS like a `host[:port]`, so no locator
+/// is published with an empty or invented authority.
 pub fn hosted_css_url(
-    asset_domain: &str,
+    asset_host: &str,
     user_pool_id: &str,
     client_id: &str,
     css_version: &str,
 ) -> Option<String> {
-    (is_host_shaped(asset_domain) && is_css_version_shaped(css_version)).then(|| {
-        format!(
-            "https://{asset_domain}/{user_pool_id}/{client_id}/{css_version}/{HOSTED_CSS_FILE}"
-        )
+    (is_host_shaped(asset_host) && is_css_version_shaped(css_version)).then(|| {
+        format!("https://{asset_host}/{user_pool_id}/{client_id}/{css_version}/{HOSTED_CSS_FILE}")
     })
 }
 
@@ -4273,14 +4271,15 @@ pub fn request_host(ctx: &smithy_server_runtime::OperationContext<'_>) -> Option
         .map(ToString::to_string)
 }
 
-/// Whether `host` is a non-empty `host[:port]` of the characters a hostname
-/// carries.
+/// Whether `host` is a non-empty `host[:port]` a locator may be rooted at.
+///
+/// The workspace's one reading of that question
+/// ([`::service_common::data_plane_addressing::is_host_shaped`]), so a locator this service
+/// publishes is rooted at every address form this emulator is reached at — an IPv6 literal,
+/// which RFC 3986 brackets, included — and the readings of which host a request reached
+/// ([`reached_endpoint_authority`]) and of which host a locator may name cannot disagree.
 fn is_host_shaped(host: &str) -> bool {
-    !host.is_empty()
-        && host.len() <= 255
-        && host
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b':'))
+    ::service_common::data_plane_addressing::is_host_shaped(host)
 }
 
 /// A fresh `ClientId`: 26 characters, satisfying the modelled `^[\w+]+$`.

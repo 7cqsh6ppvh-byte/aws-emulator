@@ -280,7 +280,7 @@ fn assert_withheld(answer: &Answer, name: &str, challenge_arn: &str, password: &
         (&answer.body["ResourceId"], &answer.body["ResourceType"]),
         (&json!(challenge_arn), &json!(RESOURCE_TYPE_CHALLENGE)),
         "case {name:?}: {what} must name the requested ARN and the {RESOURCE_TYPE_CHALLENGE} \
-         kind, got {:?}",
+         kind it was asked about, got {:?}",
         answer.body
     );
     assert_eq!(

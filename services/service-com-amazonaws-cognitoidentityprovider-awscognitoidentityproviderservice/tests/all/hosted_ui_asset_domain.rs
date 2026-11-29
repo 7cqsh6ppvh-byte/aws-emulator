@@ -7,15 +7,18 @@
 //! AWSCognitoIdentityProviderService.<Op>`, and an anonymous `GET` of the
 //! published path).
 //!
-//! The rule under test: a hosted UI asset locator a user pool publishes
-//! (`UICustomizationType.ImageUrl`, and the `CSSUrl` beside it) is rooted at the
-//! CloudFront distribution that fronts THAT POOL's hosted UI assets, held in
-//! service state — the same asset domain a read of the pool's Amazon Cognito
-//! domain reports as `DomainDescriptionType.CloudFrontDistribution` — so the
-//! authority is a property of the pool rather than of the request: it is the
-//! same for the write's own answer and every later read, the same whatever
-//! endpoint the request arrived at, never the endpoint the request arrived at,
-//! and the pool's own rather than another pool's.
+//! The rule under test: a hosted UI asset locator
+//! (`UICustomizationType.ImageUrl`, and the `CSSUrl` beside it) is a URL a
+//! BROWSER fetches, so it is rooted at an endpoint that serves the asset: the
+//! endpoint of THIS emulator the request reached, for the caller that reached
+//! one, and otherwise — a caller that resolves AWS's own hostnames reaches no
+//! endpoint of this emulator — the CloudFront distribution that fronts THAT
+//! POOL's hosted UI assets, held in service state, which is the same asset
+//! domain a read of the pool's Amazon Cognito domain reports as
+//! `DomainDescriptionType.CloudFrontDistribution`. For that caller the
+//! authority is therefore a property of the pool: the same for the write's own
+//! answer and every later read, the pool's own rather than another pool's, and
+//! never a host of some other pool's custom domain.
 //!
 //! Each table row names the case it asserts and every assertion reports the
 //! value it actually saw.
@@ -31,12 +34,16 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/us-east-1/cognito-idp/aws4_request, \
      SignedHeaders=host;x-amz-date, Signature=0000";
 
-/// The endpoint the requests of this suite arrive at, which is the endpoint a
-/// hosted UI asset locator must NOT be rooted at.
+/// The endpoint the requests of this suite arrive at: a host AWS itself
+/// publishes this service at, which is no endpoint of this emulator, so a
+/// locator answered to it names the pool's hosted UI asset domain
+/// ([`asset_domain`]) — while the path it publishes is served to a browser that
+/// reaches this emulator.
 const ENDPOINT: &str = "cognito-idp.us-east-1.amazonaws.com";
 
-/// A second endpoint the same emulator answers on, so a row can show that the
-/// authority of a locator does not come from the request.
+/// A second endpoint the same emulator answers on — an address and port, the
+/// shape this emulator's own listener carries — so a row can show that a
+/// request reaching the emulator's own endpoint is published that endpoint.
 const OTHER_ENDPOINT: &str = "127.0.0.1:9297";
 
 /// The `ClientId` that names a pool's POOL-LEVEL branding: "Set the default
@@ -227,14 +234,14 @@ fn path(case: &str, url: &str) -> String {
     rest[at..].to_string()
 }
 
-/// An ANONYMOUS `GET` of the path of `url`, as a browser rendering the hosted UI
-/// fetches an asset: no credential and no `X-Amz-Target`, only the path this
-/// service published. Answers the status and the body.
+/// An ANONYMOUS `GET` of `url`, as a browser rendering the hosted UI fetches an
+/// asset: no credential and no `X-Amz-Target`, only the authority and the path
+/// this service published. Answers the status and the body.
 async fn fetch(router: &MultiServiceRouter, case: &str, url: &str) -> (u16, Vec<u8>) {
     let request = http::Request::builder()
         .method("GET")
         .uri(path(case, url))
-        .header("host", ENDPOINT)
+        .header("host", authority(case, url))
         .body(Bytes::new())
         .expect("the request is well formed");
     let response = router.dispatch(request).await;
@@ -365,7 +372,8 @@ async fn every_published_asset_is_rooted_at_the_pools_own_asset_domain() {
         );
 
         // Every locator either answer carries is rooted at THAT asset domain,
-        // and never at the endpoint the request arrived at.
+        // these requests having reached a host AWS publishes this service at
+        // rather than an endpoint of this emulator.
         for (member, rendered) in [
             ("ImageUrl", written),
             ("CSSUrl", written),
@@ -451,17 +459,19 @@ async fn every_published_asset_is_rooted_at_the_pools_own_asset_domain() {
 }
 
 #[tokio::test]
-async fn the_asset_domain_is_the_pools_whatever_endpoint_the_request_arrived_at() {
+async fn a_locator_names_the_emulator_endpoint_the_request_reached_or_the_pools_distribution() {
     let router = router();
     let user_pool_id = pool(&router, "asset-endpoint-pool").await;
     let asset_domain = hosted_domain_distribution(&router, &user_pool_id, "asset-endpoint").await;
 
-    // The rows differ along the endpoint the request is addressed to, including
-    // one that is a bare address and port — the shape an emulator's own listener
-    // carries, which is exactly what the authority may not be taken from.
-    for (case, endpoint) in [
-        ("the service endpoint", ENDPOINT),
-        ("an address and port", OTHER_ENDPOINT),
+    // The rows differ along the endpoint the request is addressed to: a host AWS
+    // publishes this service at, which is no endpoint of this emulator and is
+    // answered the pool's asset domain, and a bare address and port — the shape
+    // this emulator's own listener carries — which is answered that address, so
+    // the browser that fetches the asset reaches the process that serves it.
+    for (case, endpoint, expected) in [
+        ("the service endpoint", ENDPOINT, asset_domain.as_str()),
+        ("an address and port", OTHER_ENDPOINT, OTHER_ENDPOINT),
     ] {
         for operation in ["SetUICustomization", "GetUICustomization"] {
             let body = if operation == "SetUICustomization" {
@@ -481,9 +491,18 @@ async fn the_asset_domain_is_the_pools_whatever_endpoint_the_request_arrived_at(
                 });
                 assert_eq!(
                     authority(case, url),
-                    asset_domain,
-                    "case {case:?}: {operation} must publish {member} under the pool's asset \
-                     domain, got {url}"
+                    expected,
+                    "case {case:?}: {operation} must publish {member} at {expected}, got {url}"
+                );
+                // The locator leads back to something that serves the asset,
+                // whichever of the two authorities it names.
+                let (status, served) = fetch(&router, case, url).await;
+                assert_eq!(
+                    (status, served.is_empty()),
+                    (200, false),
+                    "case {case:?}: {operation}'s {member} must serve the stored asset, got \
+                     {status} with {} bytes",
+                    served.len()
                 );
             }
         }

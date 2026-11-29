@@ -164,11 +164,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
+
+        // The locators this answer publishes are URLs a browser then fetches, so
+        // they name the endpoint of this emulator this request reached
+        // (`crate::state::reached_endpoint_authority`), which is where this
+        // service serves the stored bytes. Read before the store is locked.
+        let reached_endpoint =
+            crate::state::reached_endpoint_authority(ctx.parts(), ctx.endpoint().as_str());
 
         // The level this call configures: the app client it names, or the
         // pool-level default, since "when this value isn't present, the
@@ -224,7 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&client_id)
             .ok_or_else(internal_error)?;
         Ok(SetUICustomizationOutput {
-            ui_customization: pool.to_ui_customization_type(stored),
+            ui_customization: pool.to_ui_customization_type(stored, reached_endpoint.as_deref()),
         })
     }
 }

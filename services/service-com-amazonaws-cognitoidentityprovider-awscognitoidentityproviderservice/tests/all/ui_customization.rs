@@ -13,7 +13,9 @@
 //! `SetUICustomization` stores the style sheet and the logo image at that level,
 //! keeping the stored value of every member the request leaves out; the set and
 //! every later read of that level render the STORED configuration, with the
-//! stored logo located under the pool's hosted UI asset domain and served byte
+//! stored logo located at the endpoint that serves it — the endpoint of this
+//! emulator the request reached, or the pool's hosted UI asset domain for a
+//! caller that reaches none — and served byte
 //! for byte; a read of an app client with no branding of its own falls back
 //! to the pool-level default, a read of a pool with no branding at either level
 //! answers an empty object, and a level named for a pool or an app client that
@@ -35,10 +37,11 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// The region the credential scope above signs for.
 const REGION: &str = "us-east-1";
 
-/// The endpoint every request of this suite arrives at. A locator this service
-/// hands out is NOT rooted here — the pool's hosted UI asset domain is what it
-/// names ([`asset_domain`]) — but the path it publishes is served to a browser
-/// that reaches this emulator.
+/// The endpoint every request of this suite arrives at: a host AWS itself
+/// publishes this service at, which is no endpoint of this emulator, so a
+/// locator answered to it names the pool's hosted UI asset domain
+/// ([`asset_domain`]) — while the path it publishes is served to a browser that
+/// reaches this emulator.
 const ENDPOINT: &str = "cognito-idp.us-east-1.amazonaws.com";
 
 /// The `ClientId` that names a pool's POOL-LEVEL branding: "Set the default
@@ -482,16 +485,20 @@ async fn set_branding_round_trips_through_stored_state() {
 }
 
 #[tokio::test]
-async fn a_located_logo_is_published_under_the_pools_asset_domain_whatever_endpoint_was_reached() {
+async fn a_located_logo_names_the_endpoint_the_write_reached() {
     let router = router();
     let user_pool_id = pool(&router, "ui-host-pool").await;
     let assets = asset_domain(&router, &user_pool_id, "ui-host-pool").await;
 
-    // The rows differ along the endpoint the write is addressed to, a public
-    // service hostname and a bare address and port: the locator names the pool's
-    // hosted UI asset domain either way, since the asset domain is the POOL's
-    // and not a property of the request.
-    for host in ["cognito-idp.us-east-1.amazonaws.com", "127.0.0.1:9297"] {
+    // The rows differ along the endpoint the write is addressed to: a public
+    // service hostname AWS publishes this service at, which is no endpoint of
+    // this emulator and is answered the pool's hosted UI asset domain, and a
+    // bare address and port, which IS an endpoint of this emulator and is
+    // answered that address — the locator being a URL a browser then fetches.
+    for (host, expected_authority) in [
+        ("cognito-idp.us-east-1.amazonaws.com", assets.as_str()),
+        ("127.0.0.1:9297", "127.0.0.1:9297"),
+    ] {
         let image = format!("logo bytes for {host}").into_bytes();
         let request = http::Request::builder()
             .method("POST")
@@ -514,8 +521,8 @@ async fn a_located_logo_is_published_under_the_pools_asset_domain_whatever_endpo
             .unwrap_or_else(|| panic!("case {host:?}: a located logo, got {payload}"));
         assert_eq!(
             url,
-            logo_url(&assets, &user_pool_id, ALL_CLIENTS),
-            "case {host:?}: the logo is published under the pool's asset domain, got {url}"
+            logo_url(expected_authority, &user_pool_id, ALL_CLIENTS),
+            "case {host:?}: the logo is published at {expected_authority}, got {url}"
         );
 
         // The published path serves the stored bytes to a browser that reaches

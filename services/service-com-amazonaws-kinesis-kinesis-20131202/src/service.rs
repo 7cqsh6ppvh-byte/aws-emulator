@@ -324,10 +324,9 @@ impl<O> StatedPerOperation<O> {
 /// * the COLLECTION the caller submitted where the framework stored its own `<n> items`
 ///   summary of one (`validation_message::quoting_the_submitted_collection`) — the clause a
 ///   `@length` on a list earns, which is checked on the member before the walk descends into
-///   the elements. A collection the request carried NO element in is quoted too, as the empty
-///   list or map it is (`validation_message::quoting_an_empty_submitted_collection`): an
-///   empty collection renders completely from the summary, so the clause states `'[]'` or
-///   `'{}'` without reading the request back.
+///   the elements. A collection the request carried NO element in has no element to render,
+///   so there is nothing for its clause to state the value half from and it keeps the
+///   framework's valueless clause: the member and the requirement alone.
 ///
 /// The two CEILINGS passed are MODEL constants, from the largest list this service's model
 /// declares ([`submitted_batch`]), so no response is sized by the request: past them the
@@ -346,8 +345,8 @@ fn stated_refusal<O: Operation>(
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
     use ::service_common::validation_message::{
-        quoting_an_empty_submitted_collection, quoting_the_submitted_collection,
-        quoting_the_whole_submitted_value,
+        quoting_the_submitted_collection, quoting_the_whole_submitted_value,
+        submitted_collection, SubmittedCollection,
     };
     let violations: Vec<Violation> =
         ::service_common::validation::refusing_violations_with_declared_echoes_rendering_up_to::<O>(
@@ -359,10 +358,19 @@ fn stated_refusal<O: Operation>(
         .into_iter()
         .map(|(violation, echo)| {
             let violation = quoting_the_whole_submitted_value(violation, &echo);
-            let violation = quoting_the_submitted_collection(violation, echo);
-            // An EMPTY collection is quoted from the summary alone, for the clause the
-            // echo did not restore: `'[]'` and `'{}'` are what the request carried.
-            quoting_an_empty_submitted_collection(violation)
+            // A collection the request carried NO element in is left as the framework
+            // wrote it: there is no element to render, so the clause states the member
+            // and the requirement alone. Which collection a clause is about, and how
+            // much of it the request carried, is the tree's shared reading of the
+            // walk's own summary (`validation_message::submitted_collection`).
+            if matches!(
+                submitted_collection(&violation),
+                Some(SubmittedCollection::List(0) | SubmittedCollection::Map(0))
+            ) {
+                violation
+            } else {
+                quoting_the_submitted_collection(violation, echo)
+            }
         })
         .collect();
     let stated = validation::refusal(&violations, || {

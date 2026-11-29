@@ -762,9 +762,10 @@ async fn withdrawing_a_grant_withdraws_the_access_it_carried() {
 /// authorization failure that discloses nothing about the grant — not even whether it
 /// exists — while `RevokeGrant`, which is the key owner's call, reports the absent grant.
 ///
-/// The rows are the ways a `RetireGrant` can identify no held grant: a well-formed grant
-/// id nothing holds, a grant id of ANOTHER key, a grant already retired, and a grant token
-/// naming a grant the store no longer holds.
+/// The rows are the ways a `RetireGrant` can name no held grant BY `KeyId` and `GrantId`: a
+/// well-formed grant id nothing holds, a grant id of ANOTHER key, and a grant already
+/// retired. A `GrantToken` that resolves to no held grant identifies no grant at all and is
+/// refused as the invalid token it is, which is `grant_token_resolution`'s rule.
 #[tokio::test]
 async fn retiring_a_grant_nothing_holds_discloses_nothing_about_it() {
     let emulator = Emulator::new();
@@ -813,10 +814,6 @@ async fn retiring_a_grant_nothing_holds_discloses_nothing_about_it() {
             "a grant already retired",
             json!({"KeyId": key_arn, "GrantId": grant_id}),
         ),
-        (
-            "a grant token whose grant is gone",
-            json!({"GrantToken": grant_token}),
-        ),
     ];
 
     for (case, request) in rows {
@@ -828,6 +825,24 @@ async fn retiring_a_grant_nothing_holds_discloses_nothing_about_it() {
              got {payload}"
         );
     }
+
+    // The token of that same retired grant is the other refusal: it identifies the grant
+    // this call is about, so one that resolves to no held grant is the invalid token
+    // rather than an authorization failure.
+    let (status, payload) = emulator
+        .call(ACCOUNT_KEY, "RetireGrant", &json!({"GrantToken": grant_token}))
+        .await;
+    assert_eq!(
+        (status, error_code(&payload).as_str()),
+        (400, "InvalidGrantTokenException"),
+        "case a grant token whose grant is gone: expected HTTP 400 \
+         InvalidGrantTokenException, got {status} with {payload}"
+    );
+    assert!(
+        !error_message(&payload).contains(grant_id.as_str()),
+        "case a grant token whose grant is gone: the refusal must not disclose the grant it \
+         was asked about, got {payload}"
+    );
 
     // The sibling refusal is unchanged: `RevokeGrant` is the key owner's own call, so it
     // reports the grant that is not there.

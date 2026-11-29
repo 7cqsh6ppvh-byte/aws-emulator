@@ -12,7 +12,9 @@
 //! the request is judged by the authorities already in force, exactly as a request
 //! carrying no token at all is. What `InvalidGrantTokenException` reports is a value that
 //! is not a grant token at all — one outside the base64 alphabet a grant token is written
-//! in.
+//! in — except on `RetireGrant`, where the token IDENTIFIES the grant the call is about
+//! rather than adding permission, so every value that resolves to no held grant is the
+//! invalid token.
 //!
 //! The rows span what the rule generalises over: the FORM of the value (both base64
 //! alphabets, padded and not, short and long), how many of them one request carries (up
@@ -275,30 +277,18 @@ async fn a_token_is_resolved_to_its_grant_while_the_grant_is_held() {
     );
 }
 
-/// Rule, continued: `RetireGrant` identifies the grant to retire BY the token, so a
-/// token naming no grant carries no permission to retire one — an authorization failure
-/// — while a value that is not a token at all is the invalid token the refusal names.
+/// Rule, continued: `RetireGrant` identifies the grant to retire BY the token, so a token
+/// this endpoint resolves to no grant it holds identifies no grant at all and is the
+/// invalid token the refusal names — whether the value has the form of a token or carries
+/// a character no base64 encoding has.
 #[tokio::test]
-async fn retire_grant_tells_an_unresolvable_token_from_a_value_that_is_not_one() {
+async fn retire_grant_refuses_every_token_that_names_no_grant_as_invalid() {
     let router = router();
 
-    for (described, token) in tokens_naming_no_grant() {
-        let (status, code, _message) = refused(
-            &router,
-            REGION,
-            "RetireGrant",
-            &json!({"GrantToken": token}),
-        )
-        .await;
-        assert_eq!(
-            (status, code.as_str()),
-            (400, "AccessDeniedException"),
-            "case RetireGrant carrying {described}: a token naming no grant carries no \
-             permission to retire one, got {status} {code}"
-        );
-    }
-
-    for (described, value) in values_that_are_not_tokens() {
+    for (described, value) in tokens_naming_no_grant()
+        .into_iter()
+        .chain(values_that_are_not_tokens())
+    {
         let (status, code, message) = refused(
             &router,
             REGION,
@@ -314,7 +304,8 @@ async fn retire_grant_tells_an_unresolvable_token_from_a_value_that_is_not_one()
         );
         assert_eq!(
             message, INVALID_TOKEN_MESSAGE,
-            "case RetireGrant carrying {described}: expected the fixed refusal text"
+            "case RetireGrant carrying {described}: expected the fixed refusal text, got \
+             {message:?}"
         );
     }
 }

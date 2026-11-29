@@ -21,9 +21,9 @@
 //!   naming the part of it that could not be read — rather than as an ARN-syntax error.
 //! * **T3** — the tag listing refuses a `Marker` it did not issue by naming the token it
 //!   rejected, and still resumes on a token it did issue.
-//! * **T4** — `RetireGrant` on a grant the store does not hold answers the authorization
-//!   failure in the `Message` member, naming the principal that signed the request and the
-//!   action, and nothing about the grant.
+//! * **T4** — `RetireGrant` on a grant the store does not hold, NAMED by its key and grant
+//!   id, answers the authorization failure in the `Message` member, naming the principal
+//!   that signed the request and the action, and nothing about the grant.
 //!
 //! The rows differ along what each rule generalises over: for T1 the position of the
 //! repeat, whether the two values agree, the number of tags and the operation the list was
@@ -419,10 +419,11 @@ async fn the_tag_listing_names_the_marker_it_rejects() {
     );
 }
 
-/// T4: `RetireGrant` on a grant the store does not hold answers the authorization failure
-/// in the `Message` member — the member name AWS's authorization layer uses, which is not
-/// the lowercase `message` of this service's modelled errors — naming the principal that
-/// signed the request and the action, and nothing about the grant.
+/// T4: `RetireGrant` on a grant the store does not hold, named by its key and grant id,
+/// answers the authorization failure in the `Message` member — the member name AWS's
+/// authorization layer uses, which is not the lowercase `message` of this service's
+/// modelled errors — naming the principal that signed the request and the action, and
+/// nothing about the grant.
 #[tokio::test]
 async fn retire_grant_reports_a_grant_it_does_not_hold_in_the_message_member() {
     let router = router_with_identity_services();
@@ -453,7 +454,6 @@ async fn retire_grant_reports_a_grant_it_does_not_hold_in_the_message_member() {
     )
     .await;
     let retired_id = text("setup", &created, "GrantId");
-    let retired_token = text("setup", &created, "GrantToken");
     let retire = ok(
         &router,
         "RetireGrant",
@@ -482,9 +482,11 @@ async fn retire_grant_reports_a_grant_it_does_not_hold_in_the_message_member() {
     .await;
 
     // Rows: the case, the access key the call is signed with, the principal the sentence
-    // must name, and the request — which differ in how the grant is identified (grant id
-    // and key id, grant id and key ARN, a grant token) and in why the store holds no such
-    // grant (never created, retired, revoked).
+    // must name, and the request — which differ in how the grant is named (grant id and key
+    // id, grant id and key ARN) and in why the store holds no such grant (never created,
+    // retired, revoked). A `GrantToken` IDENTIFIES the grant instead of naming it, so one
+    // that resolves to no held grant is the invalid-token refusal rather than this one
+    // (`grant_token_resolution`).
     let rows: Vec<(&str, &str, &str, Value)> = vec![
         (
             "a well-formed grant id nothing holds",
@@ -503,12 +505,6 @@ async fn retire_grant_reports_a_grant_it_does_not_hold_in_the_message_member() {
             ACCOUNT_KEY,
             emulator_arn.as_str(),
             json!({"KeyId": key_arn, "GrantId": revoked_id}),
-        ),
-        (
-            "the grant token of a retired grant",
-            ACCOUNT_KEY,
-            emulator_arn.as_str(),
-            json!({"GrantToken": retired_token}),
         ),
         (
             "a retired grant, asked for by another identity",

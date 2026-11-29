@@ -365,14 +365,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `ResourceNotFoundException`, which is also what a well-formed ARN that was never created
 /// answers.
 ///
-/// The error is the one this service words an unresolvable reference with
-/// ([`crate::state::reference_not_found`]): the supplied ARN as `ResourceId`, and the KIND of
-/// resource that ARN names as `ResourceType` — the member's doc states its domain as the two
-/// resource kinds, so a client branching on it never reads anything else out of this call. A
-/// read or a delete handed the SAME ARN reports the same kind
+/// The error is the one this service words an unresolvable REFERENCE with
+/// ([`crate::state::reference_not_found`]): the supplied ARN as `ResourceId`, and the request
+/// member that carried it as `ResourceType` — this operation names its connector reference
+/// `ConnectorArn`, so that is the word the sentence opens with and the value a client
+/// branches on. The call is not addressed AT that connector: the resource it is about is the
+/// challenge it would have minted, and what resolved to nothing is one of its inputs. A READ
+/// handed the SAME ARN is addressed at the connector and reports its KIND instead
 /// ([`crate::state::resource_not_found`]).
 fn not_found(connector_arn: &str) -> CreateChallengeError {
     CreateChallengeErrorModeled::ResourceNotFoundException(crate::state::reference_not_found(
+        crate::state::MEMBER_CONNECTOR_ARN,
         connector_arn,
     ))
     .into()

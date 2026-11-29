@@ -72,7 +72,7 @@ pub struct UserPool {
     /// emulator that is served on no port at all, which is the one caller that can
     /// reach the host the issuer's documented form names.
     ///
-    /// Settled by the create ([`issuer_endpoint_authority`]) and never rewritten by
+    /// Settled by the create ([`reached_endpoint_authority`]) and never rewritten by
     /// a read, because the `iss` claim of a token is what a verifier compares
     /// against the issuer it was configured with: a pool announces ONE issuer for
     /// its whole life, however each later caller addresses this emulator.
@@ -462,29 +462,30 @@ fn issuer_host(region: &str, issuer_type: &str) -> String {
     )
 }
 
-/// The endpoint a pool created by the request being served publishes its token
-/// ISSUER on: the `host[:port]` of THIS emulator, which is the authority the issuer
-/// is announced at ([`UserPool::issuer`]), since the issuer is a URL a
-/// relying party fetches later — a verifier reads the key set from
-/// `<iss>/.well-known/jwks.json` — and a name this emulator announces has to
-/// lead back to this emulator.
+/// The endpoint of THIS emulator the request being served reached, as the `host[:port]` a
+/// client dials: the authority every URL this service publishes for a caller to FETCH
+/// LATER has to carry, since a name this emulator announces has to lead back to this
+/// emulator — a pool's token ISSUER ([`UserPool::issuer`]), whose key set a verifier reads
+/// from `<iss>/.well-known/jwks.json`, and the hosted UI ASSET locators a UI customization
+/// publishes ([`UserPool::to_ui_customization_type`]), which a browser fetches.
 ///
 /// It is the endpoint the request itself reached when that endpoint is the
 /// emulator's own ([`::service_common::data_plane_addressing::reached_emulator_endpoint`]),
 /// which is a client that resolves nothing else; otherwise the one address this
 /// process answers on
 /// ([`::service_common::data_plane_addressing::served_endpoint_authority`]), so a
-/// pool minted by an in-process call of another service publishes an address that
+/// value minted by an in-process call of another service publishes an address that
 /// service's caller can reach too. `None` only for an emulator served on no port
-/// at all, where there is no endpoint to publish and the pool falls back to the
-/// host its documented form names ([`issuer_host`]).
+/// at all, where there is no endpoint to publish and the caller is the one that resolves
+/// AWS's own hostnames: such a value falls back to the host AWS's own documented form
+/// names ([`issuer_host`] for an issuer, the pool's asset distribution for an asset).
 ///
 /// Both readings are the workspace's shared ones
 /// ([`::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`] and
 /// [`::service_common::data_plane_addressing::served_endpoint_authority`]), so this service
 /// writes no second rule for which host is the emulator's own.
 #[must_use]
-pub fn issuer_endpoint_authority(
+pub fn reached_endpoint_authority(
     parts: &::http::request::Parts,
     served_base: &str,
 ) -> Option<String> {
@@ -1883,20 +1884,31 @@ impl UserPool {
 
     /// The modelled view of the stored classic hosted UI branding
     /// `customization` of this pool, rendered from what is stored, with its
-    /// stored logo image and its stored style sheet located under the CloudFront
-    /// distribution that fronts this pool's hosted UI assets
-    /// ([`UserPool::hosted_ui_asset_distribution`]) — the asset domain a read of
-    /// this pool's Amazon Cognito domain reports as its
-    /// `DomainDescriptionType.CloudFrontDistribution`.
+    /// stored logo image and its stored style sheet located at the endpoint of
+    /// THIS emulator the request being served reached
+    /// ([`reached_endpoint_authority`], passed in as `reached_endpoint`).
     ///
-    /// Both locators are rendered from STATE alone, so the write's own answer
-    /// and every later read of the same level publish one URL for the same
-    /// stored document.
+    /// Both locators are URLs a BROWSER then fetches, so each has to lead back
+    /// to this emulator — which serves the stored bytes on the published path
+    /// (`crate::service`) — rather than at a host only AWS's own content
+    /// delivery network answers at. A caller that resolves AWS's own hostnames
+    /// reaches no endpoint of this emulator (`reached_endpoint` is `None`), and
+    /// is published the CloudFront distribution that fronts this pool's hosted
+    /// UI assets ([`UserPool::hosted_ui_asset_distribution`]) — the asset domain
+    /// a read of this pool's Amazon Cognito domain reports as its
+    /// `DomainDescriptionType.CloudFrontDistribution`, which is the authority
+    /// AWS itself publishes there.
+    ///
+    /// Everything else in both locators — the pool, the level and the stored
+    /// document's own CSS version — comes from STATE, so the write's own answer
+    /// and every later read of the same level published at one endpoint name one
+    /// document.
     pub fn to_ui_customization_type(
         &self,
         customization: &UiCustomization,
+        reached_endpoint: Option<&str>,
     ) -> crate::ops::types::UICustomizationType {
-        let assets = self.hosted_ui_asset_distribution.as_str();
+        let assets = reached_endpoint.unwrap_or(self.hosted_ui_asset_distribution.as_str());
         crate::ops::types::UICustomizationType {
             user_pool_id: Some(self.id.clone()),
             client_id: Some(customization.client_id.clone()),
@@ -2326,7 +2338,7 @@ impl UserPool {
 /// caller stores it under [`UserPool::id`].
 ///
 /// `issuer_endpoint` is the address of THIS emulator the pool publishes its token
-/// issuer on ([`issuer_endpoint_authority`], which reads it off the request being
+/// issuer on ([`reached_endpoint_authority`], which reads it off the request being
 /// served): the issuer is a URL a relying party fetches later, so it is settled
 /// once, here, and never re-derived from the endpoint a later read happened to
 /// reach.

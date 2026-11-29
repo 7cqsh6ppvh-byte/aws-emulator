@@ -532,17 +532,17 @@ async fn a_request_breaking_two_constraints_states_both_clauses() {
     }
 }
 
-/// A clause about a COLLECTION the request carried NO element in QUOTES that collection:
-/// an empty list renders `[]` and an empty map `{}`, which is the value the request
-/// carried, so the clause states it exactly as it states a collection with elements in it.
+/// A clause about a COLLECTION the request carried NO element in states the member and the
+/// requirement ALONE: a collection is quoted from the elements it holds, and one that holds
+/// none has nothing for the value half of the clause to state.
 ///
 /// The rows differ along what the rule generalises over: whether the collection is a list or a
-/// map, which member carries it, which operation carried it, and where the member sits in the
-/// request. The contrast at the end is a collection WITH elements breaking the same `@length`
-/// class, quoted the same way — so the rendering turns on what the collection HOLDS and not on
-/// it being empty.
+/// map, what its elements are (structures, strings, enumerated values), which member carries
+/// it, which operation carried it, and where the member sits in the request. The contrast at
+/// the end is a collection WITH elements breaking the same `@length` class, which IS quoted —
+/// so the value half turns on there being an element to render.
 #[tokio::test]
-async fn an_empty_collection_is_quoted_as_the_empty_collection_it_is() {
+async fn an_empty_collection_states_the_member_and_the_requirement_alone() {
     let emulator = Emulator::new();
     let resource = stream_arn(REGION, "empty-collection");
 
@@ -552,79 +552,68 @@ async fn an_empty_collection_is_quoted_as_the_empty_collection_it_is() {
     // MetricsNameList and TagMap).
     const MINIMUM: &str = "Member must have length greater than or equal to 1";
 
-    // (case, operation, body, the member path the clause names, the collection as the clause
-    // quotes it).
-    let rows: Vec<(&str, &str, Value, &str, &str)> = vec![
+    // (case, operation, body, the member path the clause names).
+    let rows: Vec<(&str, &str, Value, &str)> = vec![
         (
             "an empty channel-listing stream filter",
             "ListChannels",
             json!({ "StreamFilter": [] }),
             "streamFilter",
-            "[]",
         ),
         (
             "an empty queue-listing stream filter",
             "ListQueues",
             json!({ "StreamFilter": [] }),
             "streamFilter",
-            "[]",
         ),
         (
             "an empty tag-key list",
             "RemoveTagsFromStream",
             json!({ "StreamName": "empty-collection", "TagKeys": [] }),
             "tagKeys",
-            "[]",
         ),
         (
             "an empty tag-key list on the resource family",
             "UntagResource",
             json!({ "ResourceARN": resource.clone(), "TagKeys": [] }),
             "tagKeys",
-            "[]",
         ),
         (
             "an empty batch of records",
             "PutRecords",
             json!({ "StreamName": "empty-collection", "Records": [] }),
             "records",
-            "[]",
         ),
         (
             "an empty metric list",
             "EnableEnhancedMonitoring",
             json!({ "StreamName": "empty-collection", "ShardLevelMetrics": [] }),
             "shardLevelMetrics",
-            "[]",
         ),
         (
             "an empty metric list on the drop",
             "DisableEnhancedMonitoring",
             json!({ "StreamName": "empty-collection", "ShardLevelMetrics": [] }),
             "shardLevelMetrics",
-            "[]",
         ),
         (
-            // A MAP rather than a list: the same rule, with the map's own rendering.
+            // A MAP rather than a list: the same rule over the other kind of collection.
             "an empty tag map",
             "AddTagsToStream",
             json!({ "StreamName": "empty-collection", "Tags": {} }),
             "tags",
-            "{}",
         ),
         (
             "an empty tag map on the resource family",
             "TagResource",
             json!({ "ResourceARN": resource.clone(), "Tags": {} }),
             "tags",
-            "{}",
         ),
     ];
 
-    for (case, operation, body, path, quoted) in rows {
+    for (case, operation, body, path) in rows {
         let message = refusal(&emulator, case, operation, &body).await;
-        let clause =
-            format!("Value '{quoted}' at '{path}' failed to satisfy constraint: {MINIMUM}");
+        let clause = format!("Value at '{path}' failed to satisfy constraint: {MINIMUM}");
         assert_eq!(
             message,
             envelope(&[clause.as_str()]),
@@ -632,9 +621,8 @@ async fn an_empty_collection_is_quoted_as_the_empty_collection_it_is() {
         );
     }
 
-    // The contrast: a list WITH elements that breaks the same class of `@length` is quoted
-    // the same way, in the order the request carried it. `TagKeyList` is modelled
-    // `len 1..50`.
+    // The contrast: a list WITH elements that breaks the same class of `@length` IS quoted,
+    // in the order the request carried it. `TagKeyList` is modelled `len 1..50`.
     const TAG_KEYS_MAX: usize = 50;
     let keys: Vec<String> = (0..=TAG_KEYS_MAX).map(|index| format!("k{index}")).collect();
     let case = "a tag-key list one past its maximum";

@@ -20,11 +20,10 @@
 //!    `CreateConnector`'s `CertificateAuthorityArn` names a private CA that Amazon Web
 //!    Services Private CA owns, and `CreateConnector` models `ResourceNotFoundException`
 //!    (HTTP 404): a CA that service reports it does not hold is that error, carrying the
-//!    supplied ARN as `ResourceId` and a resource KIND as `ResourceType` whatever else the
-//!    request carries, and no connector is created. `ResourceType`'s own doc states its whole
-//!    domain as the two resource kinds (`Connector`, `Challenge`), so a create reports one of
-//!    those two words just as a read does — never the name of the input member the reference
-//!    arrived in. So this suite mounts Private CA beside this service on ONE engine — what the
+//!    supplied ARN as `ResourceId` and the REQUEST MEMBER that carried it as `ResourceType`
+//!    whatever else the request carries, and no connector is created — so a caller is told
+//!    which parameter of the call it made names nothing. So this suite mounts Private CA
+//!    beside this service on ONE engine — what the
 //!    assembled emulator does — and creates the CAs its accepting rows need through that
 //!    service's own API.
 //!
@@ -57,21 +56,20 @@ const ACCOUNT: &str = "000000000000";
 const REGION: &str = "eu-west-2";
 
 /// The name of the `CreateConnector` input member that references the private CA (smithy_query
-/// operation=CreateConnector). It is NOT a value `ResourceType` may carry: that member's own
-/// doc sentence ("can be either `Connector` or `Challenge`") states its whole domain as the two
-/// resource KINDS this service owns, so the rows below assert no refusal reports it.
-const MEMBER_CERTIFICATE_AUTHORITY_ARN: &str = "CertificateAuthorityArn";
+/// operation=CreateConnector), taken from the service's own vocabulary rather than respelled
+/// here. It is the word a 404 over an unresolvable reference reports as `ResourceType`, since
+/// that is the parameter of this call that named nothing.
+const MEMBER_CERTIFICATE_AUTHORITY_ARN: &str = scep::state::MEMBER_CERTIFICATE_AUTHORITY_ARN;
 
-/// The `ResourceType` a 404 over a reference this service's creates could not resolve carries,
-/// taken from the service's own vocabulary rather than respelled here: the whole domain holds
-/// `Connector` and `Challenge`, and a reference the connector a create mints is built around
-/// is reported with the connector kind — the only word of the two such a reference can carry.
-const REFERENCE_RESOURCE_TYPE: &str = scep::state::RESOURCE_TYPE_CONNECTOR;
+/// The `ResourceType` a 404 over a reference `CreateConnector` could not resolve carries.
+const REFERENCE_RESOURCE_TYPE: &str = MEMBER_CERTIFICATE_AUTHORITY_ARN;
 
-/// The whole domain of `ResourceType`, from the service's own constants.
-const RESOURCE_TYPE_DOMAIN: &[&str] = &[
-    scep::state::RESOURCE_TYPE_CONNECTOR,
-    scep::state::RESOURCE_TYPE_CHALLENGE,
+/// Every word a 404 of this service reports: the request members that carry a resource
+/// identifier, from the service's own constants.
+const REPORTED_MEMBERS: &[&str] = &[
+    scep::state::MEMBER_CERTIFICATE_AUTHORITY_ARN,
+    scep::state::MEMBER_CONNECTOR_ARN,
+    scep::state::MEMBER_CHALLENGE_ARN,
 ];
 
 /// The sentence `ResourceNotFoundException` carries, spelled here independently of the
@@ -374,8 +372,8 @@ async fn create_challenge(router: &MultiServiceRouter, connector_arn: &str) -> S
         .to_string()
 }
 
-/// The whole refusal a create answers a reference it cannot resolve with: the modelled 404, a
-/// resource KIND from the member's documented domain as `ResourceType`, the ARN the request
+/// The whole refusal a create answers a reference it cannot resolve with: the modelled 404,
+/// the REQUEST MEMBER that carried the reference as `ResourceType`, the ARN the request
 /// supplied as `ResourceId`, and the sentence worded from those same two facts.
 fn assert_unresolvable_reference(answer: &Answer, case: &str, arn: &str) {
     assert_eq!(
@@ -397,22 +395,24 @@ fn assert_unresolvable_reference(answer: &Answer, case: &str, arn: &str) {
             answer.body["ResourceType"].as_str()
         ),
         (Some(arn), Some(REFERENCE_RESOURCE_TYPE)),
-        "case {case:?}: the refusal must name the supplied ARN and a resource kind, got {:?}",
+        "case {case:?}: the refusal must name the supplied ARN and the member it arrived in, \
+         got {:?}",
         answer.body
     );
     let answered = answer.body["ResourceType"].as_str().unwrap_or_default();
     assert!(
-        RESOURCE_TYPE_DOMAIN.contains(&answered),
-        "case {case:?}: ResourceType must be one of {RESOURCE_TYPE_DOMAIN:?}, got {answered:?}"
+        REPORTED_MEMBERS.contains(&answered),
+        "case {case:?}: ResourceType must be one of {REPORTED_MEMBERS:?}, got {answered:?}"
     );
-    assert_ne!(
+    assert_eq!(
         answered, MEMBER_CERTIFICATE_AUTHORITY_ARN,
-        "case {case:?}: an input member name is outside the member's domain, got {answered:?}"
+        "case {case:?}: the refusal must name the parameter that resolves to nothing, got \
+         {answered:?}"
     );
 }
 
 /// `CreateConnector` on a `CertificateAuthorityArn` Private CA holds no certificate authority
-/// under is the modelled 404, reporting a resource kind and the ARN it was handed — and admits
+/// under is the modelled 404, naming that member and the ARN it was handed — and admits
 /// no connector.
 #[tokio::test]
 async fn create_connector_refuses_a_private_ca_that_does_not_exist() {
@@ -548,15 +548,15 @@ async fn create_connector_admits_a_private_ca_that_exists() {
 const REUSED_TOKEN: &str = "create-connector-retry-1";
 
 /// The same rule, independent of everything else the request carries and of what the store
-/// already holds: a resource KIND from the member's documented domain is what the 404
-/// discriminates on, and what its sentence opens with, over the ARN the request supplied.
+/// already holds: the request member the reference arrived in is what the 404 discriminates
+/// on, and what its sentence opens with, over the ARN the request supplied.
 ///
 /// So a client branching on `ResourceType` reads the same discriminator whether the create was
 /// a bare one, a retryable one carrying a `ClientToken`, a tagged one, an Intune one, or one
 /// restricted to a VPC endpoint. And a refused create records nothing — not even the token it
 /// carried — so the reference is resolved again on the next call.
 #[tokio::test]
-async fn the_create_refusal_reports_a_resource_kind_whatever_else_the_request_carries() {
+async fn the_create_refusal_names_the_reference_member_whatever_else_the_request_carries() {
     let (router, engine) = emulator_with_private_ca();
 
     // A CA Private CA DOES hold, in the status a create requires, and a settled connector

@@ -10,9 +10,11 @@
 //! The rule under test: a hosted UI customization that holds a style sheet
 //! publishes it, so every answer that renders that customization — the write's
 //! own and every later read's — reports one `CSSUrl` locating the STORED
-//! document of that level under the `CSSVersion` the answer reports for it, on
-//! the asset domain that fronts the pool's hosted UI, and that URL serves the
-//! stored document; a level that holds no style sheet publishes none.
+//! document of that level under the `CSSVersion` the answer reports for it, at
+//! the endpoint that serves it — the pool's hosted UI asset domain for the
+//! caller that reaches no endpoint of this emulator, as every request of this
+//! suite does — and that URL serves the stored document; a level that holds no
+//! style sheet publishes none.
 //!
 //! Each table row names the case it asserts and every assertion reports the
 //! value it actually saw.
@@ -23,10 +25,11 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::managed_login_branding::{call, client, ok, pool, router};
 
-/// The endpoint every request of this suite arrives at. A locator this service
-/// hands out is NOT rooted here — the pool's hosted UI asset domain is what it
-/// names ([`asset_domain`]) — but the path it publishes is served to a browser
-/// that reaches this emulator.
+/// The endpoint every request of this suite arrives at: a host AWS itself
+/// publishes this service at, which is no endpoint of this emulator, so a
+/// locator answered to it names the pool's hosted UI asset domain
+/// ([`asset_domain`]) — while the path it publishes is served to a browser that
+/// reaches this emulator.
 const ENDPOINT: &str = "cognito-idp.us-east-1.amazonaws.com";
 
 /// The `ClientId` that names a pool's POOL-LEVEL branding: "Set the default

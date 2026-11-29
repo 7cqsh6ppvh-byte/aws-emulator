@@ -1394,13 +1394,20 @@ async fn retire_grant_deletes_the_grant_it_identifies() {
             "case {case}: expected the retired grant to be gone, got {listed:?}"
         );
 
-        // Retiring it a second time finds no grant, and so no permission to retire
-        // one: "permission to retire a grant is determined primarily by the grant".
+        // Retiring it a second time finds no grant: a `GrantToken` that resolves to none
+        // identifies no grant at all and "is not valid" for this call, while a grant NAMED
+        // by its key ARN and grant id carries no permission to retire anything —
+        // "permission to retire a grant is determined primarily by the grant".
+        let expected = match case {
+            "a grant token" => "InvalidGrantTokenException",
+            _ => "AccessDeniedException",
+        };
         let (status, actual) = failure(&router, "RetireGrant", &request).await;
         assert_eq!(
             (status, actual.as_str()),
-            (400, "AccessDeniedException"),
-            "case {case}: expected a second retire to be denied, got {status} {actual}"
+            (400, expected),
+            "case {case}: expected a second retire to be refused {expected}, got {status} \
+             {actual}"
         );
     }
 

@@ -153,7 +153,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
@@ -187,9 +187,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // falls back to the pool-level default; a pool that has had no branding
         // applied at either level "returns an empty object" (this operation).
         // This read changes nothing.
+        //
+        // The locators it publishes are URLs a browser then fetches, so they
+        // name the endpoint of this emulator this request reached
+        // (`crate::state::reached_endpoint_authority`), which is where this
+        // service serves the stored bytes.
+        let reached_endpoint =
+            crate::state::reached_endpoint_authority(ctx.parts(), ctx.endpoint().as_str());
         let ui_customization = pool
             .ui_customization(input.client_id.as_deref())
-            .map(|stored| pool.to_ui_customization_type(stored))
+            .map(|stored| pool.to_ui_customization_type(stored, reached_endpoint.as_deref()))
             .unwrap_or_default();
         Ok(GetUICustomizationOutput { ui_customization })
     }

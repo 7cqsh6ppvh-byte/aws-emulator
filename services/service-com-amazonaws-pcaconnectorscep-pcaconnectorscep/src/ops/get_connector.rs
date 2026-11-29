@@ -175,6 +175,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// delete scheduled has come due and the record is gone; until then the connector is reported
 /// with `Status` `DELETING`. An ARN naming another Region's connector lands here too: that
 /// connector does not exist in this Region.
+///
+/// Worded the way this service words a call addressed AT a resource it cannot resolve
+/// ([`crate::state::resource_not_found`]): the KIND of resource this read was asked about.
 fn not_found(connector_arn: &str) -> GetConnectorError {
     GetConnectorErrorModeled::ResourceNotFoundException(crate::state::resource_not_found(
         crate::state::RESOURCE_TYPE_CONNECTOR,

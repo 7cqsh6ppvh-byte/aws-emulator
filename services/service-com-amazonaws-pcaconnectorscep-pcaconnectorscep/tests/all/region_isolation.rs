@@ -9,8 +9,9 @@
 //! therefore neither lists nor resolves it: the listing omits it, and every operation that
 //! identifies it by ARN answers as though it did not exist — a read with
 //! `ResourceNotFoundException` (HTTP 404) carrying that ARN as `ResourceId` and the kind of
-//! resource it names as `ResourceType`, a create handed that ARN as a reference with that same
-//! 404 and that same kind, a tagging call with the tagging layer's
+//! resource it was asked about as `ResourceType`, a create handed that ARN as a reference
+//! with that same 404 naming the request member it arrived in, a tagging call with the
+//! tagging layer's
 //! own not-found refusal, a delete with the accepted no-op its 202 output is — and writes
 //! nothing.
 //!
@@ -31,18 +32,15 @@ use service_com_amazonaws_pcaconnectorscep_pcaconnectorscep::state;
 /// The canonical emulator account id every ARN of this service carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The `ResourceType` of each of this service's two resource kinds, taken from the service's
-/// own vocabulary rather than respelled here.
+/// The `ResourceType` each of this service's two resource kinds is reported as by a call
+/// ADDRESSED AT one, taken from the service's own vocabulary rather than respelled here.
 const RESOURCE_TYPE_CONNECTOR: &str = state::RESOURCE_TYPE_CONNECTOR;
 const RESOURCE_TYPE_CHALLENGE: &str = state::RESOURCE_TYPE_CHALLENGE;
 
-/// The name of `CreateChallenge`'s input member that references the connector a challenge is
-/// minted under (smithy_query operation=CreateChallenge).
-///
-/// Not a value `ResourceType` may carry: its domain is the two resource kinds above, so a
-/// create handed an ARN no connector of the Region resolves reports that ARN's KIND, exactly
-/// as the reads and the delete handed the same ARN do.
-const MEMBER_CONNECTOR_ARN: &str = "ConnectorArn";
+/// The member `CreateChallenge` carries its connector REFERENCE in, which is what that
+/// create's 404 reports: the call is not addressed at the connector, so it names the
+/// parameter of its own request that resolves nowhere.
+const CONNECTOR_REFERENCE_MEMBER: &str = state::MEMBER_CONNECTOR_ARN;
 
 /// The status a settled connector reports.
 const STATUS_ACTIVE: &str = state::STATUS_ACTIVE;
@@ -413,15 +411,15 @@ async fn every_operation_refuses_an_arn_of_another_region() {
             case,
             "CreateChallenge",
             &connector_arn,
-            RESOURCE_TYPE_CONNECTOR,
+            CONNECTOR_REFERENCE_MEMBER,
         );
         let answered = refused_create.body["ResourceType"]
             .as_str()
             .unwrap_or_default();
-        assert_ne!(
-            answered, MEMBER_CONNECTOR_ARN,
-            "case {case:?} on CreateChallenge: an input member name is outside ResourceType's \
-             domain, got {answered:?}"
+        assert_eq!(
+            answered, CONNECTOR_REFERENCE_MEMBER,
+            "case {case:?} on CreateChallenge: expected the member the reference arrived in, \
+             got {answered:?}"
         );
         harness::assert_tagging_not_found(
             &list_tags(&router, foreign, &connector_arn).await,
