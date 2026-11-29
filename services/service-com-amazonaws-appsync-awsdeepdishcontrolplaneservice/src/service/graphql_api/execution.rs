@@ -2314,6 +2314,8 @@ impl Execution<'_> {
                     service_role_arn: data_source.service_role_arn.as_deref(),
                     versioned: data_source.versioned,
                     base_table_ttl: data_source.base_table_ttl,
+                    delta_sync_table: data_source.delta_sync_table.as_deref(),
+                    delta_sync_table_ttl: data_source.delta_sync_table_ttl,
                 },
                 // What the resolver asks of a conflict on such a data source, beside the two
                 // parts of the field's own context a LAMBDA conflict handler's event carries.
@@ -3323,6 +3325,12 @@ struct StepDataSource {
     /// versions.
     versioned: bool,
     base_table_ttl: i64,
+    /// `dynamodbConfig.deltaSyncConfig.deltaSyncTableName` and `deltaSyncTableTTL` beside it:
+    /// the table every accepted write of a versioned data source logs its change to, and how
+    /// long one such record is kept ([`super::dynamodb::delta_sync`]). `None` and `0` for every
+    /// other type, which logs nothing.
+    delta_sync_table: Option<String>,
+    delta_sync_table_ttl: i64,
     /// `httpConfig.endpoint` of an `HTTP` data source: the endpoint a step resolving against it
     /// sends its request to, and `None` for every other type — which configures none.
     endpoint: Option<String>,
@@ -3416,6 +3424,16 @@ fn step_data_source(definitions: Definitions<'_>, name: Option<&str>) -> Option<
                 .as_ref()
                 .and_then(|config| config.delta_sync_config.as_ref())
                 .map_or(0, |delta| delta.base_table_ttl),
+            delta_sync_table: record
+                .dynamodb_config
+                .as_ref()
+                .and_then(|config| config.delta_sync_config.as_ref())
+                .and_then(|delta| delta.delta_sync_table_name.clone()),
+            delta_sync_table_ttl: record
+                .dynamodb_config
+                .as_ref()
+                .and_then(|config| config.delta_sync_config.as_ref())
+                .map_or(0, |delta| delta.delta_sync_table_ttl),
             endpoint: record
                 .http_config
                 .as_ref()

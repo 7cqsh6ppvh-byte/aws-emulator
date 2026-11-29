@@ -62,6 +62,8 @@ use super::mapping_template::utilities::dynamodb::{
 };
 use super::PlaneContext;
 
+pub mod conditional;
+pub mod delta_sync;
 pub mod helpers;
 pub mod versioned;
 
@@ -92,6 +94,14 @@ pub struct Configured<'a> {
     /// stored in the data source", which is how long the row a versioned delete leaves behind
     /// is retained, and `0` for a data source that configures no delta sync at all.
     pub base_table_ttl: i64,
+    /// `dynamodbConfig.deltaSyncConfig.deltaSyncTableName` — "The Delta Sync table name", the
+    /// table every accepted write of a versioned data source logs its change to
+    /// ([`delta_sync`]), and `None` for a data source configuring no delta sync.
+    pub delta_sync_table: Option<&'a str>,
+    /// `dynamodbConfig.deltaSyncConfig.deltaSyncTableTTL` — "The number of minutes that a Delta
+    /// Sync log entry is stored in the Delta Sync table", which is how long one such record is
+    /// kept, and `0` for a data source configuring no delta sync at all.
+    pub delta_sync_table_ttl: i64,
 }
 
 /// Make the call `requested` asks for against `source`'s table and answer the result the
@@ -132,6 +142,16 @@ pub async fn answered(
         .map(str::trim)
         .filter(|region| !region.is_empty())
         .unwrap_or(&context.region);
+    // A selection RESUMING from a token is built from the key that token stands for, which this
+    // endpoint holds beside it ([`resuming`]). Only a selection reports a cursor at all, so only
+    // a selection's request object carries one: for every other call `nextToken` is a member of
+    // the caller's own item, which is left exactly as it was written.
+    let resumed = call
+        .selects()
+        .then(|| resuming(context, requested))
+        .transpose()?
+        .flatten();
+    let requested = resumed.as_ref().unwrap_or(requested);
     let body = call.wire_request(table, requested)?;
     // The call is made as a SESSION of the data source's role, so AppSync has to be able to TAKE
     // THAT ROLE ON before anything is read or written: a role whose trust policy withholds the
@@ -167,9 +187,15 @@ pub async fn answered(
     // resolution strategy the resolver configured ([`versioned`]). Every other call — a read,
     // a selection, and the batches, which that detection is not defined over — is made as it
     // stands.
+    // A write whose CONDITION did not hold is not reported before the row the key holds has
+    // been compared with the row the write would have left: the two being the same row is the
+    // caller's own work already done, which reads as the success it was ([`conditional`]). It
+    // is the same comparison whether the data source keeps versions or not, so both paths are
+    // answered through it.
+    let absorbing = versioned::Write::of(call);
     if source.versioned {
-        if let Some(write) = versioned::Write::of(call) {
-            return versioned::written(
+        if let Some(write) = absorbing {
+            let made = versioned::written(
                 context,
                 source,
                 sync,
@@ -182,11 +208,42 @@ pub async fn answered(
                 },
             )
             .await;
+            return match made {
+                Ok(result) => Ok(result),
+                Err(refusal) => {
+                    conditional::absorbed(
+                        context, region, table, write, requested, &body, refusal,
+                    )
+                    .await
+                }
+            };
         }
     }
     let started_at = (call == Call::Sync).then(versioned::now_millis);
-    let answer = called(context, region, call.target(), &body).await?;
+    let mut body = body;
+    // A delta SYNC of a data source that keeps a log of its changes reads the CHANGES out of
+    // that log rather than re-reading the rows the base table still holds ([`delta_sync`]).
+    if call == Call::Sync {
+        delta_sync::synced(source, table, requested, &mut body);
+    }
+    let answer = match called(context, region, call.target(), &body).await {
+        Ok(answer) => answer,
+        Err(refusal) => {
+            let Some(write) = absorbing else {
+                return Err(refusal);
+            };
+            return conditional::absorbed(
+                context, region, table, write, requested, &body, refusal,
+            )
+            .await;
+        }
+    };
     let mut result = call.read_answer(&body, &answer);
+    // The cursor a SELECTION reports is the opaque token that continues it, never the key the
+    // table answered as the one it stopped at ([`continued`]); no other call reports one.
+    if call.selects() {
+        continued(context, &mut result);
+    }
     // A delta sync's page is reported with the moment that sync STARTED, which is the value a
     // client carries into its NEXT sync as `lastSync`. It is read before the page is, so a
     // write accepted while the page was being read is one the next sync still answers rather
@@ -291,6 +348,13 @@ impl Call {
             "BatchDeleteItem" => Some(Self::BatchDeleteItem),
             _ => None,
         }
+    }
+
+    /// Whether this call answers a PAGE of a selection rather than items it addressed: the three
+    /// calls that read as far as their limit takes them and report the cursor that continues
+    /// them, which is also the only cursor a request of this data source carries.
+    fn selects(self) -> bool {
+        matches!(self, Self::Query | Self::Scan | Self::Sync)
     }
 
     /// Whether this call addresses MANY items across the tables its own request names, rather
@@ -598,10 +662,61 @@ fn read_page(answered: &Json) -> JsonMap<String, Json> {
         NEXT_TOKEN_MEMBER.to_string(),
         answered
             .get(LAST_EVALUATED_KEY_OUTPUT)
-            .filter(|key| !key.is_null())
-            .map_or(Json::Null, |key| Json::String(encoded_token(key))),
+            .filter(|key| key.is_object())
+            .cloned()
+            .unwrap_or(Json::Null),
     );
     page
+}
+
+/// Replace the key a page stopped at with the TOKEN that continues the selection from it: an id
+/// minted for that key and kept beside it ([`crate::state::resolver_pages`]), which carries
+/// nothing of the key itself — not the stored key values, and not the attributes they are held
+/// under.
+fn continued(context: &PlaneContext, result: &mut Json) {
+    let Some(page) = result.as_object_mut() else {
+        return;
+    };
+    let Some(key) = page
+        .get(NEXT_TOKEN_MEMBER)
+        .filter(|stopped| stopped.is_object())
+        .cloned()
+    else {
+        return;
+    };
+    let token = {
+        let mut store = context.state.lock();
+        store.resolver_pages.mint(&key)
+    };
+    page.insert(NEXT_TOKEN_MEMBER.to_string(), Json::String(token));
+}
+
+/// The request object a selection is built from, with the token it resumes from REPLACED by the
+/// key that token stands for — or the refusal for a token this endpoint cannot resume from.
+///
+/// A selection naming no token starts at the beginning and is built from the request as it
+/// stands. One naming a token resumes from the key this endpoint minted that token for: a value
+/// it did not mint, or no longer holds, continues nothing, so the selection is refused rather
+/// than silently read from the beginning again.
+fn resuming(context: &PlaneContext, requested: &Json) -> Result<Option<Json>, Refused> {
+    let token = match requested.get(NEXT_TOKEN_MEMBER) {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::String(token)) => token.clone(),
+        Some(_) => return Err(Refused::not_a_pagination_token()),
+    };
+    let stopped = {
+        let store = context.state.lock();
+        store.resolver_pages.resumed(&token).cloned()
+    };
+    let stopped = stopped.ok_or_else(Refused::not_a_pagination_token)?;
+    let mut resumed = requested.clone();
+    if let Some(members) = resumed.as_object_mut() {
+        members.insert(
+            NEXT_TOKEN_MEMBER.to_string(),
+            Json::String(encoded_token(&stopped)),
+        );
+    }
+    Ok(Some(resumed))
 }
 
 /// The moment a delta sync is to report the changes made AFTER, in epoch milliseconds, or
@@ -726,9 +841,44 @@ fn batch_answer(
     );
     result.insert(
         unprocessed_member.to_string(),
-        per_table(answered.get(UNPROCESSED_ITEMS_OUTPUT), carried),
+        left_per_table(
+            requested.get(REQUEST_ITEMS_INPUT),
+            answered.get(UNPROCESSED_ITEMS_OUTPUT),
+            carried,
+        ),
     );
     Json::Object(result)
+}
+
+/// What a write batch did NOT carry out, reported for EVERY table the request addressed: that
+/// table's own unprocessed writes, and the empty list where the call got to all of them.
+///
+/// One entry per table named, as the read batch reports its own unprocessed keys
+/// ([`read_batch_answer`]): a resolver retries by walking the tables it asked about, so a table
+/// the call finished has to be an empty list there rather than a missing entry — a map holding
+/// no entry at all says nothing about which table has work left.
+fn left_per_table(
+    requested: Option<&Json>,
+    left: Option<&Json>,
+    read: impl Fn(&Json) -> Vec<Json>,
+) -> Json {
+    let left = left.and_then(Json::as_object);
+    let tables = requested
+        .and_then(Json::as_object)
+        .map(|tables| {
+            tables
+                .iter()
+                .map(|(name, _)| {
+                    let writes = left
+                        .and_then(|tables| tables.get(name))
+                        .map(&read)
+                        .unwrap_or_default();
+                    (name.clone(), Json::Array(writes))
+                })
+                .collect::<JsonMap<String, Json>>()
+        })
+        .unwrap_or_default();
+    Json::Object(tables)
 }
 
 /// One per-table map of a batch's result: every table the map `stated` names, with `read`
@@ -1296,6 +1446,15 @@ const SELECT_MEMBER: &str = "select";
 const SEGMENT_MEMBER: &str = "segment";
 const TOTAL_SEGMENTS_MEMBER: &str = "totalSegments";
 const NEXT_TOKEN_MEMBER: &str = "nextToken";
+/// The members a delta SYNC and a write through a VERSIONED data source state about the LOG of
+/// changes beside the table: the partition a write logs its change under, whether the record it
+/// appends carries the index attributes, the index a sync reads the log through, and the
+/// partition it narrows the records to ([`delta_sync`]). One reading of each name, so the helper
+/// module that BUILDS such a request and the module that reads it cannot disagree about one.
+const CUSTOM_PARTITION_KEY_MEMBER: &str = "customPartitionKey";
+const POPULATE_INDEX_FIELDS_MEMBER: &str = "populateIndexFields";
+const DELTA_INDEX_NAME_MEMBER: &str = "deltaIndexName";
+const BASE_PARTITION_KEY_MEMBER: &str = "basePartitionKey";
 /// The members a delta SYNC states and reports: the moment the caller last synced at, and the
 /// moment this sync started — both in epoch milliseconds, because that is the unit every write
 /// of a versioned data source stamps the moment of its change in
@@ -1836,7 +1995,9 @@ mod tests {
             ]}}),
             "a put batch must carry one put request per item, got {built}"
         );
-        // What it came to is the items it carried, per table, beside what was not processed.
+        // What it came to is the items it carried, per table, beside what was not processed —
+        // which is stated for every table the REQUEST named, the empty list where the call got
+        // to all of that table's writes.
         let read = put.read_answer(&built, &json!({}));
         assert_eq!(
             read,
@@ -1845,7 +2006,7 @@ mod tests {
                     {"id": "A-1", "value": 7},
                     {"id": "A-2", "value": 7},
                 ]},
-                "unprocessedItems": {},
+                "unprocessedItems": {"items": []},
             }),
             "a put batch must report the items it wrote per table, got {read}"
         );
@@ -2054,10 +2215,22 @@ mod tests {
             json!(3),
             "case a page of one item: expected the count it examined, got {page}"
         );
+        // The cursor the page carries at this point is the KEY the call stopped at: it is
+        // replaced by the opaque token that continues the selection before the page leaves the
+        // module ([`continued`]), which the suite drives end to end.
         assert_eq!(
-            decoded_token(page["nextToken"].as_str().unwrap_or_default()),
-            Some(json!({"id": {"S": "A-1"}})),
-            "case a page with more to read: expected a token for the key it ended on, got {page}"
+            page["nextToken"],
+            json!({"id": {"S": "A-1"}}),
+            "case a page with more to read: expected the key it ended on, got {page}"
+        );
+        let read_to_the_end = Call::Query.read_answer(
+            &Json::Null,
+            &json!({"Items": [{"id": {"S": "A-1"}}], "ScannedCount": 1}),
+        );
+        assert_eq!(
+            read_to_the_end["nextToken"],
+            Json::Null,
+            "case a selection read to its end: expected no cursor, got {read_to_the_end}"
         );
         let written = Call::PutItem.read_answer(
             &json!({"TableName": "items", "Item": {"id": {"S": "A-1"}, "n": {"N": "2"}}}),
@@ -2091,10 +2264,9 @@ mod tests {
             "case a delta sync: expected the changed rows, got {synced}"
         );
         assert_eq!(
-            decoded_token(synced["nextToken"].as_str().unwrap_or_default()),
-            Some(json!({"id": {"S": "A-2"}})),
-            "case a delta sync with more to read: expected a token for the key it ended on, got \
-             {synced}"
+            synced["nextToken"],
+            json!({"id": {"S": "A-2"}}),
+            "case a delta sync with more to read: expected the key it ended on, got {synced}"
         );
     }
 

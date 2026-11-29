@@ -34,10 +34,11 @@ use crate::service::graphql_api::mapping_template::weigh;
 use super::versioned::VERSION_ATTRIBUTE;
 use super::{
     ATTRIBUTE_VALUES_MEMBER, A_COUNT_IS_A_NUMBER, A_FLAG_IS_A_BOOLEAN, A_MEMBER_IS_A_MAP,
-    CONDITION_MEMBER, CONSISTENT_READ_MEMBER, FILTER_MEMBER, INDEX_MEMBER, KEY_MEMBER,
-    LIMIT_MEMBER, NEXT_TOKEN_MEMBER, OPERATION_MEMBER, PROJECTION_MEMBER, QUERY_MEMBER,
-    SCAN_INDEX_FORWARD_MEMBER, SEGMENT_MEMBER, SELECT_MEMBER, TOTAL_SEGMENTS_MEMBER,
-    UPDATE_MEMBER,
+    BASE_PARTITION_KEY_MEMBER, CONDITION_MEMBER, CONSISTENT_READ_MEMBER,
+    CUSTOM_PARTITION_KEY_MEMBER, DELTA_INDEX_NAME_MEMBER, FILTER_MEMBER, INDEX_MEMBER,
+    KEY_MEMBER, LIMIT_MEMBER, NEXT_TOKEN_MEMBER, OPERATION_MEMBER, POPULATE_INDEX_FIELDS_MEMBER,
+    PROJECTION_MEMBER, QUERY_MEMBER, SCAN_INDEX_FORWARD_MEMBER, SEGMENT_MEMBER, SELECT_MEMBER,
+    TOTAL_SEGMENTS_MEMBER, UPDATE_MEMBER,
 };
 
 mod expressions;
@@ -365,14 +366,12 @@ const SCAN: &str = "Scan";
 const SYNC: &str = "Sync";
 
 /// The members of a payload that are not members of the request object the data source already
-/// reads under the same name: the item a write carries, and the four a delta-sync request and a
-/// write through such a data source state.
+/// reads under the same name: the item a write carries, and the moment a delta-sync request
+/// states. The four members about the LOG of changes beside the table are the parent module's
+/// own ([`super::CUSTOM_PARTITION_KEY_MEMBER`] and its siblings), so the module that BUILDS such
+/// a request and the one that reads it cannot disagree about a name.
 const ITEM_MEMBER: &str = "item";
-const BASE_PARTITION_KEY_MEMBER: &str = "basePartitionKey";
-const DELTA_INDEX_NAME_MEMBER: &str = "deltaIndexName";
 const LAST_SYNC_MEMBER: &str = "lastSync";
-const CUSTOM_PARTITION_KEY_MEMBER: &str = "customPartitionKey";
-const POPULATE_INDEX_FIELDS_MEMBER: &str = "populateIndexFields";
 
 /// The sentences a payload no request can be built from is refused with, written as every other
 /// refusal of this data source is: each names the rule the payload broke and ends in the member

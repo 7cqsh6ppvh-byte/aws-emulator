@@ -199,6 +199,11 @@ rustls-pki-types = { version = "1", features = ["std"] }
 # normalization forms" — through the maintained implementation of those forms rather than a
 # hand-written table (`src/service/graphql_api/mapping_template/strings_math.rs`).
 unicode-normalization = "0.1"
+# Writes the day and the time of day the records a versioned data source logs to its delta sync
+# table are keyed by (`src/service/graphql_api/dynamodb/delta_sync.rs`): a change's epoch-
+# millisecond stamp becomes the calendar date and time of day those keys carry, through the
+# maintained calendar implementation the tree's other services use rather than a hand-rolled one.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # Draws the values the two random `$util.math` helpers answer: `randomDouble` "a random
 # double between 0 and 1" and `randomWithinRange` "a random integer value within the
 # specified range". The same generator the property-based API-key deletion-time suite draws

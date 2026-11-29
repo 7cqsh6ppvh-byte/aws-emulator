@@ -65,7 +65,7 @@ pub const LAST_CHANGED_AT_ATTRIBUTE: &str = "_lastChangedAt";
 /// The attribute marking the row a versioned delete left behind, and the one saying when that
 /// row may be reaped.
 const DELETED_ATTRIBUTE: &str = "_deleted";
-const TTL_ATTRIBUTE: &str = "_ttl";
+pub(super) const TTL_ATTRIBUTE: &str = "_ttl";
 
 /// The version the write that CREATES an item stamps, and how much each accepted write after it
 /// advances the version by.
@@ -125,8 +125,8 @@ pub(super) const PLACEHOLDER_PREFIX: &str = "appsyncSystem";
 /// How many seconds a minute of a retention window is, and how many milliseconds a second is:
 /// the window is stated in minutes and the reaping marker is an epoch-SECOND stamp, while the
 /// write's own stamp is in milliseconds.
-const SECONDS_PER_MINUTE: i64 = 60;
-const MILLIS_PER_SECOND: i64 = 1_000;
+pub(super) const SECONDS_PER_MINUTE: i64 = 60;
+pub(super) const MILLIS_PER_SECOND: i64 = 1_000;
 
 /// How deep into a row a merge composes: "attribute values can be nested up to 32 levels deep"
 /// (Amazon DynamoDB's item limits), so a value nested deeper than an item may be is one no merge
@@ -207,6 +207,28 @@ impl Syncing<'_> {
     fn detects_versions(&self) -> bool {
         self.detection == Some(VERSION_DETECTION)
     }
+}
+
+/// Whether `attribute` is one of the attributes AppSync itself owns on the rows of a versioned
+/// data source, rather than a value the caller wrote.
+///
+/// What a row carries for one of these is stamped by the write that left the row
+/// ([`stamped`]), so it is not part of the item a caller compares its own write against
+/// ([`super::conditional`]).
+pub(super) fn system_attribute(attribute: &str) -> bool {
+    matches!(
+        attribute,
+        VERSION_ATTRIBUTE | LAST_CHANGED_AT_ATTRIBUTE | DELETED_ATTRIBUTE | TTL_ATTRIBUTE
+    )
+}
+
+/// Whether `item` is the TOMBSTONE a versioned delete left rather than a row that is there: a
+/// client reads such a row as an item that has been removed.
+pub(super) fn tombstoned(item: &Json) -> bool {
+    item.get(DELETED_ATTRIBUTE)
+        .and_then(|marked| marked.get(BOOLEAN))
+        .and_then(Json::as_bool)
+        .unwrap_or(false)
 }
 
 /// Whether the write `asked` for CONFLICTS with the row `held` the key already holds.
@@ -331,11 +353,26 @@ pub async fn written(
                 deleted: tombstone,
                 retained: retention(source),
             };
+            // A removal whose retention window is none leaves no tombstone in the base table
+            // either: the row is removed outright, as every versioned delete of such a data
+            // source is ([`removed`]).
+            if tombstone && stamp.retained.is_none() {
+                let removal = json!({
+                    TABLE_NAME_INPUT: asked.table,
+                    KEY_INPUT: key.clone(),
+                    RETURN_VALUES_INPUT: ALL_OLD,
+                });
+                let asked = Asked {
+                    body: &removal,
+                    ..*asked
+                };
+                return removed(context, source, &asked, &key, &stamp, Some(&held)).await;
+            }
             // The row a STRATEGY composed is written under no condition of the request's own:
             // the condition the caller stated is the one its own write was to be refused on
             // (`attribute_not_exists` of a row it believed absent, say), and the conflict it is
             // being resolved from is proof that write is not the one being made.
-            put(context, asked, row, &key, &stamp, None).await
+            put(context, source, asked, row, &key, &stamp, None).await
         }
     }
 }
@@ -389,7 +426,7 @@ async fn applied(
                 .and_then(Json::as_object)
                 .cloned()
                 .unwrap_or_default();
-            put(context, asked, item, key, &stamp, Some(asked.body)).await
+            put(context, source, asked, item, key, &stamp, Some(asked.body)).await
         }
         // The update is the resolver's own — its expression, its condition and its values — so
         // DynamoDB applies it, and the system attributes are stamped once it has: a write that
@@ -405,18 +442,100 @@ async fn applied(
             let stamped = system_update(asked.table, key, &stamp, None);
             let answered =
                 called(context, asked.region, Call::UpdateItem.target(), &stamped).await?;
-            Ok(plain_member(&answered, ATTRIBUTES_OUTPUT))
+            let row = answered.get(ATTRIBUTES_OUTPUT).cloned().unwrap_or(Json::Null);
+            logged(context, source, asked, key, &row, &stamp).await?;
+            Ok(plain_value(&row))
         }
-        // A versioned delete leaves the row behind as a tombstone, so what it makes is an
-        // update: the deletion marker, the advanced version and the reaping marker, under the
-        // condition the request stated for the delete it asked for.
+        // A versioned delete leaves the row behind as a tombstone for as long as the data
+        // source's retention window keeps it, so what it makes is an update: the deletion
+        // marker, the advanced version and the reaping marker, under the condition the request
+        // stated for the delete it asked for. A window of NO minutes keeps the row for no time
+        // at all, so there is no tombstone to write and the row is removed from the base table
+        // outright ([`removed`]).
         Write::Delete => {
+            if stamp.retained.is_none() {
+                return removed(context, source, asked, key, &stamp, held).await;
+            }
             let tombstone = system_update(asked.table, key, &stamp, Some(asked.body));
             let answered =
                 called(context, asked.region, Call::UpdateItem.target(), &tombstone).await?;
-            Ok(plain_member(&answered, ATTRIBUTES_OUTPUT))
+            let row = answered.get(ATTRIBUTES_OUTPUT).cloned().unwrap_or(Json::Null);
+            logged(context, source, asked, key, &row, &stamp).await?;
+            Ok(plain_value(&row))
         }
     }
+}
+
+/// Remove the row a versioned delete addresses from the BASE table and answer what the removal
+/// came to: the row as it stood, carrying the markers the change stamped — the version it
+/// advanced to, when it happened and that the item is deleted.
+///
+/// The row is removed rather than kept because "the number of minutes that an Item is stored in
+/// the data source" (`DeltaSyncConfig$baseTableTTL`) is none: a client that syncs changes reads
+/// the removal from the delta table, so nothing of it has to stay in the base table.
+///
+/// The removal is made under the CONDITION the request stated, as the write it asked for was.
+async fn removed(
+    context: &PlaneContext,
+    source: &Configured<'_>,
+    asked: &Asked<'_>,
+    key: &Json,
+    stamp: &Stamp,
+    held: Option<&Json>,
+) -> Result<Json, Refused> {
+    let answered = called(
+        context,
+        asked.region,
+        Call::DeleteItem.target(),
+        asked.body,
+    )
+    .await?;
+    let mut row = answered
+        .get(ATTRIBUTES_OUTPUT)
+        .and_then(Json::as_object)
+        .cloned()
+        .or_else(|| held.and_then(Json::as_object).cloned())
+        .unwrap_or_default();
+    for (attribute, value) in stamped(stamp) {
+        row.insert(attribute.to_string(), value);
+    }
+    let row = Json::Object(row);
+    logged(context, source, asked, key, &row, stamp).await?;
+    Ok(plain_value(&row))
+}
+
+/// Log the change `row` is the result of to the data source's delta sync table, where it
+/// configures one ([`super::delta_sync`]).
+///
+/// Every accepted write of a versioned data source is logged, whatever call made it: a client
+/// that syncs its copy of the data reads the changes from that log, so a change missing from it
+/// is a change no such client ever sees.
+///
+/// The log is appended AFTER the base table has taken the change, because what is logged is the
+/// row that write left. A log that could not be appended to — a delta table that is not there,
+/// or one the data source may not write — is therefore reported to the field as the refusal that
+/// service answered, with the base row already written: the change IS in the table and is not in
+/// the log, and a client told the mutation succeeded would sync past a change it never sees. The
+/// refusal names the table that could not be written, so what is wrong is the configuration the
+/// data source carries rather than the write the caller made.
+async fn logged(
+    context: &PlaneContext,
+    source: &Configured<'_>,
+    asked: &Asked<'_>,
+    key: &Json,
+    row: &Json,
+    stamp: &Stamp,
+) -> Result<(), Refused> {
+    super::delta_sync::appended(
+        context,
+        source,
+        asked,
+        key,
+        row,
+        stamp.changed_at,
+        stamp.version,
+    )
+    .await
 }
 
 /// How long the row a versioned delete leaves behind is retained, in minutes, or `None` where
@@ -439,6 +558,7 @@ fn retention(source: &Configured<'_>) -> Option<i64> {
 /// `carried` is the call whose CONDITION travels with this write ([`carry_condition`]).
 async fn put(
     context: &PlaneContext,
+    source: &Configured<'_>,
     asked: &Asked<'_>,
     item: JsonMap<String, Json>,
     key: &Json,
@@ -471,6 +591,7 @@ async fn put(
         &Json::Object(input),
     )
     .await?;
+    logged(context, source, asked, key, &item, stamp).await?;
     Ok(plain_value(&item))
 }
 
@@ -895,7 +1016,7 @@ fn whole_attribute(count: i64) -> Json {
 
 /// When the tombstone written at `changed_at` may be reaped: DynamoDB's own expiry stamp is in
 /// epoch SECONDS, and the window is stated in minutes.
-fn reaped_at(changed_at: i64, minutes: i64) -> i64 {
+pub(super) fn reaped_at(changed_at: i64, minutes: i64) -> i64 {
     changed_at
         .saturating_div(MILLIS_PER_SECOND)
         .saturating_add(minutes.saturating_mul(SECONDS_PER_MINUTE))

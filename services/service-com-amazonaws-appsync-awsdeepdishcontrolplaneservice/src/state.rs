@@ -43,6 +43,12 @@ pub mod lambda_authorizer_cache;
 /// the store below, because the turns are shared by every request this emulator serves.
 pub mod versioned_writes;
 
+/// The CONTINUATION each selection of an `AMAZON_DYNAMODB` data source reported, under the
+/// opaque token that stands for it, so a page cursor renders nothing of the stored key it
+/// stopped at. A field of the store below, because a client carries a token back on a later
+/// request than the one that minted it.
+pub mod resolver_pages;
+
 /// The ENTRIES a GraphQL API's server-side cache holds: what its GraphQL endpoint already
 /// answered, for as long as each answer may be served again. A field of the cache INSTANCE
 /// ([`ApiCacheRecord`]), so the teardown of the instance takes its entries with it.
@@ -2568,6 +2574,10 @@ pub struct ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState {
     /// written under ([`versioned_writes`]), so two writes of one item are each compared
     /// against what the one before it left.
     pub versioned_writes: versioned_writes::VersionedWrites,
+    /// The continuation each selection of an `AMAZON_DYNAMODB` data source has reported, under
+    /// the opaque token that stands for it ([`resolver_pages`]), so a client carries a page
+    /// cursor back without reading the stored key it stopped at out of it.
+    pub resolver_pages: resolver_pages::ResolverPages,
     /// Advanced once per minted id, so no id is ever a function of the request.
     id_seed: u64,
     /// Advanced once per created resource, giving each record its creation order.
