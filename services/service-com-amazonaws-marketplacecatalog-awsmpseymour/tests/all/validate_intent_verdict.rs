@@ -592,7 +592,13 @@ async fn a_validation_reaches_the_verdict_applying_the_same_request_reaches() {
             },
         },
         Row {
-            case: "two changes claiming a different Name for an existing entity",
+            // `Name` is the member the summaries of the OFFER-shaped types name an
+            // entity's name under; a product type names it `ProductTitle`, so a product's
+            // `Name` member is read by no name, filter or sort of its type and is merged
+            // like every other member the catalog reads nothing from — the last change to
+            // name it stands, and two changes naming it do not contradict each other.
+            case: "two changes giving an existing product a different value at the member \
+                   another type names its name under",
             existing: true,
             build: |entity| {
                 json!([
@@ -612,10 +618,7 @@ async fn a_validation_reaches_the_verdict_applying_the_same_request_reaches() {
                     ),
                 ])
             },
-            expect: Expect::Failed {
-                description: true,
-                errors: &[],
-            },
+            expect: Expect::Succeeded,
         },
         Row {
             case: "the tag ceiling crossed on the entity the set creates",

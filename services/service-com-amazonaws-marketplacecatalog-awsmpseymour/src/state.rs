@@ -3402,39 +3402,79 @@ fn invalid_detail_value(member: &str, accepts: &str, value: &Value) -> ErrorDeta
     }
 }
 
+/// One ATTRIBUTE of an entity a change's details can claim: a value the catalog
+/// reads out of the details into a field of the entity's own record, as opposed
+/// to a member it carries into the entity's details untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum EntityAttribute {
+    /// The name `EntitySummary$Name` reports, and the per-type summary of a type
+    /// that names it reports beside it.
+    Name,
+    /// The visibility `EntitySummary$Visibility` reports.
+    Visibility,
+}
+
+impl EntityAttribute {
+    /// Every attribute of an entity a change's details can claim.
+    const ALL: &'static [Self] = &[Self::Name, Self::Visibility];
+
+    /// The ONE details member an entity of `entity_type` carries this attribute
+    /// in — the member the catalog reads that attribute from for an entity of
+    /// that type, and so the member a change claims it at.
+    ///
+    /// An entity's name comes from the member its own type names it under
+    /// ([`entity_name_detail_member`]) and its visibility from the member every
+    /// type names that under ([`ENTITY_VISIBILITY_DETAIL_MEMBER`]), which is
+    /// what [`detail_name`] and [`detail_visibility`] read when a change set is
+    /// applied.
+    fn detail_member(self, entity_type: &str) -> &'static str {
+        match self {
+            Self::Name => entity_name_detail_member(entity_type),
+            Self::Visibility => ENTITY_VISIBILITY_DETAIL_MEMBER,
+        }
+    }
+}
+
 /// The `FailureDescription` of a change set that contradicts itself: two of its
 /// changes claim a different value for the SAME attribute of the same entity,
 /// so each change is applicable on its own and it is their combination the
 /// catalog cannot apply.
 ///
-/// Only the members the catalog reads into one of the entity's own FIELDS — the
-/// members an entity's name is read from ([`ENTITY_NAME_DETAIL_MEMBERS`], the
-/// union over the types, since one change set carries changes of several types)
-/// and its visibility — are claims about the entity: every other member is
-/// carried into the entity's details, where the last change to name it is the
-/// one that stands, so two changes naming it is a merge rather than a
-/// contradiction. Each change is therefore looked at through that fixed, short
-/// list of members, never by walking the submitted document, and
-/// `RequestedChangeList` bounds the changes at 20 — so the work here is bounded
-/// by the request's modelled length and not by how wide a details document the
-/// caller sent.
+/// A claim is keyed by the ATTRIBUTE it is about ([`EntityAttribute`]) and never
+/// by the spelling of the member it arrived in, and a details member claims an
+/// attribute only where the entity's OWN type reads that attribute from it
+/// ([`EntityAttribute::detail_member`]): the two members an entity's name can be
+/// read from across the types ([`ENTITY_NAME_DETAIL_MEMBERS`]) are named by
+/// disjoint sets of per-type summaries, so for ONE entity exactly one of them is
+/// its name and the other is a member of another type's summary — carried into
+/// this entity's details, read by no name, filter or sort of its type, and
+/// merged like every other member the catalog reads nothing from, where the last
+/// change to name it is the one that stands. Two changes naming such a member is
+/// therefore a merge rather than a contradiction, whichever of the two spellings
+/// it is.
+///
+/// Each change is looked at through that fixed, short list of attributes, never
+/// by walking the submitted document, and `RequestedChangeList` bounds the
+/// changes at 20 — so the work here is bounded by the request's modelled length
+/// and not by how wide a details document the caller sent.
 fn contradicting_details(changes: &[ChangeRecord]) -> Option<String> {
-    let read_members = || {
-        ENTITY_NAME_DETAIL_MEMBERS
-            .iter()
-            .chain(::std::iter::once(&ENTITY_VISIBILITY_DETAIL_MEMBER))
-    };
-    let mut claimed: HashMap<(String, &str), Value> = HashMap::new();
+    let mut claimed: HashMap<(String, EntityAttribute), Value> = HashMap::new();
     for change in changes {
         let entity_id = change.entity_id.clone();
+        // A change addresses its entity at a type reference
+        // (`AmiProduct@1.0`), and every change of one change set reaching one
+        // entity reaches it under that entity's single type, so the attribute a
+        // member claims is the same for all of them.
+        let entity_type = entity_type_of(&change.entity_type);
         let Some(Value::Object(members)) = change.details_value() else {
             continue;
         };
-        for member in read_members() {
-            let Some(value) = members.get(*member) else {
+        for attribute in EntityAttribute::ALL.iter().copied() {
+            let member = attribute.detail_member(entity_type);
+            let Some(value) = members.get(member) else {
                 continue;
             };
-            let key = (entity_id.clone(), *member);
+            let key = (entity_id.clone(), attribute);
             match claimed.get(&key) {
                 Some(held) if held != value => {
                     return Some(format!(
