@@ -261,35 +261,63 @@ pub fn uri_path(uri: &str) -> String {
 /// change has happened) before anything is read, so a key past its
 /// `secondsToLive` authenticates nothing even if no control-plane call has run
 /// since it expired.
+///
+/// The credential is settled BEFORE any workspace record is reported on, for every
+/// addressing alike: an answer that reports stored state — which ids name a workspace,
+/// what lifecycle status one is in — goes only to a caller the addressed workspace's own
+/// credential authenticates, and every other caller gets the one [`UNAUTHORIZED`] answer
+/// its own rule states, whatever the store happens to hold. The one answer that is about
+/// the ADDRESS rather than about a record — no workspace answers there at all — is the
+/// stated exception, for the reason given where it is composed.
 pub fn serve(
     store: &mut Store,
     request: &Request,
     authorization: Option<&str>,
     now: SystemTime,
 ) -> Response {
-    let presented = bearer_token(authorization);
+    // The credential is resolved before the store is read at all, whichever way the
+    // request addressed a workspace: an answer composed from a workspace record — that
+    // the id names one, which lifecycle status it is in — is something only a caller the
+    // workspace's own credential authenticates may be told, so a request carrying no
+    // bearer key is refused here, where nothing about any record has been read yet.
+    let Some(presented) = bearer_token(authorization) else {
+        return json(401, UNAUTHORIZED);
+    };
+    let digest = crate::state::bearer_token_digest(&presented);
     let workspace_id = match &request.addressed {
         Addressed::Workspace(id) => id.clone(),
         // The address named no workspace, so the credential does: a bearer key that names
         // none authenticates nothing, which is the same answer a wrong key gets below.
-        Addressed::Credential => {
-            let Some(presented) = presented.as_deref() else {
-                return json(401, UNAUTHORIZED);
-            };
-            match store.workspace_holding_bearer_token(presented, now) {
-                Some(id) => id,
-                None => return json(401, UNAUTHORIZED),
-            }
-        }
+        Addressed::Credential => match store.workspace_holding_bearer_token(&presented, now) {
+            Some(id) => id,
+            None => return json(401, UNAUTHORIZED),
+        },
     };
     let Some(workspace) = store.settled_mut(&workspace_id, now) else {
         // The address exists (it is this emulator's own), but no workspace
         // answers on it: one that was never created, or has been deleted.
+        //
+        // This is the one answer about an address that a credential cannot be weighed
+        // against first, and so the one exception to the rule above: there is no
+        // workspace record here, hence no credential of one to authenticate — what it
+        // reports is the ADDRESS, not any workspace's stored state. It is reached only
+        // by a caller that did present a bearer credential (one is required above), and
+        // it says the same thing about an id that never named a workspace and about one
+        // whose workspace is gone.
         return json(
             404,
             &format!("no workspace {workspace_id} is served at this endpoint"),
         );
     };
+
+    // Whether the credential is one the ADDRESSED workspace holds is settled before
+    // anything about that workspace is reported: a key the workspace does not hold is
+    // told only that it is refused, never which lifecycle status the workspace is in.
+    // The reading changes nothing — the USE of the credential is recorded below, once
+    // the request is actually served.
+    if !workspace.holds_live_bearer_digest(&digest, now) {
+        return json(401, UNAUTHORIZED);
+    }
 
     // A workspace announces its endpoint from the moment it is created, but its
     // Grafana server is running only while the workspace is ACTIVE — not before it
@@ -304,10 +332,9 @@ pub fn serve(
         );
     }
 
-    let Some(presented) = presented else {
-        return json(401, UNAUTHORIZED);
-    };
-    if !workspace.authorize_bearer_digest(&crate::state::bearer_token_digest(&presented), now) {
+    // The credential authenticated above; this is the USE of it, which a
+    // service-account token reports as its `lastUsedAt`.
+    if !workspace.authorize_bearer_digest(&digest, now) {
         return json(401, UNAUTHORIZED);
     }
 

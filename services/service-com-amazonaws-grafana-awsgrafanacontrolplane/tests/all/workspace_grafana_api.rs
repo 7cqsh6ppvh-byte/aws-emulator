@@ -16,11 +16,14 @@
 //! deleted workspace) authenticates nothing.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_grafana_awsgrafanacontrolplane::state::LIFECYCLE_TRANSITION;
+use service_com_amazonaws_grafana_awsgrafanacontrolplane::state::{
+    self, OwedChange, PendingTransition, LIFECYCLE_TRANSITION, WORKSPACE_ACTIVE,
+    WORKSPACE_CREATING, WORKSPACE_DELETING, WORKSPACE_UPDATING,
+};
 use service_com_amazonaws_grafana_awsgrafanacontrolplane::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -90,14 +93,18 @@ const MAX_SECONDS_TO_LIVE: i64 = 2_592_000;
 /// The emulator under test.
 struct Emulator {
     router: MultiServiceRouter,
+    /// The same shared engine the service was built from, so a case can read the store
+    /// the requests below write — which is what lets one hold a workspace in a lifecycle
+    /// status instead of racing [`LIFECYCLE_TRANSITION`] for it ([`pin_status`]).
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 fn emulator() -> Emulator {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(engine));
-    Emulator { router }
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    Emulator { router, engine }
 }
 
 /// What the emulator answered: the HTTP status and the JSON body.
@@ -1098,4 +1105,223 @@ async fn a_route_the_emulator_does_not_serve_answers_501() {
         "the published host in upper case names the same workspace, got {} with {:?}",
         shouted.status, shouted.body
     );
+}
+
+/// The lifecycle statuses this emulator moves a workspace through in which its Grafana
+/// server is not serving: `CREATING` while a create is in flight, `UPDATING` while an
+/// update is, and `DELETING` once a deletion has been accepted. Each is a value of
+/// `WorkspaceStatus`; source: `smithy_query(query="shape", shape="WorkspaceStatus")` and
+/// the statuses `CreateWorkspace` / `UpdateWorkspace` / `DeleteWorkspace` set.
+const NOT_SERVING_STATUSES: [&str; 3] = [
+    WORKSPACE_CREATING,
+    WORKSPACE_UPDATING,
+    WORKSPACE_DELETING,
+];
+
+/// The one answer the workspace's Grafana HTTP API refuses a credential with: it says
+/// nothing about the workspace, the credential, or which of them was at fault.
+fn unauthorized() -> Value {
+    json!({ "message": "Unauthorized" })
+}
+
+/// Hold the workspace `id` in `status`, with whatever the clock owes it held far enough out
+/// that no case reaches it.
+///
+/// Every non-serving status above is transient in this emulator, so a case that asserts the
+/// answer given WHILE a workspace is in one pins it in the store instead of racing the
+/// clock for it; the request under test still goes through the router, exactly as a client
+/// sends it.
+fn pin_status(emulator: &Emulator, id: &str, status: &str) {
+    // An hour out: far beyond anything any case below waits for.
+    let held = SystemTime::now() + Duration::from_secs(3_600);
+    let service_state =
+        state::service_state(&*emulator.engine).expect("the workspace store is mounted");
+    let mut store = service_state.lock();
+    let workspace = store
+        .workspaces
+        .get_mut(id)
+        .unwrap_or_else(|| panic!("workspace {id} must have been created by this case"));
+    workspace.status = status.to_string();
+    workspace.pending = Some(PendingTransition {
+        due: held,
+        owed: if status == WORKSPACE_DELETING {
+            // A deletion is owed the removal of the record, which is what makes `DELETING`
+            // observable at all.
+            OwedChange::Removal
+        } else {
+            OwedChange::Status(WORKSPACE_ACTIVE.to_string())
+        },
+    });
+}
+
+/// A request to a workspace's Grafana HTTP API that presents no bearer credential is
+/// refused with the one `Unauthorized` answer whatever the store holds — so it reports
+/// neither which workspace ids exist nor the lifecycle status of one.
+///
+/// The rows differ along the two things that answer must not depend on: the stored state
+/// the address names (an id naming no workspace, a workspace in each status whose Grafana
+/// server is not serving, and a serving one) and the shape of the missing credential (no
+/// `Authorization` header at all, a scheme that is not `Bearer`, an empty bearer token, and
+/// a SigV4 credential, which is no bearer key). Both addressings that name the workspace in
+/// the ADDRESS are exercised, because those are the ones such a request reaches this plane
+/// through at all.
+#[tokio::test]
+async fn a_request_with_no_bearer_credential_reports_no_workspace_state() {
+    let emulator = emulator();
+    let (serving_id, _) = active_workspace(&emulator, EMULATOR_HOST, Some("refusal"), None).await;
+
+    let mut addressed: Vec<(String, String)> = vec![
+        ("a serving (ACTIVE) workspace".to_string(), serving_id),
+        // An id of `WorkspaceId`'s own form (^g-[0-9a-f]{10}$) that names no workspace of
+        // this store.
+        (
+            "an id naming no workspace".to_string(),
+            "g-0123456789".to_string(),
+        ),
+    ];
+    for status in NOT_SERVING_STATUSES {
+        let name = format!("refusal-{status}");
+        let (id, _) = active_workspace(&emulator, EMULATOR_HOST, Some(&name), None).await;
+        pin_status(&emulator, &id, status);
+        addressed.push((format!("a workspace in {status}"), id));
+    }
+
+    for (stored, id) in &addressed {
+        for (addressing, address) in [
+            (
+                "the workspace's path under this emulator",
+                workspace_path_endpoint(EMULATOR_HOST, id),
+            ),
+            (
+                "the host Amazon Managed Grafana publishes",
+                aws_published_host(id),
+            ),
+        ] {
+            for (credential, authorization) in [
+                ("no Authorization header at all", None),
+                ("a scheme that is not Bearer", Some("Basic Zm9vOmJhcg==")),
+                ("an empty bearer token", Some("Bearer ")),
+                (
+                    "a SigV4 credential, which is no bearer key",
+                    Some(SIGNED_FOR_EU_WEST_1),
+                ),
+            ] {
+                let case = format!("{stored}, addressed by {addressing}, presenting {credential}");
+                let answered = native(&emulator, &address, "/api/org", authorization).await;
+                assert_eq!(
+                    answered.status, 401,
+                    "case {case:?}: a request presenting no bearer credential must be \
+                     refused 401, got {} with {:?}",
+                    answered.status, answered.body
+                );
+                assert_eq!(
+                    answered.body,
+                    unauthorized(),
+                    "case {case:?}: the refusal must report nothing about the workspace, \
+                     expected {:?}, got {:?}",
+                    unauthorized(),
+                    answered.body
+                );
+            }
+        }
+    }
+}
+
+/// A bearer credential the ADDRESSED workspace does not hold reads nothing about it
+/// either: the same `Unauthorized`, whatever lifecycle status that workspace is in.
+///
+/// The rows differ along how the credential fails to be one of the workspace's — a token no
+/// workspace of this store minted, a key minted for ANOTHER workspace, and a key of this
+/// workspace that has since been deleted — crossed with the workspace's stored status.
+#[tokio::test]
+async fn a_credential_the_addressed_workspace_does_not_hold_reports_no_state() {
+    let emulator = emulator();
+    let (addressed_id, _) = active_workspace(&emulator, EMULATOR_HOST, Some("foreign"), None).await;
+    let (other_id, _) =
+        active_workspace(&emulator, EMULATOR_HOST, Some("foreign-other"), None).await;
+    let other_key = api_key(&emulator, EMULATOR_HOST, &other_id, "other", "ADMIN", 3_600).await;
+    let deleted_key =
+        api_key(&emulator, EMULATOR_HOST, &addressed_id, "revoked", "ADMIN", 3_600).await;
+    let revoked = control(
+        &emulator,
+        "DELETE",
+        &format!("/workspaces/{addressed_id}/apikeys/revoked"),
+        EMULATOR_HOST,
+        None,
+    )
+    .await;
+    assert_eq!(
+        revoked.status, 200,
+        "DeleteWorkspaceApiKey must revoke the key this case needs, got {} with {:?}",
+        revoked.status, revoked.body
+    );
+
+    let credentials = [
+        ("a token no workspace of this store minted", bearer("not-a-minted-key")),
+        ("a key minted for another workspace", bearer(&other_key)),
+        ("a key of this workspace that was deleted", bearer(&deleted_key)),
+    ];
+    let address = workspace_path_endpoint(EMULATOR_HOST, &addressed_id);
+    for status in [
+        WORKSPACE_ACTIVE,
+        WORKSPACE_CREATING,
+        WORKSPACE_UPDATING,
+        WORKSPACE_DELETING,
+    ] {
+        pin_status(&emulator, &addressed_id, status);
+        for (credential, authorization) in &credentials {
+            let case = format!("{credential} against a workspace in {status}");
+            let answered = native(&emulator, &address, "/api/org", Some(authorization)).await;
+            assert_eq!(
+                answered.status, 401,
+                "case {case:?}: a credential the workspace does not hold must be refused \
+                 401, got {} with {:?}",
+                answered.status, answered.body
+            );
+            assert_eq!(
+                answered.body,
+                unauthorized(),
+                "case {case:?}: the refusal must report nothing about the workspace, \
+                 expected {:?}, got {:?}",
+                unauthorized(),
+                answered.body
+            );
+        }
+    }
+}
+
+/// And what the refusals above withhold is still told to a caller presenting a LIVE
+/// credential of the workspace it addressed: the 200 of a serving workspace, and the 503
+/// naming the status of one whose Grafana server is not serving. The refusal is an ordering
+/// of the same answers, not a blanket one.
+#[tokio::test]
+async fn a_live_credential_of_the_addressed_workspace_still_reads_its_state() {
+    let emulator = emulator();
+    let (id, _) = active_workspace(&emulator, EMULATOR_HOST, Some("ordering"), None).await;
+    let key = api_key(&emulator, EMULATOR_HOST, &id, "ordering", "ADMIN", 3_600).await;
+    let address = workspace_path_endpoint(EMULATOR_HOST, &id);
+
+    let serving = native(&emulator, &address, "/api/org", Some(&bearer(&key))).await;
+    assert_eq!(
+        serving.status, 200,
+        "a live key of the addressed workspace must be served, got {} with {:?}",
+        serving.status, serving.body
+    );
+
+    for status in NOT_SERVING_STATUSES {
+        pin_status(&emulator, &id, status);
+        let answered = native(&emulator, &address, "/api/org", Some(&bearer(&key))).await;
+        assert_eq!(
+            answered.status, 503,
+            "case {status:?}: a workspace whose Grafana server is not serving must answer \
+             503 to its own live key, got {} with {:?}",
+            answered.status, answered.body
+        );
+        let message = answered.string("message");
+        assert!(
+            message.contains(status) && message.contains(&id),
+            "case {status:?}: the 503 must name the workspace and the status it is in, got \
+             {message:?}"
+        );
+    }
 }
