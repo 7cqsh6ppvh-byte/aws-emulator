@@ -169,7 +169,11 @@ fn encode(value: &str) -> String {
 /// Encode one form component the way an AWS SDK's own form wire does: urlencode leaves the
 /// unreserved characters literal, writes a SPACE as `+`, and percent-escapes every other byte
 /// — so a value's space reaches the service as `+` rather than as `%20`.
-fn plus_encode(value: &str) -> String {
+///
+/// `pub(crate)` because the sibling suite that drives the SAME two services over a STARTED
+/// emulator posts its awsQuery bodies through this one encoder rather than carrying a second
+/// copy of it ([`crate::sns_topic_tag_discovery_in_each_signed_region`]).
+pub(crate) fn plus_encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.as_bytes() {
         match byte {
@@ -241,7 +245,10 @@ async fn sns_ok(
 }
 
 /// The character data of the first element named `tag` of an awsQuery answer.
-fn element(xml: &str, tag: &str) -> Option<String> {
+///
+/// `pub(crate)` for the same reason as [`plus_encode`]: an owning service's XML answer is
+/// scraped one way for every suite that reads it.
+pub(crate) fn element(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = xml.find(&open)? + open.len();
