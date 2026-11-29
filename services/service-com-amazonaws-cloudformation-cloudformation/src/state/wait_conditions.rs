@@ -151,9 +151,20 @@ struct SignalPlan {
 /// properties, because that is the attribute AWS documents the signalling of a create on
 /// ("we recommend that you use the `CreationPolicy` attribute"), and a wait condition that
 /// carries one is a wait condition whose count and timeout the attribute states.
+///
+/// The attribute is EVALUATED before it is read: a resource attribute may be written as an
+/// intrinsic function — `Count: !Ref DesiredCapacity` is how a group's policy asks for one
+/// signal per instance it is declared with — and what the attribute asks for is the value that
+/// function resolves to in this deployment's own scope ([`template::resolve`]), never the
+/// expression's text. A value the scope cannot resolve leaves the attribute as written, which
+/// is what the readers below hold to the documented default; so does a caller with no scope to
+/// evaluate in — a pass that re-reads the template a ROLLBACK puts back, where the values in
+/// force are the records that rollback deploys rather than a scope of its own.
 fn signal_plan(
     declaration: Option<&template::DeclaredResource>,
     resource: &StoredResource,
+    scope: Option<&template::Scope<'_>>,
+    budget: &mut template::Budget,
 ) -> Option<SignalPlan> {
     let wait_condition = resource.resource_type == WAIT_CONDITION_TYPE;
     let declared_by = if wait_condition {
@@ -161,7 +172,9 @@ fn signal_plan(
     } else {
         DeclaredBy::CreationPolicy
     };
-    if let Some(resource_signal) = declaration.and_then(creation_policy_resource_signal) {
+    if let Some(declared_signal) = declaration.and_then(creation_policy_resource_signal) {
+        let evaluated = scope.and_then(|scope| template::resolve(declared_signal, scope, budget));
+        let resource_signal = evaluated.as_ref().unwrap_or(declared_signal);
         return Some(SignalPlan {
             count: signal_count(resource_signal.get("Count")),
             timeout: policy_timeout(resource_signal.get("Timeout")),
@@ -243,6 +256,7 @@ fn whole_number(declared: Option<&::serde_json::Value>) -> Option<u64> {
 pub fn declared(
     template: &template::Template,
     resources: &[StoredResource],
+    scope: Option<&template::Scope<'_>>,
     budget: &mut template::Budget,
 ) -> Vec<DeclaredWaitCondition> {
     let declarations: BTreeMap<&str, &template::DeclaredResource> = template
@@ -254,7 +268,7 @@ pub fn declared(
         .iter()
         .filter_map(|resource| {
             let declaration = declarations.get(resource.logical_id.as_str()).copied();
-            signal_plan(declaration, resource).map(|plan| (resource, plan))
+            signal_plan(declaration, resource, scope, budget).map(|plan| (resource, plan))
         })
         .collect();
     if waiting.is_empty() {
@@ -693,7 +707,7 @@ impl super::StoredStack {
             return Vec::new();
         };
         let mut budget = template::Budget::new();
-        declared(&declared_template, &plan.previous, &mut budget)
+        declared(&declared_template, &plan.previous, None, &mut budget)
             .into_iter()
             .filter(|wait| {
                 !wait.only_on_create() && deployed_again.contains(wait.logical_id.as_str())

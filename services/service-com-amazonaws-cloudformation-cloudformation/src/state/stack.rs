@@ -734,7 +734,8 @@ impl StoredStack {
         // waits on each: computed HERE, where the template is already parsed and the store
         // is not locked, and charged to the SAME budget as every other evaluation of this
         // deployment, so what one request can ask for stays bounded in total.
-        let wait_conditions = wait_conditions::declared(&declared, &resources, &mut budget);
+        let wait_conditions =
+            wait_conditions::declared(&declared, &resources, Some(&resolved), &mut budget);
         // ...and the Auto Scaling groups whose `UpdatePolicy` asks for their instances to be
         // replaced a batch at a time, read from the same parsed template and for the same
         // reason ([`rolling_update::declared`]).
