@@ -928,8 +928,9 @@ pub struct ComAmazonawsIamAwsidentitymanagementv20100508State {
 
 impl Default for ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// The account's IAM as it stands before any request: holding the one user this
-    /// emulator's own long-term credential belongs to, the roles AWS creates with the
-    /// account, and nothing else.
+    /// emulator's own long-term credential belongs to — carrying the administrator
+    /// attachment that user's reach is backed by — the roles AWS creates with the account,
+    /// and nothing else.
     ///
     /// A long-term access key belongs to an IAM USER, so the principal STS reports for a
     /// caller presenting the key the emulator publishes
@@ -961,9 +962,26 @@ impl Default for ComAmazonawsIamAwsidentitymanagementv20100508State {
     fn default() -> Self {
         let mut account = Self::empty();
         let caller = ambient_user();
-        account
-            .users
-            .insert(name_key(&caller.user_name), caller);
+        let caller_key = name_key(&caller.user_name);
+        account.users.insert(caller_key.clone(), caller);
+        // That user ADMINISTERS the account: every call its credential signs is served,
+        // whatever it asks for, because the credential carries no identity-based
+        // restriction at all (see [`super::authorization`]). What permits that is account
+        // state like any other principal's — the AWS-managed administrator policy attached
+        // to the user — so a caller that reads its own attachments
+        // (`ListAttachedUserPolicies`), audits the account's identities
+        // (`GetAccountAuthorizationDetails`), asks which identities carry that policy
+        // (`ListEntitiesForPolicy`) or simulates what the principal may do
+        // (`SimulatePrincipalPolicy`) is answered from that attachment rather than reading
+        // the account's own administrator as an identity with no permissions.
+        //
+        // The ARN is the catalog's own ([`aws_managed_policy_named`]), so the attachment
+        // names the policy every reader of it resolves, under the path AWS publishes it at.
+        if let Some(administrator) = aws_managed_policy_named(ADMINISTRATOR_ACCESS_POLICY_NAME) {
+            account
+                .user_attached_policies
+                .insert(caller_key, BTreeSet::from([administrator.arn()]));
+        }
         account.account_properties = default_account_properties();
         super::account_creation_roles::hold_account_creation_roles(&mut account);
         account

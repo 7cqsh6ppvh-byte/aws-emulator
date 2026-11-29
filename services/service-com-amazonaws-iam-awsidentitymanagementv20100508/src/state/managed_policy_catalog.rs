@@ -3115,6 +3115,16 @@ pub fn is_aws_managed_policy_arn(arn: &str) -> bool {
 /// them — what it reports is a fact about the domain, not about the call.
 pub const POLICY_TAGS_UNSUPPORTED_DOMAIN: &str = "Tags not supported for policies in this domain";
 
+/// The friendly name AWS publishes the policy granting FULL administrative access to an
+/// account under.
+///
+/// It is the attachment an account's administrator identity carries, which is what the IAM
+/// user this emulator's published credential belongs to holds
+/// ([`ComAmazonawsIamAwsidentitymanagementv20100508State::default`]). Named here, beside the
+/// catalog entry it resolves to through [`aws_managed_policy_named`], so the ARN that
+/// attachment is held under is the catalog's own rather than a second spelling of it.
+pub const ADMINISTRATOR_ACCESS_POLICY_NAME: &str = "AdministratorAccess";
+
 /// The catalog entry published under the friendly name `policy_name`, whatever path
 /// AWS files it under, or `None` when the catalog carries no policy of that name.
 ///

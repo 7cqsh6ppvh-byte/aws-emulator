@@ -696,9 +696,13 @@ async fn with_fixture_usage() -> (MultiServiceRouter, Usage) {
     let mut attached = vec![role_policy, user_policy, aws_policy];
     // The roles AWS created WITH the account carry the policy each of their services
     // controls them through (`tests/all/account_creation_roles.rs`), so those policies are
-    // attached to an identity of this account too.
+    // attached to an identity of this account too — as is the administrator policy the
+    // account's own administrator user carries
+    // (`tests/all/caller_administrator_attachment.rs`).
     attached.extend(crate::account_creation_roles::account_creation_role_policy_arns());
+    attached.push(crate::caller_administrator_attachment::administrator_policy_arn());
     attached.sort();
+    attached.dedup();
     (
         router,
         Usage {

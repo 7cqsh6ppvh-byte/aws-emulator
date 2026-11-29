@@ -137,13 +137,16 @@ fn boundary_aws_arn() -> String {
 }
 
 /// The AWS-managed policies the fixture account USES, ascending by ARN: the one
-/// attached to a role, the one setting a role's permissions boundary, and the policy
+/// attached to a role, the one setting a role's permissions boundary, the policy
 /// each role AWS created with the account carries, which that role's attachment puts to
-/// use in the account.
+/// use in the account, and the administrator policy the account's own administrator user
+/// carries (`tests/all/caller_administrator_attachment.rs`).
 fn aws_arns() -> Vec<String> {
     let mut arns = vec![attached_aws_arn(), boundary_aws_arn()];
     arns.extend(crate::account_creation_roles::account_creation_role_policy_arns());
+    arns.push(crate::caller_administrator_attachment::administrator_policy_arn());
     arns.sort();
+    arns.dedup();
     arns
 }
 

@@ -218,10 +218,14 @@ async fn every_catalog_policy_is_readable_and_serves_its_default_version() {
         );
         // The policy each role AWS created WITH the account carries is attached to that
         // role from the moment the account exists
-        // (`tests/all/account_creation_roles.rs`); nothing in this account has attached
-        // any other catalog policy.
+        // (`tests/all/account_creation_roles.rs`), and so is the administrator policy the
+        // account's own administrator user carries
+        // (`tests/all/caller_administrator_attachment.rs`); nothing in this account has
+        // attached any other catalog policy.
         let expected_attachments =
-            if crate::account_creation_roles::account_creation_role_policy_arns().contains(&arn) {
+            if crate::account_creation_roles::account_creation_role_policy_arns().contains(&arn)
+                || arn == crate::caller_administrator_attachment::administrator_policy_arn()
+            {
                 "1"
             } else {
                 "0"

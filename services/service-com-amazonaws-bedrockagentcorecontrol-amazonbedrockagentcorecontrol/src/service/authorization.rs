@@ -129,13 +129,15 @@
 //!
 //! * **The account's own published credential**, for a call that names a resource of the
 //!   account. A request whose access key id neither STS nor IAM holds a record for resolves to
-//!   [`sts_store::ambient_identity`], which is not a principal the IAM store holds policies
-//!   for — the position AWS account root credentials are in. Such a request is allowed, which
-//!   is also why the credential this emulator publishes at start keeps reaching every
-//!   operation. What it stands in for is the account's own authority over its own resources,
-//!   so it is in force over a call that addresses one; a call whose identifier no resource of
-//!   its family can carry addresses none, and is decided by IAM's own evaluation instead (see
-//!   the section above).
+//!   [`sts_store::ambient_identity`], the position AWS account root credentials are in: such a
+//!   credential is judged by this exemption rather than on identity-based policies — the
+//!   reading IAM's own gate takes of it, which resolves no principal for that key — so what
+//!   the IAM store holds about the user the key belongs to is not read for it. Such a request
+//!   is allowed, which is also why the credential this emulator publishes at start keeps
+//!   reaching every operation. What it stands in for is the account's own authority over its
+//!   own resources, so it is in force over a call that addresses one; a call whose identifier
+//!   no resource of its family can carry addresses none, and is decided by IAM's own
+//!   evaluation instead (see the section above).
 //! * **A principal holding an attachment this emulator cannot read.** An AWS-managed policy
 //!   belongs to AWS rather than to the account, so the IAM store holds no document for it;
 //!   refusing on a grant this emulator cannot see would deny access AWS permits — for every
@@ -791,6 +793,18 @@ fn caller<Eng: Send + Sync + 'static>(engine: &Eng, ctx: &OperationContext<'_>) 
         {
             caller.account_credential = false;
             caller.arn = user.arn.clone();
+        } else {
+            // Still the account's own published credential, which is judged by the standing
+            // exemption that stands in for the account's authority over its own resources
+            // (see the module docs) rather than on identity-based policies: it is in the
+            // position account root credentials are in, and IAM's own gate reads it the same
+            // way — it resolves no principal for that key, so no document is in force on it.
+            // What the IAM store holds ABOUT the user that key belongs to — the
+            // administrator attachment such a user carries, which
+            // `iam:ListAttachedUserPolicies` reports — is therefore not read here: were it
+            // read, this credential's decisions would turn on a record that cannot refuse any
+            // call of it.
+            return caller;
         }
     }
     // Which IAM identity the principal's policies are held under is read through the tree's

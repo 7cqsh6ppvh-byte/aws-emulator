@@ -13,8 +13,12 @@
 //! refused 400 `ValidationException` naming it as not active, and `ListChallengeMetadata` 400
 //! `ValidationException` naming the state it is in. A policy set that could allow the issuance
 //! — even scoped to another CA, since that is a grant of the action — withholds nothing, and
-//! neither does a principal the account holds no policy for, since a policy record exists in
-//! this emulator's IAM only where a client created it there.
+//! neither does a principal the account holds no OWN policy for, since such a record exists in
+//! this emulator's IAM only where a client created it there. The account's own caller is its
+//! ADMINISTRATOR and carries the AWS-managed administrator attachment, which would allow every
+//! row's issuance, so the cases below take that attachment off first
+//! ([`restrict_the_caller_to_its_stated_policies`]): the subject of the rule is a creator whose
+//! permissions are the ones the row states.
 //!
 //! What the model says, and what it does not: `ConnectorStatusReason` declares
 //! `PRIVATECA_ACCESS_DENIED` among its values and `Connector$StatusReason` is documented as
@@ -39,6 +43,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{self, label};
+use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_state;
 use service_com_amazonaws_pcaconnectorscep_pcaconnectorscep as scep;
 
 /// The Region every case in this suite is signed for — not the emulator default, so nothing
@@ -101,6 +106,30 @@ fn caller_arn() -> String {
 /// The name IAM holds that principal under.
 fn caller_name() -> &'static str {
     ::service_common::caller_principal::AMBIENT_USER_NAME
+}
+
+/// Take the administrator attachment the account's own caller carries OFF the calling
+/// identity, through IAM's own front door, so the only permissions in force on it are the ones
+/// a row states.
+///
+/// The IAM user this emulator's credential belongs to is the account's administrator and
+/// carries the AWS-managed administrator policy from the moment the account exists — what
+/// `iam:ListAttachedUserPolicies` reports for it — and that policy allows every action on every
+/// resource, this issuance included. A suite about a creator that may NOT issue therefore
+/// starts from the principal holding nothing, which is what this detach makes it.
+async fn restrict_the_caller_to_its_stated_policies(router: &MultiServiceRouter) {
+    let administrator = iam_state::aws_managed_policy_named(
+        iam_state::ADMINISTRATOR_ACCESS_POLICY_NAME,
+    )
+    .expect("IAM publishes the administrator policy")
+    .arn();
+    iam(router)
+        .detach_user_policy()
+        .user_name(caller_name())
+        .policy_arn(administrator)
+        .send()
+        .await
+        .expect("IAM must take the administrator attachment off the calling identity");
 }
 
 /// Attach one inline policy to the calling identity through IAM's own `PutUserPolicy`.
@@ -320,6 +349,9 @@ async fn a_connector_fails_when_its_creator_may_not_issue_from_the_private_ca() 
             harness::active_private_ca(&router, &engine, REGION, "scep-authorization-linked").await;
         let (other_ca, _other_held) =
             harness::active_private_ca(&router, &engine, REGION, "scep-authorization-other").await;
+        // Every row states the permissions its creator is judged on, so the administrator
+        // attachment the account's own caller carries comes off first.
+        restrict_the_caller_to_its_stated_policies(&router).await;
 
         if let Some(statement) = row.statement {
             let resource = if statement.covers_the_ca {
