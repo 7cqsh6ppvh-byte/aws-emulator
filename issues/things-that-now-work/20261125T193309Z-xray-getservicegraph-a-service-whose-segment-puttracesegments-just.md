@@ -47,3 +47,31 @@ Observed: the check is cut off inside that read loop at the 60 s replay ceiling 
 5. Page xray.get_service_graph(StartTime=now-600s, EndTime=now+300s), following NextToken, and collect every Services[*].Name and Services[*].Names[*]; repeat the walk a few times. Observe 'svc-probe' is not reported (expected: a node for it, Root true, State 'active'), and time each call to see whether the walk is also slow enough to consume a bounded poll budget.
 6. Confirm 'telonly-probe' is absent from the same walk (this must stay true after the fix).
 7. Re-replay xray.telemetry-only-host-absent-from-service-graph to confirm the fix.
+
+## Resolution (cause 1 declined: the read is already served, including through an SDK client's own paginated walk)
+
+Step 5's probe does NOT reproduce. On this build the service of a segment the ingest accepted is a
+node of the window from the FIRST read onwards, `Root` true and `State` `active`, and no value
+`PutTelemetryRecords` stored is ever a node `Name` or one of a node's `Names`:
+
+* `tests/all/service_map_reachability.rs` and `tests/all/service_map_read_is_repeatable.rs` pin the
+  presence, the window selection and the repeated-read stability over the request body; and
+* `tests/all/service_map_sdk_client_walk.rs`, added for this report, pins the same rule over the
+  path the check actually uses — an AWS SDK client that hands the window over as a modelled
+  `Timestamp` and lets its own paginator decide when the walk over `Services` ends. The first walk
+  after the ingest reaches the probe's node whether the map is one page or several, re-walking the
+  same window reads the identical map, the walk stops by itself (every node read exactly once), and
+  no spelling of a reporting source (`EC2InstanceId`, `Hostname`, `ResourceARN`) appears.
+
+What the recorded unit still reports is `Check timed out after 60.0s`, and that is arithmetic rather
+than a response difference. The check's presence poll is satisfied by its first read (measured on the
+booted emulator in the previous cycle of this report,
+`issues/things-that-now-work/20261120T135946Z-xray-the-telemetry-trace-pipeline-separation-is-unobservable.md`:
+the reads land at +0.015 s and then every 2.0055 s). The absence watch it then enters owes 30 sleeps
+of 2 s — 60.0 s of wall clock — and the replay ceiling is 60.0 s, so no answer this service can give
+buys the check its verdict; against AWS the same check spent 25–65 s on the presence poll before that
+watch even began. The absence half is not vacuous: deriving a node from the telemetry store for one
+run made the check fail that assertion.
+
+No status, error code or error message diverges, so there is no refusal to refine here: the cause is
+declined, and what landed is the test that pins the rule the check watches for.
