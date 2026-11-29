@@ -1685,9 +1685,13 @@ pub const REDSHIFT_CLUSTER_SUBNET_GROUP: &str = "AWS::Redshift::ClusterSubnetGro
 /// document to a list of queues, and the one that belongs to a single queue.
 ///
 /// Neither is a resource of Amazon SQS's own — a queue's policy is its `Policy` ATTRIBUTE —
-/// so neither carries a [`return_values`] arm: the default applies and the physical
-/// resource id is the name CloudFormation generated for the resource, which is what "Ref
-/// returns the policy ID" for these types means here.
+/// so neither carries a [`return_values`] arm. What identifies one differs: a policy over a
+/// LIST of queues is identified by none of them, so the default applies and its physical
+/// resource id is the name CloudFormation generated for the resource, while the INLINE policy
+/// belongs to the ONE queue its `Queue` property names and is identified by that queue — the
+/// single part its schema declares as its primary identifier
+/// ([`super::composite_identity_properties`]), which is the queue's url and what its `Ref`
+/// returns.
 pub const SQS_QUEUE_POLICY: &str = "AWS::SQS::QueuePolicy";
 pub const SQS_QUEUE_INLINE_POLICY: &str = "AWS::SQS::QueueInlinePolicy";
 
@@ -1775,9 +1779,10 @@ pub const SNS_SUBSCRIPTION: &str = "AWS::SNS::Subscription";
 /// document to a list of topics, and the one that belongs to a single topic.
 ///
 /// Neither is a resource of Amazon SNS's own — a topic's policy is its `Policy` ATTRIBUTE —
-/// so neither carries a [`return_values`] arm: the default applies and the physical resource
-/// id is the name CloudFormation generated for the resource, exactly as it is for the two
-/// queue-policy types ([`SQS_QUEUE_POLICY`]).
+/// so neither carries a [`return_values`] arm, and what identifies one is the same division
+/// the two queue-policy types are in ([`SQS_QUEUE_POLICY`]): the policy over a LIST of topics
+/// keeps the name CloudFormation generated for the resource, while the INLINE policy belongs
+/// to the ONE topic its `TopicArn` names and is identified by that topic.
 pub const SNS_TOPIC_POLICY: &str = "AWS::SNS::TopicPolicy";
 pub const SNS_TOPIC_INLINE_POLICY: &str = "AWS::SNS::TopicInlinePolicy";
 

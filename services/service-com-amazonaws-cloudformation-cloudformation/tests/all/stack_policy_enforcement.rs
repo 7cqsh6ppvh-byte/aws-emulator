@@ -8,8 +8,10 @@
 //! the resource wins over every `Allow`, and an action no statement allows is not permitted
 //! either. A denied action does not happen — the stack keeps the template, the parameters
 //! and the resources it had — the stack settles at `UPDATE_ROLLBACK_COMPLETE`, and the
-//! protected resource's own event is `UPDATE_FAILED` naming the statement, the action and
-//! the resource. Which action a resource is held to follows from what the update would do
+//! protected resource's own event is `UPDATE_FAILED`: it names the statement, the action and
+//! the resource where a STATEMENT denied the action, and carries the fixed sentence of an
+//! implicit deny where no statement allows it (there is no statement to name then). Which
+//! action a resource is held to follows from what the update would do
 //! to it: a change that keeps its physical id is `Update:Modify`, one that replaces it is
 //! `Update:Replace`, and dropping it from the template is `Update:Delete`.
 //! `StackPolicyDuringUpdateBody` overrides the stored policy for exactly one update and is
@@ -73,8 +75,8 @@ enum Expected {
     Completed,
     Denied {
         statement: &'static str,
-        /// The action the denied resource's update plans, which is what a denial reports
-        /// where NO statement allows it (there is no statement to quote then).
+        /// The action the denied resource's update plans, which the failure message names so
+        /// a row reports which action it was holding the policy to.
         action: &'static str,
         /// The `Action` the denying statement itself carries, which is what a denial
         /// attributed to a statement reports.
@@ -476,10 +478,11 @@ async fn an_update_action_a_stack_policy_denies_does_not_happen() {
                     case.case
                 );
                 let wanted = match statement {
-                    "none" => format!(
-                        "Action denied by stack policy: No statement allows [{action}] for \
-                         resource [LogicalResourceId/{logical_id}];"
-                    ),
+                    // An IMPLICIT deny names no statement: CloudFormation reports the fixed
+                    // sentence of a stack-policy denial and nothing else. Written out rather
+                    // than read off the service's own constant, so the assertion pins the
+                    // wording.
+                    "none" => "Action not allowed by stack policy".to_string(),
                     // The statement that denied it, by its position in the document counted
                     // from one, and what THAT statement forbids.
                     index => format!(
@@ -503,7 +506,8 @@ async fn an_update_action_a_stack_policy_denies_does_not_happen() {
                 );
                 assert_eq!(
                     failed[0].2, wanted,
-                    "case {:?}: expected the denial reason {wanted:?}, got {:?}",
+                    "case {:?}: expected the denial reason {wanted:?} for the planned \
+                     {action}, got {:?}",
                     case.case, failed[0].2
                 );
                 // Nothing was asked of any resource, so what the STACK reports it failed

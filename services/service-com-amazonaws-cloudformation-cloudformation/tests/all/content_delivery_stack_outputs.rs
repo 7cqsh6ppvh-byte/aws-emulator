@@ -8,9 +8,9 @@
 //! the resource TYPE publishes, in the identifier form the OWNING service produces,
 //! including the identifiers and endpoint names that service ASSIGNS (a distribution id
 //! and the address its edge is published at, a REST API's id and its root resource id, a
-//! bucket's four DNS names). A resource type whose published attribute this service cannot
-//! compute still reports its output with a key and no value — never an invented one — so
-//! the two halves of the rule are asserted side by side.
+//! bucket's four DNS names). A read of an attribute no type publishes can never resolve, so
+//! it fails the deployment rather than reporting an output with no value or an invented one —
+//! and the two halves of the rule are asserted side by side.
 //!
 //! What the rows span: both template spellings (YAML short form and JSON long form), every
 //! CloudFront type whose `Ref` is a service-assigned id (a distribution, an origin access
@@ -123,8 +123,6 @@ enum Expect {
         described: &'static str,
         check: fn(&str) -> bool,
     },
-    /// Reported with its key and NO value, because nothing here can compute it.
-    NoValue,
 }
 
 impl Expect {
@@ -135,7 +133,6 @@ impl Expect {
             Self::Form { described, check } => {
                 (value.is_some_and(check), (*described).to_string())
             }
-            Self::NoValue => (value.is_none(), "no OutputValue at all".to_string()),
         }
     }
 }
@@ -256,8 +253,6 @@ fn cases() -> Vec<Case> {
                 "      - \"|\"\n",
                 "      - - !GetAtt Bucket.RegionalDomainName\n",
                 "        - !Ref Distribution\n",
-                "  DistributionStatus:\n",
-                "    Value: !GetAtt Distribution.Status\n",
             ),
             expected: vec![
                 ("BucketRef", Expect::Exact(BUCKET.to_string())),
@@ -339,10 +334,10 @@ fn cases() -> Vec<Case> {
                         },
                     ),
                 ),
-                // The complement: a distribution's deployment STATUS is not a return value
-                // this service computes, so the output is reported with its key and no
-                // value rather than an invented one.
-                ("DistributionStatus", Expect::NoValue),
+                // An output reading an attribute nothing publishes — a distribution's
+                // deployment STATUS is one — can never resolve, so it is no row of this
+                // table: such a read fails the deployment, which the test below and
+                // `output_attribute_reads.rs` assert.
             ],
         },
         Case {
@@ -608,5 +603,52 @@ async fn assigned_identifiers_are_unique_per_resource_and_stable_across_reads() 
         "case twin-cdn: a second read must report the identifiers the first did, \
          got {:?} then {:?}",
         reads[0], reads[1]
+    );
+}
+
+/// The other half of the rule, which keeps it honest: an output reading an attribute NO type
+/// publishes can never resolve, so the deployment is not carried through — the bucket is
+/// created, the stack fails on the read and the rollback takes it back down. (The suite that
+/// spans that rule over its own table is `output_attribute_reads.rs`.)
+#[tokio::test]
+async fn an_output_reading_an_attribute_no_type_publishes_rolls_the_stack_back() {
+    let case = "a bucket whose output reads an attribute S3 publishes nothing for";
+    let router = router();
+    let stack = "cdn-unknowable-attribute";
+    let template = concat!(
+        "Resources:\n",
+        "  Bucket:\n",
+        "    Type: AWS::S3::Bucket\n",
+        "    Properties:\n",
+        "      BucketName: cdn-unknowable-attribute-bucket\n",
+        "Outputs:\n",
+        "  BucketRef:\n",
+        "    Value: !Ref Bucket\n",
+        "  Unknowable:\n",
+        "    Value: !GetAtt Bucket.NotAnAttribute\n",
+    );
+    let (status_code, body) = create_stack(&router, stack, template, &[]).await;
+    assert_eq!(
+        status_code, 200,
+        "case {case:?}: expected CreateStack to succeed, got {status_code} {body}"
+    );
+    // Twice: a failed create owes its rollback a transition of its own.
+    wait_for_the_transition().await;
+    wait_for_the_transition().await;
+
+    let (status_code, body) = describe_stack(&router, stack).await;
+    assert_eq!(
+        status_code, 200,
+        "case {case:?}: expected DescribeStacks to succeed, got {status_code} {body}"
+    );
+    assert_eq!(
+        xml_text(&body, "StackStatus").as_deref(),
+        Some(status::ROLLBACK_COMPLETE),
+        "case {case:?}: the stack must have rolled back, got {body}"
+    );
+    assert_eq!(
+        xml_text(&body, "StackStatusReason").as_deref(),
+        Some("Requested attribute NotAnAttribute does not exist in schema for AWS::S3::Bucket"),
+        "case {case:?}: expected the unresolvable read's own reason, got {body}"
     );
 }

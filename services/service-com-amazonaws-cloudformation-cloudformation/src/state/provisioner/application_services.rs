@@ -2186,8 +2186,11 @@ pub(super) fn declared_policy_document(properties: &Value, resource_type: &str) 
 ///
 /// The policy is not a resource of Amazon SQS's own: it is the `Policy` attribute of the
 /// queues the declaration names, so this resource's deployment IS that attribute write, and
-/// a later `GetQueueAttributes` reports the rendered document. CloudFormation decides this
-/// resource's physical id (its generated name), so nothing is reported back.
+/// a later `GetQueueAttributes` reports the rendered document. Nothing is reported back
+/// because neither type's identity comes from a call: the policy over a LIST of queues keeps
+/// the name CloudFormation generated for it, and the INLINE policy is identified by the one
+/// queue it belongs to, which the declaration itself states
+/// ([`crate::state::template::composite_identity_properties`]).
 pub(super) async fn put_queue_policy(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -2981,8 +2984,8 @@ pub(super) fn policy_topic_arns(properties: &Value) -> Vec<String> {
 /// topics the declaration names, so a later `GetTopicAttributes` reports the rendered
 /// document in place of the default policy the topic came up with — which is what lets
 /// another service's publish to the topic be authorized by the grant the template declared.
-/// CloudFormation decides this resource's physical id (its generated name), so nothing is
-/// reported back.
+/// Nothing is reported back because neither type's identity comes from a call, exactly as it
+/// is for the two queue-policy types ([`put_queue_policy`]).
 pub(super) async fn put_topic_policy(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,

@@ -153,6 +153,12 @@ pub mod update_action {
 /// a resource of that stack, as the `Resource` member spells it.
 pub const RESOURCE_PREFIX: &str = "LogicalResourceId/";
 
+/// What CloudFormation reports for an update action the policy in force does not ALLOW, where
+/// no statement denies it either: the fixed sentence of an implicit deny, with no statement to
+/// name and nothing of the resource or the action in it — which is what makes it the sentence
+/// clients and tooling match on to recognise a stack-policy denial.
+pub const NOT_ALLOWED_BY_POLICY: &str = "Action not allowed by stack policy";
+
 /// The policy document member whose absence makes a body one this service cannot evaluate
 /// as a stack policy at all.
 const STATEMENT: &str = "Statement";
@@ -265,6 +271,11 @@ impl Denial {
     /// resource are that statement's own patterns rather than the change that was attempted:
     /// the reason exists to say which statement blocked the update and what it forbids, which
     /// the attempted change cannot say.
+    ///
+    /// An IMPLICIT deny — no statement denies the action and none allows it either, which is
+    /// what setting a policy leaves every resource it does not name in — has no statement to
+    /// name, and CloudFormation reports it as the fixed sentence [`NOT_ALLOWED_BY_POLICY`]
+    /// with nothing of the resource or the action in it.
     pub fn reason(&self) -> String {
         match (self.statement, &self.denying) {
             (Some(index), Some(denying)) => format!(
@@ -286,12 +297,9 @@ impl Denial {
                 self.logical_id
             ),
             // No statement denies the action and none allows it either, which is what
-            // setting a policy leaves a resource in.
-            (None, _) => format!(
-                "Action denied by stack policy: No statement allows [{}] for resource \
-                 [{RESOURCE_PREFIX}{}];",
-                self.action, self.logical_id
-            ),
+            // setting a policy leaves a resource in: there is no statement to name, so the
+            // report is the sentence CloudFormation words for exactly that.
+            (None, _) => NOT_ALLOWED_BY_POLICY.to_string(),
         }
     }
 

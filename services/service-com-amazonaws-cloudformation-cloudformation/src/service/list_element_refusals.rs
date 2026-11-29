@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A constraint a LIST's ELEMENTS break, stated the way this service states it: at the list
-//! member, quoting the list the request sent.
+//! A constraint a LIST member of a request breaks — its own length, or its ELEMENTS' — stated
+//! the way this service states it: at the list member, in the sentence CloudFormation words
+//! for it.
 //!
-//! ## The rule
+//! ## The rules
 //!
-//! The framework's constraint walk reports such a violation at the ELEMENT it found it on —
+//! **An element's constraint.** The framework's constraint walk reports such a violation at
+//! the ELEMENT it found it on —
 //! `'<list>.<1-based position>.member'`, quoting that one element — because that is where the
 //! value is. CloudFormation reports it at the list MEMBER: the subject is the value that
 //! member holds, which is the WHOLE list as the request sent it (neither sorted nor
@@ -13,19 +15,25 @@
 //! `Member must satisfy constraint: [ … ]`. So a client that matches or reports the refusal
 //! sees the member it submitted and the value it submitted for it.
 //!
-//! That is one rule about every list member of every operation, not about one filter, so it is
+//! **The LIST's own length, where CloudFormation counts it itself.** The number of TAGS a
+//! stack operation carries is a cap CloudFormation checks before it validates anything else
+//! about the request, and it reports it in a sentence of its own rather than in the
+//! framework's constraint clause ([`the_tag_cap_this_service_states_itself`]).
+//!
+//! Each is one rule about a list member of every operation, not about one filter, so both are
 //! applied here — once, over the violations the framework's own walk found — rather than in
 //! any handler: nothing below re-checks anything, and a request the framework would accept is
 //! never refused by this.
 //!
-//! The grouping, the nesting and the envelope are the tree's shared ones
+//! The grouping, the nesting and the envelope of the ELEMENT clause are the tree's shared
+//! ones
 //! ([`::service_common::validation_message::aws_validation_refusal_over_elements_stating`]);
 //! what is this service's own is the ORDER its own validator lists an enum's value set in
 //! ([`super::enum_value_set_in_the_services_own_order`] states the same order for a clause
 //! about a plain member), and the list itself, which no violation carries and only the
 //! request can answer ([`::service_common::validation::refusing_violations_with_lists`]).
 //!
-//! ## Where it is applied
+//! ## Where they are applied
 //!
 //! In the operation wrapper every request of this service passes through
 //! ([`super::query_error_envelope::RequestIdEnvelopeOperation`]), because the collecting half
@@ -102,14 +110,21 @@ collected_per_operation!(
 );
 
 /// The refusal this service states for `req` under the operation `O`, or `None` when the
-/// request breaks no constraint of a list's ELEMENTS — which leaves the framework's own
-/// answer, and this service's other wordings of it, exactly as they are.
+/// request breaks neither a constraint of a list's ELEMENTS nor the one list LENGTH
+/// CloudFormation counts itself — which leaves the framework's own answer, and this service's
+/// other wordings of it, exactly as they are.
 fn stated_from_request<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
     let (violations, lists) =
         ::service_common::validation::refusing_violations_with_lists::<O>(protocol, req);
+    // The TAG CAP first: it is the one CloudFormation states before it validates anything
+    // else about the request, so a request past it reads that sentence whatever else its
+    // lists carry.
+    if let Some(refused) = the_tag_cap_this_service_states_itself(&violations) {
+        return Some((violations, refused));
+    }
     // Only this class is reworded. Everything else — an absent required member, a bound on a
     // plain member, a value outside an enum a plain member targets — keeps the answer it has
     // today.
@@ -141,6 +156,44 @@ fn stated_from_request<O: Operation>(
             message: stated.message,
         },
     ))
+}
+
+/// The member whose list CloudFormation counts ITSELF, as the framework's constraint walk
+/// spells the path of a request's own member: the `Tags` every stack operation takes.
+const TAGS_MEMBER_PATH: &str = "tags";
+
+/// How this service names that member in its own sentence: the `Tags` the API publishes,
+/// rather than the lowerCamel path a constraint clause states a member at.
+const TAGS_MEMBER: &str = "Tags";
+
+/// CloudFormation's own refusal of a request carrying more tags than a stack operation takes,
+/// in place of the framework's constraint sentence; `None` for a request whose `Tags` member
+/// breaks no length bound.
+///
+/// The number of tags is a cap CloudFormation checks ITSELF, before it validates anything else
+/// about the request, and it reports it in a sentence of its own: the member as the API
+/// publishes it, the comparison, and the maximum — `Tags must have length less than or equal
+/// to <max>` — with none of the constraint clause's `1 validation error detected: Value …`
+/// around it and nothing of the submitted list in it. The maximum is the one the member's own
+/// declaration states, read off the violation, so the sentence cannot disagree with the list
+/// the service accepts.
+///
+/// Only that member's own LENGTH is restated. Every other member's bound — including the
+/// ELEMENTS of the same list, which the rule above states at the member — keeps the wording it
+/// has, which is what the recorded refusals of those members carry.
+fn the_tag_cap_this_service_states_itself(violations: &[Violation]) -> Option<Refused> {
+    violations.iter().find_map(|violation| {
+        if violation.path != TAGS_MEMBER_PATH {
+            return None;
+        }
+        let ViolationKind::MaxLength(max) = &violation.kind else {
+            return None;
+        };
+        Some(Refused {
+            code: VALIDATION_REFUSAL_CODE.to_string(),
+            message: format!("{TAGS_MEMBER} must have length less than or equal to {max}"),
+        })
+    })
 }
 
 /// The requirement a clause stated at `collection` nests: the element shape's whole declared

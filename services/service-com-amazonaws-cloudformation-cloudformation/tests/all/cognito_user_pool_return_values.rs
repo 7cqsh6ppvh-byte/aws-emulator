@@ -8,9 +8,8 @@
 //! ARN or its physical id — the three CloudFormation's uniform naming already answers — is
 //! computed from the resource's OWN identity in the form the service that owns the type
 //! publishes for it.** So every output of a stack whose deployment completed carries an
-//! `OutputValue`: an output is reported without one only where the expression names
-//! something this emulator does not hold, and a published attribute of a declared resource
-//! is never that.
+//! `OutputValue`, and a read of an attribute the type does not publish at all — which can
+//! never resolve — fails the deployment instead of publishing an output with no value.
 //!
 //! The reported case is an `AWS::Cognito::UserPool` whose `ProviderName` an output
 //! published: `Fn::GetAtt` answered nothing for it, so `DescribeStacks` reported that
@@ -253,6 +252,54 @@ async fn deploy(case: &Case, body: &str) -> String {
     response
 }
 
+/// [`deploy`] for a template CloudFormation cannot carry through: the create is accepted, the
+/// deployment fails and ROLLS BACK, and the settled stack's `DescribeStacks` body is answered.
+///
+/// Twice past the transition: a failed create owes its rollback a transition of its own past
+/// the one the create itself took.
+async fn deploy_failing(case: &Case, body: &str) -> String {
+    let router = router();
+    let (status_code, response) = call_in(
+        &router,
+        case.region,
+        "CreateStack",
+        &[
+            member("StackName", case.stack_name),
+            member("TemplateBody", body),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status_code, 200,
+        "case {:?}: expected HTTP 200 from CreateStack, got {status_code} with body \
+         {response}",
+        case.case
+    );
+    wait_for_the_transition().await;
+    wait_for_the_transition().await;
+    let (status_code, response) = call_in(
+        &router,
+        case.region,
+        "DescribeStacks",
+        &[member("StackName", case.stack_name)],
+    )
+    .await;
+    assert_eq!(
+        status_code, 200,
+        "case {:?}: expected DescribeStacks to answer, got {status_code} with body \
+         {response}",
+        case.case
+    );
+    assert_eq!(
+        xml_text(&response, "StackStatus").as_deref(),
+        Some(status::ROLLBACK_COMPLETE),
+        "case {:?}: expected the stack to roll back to {:?}, got body {response}",
+        case.case,
+        status::ROLLBACK_COMPLETE
+    );
+    response
+}
+
 #[tokio::test]
 async fn every_published_user_pool_attribute_resolves_in_a_stacks_outputs() {
     let attributes = published_attribute_names(USER_POOL);
@@ -329,9 +376,11 @@ async fn every_published_user_pool_attribute_resolves_in_a_stacks_outputs() {
 
 /// The other half of the rule: an attribute the type does NOT publish — and that
 /// CloudFormation's uniform `Arn`/`Id`/`Name` naming does not answer, and no property
-/// declares — resolves to nothing, so the catalogue is not a blanket "every name answers".
+/// declares — can never resolve, so the catalogue is not a blanket "every name answers": the
+/// deployment that reads one cannot be carried through, and the stack rolls back reporting the
+/// read CloudFormation could not resolve.
 #[tokio::test]
-async fn an_attribute_the_type_does_not_publish_resolves_to_nothing() {
+async fn an_attribute_the_type_does_not_publish_fails_the_deployment() {
     let case = Case {
         case: "a near miss of the published ProviderName",
         stack_name: "cognito-pool-near-miss",
@@ -356,36 +405,24 @@ async fn an_attribute_the_type_does_not_publish_resolves_to_nothing() {
     })
     .to_string();
 
-    let response = deploy(&case, &body).await;
-    let outputs = wire_outputs(&response);
-    // The pool's own identity, as the same response reports it: the id Amazon Cognito minted,
-    // which is what every published attribute of the pool is read off.
-    let pool = output_for(&outputs, REF_KEY)
-        .and_then(|output| output.value.clone())
-        .unwrap_or_else(|| {
-            panic!(
-                "case {:?}: expected the stack to publish Ref of the pool, got {outputs:?}",
-                case.case
-            )
-        });
-    let published = output_for(&outputs, "Published").and_then(|output| output.value.clone());
+    let response = deploy_failing(&case, &body).await;
+    // The stack reports the read it could not resolve, naming the attribute and the type
+    // whose schema does not declare it — and publishes no outputs at all, the rollback having
+    // taken the pool back down.
+    let reason = xml_text(&response, "StackStatusReason").unwrap_or_default();
     assert_eq!(
-        published.as_deref(),
-        Some(expected("ProviderName", case.region, &pool).as_str()),
-        "case {:?}: expected the published attribute to resolve, got {published:?}",
+        reason,
+        format!(
+            "Requested attribute {UNPUBLISHED_ATTRIBUTE} does not exist in schema for \
+             {USER_POOL}"
+        ),
+        "case {:?}: expected the unresolvable read's own reason, got {reason:?}",
         case.case
     );
-    let near_miss = output_for(&outputs, "NearMiss").unwrap_or_else(|| {
-        panic!(
-            "case {:?}: expected the declared output to be reported, got {outputs:?}",
-            case.case
-        )
-    });
+    let outputs = wire_outputs(&response);
     assert!(
-        near_miss.value.is_none(),
-        "case {:?}: expected {UNPUBLISHED_ATTRIBUTE:?}, which {USER_POOL} does not \
-         publish, to carry no OutputValue, got {:?}",
-        case.case,
-        near_miss.value
+        outputs.is_empty(),
+        "case {:?}: expected a rolled-back stack to publish no outputs, got {outputs:?}",
+        case.case
     );
 }

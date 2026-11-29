@@ -56,13 +56,19 @@ struct ControlPlane {
 
 /// The control planes the table drives: the service's own regional endpoint, and a bare
 /// loopback listener in another region — the two forms a request actually arrives on.
+///
+/// The loopback PORT is one below the range the kernel hands an ephemeral listener from
+/// (32768 and up on Linux): nothing binds this authority — it is the `Host` a case addresses
+/// the emulator at — and the cases below assert that the data endpoint is NOT it, so a port
+/// the OS could hand this service's own data listener would make that assertion fail for a
+/// reason that is nothing to do with what it is about.
 const CONTROL_PLANES: &[ControlPlane] = &[
     ControlPlane {
         authority: "kinesisvideo.us-east-1.amazonaws.com",
         region: "us-east-1",
     },
     ControlPlane {
-        authority: "127.0.0.1:35573",
+        authority: "127.0.0.1:9573",
         region: "eu-west-2",
     },
 ];

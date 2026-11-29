@@ -1829,6 +1829,19 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         COGNITO_IDENTITY_POOL_PRINCIPAL_TAG => &["IdentityPoolId", "IdentityProviderName"],
         ACMPCA_PERMISSION => &["CertificateAuthorityArn", "Principal"],
         GLUE_TABLE_OPTIMIZER => &["CatalogId", "DatabaseName", "TableName", "Type"],
+        // The two INLINE policy types, each identified by the ONE resource whose policy it is:
+        // an `AWS::SQS::QueueInlinePolicy` by the `Queue` it belongs to, which is that queue's
+        // url, and an `AWS::SNS::TopicInlinePolicy` by the `TopicArn` of its topic. Neither is
+        // a resource of the owning service — the policy IS that resource's `Policy` attribute
+        // ([`crate::state::provisioner::application_services`] writes it) — so the type
+        // declares no name and nothing mints an id for one: what identifies the policy is the
+        // resource it is on, which is the single part its schema declares as its primary
+        // identifier and what its `Ref` returns. The PLURAL policy types beside them
+        // (`AWS::SQS::QueuePolicy`'s `Queues`, `AWS::SNS::TopicPolicy`'s `Topics`) may name
+        // several resources, so no one of them identifies the policy and those keep the
+        // generated id ([`SQS_QUEUE_POLICY`]).
+        SQS_QUEUE_INLINE_POLICY => &["Queue"],
+        SNS_TOPIC_INLINE_POLICY => &["TopicArn"],
         // An `AWS::LakeFormation::DataCellsFilter` is
         // `<TableCatalogId>|<DatabaseName>|<TableName>|<Name>`: a filter is a resource OF a
         // catalog table, which `CreateDataCellsFilter`, `GetDataCellsFilter` and
@@ -2806,11 +2819,75 @@ pub fn unresolved_attributes(
 ) -> BTreeMap<String, (String, String)> {
     let mut unresolved = BTreeMap::new();
     for declared in &template.resources {
-        if let Some(read) = missing_attribute(&declared.properties, scope, 0, budget) {
+        if let Some(read) = missing_attribute(&declared.properties, scope, 0, budget, is_unpublished)
+        {
             unresolved.insert(declared.logical_id.clone(), read);
         }
     }
     unresolved
+}
+
+/// The FIRST `Fn::GetAtt` of a template's OUTPUTS naming an attribute that can never resolve,
+/// as `(logical id, attribute)`; `None` for a template whose outputs read only attributes the
+/// resources they name answer.
+///
+/// `Fn::GetAtt` "returns the value of an attribute from a resource in the template", and which
+/// attributes a resource has is a property of its TYPE's schema: a read naming an attribute
+/// neither the resource ANSWERS nor its type's published set declares can never resolve,
+/// whatever the resources do, so the deployment that carries it cannot be carried through and
+/// CloudFormation reports it in its own words ([`unsupported_attribute_reason`]) at the stage
+/// the outputs would be installed
+/// ([`crate::state::StoredStack::unknown_output_attribute_failure`]).
+///
+/// The OUTPUTS are what this is asked of, because a read inside a RESOURCE's declaration is
+/// judged where that resource is created ([`unresolved_attributes`]), against the records as
+/// they then stand — which is where an attribute that had merely not landed yet gets its
+/// value. An output is evaluated with no resource to fail, so the failure is the deployment's,
+/// and it is reported where the outputs would be installed: the resources the template
+/// declares are created first and the failed operation then rolls back, taking them down
+/// again.
+///
+/// Judged against what a resource of the TYPE can answer at all rather than against what one
+/// record carries right now ([`is_not_an_attribute_of_the_type`]) for that same reason: an
+/// output reading an attribute a resource of this deployment has not published YET is reading
+/// a value that is about to exist, and only a read no resource of the type could ever answer
+/// is one that cannot resolve.
+/// Walked over the same shape and charged to the same budget as every other pass over a
+/// template's values. The output's VALUE is what is walked: an output's export NAME "must not
+/// depend on any resources", which the stage that reads the template refuses outright
+/// ([`crate::state::template_validation`]), so no attribute read can reach a deployment from
+/// there. An output the stack does not HAVE is not judged at
+/// all, and neither is the untaken branch of an `Fn::If` ([`missing_attribute`]): the
+/// deployment evaluates neither, so a read inside one is no read of the deployment's.
+pub fn unknown_output_attribute(
+    template: &Template,
+    scope: &Scope<'_>,
+    budget: &mut Budget,
+) -> Option<(String, String)> {
+    for declared in &template.outputs {
+        // Only an output the stack HAS is evaluated: one the template declares under a
+        // `Condition` that evaluates false is not one of them ("output values that are
+        // conditionally created"), so a read inside it is a read the deployment never makes.
+        // The same gate [`evaluate_outputs`] reports an output through, read the same way —
+        // a condition this module cannot evaluate leaves the output judged, exactly as it
+        // leaves it reported.
+        let reported = declared.condition.as_deref().is_none_or(|condition| {
+            condition_holds(condition, scope, 0, budget).unwrap_or(true)
+        });
+        if !reported {
+            continue;
+        }
+        if let Some(read) = missing_attribute(
+            &declared.value,
+            scope,
+            0,
+            budget,
+            is_not_an_attribute_of_the_type,
+        ) {
+            return Some(read);
+        }
+    }
+    None
 }
 
 /// The properties of each resource of `template` whose stated value READS an attribute that
@@ -2860,6 +2937,11 @@ pub fn deferred_property_reads(
 /// "which is an `Fn::GetAtt` by another spelling"
 /// ([`super::substitution_names`] reads the variables of one).
 ///
+/// An `Fn::If` is read down the branch its CONDITION chooses, as every other pass over a
+/// template's values reads one ([`missing_attribute`] does the same): the other branch is no
+/// part of the value the declaration states, so a read inside it is no read of this
+/// declaration's and nothing is withheld for it.
+///
 /// Walked over the same document shape every other evaluation walks, and charged to the same
 /// budget, so a declaration cannot drive this deeper or longer than its own evaluation.
 fn reads_an_unpublished_attribute(
@@ -2873,6 +2955,16 @@ fn reads_an_unpublished_attribute(
     }
     match value {
         Value::Object(members) => {
+            // The branch the condition CHOOSES is the value the declaration states, so the
+            // other branch is no read of this declaration's at all — the same reading
+            // [`missing_attribute`] and [`resolved_value`] give an `Fn::If`.
+            if let Some(argument) = members.get(FN_IF).filter(|_| members.len() == 1) {
+                return super::chosen_branch(argument, scope, depth, budget).is_some_and(
+                    |chosen| {
+                        reads_an_unpublished_attribute(chosen, scope, depth + 1, budget)
+                    },
+                );
+            }
             if let Some(argument) = members.get("Fn::GetAtt").filter(|_| members.len() == 1) {
                 if let Some((logical_id, attribute)) = named_attribute(argument) {
                     if is_unpublished(scope, &logical_id, &attribute) {
@@ -2881,7 +2973,7 @@ fn reads_an_unpublished_attribute(
                 }
             }
             if let Some(argument) = members.get(FN_SUB).filter(|_| members.len() == 1) {
-                if substituted_missing_attribute(argument, scope).is_some() {
+                if substituted_missing_attribute(argument, scope, is_unpublished).is_some() {
                     return true;
                 }
             }
@@ -2906,14 +2998,58 @@ fn is_unpublished(scope: &Scope<'_>, logical_id: &str, attribute: &str) -> bool 
         .is_some_and(|resource| !publishes_attribute(&resource.attributes, attribute))
 }
 
-/// The FIRST attribute read of `value` naming an attribute the resource it names does not
-/// publish, as `(logical id, attribute)`.
+/// Whether the read of `attribute` off the resource `logical_id` of `scope` can never
+/// resolve: the resource ANSWERS no such attribute, and its type's published set does not
+/// declare one either — so no state of that resource could answer it.
+///
+/// This is the question [`is_unpublished`] is not: that one asks what one resource carries
+/// RIGHT NOW, which is also `false` for an attribute whose value has merely not landed yet,
+/// while this one asks what a resource of the TYPE can answer AT ALL
+/// ([`published_attribute_names`]).
+///
+/// `false` wherever this emulator cannot answer it, which is what keeps every other read
+/// deployable: a logical id the scope does not know, a type whose published attributes it
+/// carries no catalogue of, an attribute the resource's own record ANSWERS (the uniform
+/// `Arn`/`Id`/`Name` names every type answers among them, which
+/// [`conventional_attributes`](super::conventional_attributes) documents as deliberately
+/// wider than any one type's published set), and a DOTTED read — one element of a
+/// list-valued attribute, or a nested stack's `Outputs.<key>` — whose path is not an
+/// attribute name the catalogue holds.
+fn is_not_an_attribute_of_the_type(
+    scope: &Scope<'_>,
+    logical_id: &str,
+    attribute: &str,
+) -> bool {
+    if attribute.contains('.') {
+        return false;
+    }
+    let Some(resource) = scope.resources.get(logical_id) else {
+        return false;
+    };
+    if publishes_attribute(&resource.attributes, attribute) {
+        return false;
+    }
+    let published = published_attribute_names(&resource.resource_type);
+    !published.is_empty() && !published.contains(&attribute)
+}
+
+/// The FIRST attribute read of `value` that `judge` answers for, as `(logical id, attribute)`.
 ///
 /// Both spellings an attribute is read in, exactly as [`reads_an_unpublished_attribute`]
 /// counts them: an `Fn::GetAtt`, and the `${Name.Attribute}` of an `Fn::Sub` source, "which
 /// is an `Fn::GetAtt` by another spelling". A read the deferral withholds a resource FOR has
 /// to be a read this can report once the records are settled, or the resource is created with
 /// the member that read left out instead of failing on it.
+///
+/// `judge` is which reads are being looked for, so the ONE walk serves both questions asked of
+/// a template's attribute reads: an attribute the named resource does not carry YET
+/// ([`is_unpublished`]) and one its TYPE does not publish at all
+/// ([`is_not_an_attribute_of_the_type`]).
+///
+/// An `Fn::If` is walked down the branch its CONDITION chooses, exactly as
+/// [`resolved_value`] resolves one: the other branch is no part of the value the template
+/// really states, so a read inside it is a read the deployment never makes. A condition this
+/// module cannot decide chooses no branch, so neither is judged.
 ///
 /// Walked over the same document shape every other evaluation walks, and charged to the same
 /// budget, so a declaration cannot drive this deeper or longer than its own evaluation.
@@ -2922,6 +3058,7 @@ fn missing_attribute(
     scope: &Scope<'_>,
     depth: usize,
     budget: &mut Budget,
+    judge: fn(&Scope<'_>, &str, &str) -> bool,
 ) -> Option<(String, String)> {
     if depth > MAX_INTRINSIC_DEPTH {
         return None;
@@ -2929,35 +3066,40 @@ fn missing_attribute(
     budget.spend(1)?;
     match value {
         Value::Object(members) => {
+            if let Some(argument) = members.get(FN_IF).filter(|_| members.len() == 1) {
+                let chosen = super::chosen_branch(argument, scope, depth, budget)?;
+                return missing_attribute(chosen, scope, depth + 1, budget, judge);
+            }
             if let Some(argument) = members.get("Fn::GetAtt").filter(|_| members.len() == 1) {
                 if let Some((logical_id, attribute)) = named_attribute(argument) {
-                    if is_unpublished(scope, &logical_id, &attribute) {
+                    if judge(scope, &logical_id, &attribute) {
                         return Some((logical_id, attribute));
                     }
                 }
             }
             if let Some(argument) = members.get(FN_SUB).filter(|_| members.len() == 1) {
-                if let Some(read) = substituted_missing_attribute(argument, scope) {
+                if let Some(read) = substituted_missing_attribute(argument, scope, judge) {
                     return Some(read);
                 }
             }
             members
                 .values()
-                .find_map(|member| missing_attribute(member, scope, depth + 1, budget))
+                .find_map(|member| missing_attribute(member, scope, depth + 1, budget, judge))
         }
         Value::Array(items) => items
             .iter()
-            .find_map(|item| missing_attribute(item, scope, depth + 1, budget)),
+            .find_map(|item| missing_attribute(item, scope, depth + 1, budget, judge)),
         _ => None,
     }
 }
 
-/// The FIRST `${Name.Attribute}` variable of one `Fn::Sub` argument naming an attribute the
-/// resource it names does not publish — the `Fn::Sub` half of [`missing_attribute`], read off
-/// the source string the same way [`reads_an_unpublished_attribute`] reads it.
+/// The FIRST `${Name.Attribute}` variable of one `Fn::Sub` argument `judge` answers for — the
+/// `Fn::Sub` half of [`missing_attribute`], read off the source string the same way
+/// [`reads_an_unpublished_attribute`] reads it.
 fn substituted_missing_attribute(
     argument: &Value,
     scope: &Scope<'_>,
+    judge: fn(&Scope<'_>, &str, &str) -> bool,
 ) -> Option<(String, String)> {
     let source = match argument {
         Value::String(source) => Some(source.as_str()),
@@ -2969,7 +3111,7 @@ fn substituted_missing_attribute(
             .as_deref()
             .and_then(|path| path.split_once('.'))
             .map(|(_, attribute)| attribute.to_string())?;
-        is_unpublished(scope, &name, &attribute).then_some((name, attribute))
+        judge(scope, &name, &attribute).then_some((name, attribute))
     })
 }
 

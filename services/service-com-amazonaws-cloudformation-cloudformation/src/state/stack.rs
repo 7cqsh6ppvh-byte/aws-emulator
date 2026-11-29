@@ -841,6 +841,75 @@ impl StoredStack {
         Some(super::stack_outputs::no_output_named(reference))
     }
 
+    /// The reason the deployment in flight CANNOT BE CARRIED THROUGH because one of its
+    /// OUTPUTS reads an attribute that can never resolve, or `None` when every output read is
+    /// one the resource it names answers.
+    ///
+    /// `Fn::GetAtt` "returns the value of an attribute from a resource in the template", and
+    /// which attributes a resource has is a property of its TYPE's schema
+    /// ([`template::unknown_output_attribute`] judges the reads against it), so a read naming
+    /// an attribute neither the resource answers nor its type's published set declares can
+    /// never resolve and the deployment has no value to publish for that output.
+    ///
+    /// Asked where the outputs would be INSTALLED — after the deployment's own resources have
+    /// been created and before anything is taken down — because that is when CloudFormation
+    /// evaluates them: the resources the template declares are created first and the failed
+    /// operation then rolls back, taking them down again, which is what the event stream of
+    /// such a stack records. Judged over the records as they then stand for the same reason,
+    /// since an attribute the owning service fills in as it brings a resource up is published
+    /// only once it has.
+    ///
+    /// Reported in CloudFormation's own words for an attribute a type's schema does not
+    /// declare ([`template::unsupported_attribute_reason`]), around the type of the resource
+    /// the read names, since no resource is what went wrong.
+    pub fn unknown_output_attribute_failure(&self) -> Option<String> {
+        self.unknown_output_attribute_failure_over(&self.current_resources())
+    }
+
+    /// [`Self::unknown_output_attribute_failure`] over the records `resources` rather than the
+    /// ones the stack holds — for the deployment WALK, which asks the question with the records
+    /// the owning services have just answered in hand and before anything is taken down
+    /// ([`super::exports::ExportPublication`]).
+    ///
+    /// Nothing is reported while this operation is still WAITING on a resource: a declaration
+    /// whose attributes the owning service fills in as it brings the resource up publishes
+    /// none of them until it has, so a read of one is a value that is about to exist rather
+    /// than one that cannot resolve.
+    pub fn unknown_output_attribute_failure_over(
+        &self,
+        resources: &[StoredResource],
+    ) -> Option<String> {
+        if !self.open_stabilisations().is_empty() {
+            return None;
+        }
+        let (declared, parameters) = self.template_scope()?;
+        let deployment = self.pending_deployment.as_ref()?;
+        let in_force: BTreeMap<String, StoredResource> = resources
+            .iter()
+            .map(|resource| (resource.logical_id.clone(), resource.clone()))
+            .collect();
+        let parameter_types = ssm_parameters::parameter_types_in_force(&declared);
+        let mut budget = template::Budget::new();
+        let scope = template::Scope {
+            stack: template::StackScope {
+                region: &self.region,
+                stack_name: &self.stack_name,
+                stack_id: &self.stack_id,
+                notification_arns: &self.notification_arns,
+            },
+            parameters: &parameters,
+            parameter_types: &parameter_types,
+            resources: &in_force,
+            mappings: &declared.mappings,
+            conditions: &declared.conditions,
+            imports: &deployment.imports,
+            stack_outputs: &deployment.stack_outputs,
+        };
+        let (named, attribute) =
+            template::unknown_output_attribute(&declared, &scope, &mut budget)?;
+        Some(self.unresolved_read_reason_over(resources, &named, &attribute))
+    }
+
     /// Redirect the PENDING transition to a FAILURE: the terminal status the operation in
     /// flight settles to, and the reason that status carries.
     ///
@@ -1134,8 +1203,20 @@ impl StoredStack {
     /// What a resource's declaration reading `attribute` of the resource `named` fails with
     /// ([`Self::resolve_deferred_declarations`] words every unresolved read through this).
     fn unresolved_read_reason(&self, named: &str, attribute: &str) -> String {
-        let records = self.current_resources();
-        let record = records
+        self.unresolved_read_reason_over(&self.current_resources(), named, attribute)
+    }
+
+    /// [`Self::unresolved_read_reason`] over the records `resources` rather than the ones the
+    /// stack holds — for a caller that judged the read against a set of its own
+    /// ([`Self::unknown_output_attribute_failure_over`]), so the reason names the TYPE of the
+    /// record that judgement saw.
+    fn unresolved_read_reason_over(
+        &self,
+        resources: &[StoredResource],
+        named: &str,
+        attribute: &str,
+    ) -> String {
+        let record = resources
             .iter()
             .find(|resource| resource.logical_id == named);
         let answered = record

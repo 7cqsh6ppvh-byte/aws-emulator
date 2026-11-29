@@ -7,9 +7,9 @@
 //! `Output` as a COMPLETE pair — an `OutputKey` AND its resolved `OutputValue` — and the
 //! value of a `Ref`/`Fn::GetAtt` output is the return value the resource TYPE publishes,
 //! in the identifier and ARN form the owning API's model fixes, so a client that deploys
-//! a template can read the identifiers of what it just created. An expression whose value
-//! nothing here can compute is reported with its key and NO value instead of an invented
-//! one.
+//! a template can read the identifiers of what it just created. An expression that can never
+//! resolve — a read of an attribute nothing publishes — fails the deployment instead of
+//! publishing an invented value or a key with none.
 //!
 //! Every resource these rows declare is really created in the Amazon Bedrock AgentCore
 //! control plane the stack calls (`state::provisioner::bedrock_agentcore_gateways`), which
@@ -69,9 +69,6 @@ enum Expect {
         segment: &'static str,
         label: &'static str,
     },
-    /// The output is reported (its key is there) and carries NO value, because nothing
-    /// here can compute the expression.
-    NoValue,
 }
 
 impl Expect {
@@ -104,7 +101,6 @@ impl Expect {
                     ),
                 )
             }
-            Self::NoValue => (value.is_none(), "no OutputValue at all".to_string()),
         }
     }
 }
@@ -236,33 +232,6 @@ fn cases() -> Vec<Case> {
                 ("InterpreterRef", Expect::IdLabelled("agentcoreunnamedAnon")),
             ],
         },
-        Case {
-            // The complement, which keeps the rule honest: an attribute NOTHING here
-            // publishes is reported with its key and no value. A sandbox's RUNNING state
-            // is one — `Status` is no property of either type's return values.
-            case: "an attribute nothing publishes carries no value",
-            stack_name: "agentcore-unknowable",
-            template: concat!(
-                "Resources:\n",
-                "  Interpreter:\n",
-                "    Type: AWS::BedrockAgentCore::CodeInterpreter\n",
-                "    Properties:\n",
-                // A name of its own: one code interpreter per name, so a row cannot
-                // re-declare the name an earlier row's stack already holds.
-                "      Name: silentInterpreter\n",
-                "      NetworkConfiguration:\n",
-                "        NetworkMode: SANDBOX\n",
-                "Outputs:\n",
-                "  InterpreterId:\n",
-                "    Value: !GetAtt Interpreter.CodeInterpreterId\n",
-                "  Status:\n",
-                "    Value: !GetAtt Interpreter.Status\n",
-            ),
-            expected: vec![
-                ("InterpreterId", Expect::Id("silentInterpreter")),
-                ("Status", Expect::NoValue),
-            ],
-        },
     ]
 }
 
@@ -376,5 +345,56 @@ async fn agentcore_sandbox_identifiers_are_unique_per_resource_and_stable_across
         first,
         "case \"two code interpreters\": a second read must report the same identifier, got \
          {again:?}"
+    );
+}
+
+/// The complement, which keeps the rule honest: an output reading an attribute NOTHING here
+/// publishes — a sandbox's RUNNING state, which is no part of either type's return values —
+/// can never resolve, so CloudFormation does not carry the deployment through: the sandbox is
+/// created, the stack fails on the read and the rollback takes it back down.
+#[tokio::test]
+async fn an_output_reading_an_attribute_nothing_publishes_rolls_the_stack_back() {
+    let case = "an attribute nothing publishes fails the deployment";
+    let router = router();
+    let template = concat!(
+        "Resources:\n",
+        "  Interpreter:\n",
+        "    Type: AWS::BedrockAgentCore::CodeInterpreter\n",
+        "    Properties:\n",
+        "      Name: silentInterpreter\n",
+        "      NetworkConfiguration:\n",
+        "        NetworkMode: SANDBOX\n",
+        "Outputs:\n",
+        "  InterpreterId:\n",
+        "    Value: !GetAtt Interpreter.CodeInterpreterId\n",
+        "  Status:\n",
+        "    Value: !GetAtt Interpreter.Status\n",
+    );
+    let (status_code, body) = create_stack(&router, "agentcore-unknowable", template, &[]).await;
+    assert_eq!(
+        status_code, 200,
+        "case {case:?}: expected CreateStack to succeed, got {status_code} {body}"
+    );
+    // Twice: a failed create owes its rollback a transition of its own.
+    wait_for_the_transition().await;
+    wait_for_the_transition().await;
+
+    let (status_code, body) = describe_stack(&router, "agentcore-unknowable").await;
+    assert_eq!(
+        status_code, 200,
+        "case {case:?}: expected DescribeStacks to succeed, got {status_code} {body}"
+    );
+    assert_eq!(
+        xml_text(&body, "StackStatus").as_deref(),
+        Some(status::ROLLBACK_COMPLETE),
+        "case {case:?}: the stack must have rolled back, got {body}"
+    );
+    assert_eq!(
+        xml_text(&body, "StackStatusReason").as_deref(),
+        Some(
+            "Requested attribute Status does not exist in schema for \
+             AWS::BedrockAgentCore::CodeInterpreter"
+        ),
+        "case {case:?}: expected the unresolvable read's own reason, got {body}"
     );
 }

@@ -323,7 +323,7 @@ impl StoredStack {
     }
 }
 
-/// The pre-condition on PUBLISHING a deployment's exports, as the DEPLOYMENT WALK asks it:
+/// The pre-condition on PUBLISHING a deployment's OUTPUTS, as the DEPLOYMENT WALK asks it:
 /// the store, the Region and the stack, so the walk can ask what the records the owning
 /// services have just answered would publish.
 ///
@@ -376,7 +376,13 @@ impl ExportPublication {
     }
 
     /// What the deployment cannot be carried through for, over the records `resources` the
-    /// walk has in hand, or `None` where its exports can be installed.
+    /// walk has in hand, or `None` where its outputs can be published.
+    ///
+    /// Two questions are asked at this one stage, because both are about the OUTPUTS the
+    /// deployment would install: one of them reading an attribute the type of the resource it
+    /// names does not publish
+    /// ([`StoredStack::unknown_output_attribute_failure`]), and the exports the set of them
+    /// would publish ([`StoredStack::export_publication_refusal`]).
     ///
     /// TAKES THE STORE LOCK, and answers without holding it: the exports in force and the
     /// cross-stack index are the store's, and the outputs this deployment would publish are
@@ -391,6 +397,9 @@ impl ExportPublication {
         let publishers = store.exporting_stacks(&self.region);
         let importers = store.importers_by_export(&self.region);
         let stack = store.resolve(&self.region, &self.stack_id)?;
+        if let Some(reason) = stack.unknown_output_attribute_failure_over(resources) {
+            return Some(reason);
+        }
         let deploying = published(&stack.outputs_over(resources)?);
         stack.export_publication_refusal(&deploying, &publishers, &importers)
     }

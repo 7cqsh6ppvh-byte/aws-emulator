@@ -19,6 +19,13 @@
 //! row is left exactly as declared, the same way every other catalogue of a type's schema
 //! facts here is deliberately partial ([`crate::state::property_validation`] says so in
 //! full).
+//!
+//! What a type's own HANDLER then does about a read-only property it was handed is that
+//! handler's, and the two answers are both recorded: most ignore it, and one that REFUSES the
+//! declaration for carrying it is named in [`REFUSED_READ_ONLY_PROPERTIES`] — such a property
+//! is left in the document so the handler has it to refuse
+//! ([`crate::state::provisioning::model_validation`] words that refusal), since dropping it
+//! would deploy a declaration the real service does not.
 
 use ::serde_json::Value;
 
@@ -76,6 +83,19 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
             crate::state::provisioner::lake_formation_permissions::RESOURCE_IDENTIFIER_PROPERTY,
         ],
     },
+    // `AWS::SQS::Queue`: the two values Amazon SQS computes for a queue — the `QueueUrl` it
+    // serves the queue at, which is also this type's primary identifier, and the `Arn` built
+    // from it. Neither is a member of `CreateQueue` or `SetQueueAttributes`: a queue's
+    // properties ARE its settable attributes, and these two are answered by a read of the
+    // queue instead ([`crate::state::provisioner::application_services`] maps the rest).
+    // `QueueUrl` is the one this emulator records a handler REFUSING
+    // ([`REFUSED_READ_ONLY_PROPERTIES`]), so it stays in the document for that refusal to be
+    // made of; the ARN is ignored, and the queue is created as though the declaration had not
+    // carried it.
+    ReadOnlyProperties {
+        resource_type: super::SQS_QUEUE,
+        read_only: &[SQS_QUEUE_ARN, SQS_QUEUE_URL],
+    },
     // `AWS::SecretsManager::Secret`, `AWS::SecretsManager::ResourcePolicy` and
     // `AWS::SecretsManager::RotationSchedule` each publish ONE read-only property, `Id`: the
     // ARN Secrets Manager assigns the secret, which the type's own "Return values" section
@@ -116,6 +136,27 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
 /// The one read-only property the `AWS::SecretsManager::*` types above publish.
 const SECRETSMANAGER_ID: &str = "Id";
 
+/// The two values Amazon SQS computes for a queue, which `AWS::SQS::Queue` publishes as its
+/// read-only properties: the url that service serves the queue at and the ARN built from it.
+const SQS_QUEUE_URL: &str = "QueueUrl";
+const SQS_QUEUE_ARN: &str = "Arn";
+
+/// The read-only properties a type's own HANDLER REFUSES a declaration for, rather than
+/// ignoring — one row per type that has any.
+///
+/// A read-only property reaches no call of the type either way ([`without_read_only`] says
+/// why), so whether the handler validates the model it was handed for one is the HANDLER's
+/// own behaviour and cannot be derived from the schema: `AWS::SQS::Queue`'s handler refuses a
+/// declaration that states the queue's own `QueueUrl` — the identity of a queue its create
+/// would mint — while it ignores the `Arn` beside it. So this is stated per type, the same way
+/// every other per-type fact about a provider is, and a type with no row ignores every
+/// read-only property it carries.
+///
+/// A property named here must be one its type's row above carries: it is read-only first, and
+/// refused second, which `a_refused_read_only_property_is_one_the_type_publishes` holds the
+/// rows to.
+pub const REFUSED_READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[(super::SQS_QUEUE, &[SQS_QUEUE_URL])];
+
 /// The properties of `resource_type` its schema marks read-only ([`READ_ONLY_PROPERTIES`]),
 /// and the empty set for a type with no row.
 pub fn read_only_properties(resource_type: &str) -> &'static [&'static str] {
@@ -123,6 +164,15 @@ pub fn read_only_properties(resource_type: &str) -> &'static [&'static str] {
         .iter()
         .find(|row| row.resource_type == resource_type)
         .map_or(&[], |row| row.read_only)
+}
+
+/// The read-only properties of `resource_type` its own handler REFUSES a declaration for
+/// ([`REFUSED_READ_ONLY_PROPERTIES`]), and the empty set for a type with no row.
+pub fn refused_read_only_properties(resource_type: &str) -> &'static [&'static str] {
+    REFUSED_READ_ONLY_PROPERTIES
+        .iter()
+        .find(|(row_type, _)| *row_type == resource_type)
+        .map_or(&[], |(_, refused)| *refused)
 }
 
 /// `properties` as the document the owning service is asked to apply: the declaration
@@ -134,6 +184,11 @@ pub fn read_only_properties(resource_type: &str) -> &'static [&'static str] {
 /// carries the OWNING service's own, which is what every reader of the resource then
 /// reports.
 ///
+/// One read-only member is KEPT: the one its type's own handler refuses a declaration for
+/// ([`REFUSED_READ_ONLY_PROPERTIES`]). That handler never sends it anywhere either — it makes
+/// no call at all — but the document it validates is the one the declaration stated, so the
+/// member it refuses has to still be in it.
+///
 /// A document that is not an object carries no member to drop, and a type with no row keeps
 /// every member exactly as declared.
 pub fn without_read_only(resource_type: &str, properties: Value) -> Value {
@@ -141,13 +196,16 @@ pub fn without_read_only(resource_type: &str, properties: Value) -> Value {
     if read_only.is_empty() {
         return properties;
     }
+    let refused = refused_read_only_properties(resource_type);
     let Value::Object(declared) = properties else {
         return properties;
     };
     Value::Object(
         declared
             .into_iter()
-            .filter(|(property, _)| !read_only.contains(&property.as_str()))
+            .filter(|(property, _)| {
+                !read_only.contains(&property.as_str()) || refused.contains(&property.as_str())
+            })
             .collect(),
     )
 }
@@ -214,6 +272,68 @@ mod tests {
                 &deployed, applied,
                 "case {case:?}: expected the document the deployment applies, got {deployed:?}"
             );
+        }
+    }
+
+    /// RULE: a read-only member its type's own handler REFUSES a declaration for is kept in
+    /// the document that handler validates, while every other read-only member of the same
+    /// type is dropped from it.
+    ///
+    /// The rows span what the rule generalises over: which of the type's read-only members the
+    /// declaration carries, both of them at once, the form of the value, and a declaration
+    /// carrying neither.
+    #[test]
+    fn a_read_only_property_a_handler_refuses_is_kept_for_that_refusal() {
+        // (case, resource type, the declaration, the document the handler is handed).
+        let rows: &[(&str, &str, Value, Value)] = &[
+            (
+                "a queue carrying the ARN its service computes",
+                super::super::SQS_QUEUE,
+                json!({"QueueName": "q", "Arn": "arn:aws:sqs:us-east-1:000000000000:q"}),
+                json!({"QueueName": "q"}),
+            ),
+            (
+                "a queue carrying the url its service serves it at",
+                super::super::SQS_QUEUE,
+                json!({"QueueName": "q", "QueueUrl": "https://example.invalid/000/q"}),
+                json!({"QueueName": "q", "QueueUrl": "https://example.invalid/000/q"}),
+            ),
+            (
+                "a queue carrying both, the ignored one stated as a document",
+                super::super::SQS_QUEUE,
+                json!({"VisibilityTimeout": 30, "Arn": {"Ref": "Other"}, "QueueUrl": 7}),
+                json!({"VisibilityTimeout": 30, "QueueUrl": 7}),
+            ),
+            (
+                "a queue carrying neither",
+                super::super::SQS_QUEUE,
+                json!({"QueueName": "q.fifo", "FifoQueue": true}),
+                json!({"QueueName": "q.fifo", "FifoQueue": true}),
+            ),
+        ];
+        for (case, resource_type, declared, handled) in rows {
+            let deployed = without_read_only(resource_type, declared.clone());
+            assert_eq!(
+                &deployed, handled,
+                "case {case:?}: expected the document the handler is handed, got {deployed:?}"
+            );
+        }
+    }
+
+    /// RULE: a property a type's handler refuses is one that type's schema marks read-only —
+    /// it is read-only first and refused second, so every row of the refusal catalogue names a
+    /// property the type's own read-only row carries.
+    #[test]
+    fn a_refused_read_only_property_is_one_the_type_publishes() {
+        for (resource_type, refused) in REFUSED_READ_ONLY_PROPERTIES {
+            let read_only = read_only_properties(resource_type);
+            for property in *refused {
+                assert!(
+                    read_only.contains(property),
+                    "case {resource_type:?}: expected the refused {property:?} to be one of \
+                     the type's read-only properties {read_only:?}"
+                );
+            }
         }
     }
 }

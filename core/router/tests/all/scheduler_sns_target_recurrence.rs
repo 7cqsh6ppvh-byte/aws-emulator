@@ -158,6 +158,11 @@ struct Watched {
     /// The instant the suite read just before writing the schedule: the latest instant
     /// the series can have opened at.
     written: SystemTime,
+    /// ...and the instant it read once the write had ANSWERED: the write happened between
+    /// the two, so the instant the service opened the series at is no later than this one.
+    /// What a cron expression's first occurrence is bounded by, since that one is the first
+    /// instant the expression names after the series opened rather than the write itself.
+    answered: SystemTime,
     /// The `StartDate` the row stated, when it stated one.
     start_date: Option<SystemTime>,
     /// Each occurrence's own scheduled time, in order, as the deliveries reported it.
@@ -557,6 +562,7 @@ async fn a_recurring_series_opens_where_it_starts_and_keeps_its_cadence() {
             marker,
             topic_arn,
             written,
+            answered: SystemTime::now(),
             start_date,
             occurrences: Vec::new(),
         });
@@ -633,14 +639,17 @@ async fn a_recurring_series_opens_where_it_starts_and_keeps_its_cadence() {
                 watched.start_date.map(invocation::scheduled_time_text)
             ),
             // A cron expression names its own instants: every minute of every hour, so
-            // the first occurrence is the next minute boundary and nothing between.
+            // the first occurrence is the next minute boundary and nothing between. The
+            // boundary is the first one past the instant the SERVICE opened the series at,
+            // which the suite brackets by the two reads around the write: a write that
+            // straddles a boundary legitimately opens at the next one.
             Opens::ExpressionsNextInstant => {
                 let since_epoch = first
                     .duration_since(SystemTime::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs();
                 assert!(
-                    since_epoch % 60 == 0 && first <= watched.written + row.period,
+                    since_epoch % 60 == 0 && first <= watched.answered + row.period,
                     "case {case:?}: expected the first occurrence of {:?} on the next minute \
                      boundary after the write at {:?}, got {occurrences:?}",
                     row.expression,

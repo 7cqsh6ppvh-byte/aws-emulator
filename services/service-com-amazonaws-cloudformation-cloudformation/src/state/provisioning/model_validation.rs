@@ -61,6 +61,13 @@
 //! failing the resource. The two stages carry their own disjoint catalogues for that reason:
 //! which stage judges a given type's property decides whether a client's `CreateStack` is
 //! refused outright or its stack rolls back carrying the resource's failure.
+//!
+//! One question this stage asks is not the schema validator's at all: a handler that refuses
+//! the declaration for stating a READ-ONLY property of its type
+//! ([`crate::state::template::REFUSED_READ_ONLY_PROPERTIES`]) checked the model itself, so the
+//! sentence is the handler's own ([`read_only_reason`]) rather than the validator's. It is
+//! asked FIRST, because a declaration stating a value the type computes is one the handler
+//! stops at before it validates anything else about the document.
 
 use ::serde_json::Value;
 
@@ -390,6 +397,12 @@ const MODEL_VALIDATION_CODE: &str = "InvalidRequest";
 /// A document that is not an object at all (a declaration with no `Properties` member) carries
 /// no property, so it is reported for the first one its row names.
 pub(super) fn refusal(resource_type: &str, properties: &Value) -> Option<Refusal> {
+    if let Some(property) = declared_read_only_property(resource_type, properties) {
+        return Some(Refusal {
+            code: MODEL_VALIDATION_CODE.to_string(),
+            message: read_only_reason(property),
+        });
+    }
     if let Some(missing) = missing_required_property(resource_type, properties) {
         return Some(Refusal {
             code: MODEL_VALIDATION_CODE.to_string(),
@@ -471,6 +484,35 @@ fn missing_required_property(resource_type: &str, properties: &Value) -> Option<
 /// the location in the validated document the failure is about and the member that is missing.
 pub(super) fn reason(member: &str) -> String {
     format!("Model validation failed ({ROOT}: required key [{member}] not found)")
+}
+
+/// The read-only property of `resource_type` the document `properties` states that the type's
+/// own handler REFUSES a declaration for
+/// ([`crate::state::template::REFUSED_READ_ONLY_PROPERTIES`]) — the first such property in the
+/// order that row names them; `None` for a type with no such property and for a document that
+/// states none of them.
+///
+/// A document that is not an object at all states no property, so it states none of these.
+fn declared_read_only_property(
+    resource_type: &str,
+    properties: &Value,
+) -> Option<&'static str> {
+    let document = properties.as_object()?;
+    crate::state::template::refused_read_only_properties(resource_type)
+        .iter()
+        .find(|property| document.contains_key(**property))
+        .copied()
+}
+
+/// How a type's handler reports a READ-ONLY property the declaration it was handed states: the
+/// handler's own sentence, whose one variable part is the property the template carried.
+///
+/// It is the HANDLER's wording rather than the schema validator's — the handler checked the
+/// model itself rather than running it through the validator — so the sentence carries no
+/// document location, and CloudFormation quotes it in the envelope every handler refusal is
+/// quoted in ([`super::handler_failure_reason`]), under the class a refused REQUEST falls in.
+pub(super) fn read_only_reason(property: &str) -> String {
+    format!("{property} is a read-only property.")
 }
 
 /// How a resource provider's model validation reports a property whose declared value is
@@ -582,6 +624,73 @@ mod tests {
             enum_reason("Type"),
             "Model validation failed (#/Type: failed validation constraint for keyword [enum])",
             "expected the schema validator's own wording for the failed constraint"
+        );
+    }
+
+    /// RULE: a declaration that states a read-only property its type's own handler refuses is
+    /// refused by that handler, naming the property the template carried; a read-only property
+    /// the handler IGNORES, and every other member, pass this stage.
+    ///
+    /// The rows span what the rule generalises over: which read-only property the declaration
+    /// states, the form of its value, a declaration stating the ignored one instead, one
+    /// stating neither, a document that is no object at all, and a type with no such property.
+    /// The declarations are the ones the deployment really hands a handler, so the ignored
+    /// property is already gone from them
+    /// ([`crate::state::template::without_read_only`] does that).
+    #[test]
+    fn a_read_only_property_the_handler_refuses_fails_the_resource() {
+        let queue = crate::state::template::SQS_QUEUE;
+        // (case, resource type, the declaration, the property the handler must name).
+        let cases: &[(&str, &str, Value, Option<&str>)] = &[
+            (
+                "a queue stating the url its service serves it at",
+                queue,
+                ::serde_json::json!({"QueueName": "q", "QueueUrl": "https://x/000/q"}),
+                Some("QueueUrl"),
+            ),
+            (
+                "a queue stating that url as something other than text",
+                queue,
+                ::serde_json::json!({"QueueUrl": 7}),
+                Some("QueueUrl"),
+            ),
+            (
+                "a queue whose declaration states only its own settable attributes",
+                queue,
+                ::serde_json::json!({"QueueName": "q", "VisibilityTimeout": 30}),
+                None,
+            ),
+            (
+                "a queue declaring no property document at all",
+                queue,
+                Value::Null,
+                None,
+            ),
+            (
+                "a type whose handler refuses no read-only property",
+                "AWS::SNS::Topic",
+                ::serde_json::json!({"TopicArn": "arn:aws:sns:us-east-1:000000000000:t"}),
+                None,
+            ),
+        ];
+        for (case, resource_type, properties, refused_property) in cases {
+            let refused = refusal(resource_type, properties);
+            assert_eq!(
+                refused.as_ref().map(|refusal| refusal.message.clone()),
+                refused_property.map(read_only_reason),
+                "case {case:?}: expected the refusal of {refused_property:?}, got {refused:?}"
+            );
+            if let Some(refusal) = refused {
+                assert_eq!(
+                    refusal.code, MODEL_VALIDATION_CODE,
+                    "case {case:?}: expected the request to be the thing refused, got {refusal:?}"
+                );
+            }
+        }
+        assert_eq!(
+            read_only_reason("QueueUrl"),
+            "QueueUrl is a read-only property.",
+            "expected the handler's own wording for a read-only property"
         );
     }
 

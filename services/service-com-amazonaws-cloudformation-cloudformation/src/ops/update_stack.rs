@@ -1357,7 +1357,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // An exported output value another live stack still IMPORTS is a rule of the
             // other stage: the exports an update publishes are installed when it COMPLETES,
             // so that one is decided where the update would publish them, after its resources
-            // have been changed (below, beside the export-name uniqueness rule).
+            // have been changed (below, beside the export-name uniqueness rule). An output
+            // reading an attribute its type does not publish is decided at that same stage,
+            // for the same reason
+            // ([`crate::state::StoredStack::unknown_output_attribute_failure`]).
             let unresolved_cross_stack = stack.unresolved_cross_stack_failure();
             // "Set to true to disable pre-deployment validations in [...] stack
             // operations", default false: with them ON, a declaration whose properties its
