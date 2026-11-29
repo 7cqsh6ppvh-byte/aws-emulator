@@ -120,9 +120,7 @@ use super::types::*;
 
 // The ONE free-text search over a stored document's text, shared with the other service
 // that serves this same endpoint's query surface.
-use ::service_common::document_text_search::{
-    match_document, query_terms, DocumentFields, TextWindow, WindowBounds,
-};
+use ::service_common::document_text_search::{match_document, query_terms, TextWindow, WindowBounds};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -328,7 +326,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The work this content costs, charged against the budget BEFORE it is spent:
             // the terms are bounded above and the store bounds its own side, but their
             // PRODUCT is what a scan actually costs.
-            spent = spent.saturating_add(searched_bytes(content).saturating_mul(terms.len()));
+            spent = spent
+                .saturating_add(crate::state::searched_bytes(content).saturating_mul(terms.len()));
             if spent > MAX_QUERY_STEPS {
                 return Err(QueryAssistantErrorModeled::ValidationException(
                     ValidationException {
@@ -554,50 +553,16 @@ fn document_text(window: TextWindow) -> DocumentText {
     }
 }
 
-/// Whether a content of this media type carries TEXT this emulator can search.
-///
-/// The modelled `ContentType` catalog
-/// (`smithy_query(query="shape",shape="ContentType")`) admits text media types, two
-/// JSON-source types, and the binary document types `application/pdf` and
-/// `application/vnd.openxmlformats-officedocument.wordprocessingml.document`. The first
-/// two kinds ARE text; extracting text from the binary two is not something this emulator
-/// does, so their assets are not searched at all rather than searched as if their bytes
-/// were prose.
-fn carries_searchable_text(content_type: &str) -> bool {
-    content_type.starts_with("text/") || content_type.starts_with("application/x.wisdom-json")
-}
-
-/// The stored asset of `content` as text, when it is text.
-fn asset_text(content: &crate::state::Content) -> Option<&str> {
-    if !carries_searchable_text(&content.content_type) {
-        return None;
-    }
-    ::std::str::from_utf8(&content.body).ok()
-}
-
-/// How many bytes of text one content is searched over: what [`match_content`] reads of it,
-/// and so what one term costs to compare against it.
-fn searched_bytes(content: &crate::state::Content) -> usize {
-    content
-        .name
-        .len()
-        .saturating_add(content.title.len())
-        .saturating_add(asset_text(content).map_or(0, str::len))
-}
-
 /// What `content` answers for a query naming `terms`, or `None` when it carries none of
 /// them.
 ///
 /// The matching, the score and the choice of which text to excerpt are the shared rule
-/// ([`match_document`]); what belongs to this operation is which of the content's fields
-/// are searchable text and how the answer is shaped.
+/// ([`match_document`]), over the text fields the store says a content is searched on
+/// ([`crate::state::document_fields`]); what belongs to this operation is how the answer is
+/// shaped.
 fn match_content(content: &crate::state::Content, terms: &[String]) -> Option<Matched> {
     let matched = match_document(
-        DocumentFields {
-            name: &content.name,
-            title: &content.title,
-            body: asset_text(content),
-        },
+        crate::state::document_fields(content),
         terms,
         EXCERPT_WINDOW,
     )?;

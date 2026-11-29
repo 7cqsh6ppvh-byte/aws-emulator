@@ -58,6 +58,11 @@ pub use replica_keys::*;
 mod signed_urls;
 pub use signed_urls::*;
 
+/// The text a stored content is searched over, shared by every endpoint that answers a
+/// caller's query out of the contents a knowledge base holds.
+mod content_text;
+pub use content_text::*;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
 

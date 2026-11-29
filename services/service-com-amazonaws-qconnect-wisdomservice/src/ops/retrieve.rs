@@ -1,15 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op Retrieve
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `Retrieve`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Implemented: retrieves the stored text of the documents the knowledge sources the
+//! request names hold, out of this service's own records.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`Retrieve::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The assistant the route addresses is resolved FIRST: an `assistantId` this account holds
+//! no assistant under is the modelled `ResourceNotFoundException` (HTTP 404), worded as
+//! every other read of a missing assistant words it. The `knowledgeSource` then names the
+//! assistant associations to retrieve out of, and each one is resolved under THAT assistant,
+//! so an association of another assistant names nothing here either.
+//!
+//! One named association that can be retrieved from contributes one result per content of
+//! its knowledge base that carries a term of `retrievalQuery` — the matched window of the
+//! content's own text, the source the content is reached at, and the origin of the knowledge
+//! base it came from — all out of the record `CreateContent` persisted. Only an INGESTED
+//! content (`ContentStatus` `ACTIVE`) is retrievable, a `filter` narrows the set by the
+//! metadata the contents carry, and `numberOfResults` bounds how many of the ranked
+//! documents are reported.
+//!
+//! A named association that CANNOT be retrieved from — one the assistant does not hold, one
+//! whose knowledge base this account no longer holds, one whose knowledge base has no
+//! ingestion of its documents for a retrieval to read (see `serves_retrieval`), or one naming
+//! data outside this service, which this endpoint holds no document of — is reported per
+//! association rather than guessed at: inside a request that spans more than one association
+//! it is one entry of the `errors` list of the SAME successful response, keyed by the
+//! identifier the request named that source by and carrying the `RetrieveErrorCode` of its
+//! class ("The overall operation still succeeds and returns the results from the associations
+//! that were queried successfully", as the `errors` member documents), while a request naming
+//! a SINGLE association has nothing left to answer with and is refused with the modelled
+//! exception of that same class.
 //!
 //! ## Shape of an operation
 //!
@@ -97,6 +116,15 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use ::std::cmp::Ordering::{Equal, Greater, Less};
+use ::std::collections::HashMap;
+
+use ::aws_smithy_types::{Document, Number};
+
+// The ONE free-text search over a stored document's text, shared with the other reporting
+// path of this service that answers out of the same contents.
+use ::service_common::document_text_search::{match_document, query_terms, WindowBounds};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -172,18 +200,688 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `Retrieve` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RetrieveErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("Retrieve"))
+        // Every modelled constraint — `assistantId`'s `UuidOrArn` pattern, `retrievalQuery`'s
+        // `len 1..4096`, the `len 1..5` on the association ids the knowledge source names —
+        // is already refused BEFORE this handler runs, so what is left here is which
+        // resources the request names and what they hold.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            // Unreachable in this emulator: the router builds one `InMemoryEngine` and
+            // hands it to every service.
+            crate::scaffolded::Scaffolded::not_implemented("Retrieve")
+        })?;
+        let now = ::std::time::SystemTime::now();
+        let configuration = &input.retrieval_configuration;
+
+        // The query is the caller's, and every character of it is read against every
+        // searched character of every candidate content, so its size is bounded BEFORE any
+        // work proportional to it runs — and before the store is even reached. The character
+        // ceiling is the model's own (`retrievalQuery` is `len 1..4096`, which the boundary
+        // validator has already enforced); the TERM ceiling is this operation's, because the
+        // scan costs the product of the terms and the store's own side.
+        let terms = query_terms(&input.retrieval_query);
+        if terms.len() > MAX_QUERY_TERMS {
+            return Err(validation(format!(
+                "retrievalQuery must name at most {MAX_QUERY_TERMS} distinct terms; got {}",
+                terms.len()
+            )));
+        }
+
+        // A `filter` is evaluated once per candidate content, and the modelled
+        // `RetrievalFilterList` bounds neither how deeply `andAll`/`orAll` nest nor how many
+        // comparisons one of them holds — so the filter's own size is bounded here, before
+        // anything is read, rather than left to multiply the scan.
+        if let Some(filter) = configuration.filter.as_ref() {
+            within_bounds(filter).map_err(|too_big| validation(too_big.message()))?;
+        }
+
+        // The one `KnowledgeSource` member this model declares: the assistant associations to
+        // retrieve out of (`smithy_query(query="shape",shape="KnowledgeSource")`).
+        let KnowledgeSource::assistantAssociationIds(requested) = &configuration.knowledge_source;
+
+        // How many of the ranked documents are reported: "The number of results to retrieve",
+        // bounded above by what this endpoint serves in one answer. A request that names none
+        // gets this operation's own default.
+        let wanted = match configuration.number_of_results {
+            None => DEFAULT_NUMBER_OF_RESULTS,
+            Some(asked) => usize::try_from(asked)
+                .unwrap_or(0)
+                .min(MAX_NUMBER_OF_RESULTS),
+        };
+
+        // What the named sources hold, taken as ids while the lock is held so the SCAN below
+        // runs without it, and which of them could not be retrieved from at all.
+        let mut sources: Vec<Source> = Vec::new();
+        let mut failures: Vec<Failure> = Vec::new();
+        let mut candidates: Vec<Candidate> = Vec::new();
+        {
+            let store = state.lock();
+
+            // The assistant is the control-plane resource the route addresses, so a label
+            // this account holds no assistant under is the modelled not-found.
+            let Some(assistant) = store.assistant(&input.assistant_id) else {
+                return Err(not_found(
+                    crate::state::MESSAGE_ASSISTANT_NOT_FOUND,
+                    &input.assistant_id,
+                ));
+            };
+            let assistant_id = assistant.assistant_id.clone();
+
+            // In the order the REQUEST names them, so a client reads the entries of `errors`
+            // against the ids it sent.
+            for label in requested {
+                match resolve_source(&store, &assistant_id, label) {
+                    Ok(source) => sources.push(source),
+                    Err(failure) => failures.push(failure),
+                }
+            }
+            for (at, source) in sources.iter().enumerate() {
+                candidates.extend(store.contents_of(&source.knowledge_base_id).iter().map(
+                    |content| Candidate {
+                        source: at,
+                        content_id: content.content_id.clone(),
+                    },
+                ));
+            }
+        }
+
+        // A request naming ONE source whose retrieval failed has no result to report beside
+        // the failure, so it is refused with the modelled exception of that failure's class
+        // rather than answered with an empty success. The per-association `errors` list is
+        // what a request "that spans multiple assistant associations" reports the same
+        // failure through, which is the member's own wording.
+        if requested.len() == 1 {
+            if let Some(failure) = failures.first() {
+                return Err(failure.refusal());
+            }
+        }
+
+        // The scan. The lock is taken for ONE content at a time and released between them,
+        // and the walk yields to the runtime every `SCAN_YIELD_INTERVAL` contents, so a long
+        // retrieval neither blocks another caller for its whole duration nor leaves a
+        // cancelled request without a point to land on.
+        let mut hits: Vec<Hit> = Vec::new();
+        let mut spent = 0usize;
+        for (walked, candidate) in candidates.into_iter().enumerate() {
+            if walked > 0 && walked.is_multiple_of(SCAN_YIELD_INTERVAL) {
+                ::tokio::task::yield_now().await;
+            }
+            let Some(source) = sources.get(candidate.source) else {
+                // Unreachable: every candidate was built from a source of this same list.
+                continue;
+            };
+            let store = state.lock();
+            // A content the store no longer holds is simply not retrieved: a retrieval reads
+            // the store as it is while the read runs.
+            let Some(content) = store.content(&source.knowledge_base_id, &candidate.content_id)
+            else {
+                continue;
+            };
+            // Only an ingested content is retrievable: one whose ingestion the clock has not
+            // finished yet is still `CREATE_IN_PROGRESS`, and a document the service has not
+            // taken in cannot be retrieved by a query.
+            if content.status(now) != crate::state::CONTENT_STATUS_ACTIVE {
+                continue;
+            }
+            // The work this content costs, charged against the budget BEFORE it is spent: the
+            // terms are bounded above and the store bounds its own side, but their PRODUCT is
+            // what a scan actually costs.
+            spent = spent
+                .saturating_add(crate::state::searched_bytes(content).saturating_mul(terms.len()));
+            if spent > MAX_RETRIEVAL_STEPS {
+                return Err(validation(format!(
+                    "The query needs more than {MAX_RETRIEVAL_STEPS} bytes of comparison over \
+                     the content these knowledge sources hold; narrow the query."
+                )));
+            }
+            // The filter selects on the metadata the content carries, so a content it
+            // excludes is not retrieved at all — never reported with its text withheld.
+            if configuration
+                .filter
+                .as_ref()
+                .is_some_and(|filter| !admits(&content.metadata, filter))
+            {
+                continue;
+            }
+            let Some(matched) =
+                match_document(crate::state::document_fields(content), &terms, RETRIEVED_WINDOW)
+            else {
+                continue;
+            };
+            hits.push(Hit {
+                score: matched.score,
+                content_id: content.content_id.clone(),
+                result: RetrieveResult {
+                    association_id: source.association_id.clone(),
+                    // "The URL, URI, or ID of the retrieved content when available, or a
+                    // UUID when unavailable": the content's own link-out URI when the create
+                    // named one, and the content's id otherwise.
+                    source_id: content
+                        .link_out_uri
+                        .clone()
+                        .unwrap_or_else(|| content.content_id.clone()),
+                    reference_type: source.reference_type.to_string(),
+                    content_text: matched.excerpt.text,
+                },
+            });
+        }
+
+        // Ranked: the better match first, with the association and then the content breaking
+        // a tie, so two documents scoring alike are reported in one stable order rather than
+        // the store's.
+        hits.sort_by(|left, right| {
+            right
+                .score
+                .total_cmp(&left.score)
+                .then_with(|| left.result.association_id.cmp(&right.result.association_id))
+                .then_with(|| left.content_id.cmp(&right.content_id))
+        });
+
+        Ok(RetrieveOutput {
+            results: hits
+                .into_iter()
+                .take(wanted)
+                .map(|hit| hit.result)
+                .collect(),
+            errors: Some(failures.iter().map(Failure::to_entry).collect()),
+        })
+    }
+}
+
+/// The most distinct terms one retrieval query searches for.
+///
+/// The model bounds the query's TEXT (`retrievalQuery` is `len 1..4096`), which the boundary
+/// validator enforces before this handler runs; this bounds its TERMS, because each term
+/// reads every searched character of every candidate content and the scan therefore costs the
+/// PRODUCT of the terms and the store's own side. No query a client writes by hand comes
+/// close.
+const MAX_QUERY_TERMS: usize = 64;
+
+/// The most text one retrieval compares, in bytes of searched text.
+///
+/// The unit the work is actually made of: comparing a term against a content costs that
+/// content's searched bytes ([`crate::state::searched_bytes`]), and a query of `t` terms
+/// costs `t` times that, over the contents of as many as five knowledge bases. The scale
+/// follows from the other bounds — the largest query this endpoint accepts names
+/// [`MAX_QUERY_TERMS`] terms, and one knowledge base holds up to
+/// `crate::state::MAX_CONTENTS_PER_KNOWLEDGE_BASE` contents whose assets together are capped
+/// at `crate::state::MAX_STORED_CONTENT_BYTES`. This budget leaves that room and refuses
+/// anything past it with the modelled `ValidationException`, so one request cannot pin a
+/// worker on a scan whose cost nothing bounds.
+const MAX_RETRIEVAL_STEPS: usize = 512_000_000;
+
+/// How many contents the scan reads between yields to the runtime.
+///
+/// Matching is synchronous, so without a yield point a cancelled or timed-out request has
+/// nowhere to land while a long scan runs, and the lock the scan takes per content is never
+/// free for another caller.
+const SCAN_YIELD_INTERVAL: usize = 16;
+
+/// How many results a retrieval reports when the request names no `numberOfResults`, and the
+/// most it reports when it names more than this endpoint serves.
+///
+/// CHOSEN, not published: `numberOfResults` is "The number of results to retrieve" and the
+/// model states no range for it, so the service picks both the default and the ceiling. The
+/// ceiling is what keeps a small request from drawing a large answer, since every result
+/// carries a window of a stored asset's text ([`RETRIEVED_WINDOW`]).
+const DEFAULT_NUMBER_OF_RESULTS: usize = 5;
+const MAX_NUMBER_OF_RESULTS: usize = 100;
+
+/// The window of a content's text one result reports: its size, how much of the text it opens
+/// ahead of the first match, and the most matches it is positioned by.
+///
+/// A bound this emulator owns — nothing AWS publishes — so one answer cannot carry a whole
+/// uploaded asset back: `contentText` is the text the query was found in, and a content's
+/// asset may be as large as `crate::state::MAX_CONTENT_UPLOAD_BYTES`.
+const RETRIEVED_WINDOW: WindowBounds = WindowBounds {
+    max_chars: 2_000,
+    lead_chars: 200,
+    max_spans: 100,
+};
+
+/// The `ReferenceType` a retrieved content of a knowledge base THIS service holds carries —
+/// "A type to define the KB origin of a retrieved content" — from the model's own catalog
+/// (`smithy_query(query="shape",shape="ReferenceType")`).
+///
+/// It is the only value of that catalog this endpoint reports, because it is the only origin
+/// the documents it reads come from: a retrievable document is a content of a knowledge base
+/// of this service, and "You can only upload content to a knowledge base of type CUSTOM"
+/// (`StartContentUpload`), so no content of this store was crawled from the web or ingested
+/// from a Bedrock knowledge base.
+const REFERENCE_TYPE_KNOWLEDGE_BASE: &str = "KNOWLEDGE_BASE";
+
+/// The `RetrieveErrorCode` values a per-association failure of this endpoint carries, from
+/// the model's own catalog (`smithy_query(query="shape",shape="RetrieveErrorCode")`, which
+/// also declares `ACCESS_DENIED`, `VALIDATION_ERROR`, `THROTTLED` and
+/// `INTERNAL_SERVER_ERROR` — classes no association of this store reaches).
+const RETRIEVE_ERROR_CODE_RESOURCE_NOT_FOUND: &str = "RESOURCE_NOT_FOUND";
+const RETRIEVE_ERROR_CODE_DEPENDENCY_FAILED: &str = "DEPENDENCY_FAILED";
+
+/// One source a retrieval reads out of: the association that serves it, the knowledge base
+/// whose contents it holds, and the origin those contents are reported under.
+#[derive(Debug)]
+struct Source {
+    /// `RetrieveResult$associationId` is modelled `Uuid`, so it is the association's own id
+    /// — which is what the request named, resolved out of an ARN form.
+    association_id: String,
+    knowledge_base_id: String,
+    reference_type: &'static str,
+}
+
+/// One content a retrieval still has to read: which of the resolved sources holds it, and
+/// which content it is. Taken while the store's lock is held so the scan itself does not hold
+/// it.
+#[derive(Debug)]
+struct Candidate {
+    source: usize,
+    content_id: String,
+}
+
+/// One content the query matched, with everything the result reports about it already
+/// computed from the stored record.
+#[derive(Debug)]
+struct Hit {
+    /// The share of the query's distinct terms the content carries, which ranks it.
+    score: f64,
+    /// Kept for the ranking tie-break, so two documents scoring alike are ordered by the
+    /// record rather than by the scan.
+    content_id: String,
+    result: RetrieveResult,
+}
+
+/// Why one named association could not be retrieved from.
+#[derive(Debug, Clone, Copy)]
+enum FailureKind {
+    /// The assistant holds no association under the identifier the request named.
+    UnknownAssociation,
+    /// The association names a knowledge base this account no longer holds, so there is no
+    /// collection of contents left to read.
+    MissingKnowledgeBase,
+    /// The association names a knowledge base this account holds whose documents have no
+    /// ingestion for a retrieval to read — see [`serves_retrieval`].
+    UnindexedKnowledgeBase,
+    /// The association names data OUTSIDE this service (a Bedrock knowledge base), of which
+    /// this endpoint holds no document: the retrieval of that source depends on a service
+    /// this emulator does not answer for.
+    SourceOutsideService,
+}
+
+/// One named association that could not be retrieved from: what the request called it, the
+/// resource the failure is about, and which class of failure it is.
+#[derive(Debug)]
+struct Failure {
+    /// The identifier the REQUEST named this source by, which is what the entry of `errors`
+    /// is keyed by: the recorded answers of this endpoint key a refused entry by the
+    /// identifier it was asked about — an ARN form included — so a client reads each entry
+    /// against the id it sent, and an identifier this account holds nothing under (which has
+    /// no stored id to name at all) is still answerable.
+    requested: String,
+    /// The resource the failure is ABOUT, for a class whose missing resource is not the
+    /// association itself.
+    resource_name: String,
+    kind: FailureKind,
+}
+
+impl Failure {
+    /// This failure as one entry of the answer's `errors` list.
+    fn to_entry(&self) -> RetrieveError2 {
+        RetrieveError2 {
+            association_id: self.requested.clone(),
+            code: self.code().to_string(),
+            message: self.entry_message().to_string(),
+        }
+    }
+
+    /// The `RetrieveErrorCode` that "categorizes the retrieval failure for the assistant
+    /// association".
+    fn code(&self) -> &'static str {
+        match self.kind {
+            FailureKind::UnknownAssociation
+            | FailureKind::MissingKnowledgeBase
+            | FailureKind::UnindexedKnowledgeBase => RETRIEVE_ERROR_CODE_RESOURCE_NOT_FOUND,
+            FailureKind::SourceOutsideService => RETRIEVE_ERROR_CODE_DEPENDENCY_FAILED,
+        }
+    }
+
+    /// The sentence the per-association entry describes this failure with: the same fixed
+    /// text a request that named this source ALONE is refused with, so one logical failure
+    /// reads alike whether it is this entry's message or the refusal's.
+    fn entry_message(&self) -> &'static str {
+        match self.kind {
+            FailureKind::UnknownAssociation => crate::state::MESSAGE_ASSOCIATION_NOT_FOUND,
+            FailureKind::MissingKnowledgeBase => crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND,
+            FailureKind::UnindexedKnowledgeBase => MESSAGE_KNOWLEDGE_BASE_NOT_SERVING,
+            FailureKind::SourceOutsideService => MESSAGE_DEPENDENCY_FAILED,
+        }
+    }
+
+    /// This failure as the REFUSAL of a request that named this source alone: the modelled
+    /// error of the same class the per-association entry carries the code of, worded with the
+    /// same sentence and naming the resource it is about.
+    fn refusal(&self) -> RetrieveError {
+        match self.kind {
+            FailureKind::UnknownAssociation => not_found(self.entry_message(), &self.requested),
+            FailureKind::MissingKnowledgeBase | FailureKind::UnindexedKnowledgeBase => {
+                not_found(self.entry_message(), &self.resource_name)
+            }
+            FailureKind::SourceOutsideService => {
+                RetrieveErrorModeled::DependencyFailedException(DependencyFailedException {
+                    message: Some(self.entry_message().to_string()),
+                })
+                .into()
+            }
+        }
+    }
+}
+
+/// The fixed text an association whose knowledge base serves no retrieval is answered with.
+///
+/// It states the class the recorded answers of this endpoint report for such a source — a
+/// knowledge base that is not serving retrieval, rather than one that does not exist — worded
+/// as this service's other fixed sentences word a knowledge base, and carrying nothing from
+/// the request.
+const MESSAGE_KNOWLEDGE_BASE_NOT_SERVING: &str = "Knowledge Base is not serving.";
+
+/// The fixed text a failure that depends on a service outside this one is described with: the
+/// sentence this model states for that class
+/// (`smithy_query(query="shape",shape="DependencyFailedException")`), there being no resource
+/// of this account to name. Like the other fixed sentences of this service, it carries nothing
+/// from the request — the entry names the source the failure is about in its own
+/// `associationId`.
+const MESSAGE_DEPENDENCY_FAILED: &str =
+    "The request failed because it depends on another request that failed.";
+
+/// What the association `label` names under `assistant_id`, or why it cannot be retrieved
+/// from.
+fn resolve_source(
+    store: &crate::state::ComAmazonawsQconnectWisdomserviceState,
+    assistant_id: &str,
+    label: &str,
+) -> Result<Source, Failure> {
+    let Some(association) = store.assistant_association(assistant_id, label) else {
+        return Err(Failure {
+            requested: label.to_string(),
+            resource_name: label.to_string(),
+            kind: FailureKind::UnknownAssociation,
+        });
+    };
+    let crate::state::AssociationTarget::KnowledgeBase {
+        knowledge_base_id, ..
+    } = &association.target
+    else {
+        return Err(Failure {
+            requested: label.to_string(),
+            resource_name: label.to_string(),
+            kind: FailureKind::SourceOutsideService,
+        });
+    };
+    // The association keeps the knowledge base it was made against even once that knowledge
+    // base is gone (`DeleteKnowledgeBase` does not refuse over a live association), so the
+    // collection this source would read has to be resolved too.
+    let Some(knowledge_base) = store.knowledge_base(knowledge_base_id) else {
+        return Err(Failure {
+            requested: label.to_string(),
+            resource_name: knowledge_base_id.clone(),
+            kind: FailureKind::MissingKnowledgeBase,
+        });
+    };
+    if !serves_retrieval(knowledge_base) {
+        return Err(Failure {
+            requested: label.to_string(),
+            resource_name: knowledge_base.knowledge_base_id.clone(),
+            kind: FailureKind::UnindexedKnowledgeBase,
+        });
+    }
+    Ok(Source {
+        association_id: association.assistant_association_id.clone(),
+        knowledge_base_id: knowledge_base.knowledge_base_id.clone(),
+        reference_type: REFERENCE_TYPE_KNOWLEDGE_BASE,
+    })
+}
+
+/// Whether `knowledge_base` serves retrieval at all — whether it has an ingestion of its
+/// documents for a retrieval to read.
+///
+/// A retrieval answers with the EXCERPTS a knowledge base's ingestion produced: "A chunk
+/// refers to an excerpt from a data source that is returned when the knowledge base that it
+/// belongs to is queried", and `vectorIngestionConfiguration` is what "contains details about
+/// how to ingest the documents in a data source"
+/// (`smithy_query(query="shape",shape="VectorIngestionConfiguration")`). A knowledge base
+/// created without one therefore has no ingestion of its documents and no excerpt to answer
+/// with — which is why a request naming it is answered with the not-found class rather than
+/// with an empty result that would claim its documents were read. Its contents stay readable
+/// through the content API and searchable through `QueryAssistant`, which search the records
+/// themselves rather than an ingestion of them.
+fn serves_retrieval(knowledge_base: &crate::state::KnowledgeBase) -> bool {
+    knowledge_base.vector_ingestion_configuration.is_some()
+}
+
+/// The modelled `ResourceNotFoundException` for a label this account holds no resource under,
+/// worded by the family's own fixed sentence and naming the label the request used.
+fn not_found(message: &str, resource_name: &str) -> RetrieveError {
+    RetrieveErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message.to_string()),
+        resource_name: Some(resource_name.to_string()),
+    })
+    .into()
+}
+
+/// The modelled `ValidationException` for a request past a bound this service enforces but
+/// does not model.
+fn validation(message: String) -> RetrieveError {
+    RetrieveErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// How deeply a request's `filter` may nest `andAll`/`orAll` before it is refused, and how
+/// many nodes it may hold in total.
+///
+/// This operation's own bounds: the modelled `RetrievalFilterList` states a minimum of two
+/// elements and NO maximum, so one `andAll` at depth two can hold as many comparisons as a
+/// request body carries, and the filter is evaluated once per content the named sources hold
+/// — the PRODUCT of the two is what the work costs, so neither factor may be left open. Far
+/// larger than any filter a caller writes by hand.
+const MAX_FILTER_DEPTH: usize = 32;
+const MAX_FILTER_NODES: usize = 4096;
+
+/// Why a `filter` is refused before anything is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterTooBig {
+    /// It nests `andAll`/`orAll` past [`MAX_FILTER_DEPTH`].
+    Depth,
+    /// It holds more than [`MAX_FILTER_NODES`] nodes.
+    Nodes,
+}
+
+impl FilterTooBig {
+    /// The sentence this refusal is worded with: it names the member and the bound, so the
+    /// caller can fix the request from the text alone.
+    fn message(self) -> String {
+        match self {
+            Self::Depth => format!(
+                "retrievalConfiguration.filter must not nest andAll/orAll more than \
+                 {MAX_FILTER_DEPTH} levels deep"
+            ),
+            Self::Nodes => format!(
+                "retrievalConfiguration.filter must hold at most {MAX_FILTER_NODES} filters"
+            ),
+        }
+    }
+}
+
+/// Whether `filter` is inside both bounds, and which one it passed when it is not.
+///
+/// Asked once per request, before anything is read: a filter past either bound is refused
+/// rather than evaluated, so [`admits`] is only ever asked about one whose whole evaluation is
+/// bounded. The walk itself stops at [`MAX_FILTER_DEPTH`] and counts at most
+/// [`MAX_FILTER_NODES`] nodes, so deciding this costs no more than the bounds it states.
+fn within_bounds(filter: &RetrievalFilterConfiguration) -> Result<(), FilterTooBig> {
+    fn walk(
+        filter: &RetrievalFilterConfiguration,
+        depth: usize,
+        nodes: &mut usize,
+    ) -> Result<(), FilterTooBig> {
+        if depth > MAX_FILTER_DEPTH {
+            return Err(FilterTooBig::Depth);
+        }
+        *nodes += 1;
+        if *nodes > MAX_FILTER_NODES {
+            return Err(FilterTooBig::Nodes);
+        }
+        match filter {
+            RetrievalFilterConfiguration::andAll(filters)
+            | RetrievalFilterConfiguration::orAll(filters) => {
+                for inner in filters {
+                    walk(inner, depth + 1, nodes)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    let mut nodes = 0;
+    walk(filter, 0, &mut nodes)
+}
+
+/// Whether the `metadata` one content carries satisfies `filter`.
+///
+/// The comparison is over the attributes the content really holds — the map `CreateContent`
+/// persisted — so a content carrying no attribute of the name a comparison tests satisfies no
+/// comparison over it: "no such attribute" is not a match. Total: a sub-filter deeper than
+/// [`MAX_FILTER_DEPTH`] is treated as not satisfied, which a served request never reaches
+/// because [`within_bounds`] refused it first.
+fn admits(metadata: &HashMap<String, String>, filter: &RetrievalFilterConfiguration) -> bool {
+    admits_at(metadata, filter, 0)
+}
+
+/// [`admits`], carrying how deep into `andAll`/`orAll` the walk already is.
+fn admits_at(
+    metadata: &HashMap<String, String>,
+    filter: &RetrievalFilterConfiguration,
+    depth: usize,
+) -> bool {
+    if depth > MAX_FILTER_DEPTH {
+        return false;
+    }
+    match filter {
+        RetrievalFilterConfiguration::Equals(attribute) => compares(metadata, attribute, same_value),
+        RetrievalFilterConfiguration::notEquals(attribute) => {
+            compares(metadata, attribute, |held, value| !same_value(held, value))
+        }
+        RetrievalFilterConfiguration::greaterThan(attribute) => {
+            compares(metadata, attribute, |held, value| {
+                ordering(held, value) == Some(Greater)
+            })
+        }
+        RetrievalFilterConfiguration::greaterThanOrEquals(attribute) => {
+            compares(metadata, attribute, |held, value| {
+                matches!(ordering(held, value), Some(Greater | Equal))
+            })
+        }
+        RetrievalFilterConfiguration::lessThan(attribute) => {
+            compares(metadata, attribute, |held, value| {
+                ordering(held, value) == Some(Less)
+            })
+        }
+        RetrievalFilterConfiguration::lessThanOrEquals(attribute) => {
+            compares(metadata, attribute, |held, value| {
+                matches!(ordering(held, value), Some(Less | Equal))
+            })
+        }
+        RetrievalFilterConfiguration::In(attribute) => compares(metadata, attribute, |held, value| {
+            items(value).is_some_and(|list| list.iter().any(|item| same_value(held, item)))
+        }),
+        RetrievalFilterConfiguration::notIn(attribute) => {
+            compares(metadata, attribute, |held, value| {
+                items(value).is_some_and(|list| !list.iter().any(|item| same_value(held, item)))
+            })
+        }
+        RetrievalFilterConfiguration::startsWith(attribute) => {
+            compares(metadata, attribute, |held, value| {
+                text(value).is_some_and(|value| held.starts_with(value))
+            })
+        }
+        RetrievalFilterConfiguration::stringContains(attribute) => {
+            compares(metadata, attribute, |held, value| {
+                text(value).is_some_and(|value| held.contains(value))
+            })
+        }
+        // A `listContains` asks whether the LIST an attribute holds carries the value. An
+        // attribute of a content of this service is one string (`ContentMetadata` maps a name
+        // to a `String`), which is no list, so no attribute this store holds satisfies it —
+        // the same answer "no such attribute" gets, for the same reason.
+        RetrievalFilterConfiguration::listContains(_) => false,
+        RetrievalFilterConfiguration::andAll(filters) => filters
+            .iter()
+            .all(|inner| admits_at(metadata, inner, depth + 1)),
+        RetrievalFilterConfiguration::orAll(filters) => filters
+            .iter()
+            .any(|inner| admits_at(metadata, inner, depth + 1)),
+    }
+}
+
+/// Apply one comparison to the attribute `attribute.key` names, which the content has to
+/// carry.
+fn compares(
+    metadata: &HashMap<String, String>,
+    attribute: &FilterAttribute,
+    verdict: impl Fn(&str, &Document) -> bool,
+) -> bool {
+    metadata
+        .get(&attribute.key)
+        .is_some_and(|held| verdict(held.as_str(), &attribute.value))
+}
+
+/// Whether the attribute value `held` IS the value `value`: compared as text, as a number or
+/// as a flag — the three scalar kinds a `JSONDocument` filter value carries — and otherwise
+/// not the same.
+fn same_value(held: &str, value: &Document) -> bool {
+    match value {
+        Document::String(value) => held == value,
+        Document::Bool(value) => held.parse::<bool>().is_ok_and(|held| held == *value),
+        Document::Number(_) => match (held.parse::<f64>().ok(), number(value)) {
+            (Some(held), Some(value)) => held == value,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// How two attribute values order, for the four range comparisons: numerically when both are
+/// numbers, lexicographically when the filter's value is text, and `None` when they cannot be
+/// compared at all.
+fn ordering(held: &str, value: &Document) -> Option<::std::cmp::Ordering> {
+    if let (Some(held), Some(value)) = (held.parse::<f64>().ok(), number(value)) {
+        return held.partial_cmp(&value);
+    }
+    text(value).map(|value| held.cmp(value))
+}
+
+/// The text one filter value carries, or `None` for a value that is not text.
+fn text(value: &Document) -> Option<&str> {
+    match value {
+        Document::String(text) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+/// The number one filter value carries, or `None` for a value that is not a number.
+fn number(value: &Document) -> Option<f64> {
+    match value {
+        Document::Number(Number::PosInt(unsigned)) => Some(*unsigned as f64),
+        Document::Number(Number::NegInt(signed)) => Some(*signed as f64),
+        Document::Number(Number::Float(float)) => Some(*float),
+        _ => None,
+    }
+}
+
+/// The items one filter value carries, or `None` for a value that is not a list.
+fn items(value: &Document) -> Option<&[Document]> {
+    match value {
+        Document::Array(items) => Some(items.as_slice()),
+        _ => None,
     }
 }
