@@ -18,6 +18,10 @@ pub mod authorization;
 /// The store a discovery read reports: the one the Agent Registry control plane owns.
 pub mod owner;
 
+/// The order a paginated discovery read serves a registry's records in, and the page of
+/// that order a request is answered with.
+pub mod record_page;
+
 /// The page of a ranked search a request is served at, and the opaque `nextToken` that
 /// names it.
 pub mod search_page;
@@ -388,8 +392,12 @@ impl RegistryRecord {
     }
 }
 
-/// One registry and the records it owns, keyed by record id so iteration order is
-/// stable and a pagination token can resume from a record id.
+/// One registry and the records it owns, keyed by record id so the record an identifier
+/// names is reached in one lookup ([`Registry::discoverable_record`]).
+///
+/// Nothing reads a paginated order out of this map: the order a read serves records in,
+/// and resumes a page of, is established by the read itself ([`record_page`]), so the
+/// container holding them is free to change.
 #[derive(Debug, Clone)]
 pub struct Registry {
     pub registry_id: String,
@@ -398,7 +406,9 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// This registry's discoverable records, in record-id order.
+    /// This registry's discoverable records, in no order a caller may rely on: a read
+    /// that answers them in a particular order puts them in it itself
+    /// ([`record_page::in_record_id_order`]).
     pub fn discoverable_records(&self) -> impl Iterator<Item = &RegistryRecord> {
         self.records
             .values()

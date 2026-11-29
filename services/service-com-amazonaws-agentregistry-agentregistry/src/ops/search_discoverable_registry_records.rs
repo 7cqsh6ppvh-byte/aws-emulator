@@ -251,7 +251,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for registry_id in &input.registry_ids {
             let registry =
                 crate::state::owner::resolve::<_, Self::Error>(&*self.engine, registry_id)?;
-            for record in registry.discoverable_records() {
+            // Ranked in the one order this service orders a registry's records in
+            // ([`crate::state::record_page`]), so the stable sort below leaves records
+            // this method ranks equally in it rather than in whatever order the container
+            // holding them yields.
+            for record in crate::state::record_page::in_record_id_order(
+                registry.discoverable_records(),
+            ) {
                 if !matches_metadata_filter(input.filters.as_ref(), record)? {
                     continue;
                 }
@@ -265,9 +271,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "ordered by relevance": the most specific field the query matched first, then
         // the closest to the query. The sort is stable, so records a method ranks equally
-        // keep the registry's own record-id order — which is what lets a page resume
-        // exactly where the previous one stopped, and what makes a repeated search answer
-        // in the same order.
+        // keep the record-id order they were ranked in above — which is what lets a page
+        // resume exactly where the previous one stopped, and what makes a repeated search
+        // answer in the same order.
         ranked.sort_by(|left, right| {
             left.rank
                 .cmp(&right.rank)

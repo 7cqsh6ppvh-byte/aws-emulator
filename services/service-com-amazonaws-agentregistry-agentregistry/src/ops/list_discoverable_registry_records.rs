@@ -249,32 +249,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.registry_id,
         )?;
 
-        let mut matching = registry
-            .discoverable_records()
-            .filter(|record| matches_filters(record, &filters))
-            // Resume strictly after the record the previous page stopped on. A
-            // `filter` rather than a `skip_while`, so resumption does not depend on
-            // the iteration being ordered.
-            .filter(|record| {
-                start_after
-                    .as_deref()
-                    .is_none_or(|after| record.record_id.as_str() > after)
-            });
+        // The records the request's filters admit, cut at the page the token names. Both
+        // the order the page is taken from and the position the token resumes at belong to
+        // the one place this service orders a registry's records
+        // ([`crate::state::record_page`]), which establishes that order rather than taking
+        // it from the container the records are held in — the resume key is compared in it,
+        // so a page cut from any other order would skip the records it sorts below the key
+        // and repeat the ones it sorts above.
+        let page = crate::state::record_page::page_after(
+            registry
+                .discoverable_records()
+                .filter(|record| matches_filters(record, &filters)),
+            start_after.as_deref(),
+            max_results,
+        );
 
-        let mut registry_records = Vec::new();
-        let mut next_token = None;
-        let mut last_record_id: Option<&str> = None;
-        for record in &mut matching {
-            if registry_records.len() == max_results {
-                // At least one more record matches, so this page is truncated and the
-                // caller gets a token that resumes after the last one returned.
-                next_token = last_record_id
-                    .map(|last| encode_next_token(&registry.registry_id, last));
-                break;
-            }
-            registry_records.push(record.discoverable_summary());
-            last_record_id = Some(record.record_id.as_str());
-        }
+        let registry_records = page
+            .records
+            .iter()
+            .map(|record| record.discoverable_summary())
+            .collect();
+        // A token only while matching records are left unserved: `nextToken` "is absent
+        // when there are no more results". It names the record this page stopped on, so the
+        // next page resumes strictly after it and no record is repeated or skipped.
+        let next_token = page
+            .resume_after
+            .map(|last| encode_next_token(&registry.registry_id, last));
 
         Ok(ListDiscoverableRegistryRecordsOutput {
             registry_records,

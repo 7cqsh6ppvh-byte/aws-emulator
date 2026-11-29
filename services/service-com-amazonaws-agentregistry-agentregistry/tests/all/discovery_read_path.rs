@@ -21,10 +21,13 @@ use aws_smithy_types::date_time::Format as TimestampFormat;
 use aws_smithy_types::{DateTime, Document};
 use serde_json::{json, Value};
 use service_com_amazonaws_agentregistry_agentregistry::ops::types::{
-    SEARCH_TYPE_VALUES, VALIDATION_EXCEPTION_REASON_VALUES,
+    Descriptors as DiscoveredDescriptors, SEARCH_TYPE_VALUES, VALIDATION_EXCEPTION_REASON_VALUES,
 };
 use service_com_amazonaws_agentregistry_agentregistry::state::search_page::{
     self, Page, SearchFingerprint,
+};
+use service_com_amazonaws_agentregistry_agentregistry::state::{
+    record_page, RegistryRecord as DiscoveredRecord,
 };
 use service_com_amazonaws_agentregistry_agentregistry::EmulatedService;
 use service_com_amazonaws_agentregistrycontrol_agentregistrycontrol::ops::types::{
@@ -2454,5 +2457,177 @@ async fn no_discovery_answer_carries_a_package_or_a_signature_card_no_store_hold
                 "case {case:?}: no record carries a signature agent card: {record}"
             );
         }
+    }
+}
+
+/// One record as a paginated read sees it: the record id the case spells, and every other
+/// member at the value a record carries when nothing else is under test. Built directly
+/// rather than seeded through a registry, because what the cases below vary is the ORDER
+/// the records reach the paging rule in, and no store lets a caller choose that.
+fn discovered_record(record_id: &str) -> DiscoveredRecord {
+    let registry_arn = owner::registry_arn(REGION, REGISTRY);
+    DiscoveredRecord {
+        record_arn: owner::record_arn(&registry_arn, record_id),
+        record_id: record_id.to_string(),
+        registry_arn,
+        name: format!("record-{record_id}"),
+        display_name: None,
+        description: None,
+        record_type: "CUSTOM".to_string(),
+        record_version: "1.0".to_string(),
+        status: "APPROVED".to_string(),
+        descriptors: DiscoveredDescriptors::default(),
+        custom_metadata: None,
+        custom_metadata_schema_configured: false,
+        created_at: DateTime::from_secs(CREATED_AT_SECS),
+        updated_at: DateTime::from_secs(CREATED_AT_SECS),
+    }
+}
+
+/// The orders a case hands `sorted`'s records to the paging rule in, each named for the
+/// assertion that reports it.
+///
+/// The rule generalises over the order the records arrive in, so the rows span it: the
+/// ascending order a map keyed by record id happens to yield, its reverse, a rotation of
+/// it (which puts the greatest id in the middle of the feed), the odd records before the
+/// even ones, and the ids ordered by their last characters — the feeds an unordered
+/// container, a list in insertion order or a ranked result set could hand over.
+fn source_orderings(sorted: &[String]) -> Vec<(&'static str, Vec<String>)> {
+    let mut reversed = sorted.to_vec();
+    reversed.reverse();
+    let mut rotated = sorted.to_vec();
+    rotated.rotate_right(sorted.len() / 2);
+    let mut alternating: Vec<String> = sorted.iter().step_by(2).cloned().collect();
+    alternating.extend(sorted.iter().skip(1).step_by(2).cloned());
+    let mut backwards = sorted.to_vec();
+    backwards.sort_by_key(|record_id| record_id.chars().rev().collect::<String>());
+    vec![
+        ("ascending record id", sorted.to_vec()),
+        ("descending record id", reversed),
+        ("rotated", rotated),
+        ("every other record first", alternating),
+        ("by the record id read backwards", backwards),
+    ]
+}
+
+/// Walk every page of `source` at `page_size` through the shared paging rule, asserting
+/// what each page promises on its own — no page longer than the size asked for, every page
+/// that carries a resumption position full, and that position the last record ON the page —
+/// and answer the record ids in page order.
+fn walk_pages(case: &str, source: &[DiscoveredRecord], page_size: usize) -> Vec<String> {
+    let mut collected: Vec<String> = Vec::new();
+    let mut resume_after: Option<String> = None;
+    for page_number in 0..=source.len() {
+        let page = record_page::page_after(source.iter(), resume_after.as_deref(), page_size);
+        let served: Vec<String> = page
+            .records
+            .iter()
+            .map(|record| record.record_id.clone())
+            .collect();
+        assert!(
+            served.len() <= page_size,
+            "case {case:?}: page {page_number} may carry at most {page_size} records, got {served:?}"
+        );
+        let next = page.resume_after.map(str::to_string);
+        if let Some(next) = &next {
+            assert_eq!(
+                served.len(),
+                page_size,
+                "case {case:?}: page {page_number} resumes at {next:?}, so it must be full, got {served:?}"
+            );
+            assert_eq!(
+                Some(next.as_str()),
+                served.last().map(String::as_str),
+                "case {case:?}: page {page_number} must resume after the record it stopped on, got {served:?}"
+            );
+        }
+        collected.extend(served);
+        if next.is_none() {
+            return collected;
+        }
+        resume_after = next;
+    }
+    panic!("case {case:?}: the walk never reached a final page: {collected:?}");
+}
+
+/// A page of a paginated discovery read is cut from ONE total order over the records — the
+/// ascending record-id order the read establishes itself — and a resumption keeps exactly
+/// the records that order puts after the position the previous page stopped on. So a walk
+/// serves every record exactly once, in that order, WHATEVER order the records reach the
+/// rule in: a page cut from any other order would skip the records sorting below the
+/// resumption position and repeat the ones sorting above it.
+///
+/// The rows span what the rule generalises over: the number of records (none, one, fewer
+/// than a page, several pages' worth), the order they arrive in ([`source_orderings`]) and
+/// the page size (one record per page, sizes that divide the set and sizes that do not, the
+/// set's own size, one above it and the operation's documented maximum).
+#[test]
+fn a_page_is_cut_from_record_id_order_whatever_order_the_records_arrive_in() {
+    let mut unordered_feeds = 0_usize;
+    for count in [0_usize, 1, 2, 5, 12] {
+        let sorted: Vec<String> = (1..=count).map(|index| format!("rec{index:09}")).collect();
+        for (ordering, order) in source_orderings(&sorted) {
+            if order != sorted {
+                unordered_feeds += 1;
+            }
+            let source: Vec<DiscoveredRecord> = order
+                .iter()
+                .map(|record_id| discovered_record(record_id))
+                .collect();
+            for page_size in [1_usize, 2, 3, 5, 12, 13, 100] {
+                let case =
+                    format!("{count} records fed in {ordering} order, {page_size} per page");
+                let collected = walk_pages(&case, &source, page_size);
+                assert_eq!(
+                    collected, sorted,
+                    "case {case:?}: the walk must serve every record exactly once in ascending \
+                     record-id order, got {collected:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        unordered_feeds > 0,
+        "the table must feed records in orders other than ascending record id, got \
+         {unordered_feeds} such feeds"
+    );
+}
+
+/// Both paginated reads of this service serve a registry's records in that one order and
+/// resume exactly where the previous page stopped, so a walk over a registry holding more
+/// records than a page yields every discoverable record once, in record-id order, at every
+/// page size: the sizes below span one record per page, sizes that divide the result set
+/// and sizes that do not, the set's own size and one above it.
+#[tokio::test]
+async fn both_paginated_reads_walk_a_registry_in_record_id_order_exactly_once() {
+    let router = seeded_router();
+    let every: Vec<String> = (1..=BULK_RECORDS)
+        .map(|index| format!("bulk{index:08}"))
+        .collect();
+
+    for max_results in [1_i64, 2, 5, 7, 11, 12, 13] {
+        let case = format!("List over {BULK_RECORDS} records at maxResults={max_results}");
+        let collected =
+            list_every_page(&router, &case, BULK_REGISTRY, Some(max_results), None).await;
+        assert_eq!(
+            collected, every,
+            "case {case:?}: List must page through every discoverable record exactly once in \
+             record-id order, got {collected:?}"
+        );
+    }
+
+    // A `KEYWORD` ranking consults no similarity, and every record of this registry carries
+    // the query's term in its name, so the whole result set is ranked equally and what
+    // orders the answer is the order the records were ranked in.
+    for max_results in [1_i64, 5, 12, 50] {
+        let case = format!("KEYWORD search over {BULK_RECORDS} records at maxResults={max_results}");
+        let mut body = search_body(BULK_REGISTRY, "bulk", Some(KEYWORD));
+        body["maxResults"] = json!(max_results);
+        let collected = search_every_page(&router, &case, &body).await;
+        assert_eq!(
+            collected, every,
+            "case {case:?}: a search must page through every matching record exactly once in \
+             record-id order, got {collected:?}"
+        );
     }
 }
