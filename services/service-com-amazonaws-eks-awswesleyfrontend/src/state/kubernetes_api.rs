@@ -92,7 +92,7 @@ use ::tokio::io::AsyncReadExt as _;
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::kubernetes_audit::{AuditDelivery, AuditedRequest, ClusterAuditLog};
-use super::kubernetes_authentication::{self as authentication, ApiServerPrincipals};
+use super::kubernetes_authentication::{self as authentication, ApiServerPrincipals, TokenVerdict};
 use super::kubernetes_container_run;
 use super::kubernetes_events::EVENT_FIELD_SELECTORS;
 use super::kubernetes_image_pull;
@@ -322,7 +322,7 @@ pub async fn publish<Eng: Send + Sync + 'static>(
         );
     }
     let auth = super::pod_identity_plane::auth_plane(engine);
-    let listener = open(engine, state, key, auth).await;
+    let listener = open(engine, state, key, auth, callback.clone()).await;
     let authority = listener
         .as_ref()
         .map(::service_common::data_plane_addressing::listener_authority);
@@ -376,12 +376,14 @@ async fn open<Eng: Send + Sync + 'static>(
     state: &::engine::ServiceState<ServiceStore>,
     key: &(String, String),
     auth: Option<AuthPlane>,
+    callback: ::smithy_server_runtime::EmbeddedEmulator,
 ) -> Option<::emulator_server::ResourceListener> {
     let listeners = shared_engine(engine)?.listeners();
     let handler = KubernetesApiSocket {
         state: state.clone(),
         key: key.clone(),
         auth,
+        callback,
     };
     // The runtime is asked for rather than assumed, and the bind runs on a task of
     // its OWN: a host driving this emulator in process may poll a request on
@@ -451,6 +453,11 @@ struct KubernetesApiSocket {
     key: (String, String),
     /// The plane a token this cluster issues is minted on.
     auth: Option<AuthPlane>,
+    /// The seam a cross-service call of this address goes over, which is where the
+    /// cluster's authenticator ASKS the token service whose signature a presented
+    /// bearer token carries
+    /// ([`super::kubernetes_authentication::token_cluster`]).
+    callback: ::smithy_server_runtime::EmbeddedEmulator,
 }
 
 impl NativeHandler for KubernetesApiSocket {
@@ -471,10 +478,12 @@ impl KubernetesApiSocket {
         let state = self.state.clone();
         let key = self.key.clone();
         let auth = self.auth.clone();
+        let callback = self.callback.clone();
         let service = ::hyper::service::service_fn(move |request: ::http::Request<_>| {
             let state = state.clone();
             let key = key.clone();
             let auth = auth.clone();
+            let callback = callback.clone();
             async move {
                 // A panic anywhere behind this address is CONTAINED here and
                 // answered as the protocol-shaped internal failure, exactly as the
@@ -485,7 +494,7 @@ impl KubernetesApiSocket {
                 Ok::<_, ::std::convert::Infallible>(
                     ::emulator_server::contain_panics(
                         facts,
-                        answer(state, auth, key, request),
+                        answer(state, auth, callback, key, request),
                     )
                     .await,
                 )
@@ -555,6 +564,7 @@ impl KubernetesApiSocket {
 async fn answer(
     state: ::engine::ServiceState<ServiceStore>,
     auth: Option<AuthPlane>,
+    callback: ::smithy_server_runtime::EmbeddedEmulator,
     key: (String, String),
     request: ::http::Request<::hyper::body::Incoming>,
 ) -> ::http::Response<Full<Bytes>> {
@@ -638,6 +648,25 @@ async fn answer(
         // the deadline around this block still has an await point to land on. Every run
         // it settles was due at a stored instant whether or not anybody called.
         kubernetes_container_run::settle_due_runs(&state, &key, SystemTime::now()).await;
+        // WHAT the bearer token this request presents IS, as the service that owns
+        // its credential's secret answers: the request is sent to that service with
+        // this cluster's name bound into it
+        // ([`authentication::token_verdict`]), which is a cross-service call — so it
+        // is made HERE rather than inside `serve`, with no store of this service
+        // held, and `serve` decides on the verdict it is handed.
+        let token_verdict = match authentication::presented_token(authorization.as_deref()) {
+            Some(presented) => {
+                authentication::token_verdict(
+                    &presented,
+                    cluster_id.as_deref(),
+                    &key.1,
+                    &callback,
+                    SystemTime::now(),
+                )
+                .await
+            }
+            None => TokenVerdict::Unverified,
+        };
         let served = serve(
             &state,
             auth.as_ref(),
@@ -647,6 +676,7 @@ async fn answer(
                 path: &path,
                 authorization: authorization.as_deref(),
                 cluster_id: cluster_id.as_deref(),
+                token_verdict,
                 user_agent: user_agent.as_deref(),
                 query: query.as_deref(),
                 accept: accept.as_deref(),
@@ -700,6 +730,12 @@ pub struct ApiRequest<'request> {
     /// bearer token was built for
     /// ([`super::kubernetes_authentication::CLUSTER_ID_HEADER`]).
     pub cluster_id: Option<&'request str>,
+    /// WHAT the bearer token this request presents IS, as the service that owns its
+    /// credential answered before the request was served
+    /// ([`super::kubernetes_authentication::token_verdict`]): a token that service
+    /// refused — an unissued credential, or one signed for another cluster — speaks
+    /// for nobody here.
+    pub token_verdict: TokenVerdict,
     /// The `User-Agent`, which the audit record names.
     pub user_agent: Option<&'request str>,
     /// The query string, which is where a list states the chunk it asks for.
@@ -920,17 +956,17 @@ pub fn serve(
     // WHO the request speaks for: the credential its bearer token was built from,
     // resolved against the registries the other services of this emulator wrote.
     //
-    // A token is bound to ONE cluster — the plugin signs the cluster's name into the
-    // presigned request it carries, and a client that names the cluster beside the
-    // token sends it under the same name — so a token built for ANOTHER cluster
-    // speaks for nobody here, however good the credential behind it is.
+    // A token the service that owns its credential REFUSED speaks for nobody here:
+    // the signature on the presigned request it carries is not the one that
+    // credential's secret produces over the request as this cluster sends it, which
+    // is both how a credential this emulator never issued is refused and how a token
+    // built for ANOTHER cluster is — the plugin signs the cluster's name into that
+    // request, and a client that names the cluster beside the token sends it under
+    // the same name. The verdict was taken before this request was served
+    // ([`authentication::token_verdict`]), because asking for it reaches the token
+    // service and no store of this service may be held for that.
     let caller = authentication::presented_token(request.authorization).and_then(|presented| {
-        let names_another_cluster = presented
-            .cluster_name
-            .as_deref()
-            .or(request.cluster_id)
-            .is_some_and(|named| named != key.1);
-        if names_another_cluster {
+        if request.token_verdict == TokenVerdict::Refused {
             return None;
         }
         principals.caller(&presented.access_key_id, received_at)

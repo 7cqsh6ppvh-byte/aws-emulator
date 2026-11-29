@@ -15034,6 +15034,7 @@ dependencies = [
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
  "bytes",
+ "chrono",
  "hex",
  "http",
  "http-body-util",

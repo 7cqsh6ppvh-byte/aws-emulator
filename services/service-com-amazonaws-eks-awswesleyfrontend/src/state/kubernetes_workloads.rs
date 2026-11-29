@@ -30,6 +30,12 @@
 //! control plane reports as installed is an add-on whose Deployment or DaemonSet a
 //! client finds in the cluster, at the version the add-on was pinned to, and an
 //! add-on that was removed takes its workload with it.
+//!
+//! Amazon EKS also installs add-ons of its own as it CREATES a cluster — the
+//! default networking add-ons, which it manages no record for — so those run in
+//! the cluster from the instant it is active, whatever its control plane holds
+//! ([`bootstrapped_workloads`]): an add-on install of one of them takes over a
+//! workload that is already running.
 
 use ::std::collections::{BTreeMap, BTreeSet};
 use ::std::time::SystemTime;
@@ -233,8 +239,9 @@ pub struct WorkloadObject {
     /// pods of the same namespace. What the workload reports in its `status` is
     /// counted off these.
     pub pods: BTreeSet<String>,
-    /// The Amazon EKS add-on that owns this workload, for a workload the control
-    /// plane installed ([`managed_workloads`]), and `None` for one a client
+    /// The Amazon EKS add-on that owns this workload — one the control plane
+    /// installed ([`managed_workloads`]), or one Amazon EKS installed as it created
+    /// the cluster ([`bootstrapped_workloads`]) — and `None` for one a client
     /// created. A managed workload follows its add-on: it is installed with it,
     /// re-rolled when the add-on's version changes and removed with it.
     pub managed_by: Option<String>,
@@ -618,6 +625,35 @@ impl ClusterObjects {
         self.workload_pod_names(namespace, WorkloadResource::ReplicaSets, name)
     }
 
+    /// Whether the pod `pod` of `namespace` is a pod of a workload an Amazon EKS
+    /// ADD-ON owns, whose containers run software Amazon EKS ships
+    /// ([`super::kubernetes_container_run::ContainerRun::Shipped`]).
+    ///
+    /// A pod belongs to the workload that holds it; for a Deployment that is the
+    /// ReplicaSet of one of its revisions, which the Deployment owns — so a pod of a
+    /// managed Deployment is reached through its ReplicaSet exactly as the count that
+    /// Deployment reports is.
+    #[must_use]
+    pub(super) fn pod_runs_shipped_software(&self, namespace: &str, pod: &str) -> bool {
+        let Some(held) = self.namespaces.get(namespace) else {
+            return false;
+        };
+        held.workloads
+            .values()
+            .filter(|workload| workload.pods.contains(pod))
+            .any(|workload| {
+                if workload.managed_by.is_some() {
+                    return true;
+                }
+                // A ReplicaSet is managed where the Deployment it is a revision of is.
+                workload.owned_by.as_deref().is_some_and(|owner| {
+                    held.workloads
+                        .get(&(WorkloadResource::Deployments, owner.to_string()))
+                        .is_some_and(|deployment| deployment.managed_by.is_some())
+                })
+            })
+    }
+
     /// `GET /apis/apps/v1/namespaces/{namespace}/{resource}`: the namespace's
     /// workloads of that resource, as the `<Kind>List` a client reads — one chunk of
     /// it ([`super::kubernetes_lists`]).
@@ -934,6 +970,13 @@ impl ClusterObjects {
     pub fn materialize_managed_workloads(&mut self, managed: &[ManagedWorkload], now: SystemTime) {
         // The managed workloads this cluster holds that `managed` no longer names:
         // their add-on is gone, so the workload goes with it.
+        //
+        // A workload another one OWNS is not one of them: the ReplicaSet of a
+        // revision of a managed Deployment carries that Deployment's add-on, and the
+        // add-on names the Deployment rather than each revision of it — so what
+        // decides whether a revision stays is the rollout that created it
+        // ([`super::kubernetes_deployment_rollout`]), which prunes the revisions the
+        // Deployment keeps and takes them all when the Deployment goes.
         let stale: Vec<(String, WorkloadResource, String)> = self
             .namespaces
             .iter()
@@ -942,6 +985,9 @@ impl ClusterObjects {
                     .iter()
                     .filter_map(move |((resource, name), workload)| {
                         let owner = workload.managed_by.as_deref()?;
+                        if workload.owned_by.is_some() {
+                            return None;
+                        }
                         let still_owned = managed.iter().any(|workload| {
                             workload.addon == owner
                                 && workload.resource == *resource
@@ -1317,9 +1363,10 @@ const MANAGED_ADDON_WORKLOADS: &[(&str, &[AddonWorkloadRow])] = &[
 /// It is AWS's own registry account rather than this account's, which is why an
 /// add-on's image reference names it: a reference naming this account's registry
 /// would claim the account holds a repository it does not.
-const ADDON_REGISTRY_ACCOUNT: &str = "602401143452";
+pub(super) const ADDON_REGISTRY_ACCOUNT: &str = "602401143452";
 
-/// The workloads the add-ons the cluster `cluster_name` holds own at `now`.
+/// The workloads the add-ons the cluster `cluster_name` holds own at `now`, and the
+/// ones the add-ons it was BOOTSTRAPPED with run ([`bootstrapped_workloads`]).
 ///
 /// An add-on owns its workloads from the instant its install is applied in the
 /// cluster — the instant the clock owes it its terminal status
@@ -1375,6 +1422,99 @@ pub fn managed_workloads(
                     installed.replicas,
                     addon.configuration_values.as_deref(),
                 ),
+                addon: addon_name.clone(),
+            });
+        }
+    }
+    workloads.extend(bootstrapped_workloads(store, region, cluster_name, now, &workloads));
+    workloads
+}
+
+/// The add-ons Amazon EKS installs into a cluster as it creates it, unless the
+/// create asked it not to.
+///
+/// "The default networking add-ons include vpc-cni, coredns, and kube-proxy"
+/// (`CreateCluster$bootstrapSelfManagedAddons`), which is where this list comes
+/// from. They are what [`super::ClusterRecord::bootstrapped_addons`] holds for a
+/// cluster created without that member set to `false`.
+pub const DEFAULT_NETWORKING_ADDONS: [&str; 3] = ["vpc-cni", "coredns", "kube-proxy"];
+
+/// The workloads the add-ons the cluster was BOOTSTRAPPED with run at `now`, beside
+/// the `installed` ones its control plane manages.
+///
+/// An add-on Amazon EKS installed as it created the cluster runs in it from the
+/// instant the cluster's control plane is provisioned — the clock-owed move to
+/// `ACTIVE` ([`super::ClusterRecord::active_at`]) — whether or not the control
+/// plane holds an add-on record for it, which is why a client reads these
+/// workloads off a cluster whose `ListAddons` is empty.
+///
+/// Each runs the build the catalog publishes as the DEFAULT for the cluster's own
+/// Kubernetes version, in the add-on's own default namespace
+/// ([`super::AddonCatalogRecord`]) — the same two answers `CreateAddon` resolves
+/// when a caller names neither, so what the cluster runs cannot disagree with what
+/// the catalog publishes for it. An add-on whose own record already owns a workload
+/// here is left to it: an install of a bootstrapped add-on TAKES OVER its
+/// workload, so the version pinned by the install is the version the cluster runs,
+/// and an install that has not been applied yet leaves the bootstrapped workload
+/// running until it is.
+#[must_use]
+fn bootstrapped_workloads(
+    store: &ServiceStore,
+    region: &str,
+    cluster_name: &str,
+    now: SystemTime,
+    installed: &[ManagedWorkload],
+) -> Vec<ManagedWorkload> {
+    let mut workloads = Vec::new();
+    let Some(cluster) = store
+        .clusters
+        .get(&(region.to_string(), cluster_name.to_string()))
+    else {
+        return workloads;
+    };
+    // Amazon EKS installs them as it provisions the control plane, so they run from
+    // the instant that move is owed — read the way every other owed move of this
+    // store is read.
+    let provisioned = match cluster.active_at {
+        Some(due) => now >= due,
+        None => cluster.control_plane_provisioned,
+    };
+    if !provisioned {
+        return workloads;
+    }
+    let kubernetes_version = cluster
+        .version
+        .clone()
+        .unwrap_or_else(|| super::DEFAULT_KUBERNETES_VERSION.to_string());
+    for addon_name in &cluster.bootstrapped_addons {
+        if installed.iter().any(|owned| owned.addon == *addon_name) {
+            continue;
+        }
+        let Some((_, rows)) = MANAGED_ADDON_WORKLOADS
+            .iter()
+            .find(|(name, _)| name == addon_name)
+        else {
+            continue;
+        };
+        // The build and the namespace the catalog publishes for this cluster. An
+        // add-on the catalog publishes no build of for this Kubernetes version
+        // installs nothing here: a workload named for it would claim an image
+        // nothing publishes.
+        let Some(published) = store.published_addon(addon_name, now) else {
+            continue;
+        };
+        let Some(build) = published.default_build_for(now, &kubernetes_version) else {
+            continue;
+        };
+        for shipped in *rows {
+            workloads.push(ManagedWorkload {
+                resource: shipped.resource,
+                namespace: published.default_namespace.clone(),
+                name: shipped.name.to_string(),
+                image: addon_image(shipped.repository, &build.addon_version, region),
+                // Nothing configures a self-managed add-on through this API, so it
+                // runs the count its build ships.
+                replicas: shipped.replicas,
                 addon: addon_name.clone(),
             });
         }

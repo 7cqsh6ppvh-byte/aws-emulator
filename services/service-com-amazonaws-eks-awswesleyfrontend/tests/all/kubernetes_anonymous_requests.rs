@@ -216,7 +216,11 @@ fn base64url(text: &str) -> String {
 
 /// Assert `answered` is the `401 Unauthorized` the API server refuses an
 /// unauthenticated request with, in the Kubernetes `Status` wording.
-fn assert_unauthorized(case: &str, answered: &ApiAnswer) {
+///
+/// `pub(crate)` so the suite that drives the token's CLUSTER BINDING
+/// (`crate::kubernetes_token_cluster_binding`) asserts the same refusal rather than
+/// keeping a second reading of it.
+pub(crate) fn assert_unauthorized(case: &str, answered: &ApiAnswer) {
     assert_eq!(
         answered.status, 401,
         "case {case:?}: expected 401 Unauthorized, got {answered:?}"

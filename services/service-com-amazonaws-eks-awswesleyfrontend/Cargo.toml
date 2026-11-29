@@ -150,6 +150,12 @@ service-com-amazonaws-ecrpublic-spencerfrontendservice = { workspace = true }
 # container declares is handed to the shared shell session as ONE command line with
 # each word still one word (`src/state/kubernetes_container_run.rs`).
 shell-words = "1.1"
+# `chrono`: the calendar that reads the instant a presigned request states it was
+# signed at, in the basic ISO 8601 form SigV4 writes it in — which is what says
+# whether the window a cluster bearer token's presigned request states still covers
+# now (`src/state/kubernetes_authentication.rs`). The version the sibling services
+# that read a SigV4 stamp declare it at.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # The integration-test target is rooted at `tests/all/main.rs`, which declares one

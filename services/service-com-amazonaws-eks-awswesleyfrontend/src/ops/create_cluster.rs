@@ -941,6 +941,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // a cluster this create stores has none (see
             // [`state::ClusterRecord::vended_logs`]).
             vended_logs: false,
+            // The add-ons Amazon EKS installs into the cluster as it creates it:
+            // "If you set this value to False when creating a cluster, the default
+            // networking add-ons will not be installed", so a create that did not
+            // ask for that gets them ([`state::ClusterRecord::bootstrapped_addons`]).
+            bootstrapped_addons: if input.bootstrap_self_managed_addons == Some(false) {
+                ::std::collections::BTreeSet::new()
+            } else {
+                state::kubernetes_workloads::DEFAULT_NETWORKING_ADDONS
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            },
         };
 
         let key = (region.clone(), input.name.clone());

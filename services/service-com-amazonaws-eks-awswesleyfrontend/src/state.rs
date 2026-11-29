@@ -2104,6 +2104,27 @@ pub struct ClusterRecord {
     /// ([`ClusterRecord::materialize_due_transitions`]), so it never moves backwards
     /// and a read never changes it.
     pub insights_analyzed_at: Option<SystemTime>,
+    /// The SELF-MANAGED add-ons Amazon EKS installed into this cluster as it
+    /// created it, by add-on name.
+    ///
+    /// "If you set this value to False when creating a cluster, the default
+    /// networking add-ons will not be installed. The default networking add-ons
+    /// include vpc-cni, coredns, and kube-proxy"
+    /// (`CreateCluster$bootstrapSelfManagedAddons`), so a cluster created without
+    /// that member holds those three and one created with it `false` holds none —
+    /// and a cluster this service did not create (`RegisterCluster`) holds none
+    /// either, because Amazon EKS installs nothing into a cluster it does not
+    /// provision.
+    ///
+    /// They are what the cluster RUNS rather than what its control plane manages:
+    /// no add-on record is filed for them, so `ListAddons` reports none, while
+    /// their workloads are in the cluster from the instant it is active
+    /// ([`kubernetes_workloads::managed_workloads`]) — which is what makes
+    /// `CreateAddon` for one of them the takeover of a workload that is already
+    /// running. A removal that does not `preserve` the add-on software takes the
+    /// workload off the cluster, so it takes the name out of here
+    /// ([`ComAmazonawsEksAwswesleyfrontendState::start_addon_removal`]).
+    pub bootstrapped_addons: ::std::collections::BTreeSet<String>,
 }
 
 /// One on-demand cluster insights refresh, as this service stores it.

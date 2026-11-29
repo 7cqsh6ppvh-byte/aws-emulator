@@ -13,7 +13,9 @@
 //! the role, the repository's own policy, the reference itself and the image the
 //! repository holds ([`registry_pull::PullPlane`]). A reference naming a registry
 //! this emulator does not hold is nobody's here to answer, so nothing is decided
-//! about it and no pull event is recorded for it.
+//! about it and no pull event is recorded for it — and the AMAZON EKS ADD-ON
+//! REGISTRY is one of those ([`addresses_the_addon_registry`]): the account AWS
+//! publishes add-on images under is its own, not this one's.
 //!
 //! The pull happens when the node TAKES the pod, which is the instant the pod's
 //! containers are owed their start ([`PodObject::concludes_at`]) — so it is
@@ -387,6 +389,12 @@ fn attempt(
     let mut record = ImagePullRecord::default();
     let mut events = Vec::new();
     for (container, image) in &pull.containers {
+        // An image of the AMAZON EKS ADD-ON REGISTRY is pulled from AWS's own
+        // registry account, which this emulator holds no records of: nothing here
+        // decides that pull ([`addresses_the_addon_registry`]).
+        if addresses_the_addon_registry(image) {
+            continue;
+        }
         let principal = pull.node_role.as_deref().map(PullPrincipal::of_role);
         let addressed = reference_into_this_registry(registries, image, &pull.region);
         // Amazon ECR answers for every account's registry its own reading of a
@@ -535,6 +543,25 @@ fn addresses_this_emulators_gallery(registries: &PullRegistries, image: &str) ->
 
     gallery_pull::parse_gallery_reference(image)
         .is_some_and(|reference| registries.serves_gallery_alias(&reference.registry_alias))
+}
+
+/// Whether `image` is pulled from the AMAZON EKS ADD-ON REGISTRY: the account Amazon
+/// EKS publishes its add-on images under
+/// ([`super::kubernetes_workloads::ADDON_REGISTRY_ACCOUNT`]).
+///
+/// That registry is AWS's OWN, not this account's: this emulator holds no repository
+/// in it and is not what decides a pull from it, so a reference naming it is one
+/// nothing here is decided about — the same answer a reference naming any other
+/// registry this emulator does not hold gets. What a node does with the image it was
+/// served is then the add-on's own software running
+/// ([`super::kubernetes_container_run::ContainerRun::Shipped`]).
+///
+/// WHICH ACCOUNT the reference names is read by Amazon ECR's own reader of a pull
+/// reference, so there is no second parse of that form here.
+fn addresses_the_addon_registry(image: &str) -> bool {
+    registry_pull::parse_registry_reference(image).is_some_and(|(account, _)| {
+        account == super::kubernetes_workloads::ADDON_REGISTRY_ACCOUNT
+    })
 }
 
 /// One event the node's kubelet recorded about a container of the pod `pull` is for.

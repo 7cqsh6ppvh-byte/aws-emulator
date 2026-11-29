@@ -700,6 +700,15 @@ impl PodObject {
                         false,
                         false,
                     ),
+                    // It runs software Amazon EKS ships — a container of an add-on's
+                    // own workload — which the node started and which is still
+                    // running: no exit status of a program is reported for it,
+                    // because its program has not ended.
+                    (None, Some(run), Some(at), _) if run.runs_shipped_software() => (
+                        ::serde_json::json!({ "running": { "startedAt": at } }),
+                        true,
+                        true,
+                    ),
                     // Its program ENDED: the status it exited with, beside the reason a
                     // runtime words that status with.
                     (None, Some(run), Some(at), Some(end)) => match run.exit_status() {

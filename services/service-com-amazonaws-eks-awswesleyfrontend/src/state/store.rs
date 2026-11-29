@@ -995,6 +995,14 @@ impl ComAmazonawsEksAwswesleyfrontendState {
         if !preserve {
             let arn = self.addons.get(key)?.arn.clone();
             self.remove_associations_owned_by(&arn);
+            // The add-on software goes off the cluster with it, so an add-on the
+            // cluster was BOOTSTRAPPED with stops being one it runs: nothing
+            // reinstates the workload the install took over
+            // ([`ClusterRecord::bootstrapped_addons`]). A removal that preserves
+            // the software leaves it running, so the name stays.
+            if let Some(cluster) = self.clusters.get_mut(&(key.0.clone(), key.1.clone())) {
+                cluster.bootstrapped_addons.remove(&key.2);
+            }
         }
         let pending = self.addons.get_mut(key)?.pending_update.take();
         if let Some(pending) = pending {

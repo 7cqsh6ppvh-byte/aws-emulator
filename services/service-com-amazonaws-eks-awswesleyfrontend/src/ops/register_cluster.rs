@@ -449,6 +449,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // a cluster this registration stores has none (see
             // [`crate::state::ClusterRecord::vended_logs`]).
             vended_logs: false,
+            // A registration installs nothing into the external cluster: Amazon EKS
+            // bootstraps add-ons into a cluster it PROVISIONS, and this is not one
+            // ([`crate::state::ClusterRecord::bootstrapped_addons`]).
+            bootstrapped_addons: ::std::collections::BTreeSet::new(),
         };
 
         let cluster = record.to_cluster();

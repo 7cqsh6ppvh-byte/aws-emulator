@@ -38,6 +38,28 @@
 //! A token is bound to ONE cluster: the plugin signs the cluster's name into the
 //! presigned request under `x-k8s-aws-id` ([`CLUSTER_ID_HEADER`]), so a token built
 //! for another cluster speaks for nobody at this one however good its credential is.
+//! The name is signed as a HEADER of that request rather than written into its URL,
+//! so a token carries it in its SIGNATURE and nowhere else — which is why the
+//! binding is established the way Amazon EKS's own authenticator establishes it:
+//! the presigned request is SENT to the TOKEN SERVICE with that header set to THIS
+//! cluster's name ([`token_verdict`]), and that service — which owns the
+//! credential's secret — computes one signature over the request as sent. Its
+//! answer is what authenticates the token on this address, which the framework does
+//! not authenticate for it: a request whose signature it refuses speaks for nobody
+//! here, whether because the credential is not one this emulator issued or because
+//! the request was signed for another cluster. No signature is computed here, and a
+//! cluster name a client writes as plain text — into the token's own URL, or into
+//! the header it sends beside the token — is read only as a REJECTION of a token
+//! whose text names another cluster, never as a claim that a token was built for
+//! this one. A token presented outside the window its own presigned request states
+//! is refused the same way: a presigned request authorizes nothing outside the
+//! window it states.
+//!
+//! An emulator that verifies no signature anywhere ([`EmbeddedEmulator::credentials`]
+//! hands out nothing, which is what `--auth off` leaves) has nothing to ask: the
+//! token service would accept the request whatever signed it, so such a request is
+//! served on what its token NAMES, exactly as every other surface of that emulator
+//! serves one. This address is not the single exception to its own setting.
 //!
 //! A principal NEITHER mapping of the cluster names authenticates as nobody too, and
 //! is answered that same `401 Unauthorized`.
@@ -50,8 +72,10 @@
 use super::kubernetes_objects::ApiRefusal;
 use super::kubernetes_rbac::{AccessPolicyGrant, SubjectIdentity};
 use super::ComAmazonawsEksAwswesleyfrontendState as ServiceStore;
+use ::aws_smithy_runtime_api::client::http::HttpConnector as _;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
-use ::std::time::SystemTime;
+use ::smithy_server_runtime::EmbeddedEmulator;
+use ::std::time::{Duration, SystemTime};
 
 /// The prefix the bearer token of an EKS kubeconfig carries, and the version of that
 /// token this API server reads.
@@ -78,6 +102,13 @@ pub struct PresentedToken {
     /// The cluster the token is bound to ([`CLUSTER_ID_HEADER`]), and `None` for a
     /// token whose URL names none.
     pub cluster_name: Option<String>,
+    /// The presigned request the token carries, as the URL it is written in.
+    ///
+    /// It is kept because the cluster a token was built for is a claim of THAT
+    /// request rather than of the token's text: the request is what the token
+    /// service is asked to verify against this cluster's name
+    /// ([`token_cluster`]).
+    pub presigned_request: String,
 }
 
 /// The registries that answer which IAM principal an access key id speaks for, held
@@ -257,7 +288,7 @@ pub fn presented_token(authorization: Option<&str>) -> Option<PresentedToken> {
     let url = ::service_common::jwt::decode_base64url(token)
         .and_then(|bytes| String::from_utf8(bytes).ok())?;
     let (parts, ()) = ::http::Request::builder()
-        .uri(url)
+        .uri(url.as_str())
         .body(())
         .ok()?
         .into_parts();
@@ -282,7 +313,173 @@ pub fn presented_token(authorization: Option<&str>) -> Option<PresentedToken> {
     Some(PresentedToken {
         access_key_id,
         cluster_name,
+        presigned_request: url,
     })
+}
+
+/// What the service that owns a presented token's CREDENTIAL said about it, which
+/// is what decides whether that token speaks for anybody at this cluster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenVerdict {
+    /// The token service ACCEPTED the presigned request the token carries, sent to
+    /// it with this cluster's name: the signature on that request is the one the
+    /// credential's own secret produces over what was sent, so the credential is
+    /// one this emulator issued and the request was not signed for another
+    /// cluster.
+    Verified,
+    /// It REFUSED that request, or there was nothing to send it: a credential this
+    /// emulator issued no secret for, a request whose signature does not cover this
+    /// cluster's name because it was built for another cluster, and a request
+    /// presented outside the window it states — so the token speaks for nobody
+    /// here.
+    Refused,
+    /// Nothing about the token could be established, so the request is served on
+    /// what the token NAMES: this emulator verifies no signature on any surface.
+    Unverified,
+}
+
+/// What the token service says about the token `presented`, asked at the cluster
+/// `cluster_name` the request arrived at.
+///
+/// The token IS a presigned `sts:GetCallerIdentity` request, and the cluster it was
+/// built for is signed into it as the `x-k8s-aws-id` HEADER of that request — the
+/// value itself is in neither the URL nor the bearer token. So this surface
+/// establishes both halves of what it needs the way Amazon EKS's own authenticator
+/// does: it SENDS that request to the token service with that header set to this
+/// cluster's name, and that service — which owns the credential's secret —
+/// computes one signature over the request as sent. It accepts a request signed by
+/// a credential this emulator issued for this cluster, and refuses a credential it
+/// issued no secret for as well as a request signed for another cluster, whose
+/// signature does not cover what was sent. The verification is therefore the
+/// emulator's own, on the surface the framework does not authenticate, and nothing
+/// here computes a signature.
+///
+/// A cluster name a CLIENT wrote as plain text — into the presigned request's own
+/// query, and into the header it sends beside the token (`named_beside_the_token`)
+/// — is read only as a REJECTION: a token whose own text says it was built
+/// elsewhere needs nothing more asked of it, while a name that IS this cluster's
+/// establishes nothing, because the client wrote it. That is the one reading that
+/// needs nothing verified, and it is taken first.
+///
+/// Two things are then asked before the token service is: whether this emulator
+/// verifies a signature at all ([`EmbeddedEmulator::credentials`] hands out
+/// nothing when it does not, which is what `--auth off` leaves), and whether the
+/// window the presigned request itself states still covers `now`.
+///
+/// The first leaves the token [`TokenVerdict::Unverified`], which is no claim about
+/// it: such an emulator would accept the request whatever signed it, and it checks
+/// no signature on any surface — this address must not be its single exception. The
+/// second is a REFUSAL: a presigned request is valid in the window it states and
+/// nowhere else, so one presented outside its own window authenticates nobody, the
+/// way the authentication token of every other data plane of this tree is held to
+/// its window (`service-com-amazonaws-rds-amazonrdsv19`'s
+/// `state::data_plane::iam_auth_token`).
+///
+/// Call it with no store of this service held: it reaches the token service.
+pub async fn token_verdict(
+    presented: &PresentedToken,
+    named_beside_the_token: Option<&str>,
+    cluster_name: &str,
+    callback: &EmbeddedEmulator,
+    now: SystemTime,
+) -> TokenVerdict {
+    // The one reading that needs nothing verified: a cluster the token's own text
+    // names. It can only RULE THIS CLUSTER OUT, and does so whatever the emulator
+    // verifies, because comparing two names establishes nothing that a signature
+    // would have to.
+    let stated = presented
+        .cluster_name
+        .as_deref()
+        .or(named_beside_the_token);
+    if stated.is_some_and(|named| named != cluster_name) {
+        return TokenVerdict::Refused;
+    }
+    if callback.credentials().is_empty() {
+        return TokenVerdict::Unverified;
+    }
+    // A token whose presigned request this server cannot read again, and one
+    // presented outside the window that request states, are both tokens nothing can
+    // accept.
+    let Ok(url) = presented.presigned_request.parse::<::http::Uri>() else {
+        return TokenVerdict::Refused;
+    };
+    if !within_its_window(&url, now) {
+        return TokenVerdict::Refused;
+    }
+    match token_service_verdict(&presented.presigned_request, cluster_name, callback).await {
+        Some(true) => TokenVerdict::Verified,
+        Some(false) => TokenVerdict::Refused,
+        None => TokenVerdict::Unverified,
+    }
+}
+
+/// Whether the token service ACCEPTED the presigned request `url` as one signed by
+/// a credential it holds for a cluster named `cluster_name`, and `None` when its
+/// answer says nothing about that — a call that reached no service, and a refusal of
+/// another class.
+///
+/// The request is sent EXACTLY as the token carries it, with the one header the
+/// cluster's authenticator adds: `x-k8s-aws-id`, naming the cluster the request
+/// arrived at. A request the plugin signed that header into therefore verifies only
+/// at the cluster it was built for; one that signed no such header is verified for
+/// its credential alone, the header being no part of what it signed.
+///
+/// NOTHING HERE LEAVES THIS PROCESS. The request is handed to the emulator's own
+/// in-process transport ([`EmbeddedEmulator::http_connector`], the seam every
+/// cross-service call of this crate goes over), which routes it to the emulated
+/// service that claims it by its credential scope. No socket is opened and no name
+/// is resolved, whichever host the token's own URL names.
+async fn token_service_verdict(
+    url: &str,
+    cluster_name: &str,
+    callback: &EmbeddedEmulator,
+) -> Option<bool> {
+    let request = ::http::Request::get(url)
+        .header(CLUSTER_ID_HEADER, cluster_name)
+        .body(::aws_smithy_types::body::SdkBody::empty())
+        .ok()?;
+    let request = ::aws_smithy_runtime_api::http::Request::try_from(request).ok()?;
+    let answered = callback.http_connector().call(request).await.ok()?;
+    // The front door's own refusal of a call that reached no service is not the
+    // token service's answer, so it says nothing about the token.
+    let reached_nothing = answered
+        .body()
+        .bytes()
+        .is_some_and(::service_common::in_process_refusal::is_transport_refusal);
+    if reached_nothing {
+        return None;
+    }
+    let status = answered.status().as_u16();
+    if (200..300).contains(&status) {
+        return Some(true);
+    }
+    // The two statuses a credential that does not authenticate is refused with;
+    // every other answer is about something else.
+    matches!(status, 401 | 403).then_some(false)
+}
+
+/// Whether `now` lies in the window the presigned request `url` states: from the
+/// instant it was signed at, for as long as it says it is valid.
+fn within_its_window(url: &::http::Uri, now: SystemTime) -> bool {
+    let query = url.query().unwrap_or_default();
+    let parameter = |name: &str| ::service_common::query_parameter(query, name);
+    let Some(signed_at) = parameter(DATE_PARAMETER).and_then(signing_instant) else {
+        return false;
+    };
+    let Some(seconds) = parameter(EXPIRES_PARAMETER).and_then(|expires| expires.parse().ok())
+    else {
+        return false;
+    };
+    (signed_at..=signed_at + Duration::from_secs(seconds)).contains(&now)
+}
+
+/// The instant `X-Amz-Date` names, in the basic ISO 8601 form SigV4 writes it in
+/// (`20260101T010203Z`), read through the calendar of the `chrono` crate rather
+/// than by hand.
+fn signing_instant(stamp: &str) -> Option<SystemTime> {
+    let parsed = ::chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%SZ").ok()?;
+    let seconds = u64::try_from(parsed.and_utc().timestamp()).ok()?;
+    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
 }
 
 /// The sentinel the one credential reader of this workspace answers for a request
@@ -309,6 +506,7 @@ const SIGV4_ALGORITHM: &str = "AWS4-HMAC-SHA256";
 const ALGORITHM_PARAMETER: &str = "X-Amz-Algorithm";
 const SIGNATURE_PARAMETER: &str = "X-Amz-Signature";
 const EXPIRES_PARAMETER: &str = "X-Amz-Expires";
+const DATE_PARAMETER: &str = "X-Amz-Date";
 const ACTION_PARAMETER: &str = "Action";
 
 /// The longest validity window a SigV4 query authorization may state: "the maximum

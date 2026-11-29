@@ -200,17 +200,37 @@ pub enum ContainerRun {
     /// naming a program this emulator provides none of. No status and no output are
     /// claimed, because none was produced.
     NotPerformed,
+    /// The container runs software AMAZON EKS itself ships, as a container of an
+    /// add-on's own workload ([`super::kubernetes_workloads`]): it is not a program a
+    /// caller declared, so there is no caller's vector to perform and none is
+    /// performed.
+    ///
+    /// The node started it, and it keeps running: an add-on the control plane reports
+    /// as installed is one whose workload runs in the cluster, so its pods are the
+    /// pods of a running workload. No exit status is claimed for it, because its
+    /// program has not ended — and nothing of its output is claimed either, because
+    /// nothing of it was performed here.
+    Shipped,
 }
 
 impl ContainerRun {
     /// The status the program exited with, and `None` for a container nothing was
-    /// performed for.
+    /// performed for — and for one running software this emulator ships, whose
+    /// program has not ended.
     #[must_use]
     pub fn exit_status(&self) -> Option<i32> {
         match self {
             Self::Performed { status, .. } => Some(*status),
-            Self::NotPerformed => None,
+            Self::NotPerformed | Self::Shipped => None,
         }
+    }
+
+    /// Whether this container runs software Amazon EKS ships rather than a program a
+    /// caller declared ([`Self::Shipped`]), which is what a container reported as
+    /// still running is read off ([`super::kubernetes_objects`]).
+    #[must_use]
+    pub fn runs_shipped_software(&self) -> bool {
+        matches!(self, Self::Shipped)
     }
 
     /// The `state.terminated.reason` a container whose program exited `status` reports:
@@ -223,12 +243,13 @@ impl ContainerRun {
         }
     }
 
-    /// How long the container this run belongs to was running for.
+    /// How long the container this run belongs to was running for, and no span at all
+    /// for one that never ran and one that has not ended.
     #[must_use]
     pub fn ran_for(&self) -> Duration {
         match self {
             Self::Performed { slept, .. } => (*slept).max(POD_CONTAINER_RUN_SPAN),
-            Self::NotPerformed => Duration::ZERO,
+            Self::NotPerformed | Self::Shipped => Duration::ZERO,
         }
     }
 }
@@ -263,10 +284,12 @@ impl PodRunRecord {
     #[must_use]
     pub fn every_container_started(&self) -> bool {
         !self.containers.is_empty()
-            && self
-                .containers
-                .iter()
-                .all(|(_, run)| matches!(run, ContainerRun::Performed { .. }))
+            && self.containers.iter().all(|(_, run)| {
+                matches!(
+                    run,
+                    ContainerRun::Performed { .. } | ContainerRun::Shipped
+                )
+            })
     }
 
     /// How long the pod's containers run for: the longest of them, since the pod's own
@@ -289,6 +312,10 @@ impl PodRunRecord {
     /// the statuses do: "Always" starts every container that terminates again, and
     /// "OnFailure" starts one that terminated in failure again, so under neither does the
     /// pod reach a phase a terminated pod reports.
+    ///
+    /// A pod with a container that is still running reaches none either: a container
+    /// running software Amazon EKS ships ([`ContainerRun::Shipped`]) has no exit
+    /// status, so the pod's containers have not all terminated.
     #[must_use]
     pub fn terminal_phase(&self, restart_policy: &str) -> Option<&'static str> {
         let statuses: Vec<i32> = self
@@ -346,6 +373,10 @@ struct DueRun {
     /// The instant the node took the pod, which is when its containers were started.
     at: SystemTime,
     containers: Vec<ContainerProgram>,
+    /// Whether this pod is a pod of an Amazon EKS ADD-ON's own workload, whose
+    /// containers run software Amazon EKS ships rather than a program a caller
+    /// declared ([`ContainerRun::Shipped`]).
+    shipped_software: bool,
     /// Where what this pod's containers write is DELIVERED, and `None` for a pod nothing
     /// delivers the output of — a pod that is not on Fargate capacity, and one on a cluster
     /// whose `aws-logging` ConfigMap configures no destination
@@ -599,6 +630,11 @@ fn due_runs(
                 node,
                 at,
                 containers: pod_container_programs(&pod.spec),
+                // A pod of an add-on's own workload runs software Amazon EKS ships,
+                // not a program a caller declared.
+                shipped_software: plane
+                    .objects
+                    .pod_runs_shipped_software(namespace, pod_name),
                 logs,
             });
         }
@@ -869,10 +905,17 @@ fn attempt(run: &DueRun) -> (PodRunRecord, Vec<EventObject>, Vec<ContainerOutput
     let keeps_output = run.logs.is_some();
     let mut budget = MAX_ROUTED_BYTES_PER_POD;
     for container in &run.containers {
-        let (outcome, lines) =
-            run_declared_program(&container.program, &container.variables, keeps_output);
+        // A container of an add-on's own workload is started by the node and keeps
+        // running: there is no caller's vector to perform for it, so none is
+        // performed and nothing of a run is claimed beyond the fact that it was
+        // started ([`ContainerRun::Shipped`]).
+        let (outcome, lines) = if run.shipped_software {
+            (ContainerRun::Shipped, Vec::new())
+        } else {
+            run_declared_program(&container.program, &container.variables, keeps_output)
+        };
         match outcome {
-            ContainerRun::Performed { .. } => {
+            ContainerRun::Performed { .. } | ContainerRun::Shipped => {
                 // The two steps a kubelet records for a container whose image it has:
                 // it creates the container and then starts it.
                 for reason in [CONTAINER_REASON_CREATED, CONTAINER_REASON_STARTED] {

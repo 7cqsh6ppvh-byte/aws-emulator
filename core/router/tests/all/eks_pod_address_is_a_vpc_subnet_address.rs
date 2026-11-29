@@ -351,13 +351,17 @@ fn a_pods_address_is_a_secondary_private_address_of_its_nodes_interface() {
 
             let subnets = default_subnets(&router, &runtime);
             let cluster = "pod-address-host";
-            let created = eks(
-                &router,
-                &runtime,
-                "POST",
-                "/clusters",
-                Some(cluster_body(cluster, &subnets)),
-            );
+            // The cluster this suite needs runs NO pods of its own. Amazon EKS
+            // bootstraps the default networking add-ons into a cluster it creates,
+            // and each of those runs a pod on the node — while what this suite
+            // reads is exactly which addresses the node's interface holds for the
+            // pods it CREATES here. "If you set this value to False when creating a
+            // cluster, the default networking add-ons will not be installed"
+            // (`CreateCluster$bootstrapSelfManagedAddons`), which is the cluster
+            // this suite is about.
+            let mut body = cluster_body(cluster, &subnets);
+            body["bootstrapSelfManagedAddons"] = json!(false);
+            let created = eks(&router, &runtime, "POST", "/clusters", Some(body));
             assert_eq!(
                 created.status, 200,
                 "setup: the cluster must be created, got {created:?} ({})",
