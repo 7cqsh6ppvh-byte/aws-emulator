@@ -10,7 +10,7 @@
 //! its generation:
 //!
 //! * the application server an Amazon Linux Ruby branch is served behind
-//!   (`Puma with Ruby 2.5 …`, `Passenger Standalone with Ruby 2.5 …`), so the
+//!   (`Puma with Ruby 2.5 …`, `Passenger with Ruby 2.5 …`), so the
 //!   two variants of one runtime are separate branches;
 //! * the servlet container AND the JDK a Tomcat branch pairs, the JDK named as
 //!   the generation names it (the Corretto distribution on Amazon Linux 2 and
@@ -94,7 +94,7 @@ const INVENTORY_ROWS: &[CatalogRow] = &[
         platform_name: "Python",
         branch_name: "Python 2.6 running on 32bit Amazon Linux",
         lifecycle_state: "Retired",
-        branch_order: 9400,
+        branch_order: 9500,
         both_tiers: true,
     },
     // Ruby: the two application-server variants of the Amazon Linux
@@ -108,19 +108,19 @@ const INVENTORY_ROWS: &[CatalogRow] = &[
     },
     CatalogRow {
         platform_name: "Ruby",
-        branch_name: "Passenger Standalone with Ruby 2.1 running on 64bit Amazon Linux",
+        branch_name: "Passenger with Ruby 2.1 running on 64bit Amazon Linux",
         lifecycle_state: "Retired",
-        branch_order: 8800,
+        branch_order: 7900,
         both_tiers: true,
     },
     CatalogRow {
         platform_name: "Ruby",
-        branch_name: "Ruby 1.9.3 running on 32bit Amazon Linux",
+        branch_name: "Passenger with Ruby 1.9.3 running on 32bit Amazon Linux",
         lifecycle_state: "Retired",
-        branch_order: 8400,
+        branch_order: 7600,
         both_tiers: true,
     },
-    // Tomcat: a current servlet-container/JDK pairing, the preview branch of
+    // Tomcat: a current servlet-container/JDK pairing, the newest pairing of
     // the Amazon Linux 2 generation, and a 32-bit Amazon Linux pairing.
     CatalogRow {
         platform_name: "Tomcat",
@@ -131,9 +131,9 @@ const INVENTORY_ROWS: &[CatalogRow] = &[
     },
     CatalogRow {
         platform_name: "Tomcat",
-        branch_name: "(BETA) Tomcat 8.5 with Corretto 11 running on 64bit Amazon Linux 2",
+        branch_name: "Tomcat 9 with Corretto 11 running on 64bit Amazon Linux 2",
         lifecycle_state: "Retired",
-        branch_order: 11100,
+        branch_order: 11500,
         both_tiers: true,
     },
     CatalogRow {
@@ -163,7 +163,7 @@ const NEWEST_BRANCHES: &[(&str, &str)] = &[
 
 /// The application servers an Amazon Linux Ruby branch names, as the catalog
 /// spells them.
-const RUBY_APPLICATION_SERVERS: &[&str] = &["Puma with ", "Passenger Standalone with "];
+const RUBY_APPLICATION_SERVERS: &[&str] = &["Puma with ", "Passenger with "];
 
 /// The operating-system generation an Amazon Linux branch name ends with, and
 /// the JDK spelling a Tomcat branch of that generation uses: the Corretto

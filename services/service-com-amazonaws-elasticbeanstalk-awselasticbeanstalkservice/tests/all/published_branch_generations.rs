@@ -121,7 +121,7 @@ const GENERATION_ROWS: &[CatalogRow] = &[
         platform_name: "Java",
         branch_name: "Java 7 running on 64bit Amazon Linux",
         lifecycle_state: "Retired",
-        branch_order: 9700,
+        branch_order: 8800,
         both_tiers: true,
     },
     CatalogRow {
@@ -140,9 +140,9 @@ const GENERATION_ROWS: &[CatalogRow] = &[
     },
     CatalogRow {
         platform_name: "Ruby",
-        branch_name: "Passenger Standalone with Ruby 2.4 running on 64bit Amazon Linux",
+        branch_name: "Passenger with Ruby 2.4 running on 64bit Amazon Linux",
         lifecycle_state: "Retired",
-        branch_order: 9100,
+        branch_order: 8200,
         both_tiers: true,
     },
     CatalogRow {
@@ -156,7 +156,7 @@ const GENERATION_ROWS: &[CatalogRow] = &[
         platform_name: "Python",
         branch_name: "Preconfigured Docker - Python 3.4 running on 64bit Debian",
         lifecycle_state: "Retired",
-        branch_order: 9300,
+        branch_order: 8500,
         both_tiers: true,
     },
 ];
@@ -335,9 +335,20 @@ async fn an_older_generations_branches_never_outrank_a_newer_generations() {
         let Some((generation, rank)) = generation_of(&branch.branch_name) else {
             continue;
         };
+        // A preconfigured-Docker branch names the BASE IMAGE its runtime was
+        // shipped in, not the generation its platform runs on, and a platform
+        // ranks its images by when it published them: the Python platform
+        // publishes its Debian image above its Amazon Linux one, the GlassFish
+        // platform the other way round. The generation ladder is therefore
+        // asserted over the branches that do name a generation of their own.
+        if branch.branch_name.starts_with(PRECONFIGURED_DOCKER_PREFIX) {
+            continue;
+        }
         let case = branch.key();
         for other in &catalog {
-            if other.platform_name != branch.platform_name {
+            if other.platform_name != branch.platform_name
+                || other.branch_name.starts_with(PRECONFIGURED_DOCKER_PREFIX)
+            {
                 continue;
             }
             let Some((other_generation, other_rank)) = generation_of(&other.branch_name) else {

@@ -11,6 +11,23 @@ Issue-Commit: 50a80390bb1e2ddab0fc937c65e59ad0dcd543f4
 
 # Elastic Beanstalk ListPlatformBranches catalog diverges from AWS: wrong branch membership, order and BranchOrder
 
+> _Resolved: the platform-branch catalog now issues `BranchOrder` the way the recorded catalog
+> does — a band (an operating-system generation, or a variant family of one generation) opens one
+> THOUSAND below the lowest ordinal of the band above it and steps down by 100 within itself, with
+> the second architecture and the legacy container type of a generation continuing that
+> generation's own band. Causes 1 (Java), 2 (PHP), 3 (Python) and 4 (Ruby) replay clean: the Java
+> Amazon Linux band now opens at 8900, the PHP legacy container type is published on both
+> architectures, the Python inventory drops the 32-bit `Python 3.4` branch it never published and
+> carries the preconfigured-Docker family on both base images, and the Ruby Amazon Linux
+> generation publishes the `Passenger with Ruby <version>` family — down to the runtimes that
+> predate the Puma split, on both architectures — in its own band. Cause 5's three cited
+> divergences are fixed and replay clean too (the `Tomcat 9 with Corretto 11/8 running on 64bit
+> Amazon Linux 2` branches are published at 11500/11400, the `Tomcat 8.5 with Corretto 11/8` ones
+> moved to 11300/11200, and the `(BETA) Tomcat 8.5 …` branches the recording does not report are
+> gone), so `member[8]`..`member[11]` of the Tomcat page now match; the entries BELOW them, which
+> neither this report nor the model states and which the replay reports as "recorded values
+> withheld", still differ._
+
 > _Note: this issue was identified against the code base at commit `50a80390bb1e2ddab0fc937c65e59ad0dcd543f4`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

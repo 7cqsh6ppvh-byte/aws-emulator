@@ -1038,6 +1038,18 @@ pub(super) const RETIRED: &str = BRANCH_LIFECYCLE_RETIRED;
 /// together share one ordinal. It is NOT a 0,1,2… position in this table, so it
 /// is carried per row.
 ///
+/// A band OPENS one THOUSAND below the lowest ordinal of the band above it, and
+/// then steps down by 100 within itself: the Amazon Linux generation of a
+/// platform whose Amazon Linux 2 generation bottoms out at 11000 opens at 10000,
+/// and one whose Amazon Linux 2 generation bottoms out at 9900 opens at 8900. A
+/// band is a generation OR a variant family of one generation — the application
+/// server a Ruby branch is served behind, the preconfigured-Docker base image of
+/// a Python branch, the single- against multi-container Docker runtime — so a
+/// platform that published the same runtimes behind two application servers
+/// carries two bands a thousand apart. The branches a generation published on
+/// its second architecture, and its legacy container type (the `Legacy - `
+/// branches), belong to that generation's own band and continue its ordinals.
+///
 /// The life-cycle state is held in the documented lower-case spelling, which is
 /// the value set a `LifecycleState` filter draws from; it reaches the wire
 /// capitalized through [`reported_branch_lifecycle_state`]. The tier lists cover
@@ -1382,20 +1394,21 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         BOTH_TIERS,
     ),
     // The Amazon Linux generation, whose branches named the Java version
-    // itself rather than the Corretto distribution, in the ordinal band below
-    // the Amazon Linux 2 one.
+    // itself rather than the Corretto distribution. A generation opens its
+    // ordinals one THOUSAND below the lowest ordinal of the generation above
+    // it, so the band below the Amazon Linux 2 one (lowest 9900) opens at 8900.
     (
         "Java",
         "Java 8 running on 64bit Amazon Linux",
         RETIRED,
-        9800,
+        8900,
         BOTH_TIERS,
     ),
     (
         "Java",
         "Java 7 running on 64bit Amazon Linux",
         RETIRED,
-        9700,
+        8800,
         BOTH_TIERS,
     ),
     // Node.js.
@@ -1668,6 +1681,25 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         9000,
         BOTH_TIERS,
     ),
+    // The LEGACY container type of the same generation: the first Elastic
+    // Beanstalk PHP stacks, published under a `Legacy - ` branch name that
+    // distinguishes them from the branch of the same runtime above, and
+    // serving the web server tier only. They continue the generation's
+    // ordinals, so they sit directly below its oldest branch.
+    (
+        "PHP",
+        "Legacy - PHP 5.3 running on 64bit Amazon Linux",
+        RETIRED,
+        8900,
+        WEB_SERVER_ONLY,
+    ),
+    (
+        "PHP",
+        "Legacy - PHP 5.3 running on 32bit Amazon Linux",
+        RETIRED,
+        8800,
+        WEB_SERVER_ONLY,
+    ),
     // Packer: the platform whose one branch is the builder Elastic Beanstalk
     // runs to BUILD a custom platform version, rather than a runtime an
     // application is deployed on. It therefore supports no environment tier at
@@ -1773,30 +1805,34 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
     ),
     (
         "Python",
-        "Python 3.4 running on 32bit Amazon Linux",
+        "Python 2.7 running on 32bit Amazon Linux",
         RETIRED,
         9600,
         BOTH_TIERS,
     ),
     (
         "Python",
-        "Python 2.7 running on 32bit Amazon Linux",
+        "Python 2.6 running on 32bit Amazon Linux",
         RETIRED,
         9500,
         BOTH_TIERS,
     ),
-    (
-        "Python",
-        "Python 2.6 running on 32bit Amazon Linux",
-        RETIRED,
-        9400,
-        BOTH_TIERS,
-    ),
+    // The preconfigured-Docker runtimes of this platform: a generation of its
+    // own, so its ordinals open one THOUSAND below the lowest ordinal of the
+    // Amazon Linux generation above it, and it published the runtime on both
+    // base images it ran on.
     (
         "Python",
         "Preconfigured Docker - Python 3.4 running on 64bit Debian",
         RETIRED,
-        9300,
+        8500,
+        BOTH_TIERS,
+    ),
+    (
+        "Python",
+        "Preconfigured Docker - Python 3.4 running on 64bit Amazon Linux",
+        RETIRED,
+        8400,
         BOTH_TIERS,
     ),
     // Ruby, whose Amazon Linux generation published one branch per application
@@ -1883,9 +1919,10 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
     ),
     // The Amazon Linux generation, whose branch names LEAD with the application
     // server the runtime is served behind: the Puma branches of that generation
-    // first, then the Passenger Standalone branch of each of the same runtimes,
-    // and below them the runtimes that predate the split, which name no
-    // application server at all.
+    // first, then the Passenger branch of each of the same runtimes, and below
+    // them the legacy container type that predates the split, which names no
+    // application server at all. Each application server opens its ordinals one
+    // THOUSAND below the lowest ordinal of the one above it.
     (
         "Ruby",
         "Puma with Ruby 2.6 running on 64bit Amazon Linux",
@@ -1937,79 +1974,81 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
     ),
     (
         "Ruby",
-        "Passenger Standalone with Ruby 2.6 running on 64bit Amazon Linux",
-        RETIRED,
-        9300,
-        BOTH_TIERS,
-    ),
-    (
-        "Ruby",
-        "Passenger Standalone with Ruby 2.5 running on 64bit Amazon Linux",
-        RETIRED,
-        9200,
-        BOTH_TIERS,
-    ),
-    (
-        "Ruby",
-        "Passenger Standalone with Ruby 2.4 running on 64bit Amazon Linux",
-        RETIRED,
-        9100,
-        BOTH_TIERS,
-    ),
-    (
-        "Ruby",
-        "Passenger Standalone with Ruby 2.3 running on 64bit Amazon Linux",
-        RETIRED,
-        9000,
-        BOTH_TIERS,
-    ),
-    (
-        "Ruby",
-        "Passenger Standalone with Ruby 2.2 running on 64bit Amazon Linux",
-        RETIRED,
-        8900,
-        BOTH_TIERS,
-    ),
-    (
-        "Ruby",
-        "Passenger Standalone with Ruby 2.1 running on 64bit Amazon Linux",
-        RETIRED,
-        8800,
-        BOTH_TIERS,
-    ),
-    (
-        "Ruby",
-        "Passenger Standalone with Ruby 2.0 running on 64bit Amazon Linux",
-        RETIRED,
-        8700,
-        BOTH_TIERS,
-    ),
-    (
-        "Ruby",
-        "Ruby 1.9.3 running on 64bit Amazon Linux",
-        RETIRED,
-        8600,
-        BOTH_TIERS,
-    ),
-    (
-        "Ruby",
-        "Ruby 1.8.7 running on 64bit Amazon Linux",
-        RETIRED,
-        8500,
-        BOTH_TIERS,
-    ),
-    (
-        "Ruby",
-        "Ruby 1.9.3 running on 32bit Amazon Linux",
+        "Passenger with Ruby 2.6 running on 64bit Amazon Linux",
         RETIRED,
         8400,
         BOTH_TIERS,
     ),
     (
         "Ruby",
-        "Ruby 1.8.7 running on 32bit Amazon Linux",
+        "Passenger with Ruby 2.5 running on 64bit Amazon Linux",
         RETIRED,
         8300,
+        BOTH_TIERS,
+    ),
+    (
+        "Ruby",
+        "Passenger with Ruby 2.4 running on 64bit Amazon Linux",
+        RETIRED,
+        8200,
+        BOTH_TIERS,
+    ),
+    (
+        "Ruby",
+        "Passenger with Ruby 2.3 running on 64bit Amazon Linux",
+        RETIRED,
+        8100,
+        BOTH_TIERS,
+    ),
+    (
+        "Ruby",
+        "Passenger with Ruby 2.2 running on 64bit Amazon Linux",
+        RETIRED,
+        8000,
+        BOTH_TIERS,
+    ),
+    (
+        "Ruby",
+        "Passenger with Ruby 2.1 running on 64bit Amazon Linux",
+        RETIRED,
+        7900,
+        BOTH_TIERS,
+    ),
+    (
+        "Ruby",
+        "Passenger with Ruby 2.0 running on 64bit Amazon Linux",
+        RETIRED,
+        7800,
+        BOTH_TIERS,
+    ),
+    // The runtimes that predate the Puma variant, which this generation served
+    // behind the same application server, on both architectures it ran on.
+    (
+        "Ruby",
+        "Passenger with Ruby 1.9.3 running on 64bit Amazon Linux",
+        RETIRED,
+        7700,
+        BOTH_TIERS,
+    ),
+    (
+        "Ruby",
+        "Passenger with Ruby 1.9.3 running on 32bit Amazon Linux",
+        RETIRED,
+        7600,
+        BOTH_TIERS,
+    ),
+    (
+        "Ruby",
+        "Passenger with Ruby 1.8.7 running on 64bit Amazon Linux",
+        RETIRED,
+        7500,
+        BOTH_TIERS,
+    ),
+    (
+        "Ruby",
+        "Passenger with Ruby 1.8.7 running on 32bit Amazon Linux",
+        RETIRED,
+        7400,
         BOTH_TIERS,
     ),
     // Tomcat: a branch names its servlet container AND the JDK it runs on.
@@ -2069,39 +2108,40 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         12000,
         BOTH_TIERS,
     ),
-    // The Amazon Linux 2 generation, which published a PREVIEW branch beside
-    // each general one, so the two carry that branch's ordinal.
+    // The Amazon Linux 2 generation, which paired each servlet container with
+    // the Corretto distribution it ran on.
     (
         "Tomcat",
-        "(BETA) Tomcat 8.5 with Corretto 11 running on 64bit Amazon Linux 2",
+        "Tomcat 9 with Corretto 11 running on 64bit Amazon Linux 2",
         RETIRED,
-        11100,
+        11500,
+        BOTH_TIERS,
+    ),
+    (
+        "Tomcat",
+        "Tomcat 9 with Corretto 8 running on 64bit Amazon Linux 2",
+        RETIRED,
+        11400,
         BOTH_TIERS,
     ),
     (
         "Tomcat",
         "Tomcat 8.5 with Corretto 11 running on 64bit Amazon Linux 2",
         RETIRED,
-        11100,
-        BOTH_TIERS,
-    ),
-    (
-        "Tomcat",
-        "(BETA) Tomcat 8.5 with Corretto 8 running on 64bit Amazon Linux 2",
-        RETIRED,
-        11000,
+        11300,
         BOTH_TIERS,
     ),
     (
         "Tomcat",
         "Tomcat 8.5 with Corretto 8 running on 64bit Amazon Linux 2",
         RETIRED,
-        11000,
+        11200,
         BOTH_TIERS,
     ),
     // The Amazon Linux generation, whose branches name the Java version rather
     // than the Corretto distribution, on both architectures that generation
-    // ran on.
+    // ran on: its 64-bit branches, then the 32-bit branch of each pairing that
+    // generation published on 32 bits.
     (
         "Tomcat",
         "Tomcat 8.5 with Java 8 running on 64bit Amazon Linux",

@@ -112,14 +112,14 @@ const LEGACY_BRANCHES: &[LegacyBranch] = &[
         platform_name: "Java",
         branch_name: "Java 8 running on 64bit Amazon Linux",
         lifecycle_state: "Retired",
-        branch_order: 9800,
+        branch_order: 8900,
         both_tiers: true,
     },
     LegacyBranch {
         platform_name: "Java",
         branch_name: "Java 7 running on 64bit Amazon Linux",
         lifecycle_state: "Retired",
-        branch_order: 9700,
+        branch_order: 8800,
         both_tiers: true,
     },
 ];
