@@ -521,10 +521,8 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "client-query-buffer-limit",
         "1073741824",
-        // The published wording for this row has NOT been transcribed yet: this
-        // one-line summary of what the setting bounds stands in for it until the
-        // published catalog's own sentence is read off it.
-        "Client query buffer limit in bytes.",
+        // The published description of the parameter, verbatim.
+        "Max size of a single client query buffer",
         "integer",
         "1048576-1073741824",
         true,
@@ -547,7 +545,9 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "cluster-allow-pubsubshard-when-down",
         "yes",
-        "Permits Pub/Sub shard operations when cluster is down.",
+        // The published description of the parameter, verbatim.
+        "When set to yes, allows nodes to serve sharded pubsub commands while the cluster is in \
+         a down state as long as it believes it owns the slots.",
         "string",
         "yes,no",
         true,
@@ -558,7 +558,9 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "cluster-allow-reads-when-down",
         "no",
-        "Whether reads are served while the cluster is down.",
+        // The published description of the parameter, verbatim.
+        "Whether to allow nodes containing slots to serve read traffic when Redis cluster is in \
+         a down state",
         "string",
         "yes,no",
         true,
@@ -580,6 +582,25 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         true,
         "3.2.4",
         CHANGE_TYPE_REQUIRES_REBOOT,
+        false,
+    ),
+    ParameterRow(
+        "cluster-preferred-endpoint-type",
+        // The engine's own default for the setting: the endpoint the service
+        // hands a redirected client is the node's TLS-capable dynamic endpoint
+        // unless the group asks for its address instead, which is why the
+        // published value set names that spelling first.
+        "tls-dynamic",
+        // The published description of the parameter, verbatim.
+        "This value controls what endpoint is returned for MOVED/ASKING requests as well as the \
+         endpoint field for CLUSTER SLOTS and CLUSTER SHARDS.",
+        "string",
+        "tls-dynamic,ip",
+        true,
+        // The endpoint-type setting arrived with the Redis OSS 7 generation,
+        // the generation whose cluster bus reports an endpoint per node.
+        "7.0.0",
+        CHANGE_TYPE_IMMEDIATE,
         false,
     ),
     ParameterRow(
