@@ -631,7 +631,10 @@ async fn each_listing_reports_the_product_page_the_catalog_carries_for_it() {
             "netapp_trident-operator",
             Some("https://aws.amazon.com/marketplace/pp?sku=3anbrahbid63isddiigf6j5qy"),
         ),
-        ("chainguard_aws-efs-csi-driver-fips", None),
+        (
+            "chainguard_aws-efs-csi-driver-fips",
+            Some("https://aws.amazon.com/marketplace/pp?sku=ev1rr6qr2ftfm4qjeljc5och7"),
+        ),
         ("datadog_operator", None),
     ];
 

@@ -24,13 +24,15 @@ use crate::harness::{
 };
 use serde_json::{json, Value};
 use service_com_amazonaws_elementalinference_elementalinference::ops::types::DICTIONARY_LANGUAGE_VALUES;
-use service_com_amazonaws_elementalinference_elementalinference::state::DICTIONARY_LANGUAGE_VALUE_SET;
+use service_com_amazonaws_elementalinference_elementalinference::state::{
+    DICTIONARY_LANGUAGE_VALUES_BESIDE_THE_STATED_SET, DICTIONARY_LANGUAGE_VALUE_SET,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The value set this service states when it refuses a `language` outside
 /// `DictionaryLanguage`, written out as the refusal states it — the order the service
 /// issues for that enum, which is not the order the model declares its members in.
-const STATED_LANGUAGE_SET: &str = "spa, por, deu, fra, ita, eng, ara";
+const STATED_LANGUAGE_SET: &str = "spa, por, deu, fra, ita, eng";
 
 /// The constraint sentence a value outside an enum's value set earns: the framework
 /// envelope, the member at fault, the value it carried and the value set.
@@ -92,25 +94,52 @@ async fn exported_entries(router: &MultiServiceRouter, label: &str, id: &str) ->
         .to_string()
 }
 
-/// The value set the refusal states holds exactly the values the MODEL declares, so the
-/// stated order cannot drift into a different set of values than the one the service
-/// accepts.
+/// The value set the refusal states is the set this SERVICE states, and together with the
+/// values the model declares beside it accounts for exactly the enum's modelled member
+/// list — so the stated set cannot drift into naming a value the enum does not have, nor
+/// stop accounting for one it does.
 #[test]
-fn the_stated_language_value_set_is_the_modelled_one_reordered() {
-    let mut stated: Vec<&str> = DICTIONARY_LANGUAGE_VALUE_SET.to_vec();
+fn the_stated_language_value_set_accounts_for_every_modelled_value() {
+    let stated: Vec<&str> = DICTIONARY_LANGUAGE_VALUE_SET.to_vec();
     let listed = stated.join(", ");
     assert_eq!(
         listed, STATED_LANGUAGE_SET,
         "the service states the value set as {STATED_LANGUAGE_SET:?}, got {listed:?}"
     );
-    stated.sort_unstable();
+    let mut accounted: Vec<&str> = stated;
+    accounted.extend(DICTIONARY_LANGUAGE_VALUES_BESIDE_THE_STATED_SET);
+    accounted.sort_unstable();
     let mut modelled: Vec<&str> = DICTIONARY_LANGUAGE_VALUES.to_vec();
     modelled.sort_unstable();
     assert_eq!(
-        stated, modelled,
-        "the stated value set holds exactly the modelled values, got {stated:?} against \
-         {modelled:?}"
+        accounted, modelled,
+        "the stated set and the values declared beside it account for exactly the modelled \
+         values, got {accounted:?} against {modelled:?}"
     );
+}
+
+/// Every value the model declares is a language a dictionary can be CREATED in, including
+/// one the stated set does not name: what the stated set decides is the wording of a
+/// refusal, never which values the service accepts. The rows are every modelled value, so
+/// both sides of that split are covered.
+#[tokio::test]
+async fn every_modelled_language_is_accepted_whether_or_not_the_stated_set_names_it() {
+    let router = router();
+    for language in DICTIONARY_LANGUAGE_VALUES {
+        let names_it = DICTIONARY_LANGUAGE_VALUE_SET.contains(language);
+        let (status, created) = call(
+            &router,
+            "POST",
+            "/v1/dictionary",
+            Some(json!({"name": format!("lang{language}"), "language": language})),
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "case {language:?} (named by the stated set: {names_it}): the language is a \
+             modelled one, so the create must be accepted, got {status} with {created}"
+        );
+    }
 }
 
 /// A `language` outside `DictionaryLanguage` is refused with the value set in the order

@@ -478,9 +478,17 @@ impl User {
             .iter()
             .find(|setting| setting.activates() && !self.holds_mfa_delivery_config(setting.setting))
         {
+            // Which precondition is missing depends on how far this user's own
+            // enrolment got: a registration already UNDER WAY — the private key
+            // an association minted, with no verification succeeded — is refused
+            // for the verification it still owes, and a user that has associated
+            // nothing for the factor is refused for the delivery configuration
+            // ([`MfaPreferenceRejection::for_activation`]).
+            let enrolling = self.software_token_key.is_some();
             return Err(MfaPreferenceRejection::for_activation(
                 refused.setting,
                 offered,
+                enrolling,
             ));
         }
         for setting in requested {

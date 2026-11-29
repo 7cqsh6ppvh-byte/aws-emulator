@@ -24,39 +24,59 @@ use super::*;
 /// (`crate::service`) and a handler's own refusal
 /// ([`invalid_language_message`]) state the set from.
 ///
-/// It holds exactly the values `crate::ops::types::DICTIONARY_LANGUAGE_VALUES` holds,
-/// which is what [`published_enum_value_set`] recognises an enum's value set by and
-/// what the dictionary suite asserts. The last value is the one the model has since
-/// ADDED to the enum: the refusal that showed this order was answered for the six values
-/// before it, so their order is the recorded one and the added value takes the position
-/// the recording says nothing about — the end.
-pub const DICTIONARY_LANGUAGE_VALUE_SET: [&str; 7] =
-    ["spa", "por", "deu", "fra", "ita", "eng", "ara"];
+/// It is the set the SERVICE states, which is not the member list of the model snapshot
+/// this crate carries: the model declares one further value
+/// ([`DICTIONARY_LANGUAGE_VALUES_BESIDE_THE_STATED_SET`]) that this service's refusal
+/// does not list. A value the model declares is accepted like any other member of the
+/// enum whether or not the stated set names it — what this constant decides is only what
+/// a REFUSAL says the admissible set is.
+pub const DICTIONARY_LANGUAGE_VALUE_SET: [&str; 6] = ["spa", "por", "deu", "fra", "ita", "eng"];
 
-/// Every enum value set this service publishes an order for.
+/// The values the model snapshot declares for `DictionaryLanguage` BESIDE the ones this
+/// service's refusal states ([`DICTIONARY_LANGUAGE_VALUE_SET`]).
 ///
-/// One row per enum whose stated order is known to differ from its declaration order;
-/// a value set absent from this table is stated as the model declares it, because this
-/// service has shown no other order for it.
-pub(super) const PUBLISHED_ENUM_VALUE_SETS: &[&[&str]] = &[&DICTIONARY_LANGUAGE_VALUE_SET];
+/// They are what lets [`published_enum_value_set`] recognise the enum from the member
+/// list the validating walk presents — the model's, which holds the stated set and these
+/// together — while still stating the set the service states. A value here is a member of
+/// the enum in every other respect: the boundary accepts it, a dictionary can be created
+/// in it, and `crate::ops::types::DICTIONARY_LANGUAGE_VALUES` lists it.
+pub const DICTIONARY_LANGUAGE_VALUES_BESIDE_THE_STATED_SET: [&str; 1] = ["ara"];
 
-/// The order this service states `values` in, when `values` is the value set of an
-/// enum whose order it publishes ([`PUBLISHED_ENUM_VALUE_SETS`]); `None` for any other
-/// value set.
+/// One row of [`PUBLISHED_ENUM_VALUE_SETS`]: the set this service STATES, in the order it
+/// states it, and the values the MODEL declares for that same enum beside them.
+type PublishedEnumValueSet = (&'static [&'static str], &'static [&'static str]);
+
+/// Every enum value set this service states differently from its declaration.
 ///
-/// An enum is recognised by its value SET rather than by the member that carried the
-/// rejected value, so every member targeting one enum — of any operation, at any depth
-/// — states that enum's set in the one order, and a set this service publishes no
-/// order for keeps the order it was presented in.
+/// One row per enum whose stated set is known to differ — in order, in membership, or in
+/// both; a value set absent from this table is stated as the model declares it, because
+/// this service has shown no other set for it.
+pub(super) const PUBLISHED_ENUM_VALUE_SETS: &[PublishedEnumValueSet] = &[(
+    &DICTIONARY_LANGUAGE_VALUE_SET,
+    &DICTIONARY_LANGUAGE_VALUES_BESIDE_THE_STATED_SET,
+)];
+
+/// The set this service states in place of `values`, when `values` is the value set of an
+/// enum whose own set it states differently ([`PUBLISHED_ENUM_VALUE_SETS`]); `None` for
+/// any other value set.
+///
+/// An enum is recognised by the value set the MODEL declares for it — a row's stated set
+/// together with the values declared beside it — rather than by the member that carried
+/// the rejected value, so every member targeting one enum, of any operation and at any
+/// depth, states that enum's set identically, and a set this service states nothing of
+/// its own for keeps the set and the order it was presented in.
 pub fn published_enum_value_set(values: &[String]) -> Option<&'static [&'static str]> {
     let presented: BTreeSet<&str> = values.iter().map(String::as_str).collect();
     PUBLISHED_ENUM_VALUE_SETS
         .iter()
-        .copied()
-        .find(|published| {
-            published.len() == presented.len()
-                && published.iter().all(|value| presented.contains(value))
+        .find(|(stated, beside)| {
+            stated.len() + beside.len() == presented.len()
+                && stated
+                    .iter()
+                    .chain(beside.iter())
+                    .all(|value| presented.contains(value))
         })
+        .map(|(stated, _)| *stated)
 }
 
 /// The refusal a value outside an enum's value set earns: the constraint sentence the

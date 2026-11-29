@@ -2912,10 +2912,13 @@ pub(super) const ADDON_MARKETPLACE_LISTINGS: &[(&str, &str, MarketplaceProductPa
         "prod-zd93lpmkcqrvh",
         MarketplaceProductPage::Uncited,
     ),
+    // The Chainguard EFS CSI driver (FIPS) listing, published as the stock-keeping
+    // unit it is sold under — the seller's own catalogue key, which reads nothing
+    // like the add-on's name or its product id.
     (
         "chainguard_aws-efs-csi-driver-fips",
         "prod-butapz3xfcrww",
-        MarketplaceProductPage::Uncited,
+        MarketplaceProductPage::StockKeepingUnit("ev1rr6qr2ftfm4qjeljc5och7"),
     ),
     (
         "chainguard_cert-manager-fips",

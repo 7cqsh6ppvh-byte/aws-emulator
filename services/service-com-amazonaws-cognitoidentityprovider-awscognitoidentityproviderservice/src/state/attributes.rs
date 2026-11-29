@@ -1224,22 +1224,27 @@ pub enum MfaPreferenceRejection {
 impl MfaPreferenceRejection {
     /// Which precondition of ACTIVATING the `UserMFASettingList` setting
     /// `setting` a user that holds no delivery configuration for it is missing,
-    /// given what its pool offers ([`MfaFactorsOffered`]).
+    /// given what its pool offers ([`MfaFactorsOffered`]) and whether the user
+    /// has STARTED its own enrolment in the factor.
     ///
     /// Activating a factor needs TWO things: the pool's own configuration of that
     /// factor, which `SetUserPoolMfaConfig` writes, and the user's enrolment in
-    /// it ([`User::holds_mfa_delivery_config`]). Where the pool turns TOTP MFA on
-    /// and the user has registered no authenticator, the configuration the factor
-    /// is turned on with is in place and the step the USER still owes is its own
-    /// verification, which is what the refusal reports
-    /// ([`SOFTWARE_TOKEN_NOT_VERIFIED_MESSAGE`]); every other missing
-    /// precondition is reported as the delivery configuration the factor would
-    /// reach the user through, naming the setting the request asked for.
+    /// it ([`User::holds_mfa_delivery_config`]). The verification sentence
+    /// ([`SOFTWARE_TOKEN_NOT_VERIFIED_MESSAGE`]) is about a verification the user
+    /// has BEGUN and not finished, so it is reported only where every other step
+    /// is already done: the pool turns TOTP MFA on AND the user holds the private
+    /// key an association minted for it ("a unique private key that Amazon
+    /// Cognito generates and returns in the API response",
+    /// `AssociateSoftwareToken` in this service's model) while no verification has
+    /// succeeded. A user that has registered no authenticator at all — whatever
+    /// the pool turns on — is missing the delivery configuration the factor would
+    /// reach it through, which is what the refusal then reports, naming the
+    /// setting the request asked for.
     ///
-    /// A pure function of the two arguments: it decides what the refusal reports
-    /// and reads or writes nothing stored.
-    pub fn for_activation(setting: &str, offered: MfaFactorsOffered) -> Self {
-        if setting == SOFTWARE_TOKEN_MFA_SETTING && offered.software_token {
+    /// A pure function of its arguments: it decides what the refusal reports and
+    /// reads or writes nothing stored.
+    pub fn for_activation(setting: &str, offered: MfaFactorsOffered, enrolling: bool) -> Self {
+        if setting == SOFTWARE_TOKEN_MFA_SETTING && offered.software_token && enrolling {
             return Self::SoftwareTokenNotVerified;
         }
         Self::NoDeliveryConfig(setting.to_string())
@@ -1290,14 +1295,18 @@ pub const TWO_PREFERRED_MFA_TYPES_MESSAGE: &str =
     "Two MFA types marked as preferred, only one is allowed.";
 
 /// The sentence an activation of software token MFA is refused with when the pool
-/// turns that factor on but the user has not VERIFIED an authenticator for it.
+/// turns that factor on, the user has STARTED registering an authenticator for it
+/// and no verification of that authenticator has succeeded.
 ///
 /// "Users must register a TOTP authenticator before they set this as their
 /// preferred MFA method" (`SetUserMFAPreference.SoftwareTokenMfaSettings` in this
 /// service's model) and a verification "marks the user's software token MFA
 /// status as verified" (`VerifySoftwareToken`), so the step this user still owes
 /// is its own verification rather than anything an administrator configures for
-/// the pool.
+/// the pool. It is the sentence for a registration already UNDER WAY: a user that
+/// has associated no software token at all is missing the delivery configuration
+/// the factor would reach it through, and is refused for that instead
+/// ([`MfaPreferenceRejection::for_activation`]).
 ///
 /// Entirely fixed text, with no part taken from the request or from state:
 /// neither the user, nor the pool, nor the factor's setting name appears in it.

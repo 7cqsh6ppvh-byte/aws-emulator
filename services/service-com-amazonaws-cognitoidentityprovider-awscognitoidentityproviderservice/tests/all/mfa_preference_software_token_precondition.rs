@@ -11,8 +11,11 @@
 //! factor the user cannot use is refused with reports the precondition that is
 //! missing: the delivery configuration the factor would reach the user through,
 //! naming the `UserMFASettingList` setting the request asked for, or — where the
-//! pool DOES turn software token MFA on and only the user's own authenticator is
-//! unverified — that verification, whose sentence names nothing at all.** Both
+//! pool DOES turn software token MFA on AND the user's registration is already
+//! under way, holding the private key an association minted with no verification
+//! succeeded — that verification, whose sentence names nothing at all.** A user
+//! that has associated no software token at all is missing the delivery
+//! configuration whatever the pool turns on, so it is refused for that. Both
 //! sentences are fixed text apart from that one setting name, and neither path
 //! stores anything.
 //!
@@ -120,7 +123,8 @@ enum Expect {
     /// configuration sentence for the setting it named.
     NoDeliveryConfig,
     /// The request is refused `InvalidParameterException` with the verification
-    /// the user still owes.
+    /// the user still owes, which is the sentence for a registration already
+    /// under way.
     NotVerified,
 }
 
@@ -144,7 +148,16 @@ const ROWS: &[Row] = &[
         enrolment: Enrolment::Nothing,
         preferred: false,
         half: Half::SignedInUser,
-        expected: Expect::NotVerified,
+        expected: Expect::NoDeliveryConfig,
+    },
+    Row {
+        case: "the same user that associated no key, through the administrative half, asked \
+               for as the preferred factor",
+        offers: PoolOffers::SoftwareTokenOn,
+        enrolment: Enrolment::Nothing,
+        preferred: true,
+        half: Half::Administrator,
+        expected: Expect::NoDeliveryConfig,
     },
     Row {
         case: "a pool that turns TOTP MFA on, for a user holding an unverified association, \
@@ -358,9 +371,9 @@ async fn reported(emulator: &Emulator, token: &str) -> (Vec<String>, Option<Stri
 }
 
 /// RULE: which of the two preconditions of activating software token MFA is
-/// missing decides what the refusal SAYS — the pool's configuration of the
-/// factor, or the user's own verification of its authenticator — and a user that
-/// has both gets the preference stored.
+/// missing decides what the refusal SAYS — the delivery configuration the factor
+/// would reach the user through, or the verification a registration already under
+/// way still owes — and a user that has both gets the preference stored.
 #[tokio::test]
 async fn a_software_token_activation_reports_the_precondition_that_is_missing() {
     for (index, row) in ROWS.iter().enumerate() {
