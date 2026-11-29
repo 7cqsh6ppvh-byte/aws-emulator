@@ -77,6 +77,12 @@
 //! commas, with a string value enclosed in double quotes and a numeric or timestamp
 //! value written bare: the quotes delimit the value, so a clause compares the stored
 //! attribute against the text between them. [`split_values`] is where that is read.
+//!
+//! The placeholder a request binds is named by that entry's KEY, so the names an
+//! expression may write are exactly the names a `filterValues` key can carry
+//! ([`PARAMETER_NAME_PATTERN`], [`PARAMETER_NAME_MAX_LENGTH`]): a word that is not one of
+//! them names a parameter no request could ever bind, and [`parse`] refuses it where the
+//! filter is created rather than storing an expression nothing can satisfy.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -286,7 +292,8 @@ impl FilterExpression {
     ///
     /// This is what `filterValues` has to bind for an `INCLUDE` expression
     /// ("you must provide values for all parameters that are defined in the
-    /// expression").
+    /// expression"), and every name is one a `filterValues` key can carry, because
+    /// [`parse`] admits no other ([`bindable_parameter`]).
     pub fn referenced_parameters(&self) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for (_, clause) in &self.clauses {
@@ -344,6 +351,54 @@ fn reads(ch: char) -> bool {
 /// names the input symbol it stopped on, and nothing else.
 fn invalid_input_symbol(symbol: char) -> String {
     format!("Invalid input symbol: '{symbol}'")
+}
+
+/// The `@pattern` the `filterValues` MAP KEY shape declares, as the model writes it —
+/// `FilterValues`'s key targets `FilterAttributeName`
+/// (`smithy_query(query="shape", shape="FilterValues")`).
+///
+/// A `$placeholder` is bound by the `filterValues` entry whose KEY is the parameter's name
+/// ("provide the parameter name (in matching case) as a key"), so this expression is the
+/// set of parameter names a request can bind AT ALL: the boundary refuses any other key
+/// before a handler runs.
+pub const PARAMETER_NAME_PATTERN: &str = "^[A-Za-z0-9_]+$";
+
+/// The greatest LENGTH that same key shape admits (`FilterAttributeName`, `@length` max),
+/// counted in characters the way the boundary counts a string's length.
+pub const PARAMETER_NAME_MAX_LENGTH: usize = 50;
+
+/// Whether `name` is a parameter name a request could bind: one the `filterValues` key
+/// shape admits, in both its spelling and its length.
+///
+/// The spelling is decided by this tree's ONE evaluation of a modelled `@pattern`, held to
+/// the same expression — a model CONSTANT, which the engine the request boundary validates
+/// with compiles itself — so this answers exactly what the boundary answers about the key a
+/// request would have to send.
+pub fn bindable_parameter(name: &str) -> bool {
+    name.chars().count() <= PARAMETER_NAME_MAX_LENGTH
+        && ::service_common::unapplied_patterns::modelled_pattern_admits(
+            PARAMETER_NAME_PATTERN,
+            name,
+        )
+}
+
+/// The refusal a `$placeholder` earns when its name is one no `filterValues` key can
+/// carry: the parameter as the expression writes it, and the requirement a name has to
+/// meet.
+///
+/// The requirement halves are the shared renderings this tree states every constraint
+/// through, so this sentence cannot drift from the one the boundary states for the same
+/// key shape — including the expression quoted without the anchors a whole-value pattern
+/// is written with.
+fn unbindable_parameter(name: &str) -> String {
+    format!(
+        "filter expression names the parameter ${name}, which no filterValues key can \
+         carry: {}, and must have length less than or equal to {PARAMETER_NAME_MAX_LENGTH}",
+        ::service_common::validation_message::must_match_pattern(
+            "a parameter name",
+            &::service_common::validation::unanchored(PARAMETER_NAME_PATTERN)
+        )
+    )
 }
 
 /// The refusal an expression carries when its INPUT is not what this language is written
@@ -467,11 +522,20 @@ impl Parser {
     }
 
     /// One operand: `$parameter`, a quoted literal, or a bare literal.
+    ///
+    /// A `$placeholder`'s name has to be one a request could bind — a name the
+    /// `filterValues` key shape admits ([`bindable_parameter`]) — so an expression naming
+    /// a parameter no request can supply is refused here rather than stored.
     fn operand(&mut self) -> Result<Operand, String> {
         match self.next() {
             Some(Token::Quoted(literal)) => Ok(Operand::Literal(literal)),
             Some(Token::Word(word)) => match word.strip_prefix('$') {
-                Some(name) if !name.is_empty() => Ok(Operand::Parameter(name.to_string())),
+                Some(name) if !name.is_empty() => {
+                    if !bindable_parameter(name) {
+                        return Err(unbindable_parameter(name));
+                    }
+                    Ok(Operand::Parameter(name.to_string()))
+                }
                 Some(_) => Err("filter expression has a '$' with no parameter name".to_string()),
                 None => Ok(Operand::Literal(word)),
             },
@@ -650,7 +714,9 @@ fn orderable(dataset: &str, column: &str, predicate: &Predicate) -> Result<(), S
 /// stored filter is always one this evaluator can apply. EVERY element of the grammar
 /// is checked here, the subject included: the slot admits the two identifiers the
 /// language defines and nothing else, so a stored expression always names the entity it
-/// selects.
+/// selects — and so is the `$placeholder` slot, which admits the parameter names a
+/// request's `filterValues` can bind and nothing else ([`bindable_parameter`]), so a
+/// stored expression is one some request can satisfy.
 pub fn parse(expression: &str) -> Result<FilterExpression, String> {
     let mut parser = Parser {
         tokens: tokenize(expression)?,
@@ -940,7 +1006,10 @@ fn bound_comparison(
 ///
 /// `Err` is the refusal an `INCLUDE` expression owes; `Ok(())` means the caller drops
 /// the clause, which is what an `EXCLUDE` expression does with a portion of the
-/// expression it does not use.
+/// expression it does not use. Either way the request COULD have bound the parameter —
+/// a name no `filterValues` key can carry never reaches a stored expression
+/// ([`bindable_parameter`]) — so this reports what one request left out, never a filter
+/// nothing can use.
 fn unbound_parameter(kind: FilterKind, name: &str) -> Result<(), String> {
     if kind == FilterKind::Include {
         return Err(format!(

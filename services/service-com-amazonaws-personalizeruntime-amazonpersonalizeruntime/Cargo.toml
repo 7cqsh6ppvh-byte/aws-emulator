@@ -23,9 +23,11 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 # `service-common` carries this tree's ONE caller-supplied-ARN parse, which the
 # inference registry reads the resource type a `campaignArn` / `recommenderArn` /
-# `filterArn` claims with (`src/state.rs`, `require_resource_kind`), and this tree's ONE
+# `filterArn` claims with (`src/state.rs`, `require_resource_kind`), this tree's ONE
 # rendering of the AWS validation envelope, which the boundary refusal is stated through
-# (`src/service.rs`, `refused`).
+# (`src/service.rs`, `refused`), and its ONE evaluation of a modelled `@pattern` with the
+# renderings a requirement is quoted by, which a filter expression's `$placeholder` names
+# are held to the `filterValues` key shape with (`src/state/filter.rs`).
 service-common = { path = "../common" }
 # Deterministic, request-derived scoring and opaque recommendation ids
 # (`src/state/scoring.rs`): SHA-256 as a stable mixing function, hex for the id.
