@@ -79,7 +79,7 @@ fn slug(value: &str) -> String {
 }
 
 /// The `GetVersions` body, which must be a 200.
-async fn get_versions(router: &Emulator) -> Value {
+pub(crate) async fn get_versions(router: &Emulator) -> Value {
     let (status, body) = call(router, "GetVersions", &json!({})).await;
     assert_eq!(
         status, 200,
@@ -91,7 +91,7 @@ async fn get_versions(router: &Emulator) -> Value {
 }
 
 /// The instance types `instanceTypeEsxVersions` reports, in the order it reported them.
-fn published_instance_types(body: &Value) -> Vec<String> {
+pub(crate) fn published_instance_types(body: &Value) -> Vec<String> {
     body["instanceTypeEsxVersions"]
         .as_array()
         .unwrap_or_else(|| {
@@ -116,7 +116,7 @@ fn published_instance_types(body: &Value) -> Vec<String> {
 }
 
 /// `instance type -> the VCF versions the catalogue provides it for`, in catalogue order.
-fn providing_versions(body: &Value) -> BTreeMap<String, Vec<String>> {
+pub(crate) fn providing_versions(body: &Value) -> BTreeMap<String, Vec<String>> {
     let mut providing: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for entry in body["vcfVersions"].as_array().unwrap_or_else(|| {
         panic!("case \"the published catalogue\": GetVersions must report vcfVersions, got {body}")
