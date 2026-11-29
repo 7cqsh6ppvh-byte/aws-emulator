@@ -291,8 +291,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // amplify itself into a large response: the declarations reported are at
         // most `MAX_REPORTED_PROPERTIES` (the `take` below, which the reading
         // applies too), and the versions each of them names are the versions this
-        // service publishes, so that list is at most
-        // `catalogued_kafka_versions().len()` long whatever the request carried.
+        // service still offers, so that list is at most
+        // `offered_kafka_versions().len()` long whatever the request carried.
         // The body itself was bounded by the stored-body ceiling above before any
         // of this read it.
         let Some(unconfigurable) =

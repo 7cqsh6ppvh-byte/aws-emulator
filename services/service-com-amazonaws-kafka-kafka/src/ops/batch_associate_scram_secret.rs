@@ -17,8 +17,14 @@
 //! ARN this endpoint's region holds no cluster for is `NotFoundException`, and a
 //! cluster whose client authentication does not turn SASL/SCRAM on has nothing
 //! to authenticate with those secrets ([`crate::state::SASL_SCRAM_NOT_ENABLED_MESSAGE`]).
-//! Before that last one, the cluster's STATE is what decides whether its secret
-//! set can be acted on at all: a cluster outside
+//! The ORDER between the first two follows what the value could stand for: an
+//! entry that is not an ARN at all references no resource of any service, so it
+//! is refused from the request alone, ahead of the cluster; an entry that IS an
+//! ARN references some resource, and whether it references a Secrets Manager
+//! secret is asked after the cluster the batch acts on has been resolved — so a
+//! request against an absent cluster is answered about that cluster.
+//! Before the client-authentication test, the cluster's STATE is what decides
+//! whether its secret set can be acted on at all: a cluster outside
 //! [`crate::state::CLUSTER_STATES_SCRAM_SECRETS_ARE_SERVED_FROM`] is refused on
 //! its state ([`crate::state::invalid_cluster_state_for_scram_message`]),
 //! whatever its client authentication says.
@@ -219,6 +225,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A `SecretArnList` entry that is not an ARN AT ALL is decided from the
+        // REQUEST alone, ahead of the cluster: such a value references no
+        // resource of any service, so there is nothing for this call to resolve
+        // it against and no lookup can make it usable. The service's fixed
+        // sentence for it, naming the member that carried it; the batch
+        // associates nothing.
+        //
+        // An entry that IS an ARN is a reference to SOME resource, and whether it
+        // is a Secrets Manager secret of this cluster is a question about
+        // resources — asked below, after the cluster the batch acts on has been
+        // resolved, so a request against a cluster this endpoint holds none of is
+        // still answered about that absent cluster.
+        if input
+            .secret_arn_list
+            .iter()
+            .any(|arn| !crate::state::is_arn(arn))
+        {
+            return Err(secret_arn_invalid());
+        }
+
         // The CLUSTER the call acts on is resolved before anything in the body
         // is looked at: the batch names secrets of one cluster, so a request
         // whose cluster this endpoint holds none of acts on nothing, and the
@@ -242,24 +268,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Every entry must name a Secrets Manager secret, since that is what the
-        // member carries and what a SASL/SCRAM client's credentials live in.
-        // Checked before the lock and before anything is stored: it depends on
-        // the request alone, so a batch carrying one unusable ARN associates
-        // none of its secrets.
+        // member carries and what a SASL/SCRAM client's credentials live in. An
+        // ARN of another service, or one of Secrets Manager naming no secret,
+        // references a resource that is not one of those — refused here, with the
+        // syntax gate above, so a batch carrying one unusable ARN associates none
+        // of its secrets, and before the lock and before anything is stored.
         if input
             .secret_arn_list
             .iter()
             .any(|arn| !crate::state::is_secrets_manager_secret_arn(arn))
         {
-            return Err(
-                BatchAssociateScramSecretErrorModeled::BadRequestException(BadRequestException {
-                    invalid_parameter: Some("secretArnList".to_string()),
-                    // The service's fixed sentence for this condition, so the
-                    // offending entry is not echoed back into it.
-                    message: Some(crate::state::SECRET_ARN_INVALID_MESSAGE.to_string()),
-                })
-                .into(),
-            );
+            return Err(secret_arn_invalid());
         }
 
         // WHICH secrets of the batch can serve as this cluster's SASL/SCRAM
@@ -330,7 +349,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 BatchAssociateScramSecretErrorModeled::TooManyRequestsException(
                     TooManyRequestsException {
-                        invalid_parameter: Some("secretArnList".to_string()),
+                        invalid_parameter: Some(SECRET_ARN_LIST_MEMBER.to_string()),
                         message: Some(format!(
                             "The cluster {} holds {} SCRAM secret(s) and the request adds {} more, \
                              which would give it {}; a cluster may hold at most {} SCRAM secrets.",
@@ -356,4 +375,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             unprocessed_scram_secrets: Some(admission.unprocessed),
         })
     }
+}
+
+/// The member the batch carries its secret references in, as the request spells
+/// it on the wire (`SecretArnList`'s `jsonName`), which is what a refusal of one
+/// of those entries reports as the parameter at fault.
+const SECRET_ARN_LIST_MEMBER: &str = "secretArnList";
+
+/// The refusal an entry of `SecretArnList` this call cannot read as a Secrets
+/// Manager secret reference earns: the modelled 400 naming that member and
+/// carrying the service's fixed sentence for the condition, so the offending
+/// entry is not echoed back into it.
+///
+/// Built in one place, so the syntax gate taken before the cluster is resolved
+/// and the reference gate taken after it answer one condition one way.
+fn secret_arn_invalid() -> BatchAssociateScramSecretError {
+    BatchAssociateScramSecretErrorModeled::BadRequestException(BadRequestException {
+        invalid_parameter: Some(SECRET_ARN_LIST_MEMBER.to_string()),
+        message: Some(crate::state::SECRET_ARN_INVALID_MESSAGE.to_string()),
+    })
+    .into()
 }

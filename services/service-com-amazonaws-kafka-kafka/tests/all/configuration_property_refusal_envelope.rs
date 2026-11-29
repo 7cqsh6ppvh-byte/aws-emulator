@@ -28,7 +28,7 @@
 use serde_json::Value;
 
 use service_com_amazonaws_kafka_kafka::state::{
-    catalogued_kafka_versions, server_properties::SERVER_PROPERTIES_MEMBER,
+    offered_kafka_versions, server_properties::SERVER_PROPERTIES_MEMBER,
 };
 
 use super::kafka_harness::{ConfigurationRequest, Emulator, Reply, REGION};
@@ -93,10 +93,11 @@ const ROWS: &[Row] = &[
 ];
 
 /// The envelope the service must answer for `offending`, written out byte for
-/// byte: the layout, the sentence, and the versions the service publishes
-/// (`catalogued_kafka_versions`, the one catalogue `ListKafkaVersions` serves).
+/// byte: the layout, the sentence, and the versions the service still OFFERS
+/// (`offered_kafka_versions`, the `ACTIVE` half of the one catalogue
+/// `ListKafkaVersions` serves).
 fn expected_envelope(offending: &[(&str, &str)]) -> String {
-    let versions = catalogued_kafka_versions().join(", ");
+    let versions = offered_kafka_versions().join(", ");
     let entries: Vec<String> = offending
         .iter()
         .map(|(name, value)| {
@@ -279,12 +280,15 @@ async fn the_named_versions_do_not_depend_on_the_request() {
             named[index]
         );
     }
-    // The catalogue is what the list is read from, so the sentence names every
-    // version the service publishes — asserted on a version this suite's rows
-    // never name.
+    // The service's own LIVE offering is what the list is read from, so the
+    // sentence names every version it still offers — asserted on a version this
+    // suite's rows never name — and none it has deprecated.
     assert!(
-        first.contains("2.8.2.tiered")
-            && first.contains(&catalogued_kafka_versions().join(", ")),
-        "expected the published catalogue in the sentence, got {first:?}"
+        first.contains("3.6.0") && first.contains(&offered_kafka_versions().join(", ")),
+        "expected the offered versions in the sentence, got {first:?}"
+    );
+    assert!(
+        !first.contains("2.8.2.tiered"),
+        "expected no deprecated version in the sentence, got {first:?}"
     );
 }

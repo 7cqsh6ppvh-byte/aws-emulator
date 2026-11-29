@@ -12,8 +12,10 @@
 //! and the very same request against a cluster the endpoint DOES hold is refused
 //! (or served) about the body member instead. Only the SHAPE of the path
 //! reference itself (a value that is not a cluster ARN at all,
-//! `cluster_arn_refusal.rs`) and WHICH members the request carries are decided
-//! earlier, because neither names a cluster to resolve.
+//! `cluster_arn_refusal.rs`), WHICH members the request carries, and a body value
+//! that references NO RESOURCE AT ALL (an entry of `secretArnList` that is not an
+//! ARN, `scram_secret_reference_order.rs`) are decided earlier, because none of
+//! them names a cluster to resolve or a resource to resolve it against.
 //!
 //! An operation whose model binds `NotFoundException` answers the absence as
 //! HTTP 404 with the service's one fixed not-found sentence; one whose model
@@ -26,10 +28,10 @@
 //! `UpdateBrokerStorage`, `CreateTopic` and `PutClusterPolicy` — every HTTP
 //! method of the set: POST, PATCH, PUT), which body member is at fault
 //! (`secretArnList`, `brokerIds`, `targetBrokerEBSVolumeInfo`, `topicName`,
-//! `policy`), and what makes that member's value refusable (an entry that is not
-//! an ARN at all, another service's ARN, an empty string, a list carrying no
-//! entry, a list carrying one entry too many, an illegal character, a reserved
-//! name, and a document past the bound this emulator stores) — crossed with the
+//! `policy`), and what makes that member's value refusable (another service's
+//! ARN, a list carrying no entry, a list carrying one entry too many, an illegal
+//! character, a reserved name, and a document past the bound this emulator
+//! stores) — crossed with the
 //! three ways a well-formed cluster ARN resolves to nothing here: a cluster that
 //! was never created, one that was deleted, and one that lives in another
 //! region.
@@ -163,19 +165,28 @@ fn rows(current_version: &str) -> Vec<Row> {
         ("BatchAssociateScramSecret", "POST"),
         ("BatchDisassociateScramSecret", "PATCH"),
     ] {
-        rows.push(scram(operation, method, "not-an-arn", json!(["not-a-secret-arn"])));
+        // Every entry below IS an ARN, so each references some resource and the
+        // cluster is what the request is answered about: another service's
+        // resource, this service's own, and a Secrets Manager ARN naming no
+        // secret. An entry that is no ARN at all is decided from the request
+        // alone and has its own suite (`scram_secret_reference_order.rs`).
         rows.push(scram(
             operation,
             method,
             "another-service",
             json!(["arn:aws:s3:::a-bucket/a-key"]),
         ));
-        rows.push(scram(operation, method, "empty-entry", json!([""])));
+        rows.push(scram(
+            operation,
+            method,
+            "a-secret-arn-naming-no-secret",
+            json!([format!("arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:")]),
+        ));
         rows.push(scram(
             operation,
             method,
             "usable-then-unusable",
-            json!([secret_arn("order"), "not-a-secret-arn"]),
+            json!([secret_arn("order"), "arn:aws:s3:::a-bucket/a-key"]),
         ));
     }
     rows.push(reboot("no", json!([])));
@@ -378,7 +389,7 @@ async fn a_cluster_the_endpoint_does_not_hold_is_answered_before_any_body_member
         .call(
             "POST",
             &format!("/v1/clusters/{}/scram-secrets", pct(&live)),
-            Some(json!({ "secretArnList": ["not-a-secret-arn"] })),
+            Some(json!({ "secretArnList": ["arn:aws:s3:::a-bucket/a-key"] })),
         )
         .await;
     assert_eq!(

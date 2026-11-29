@@ -90,6 +90,15 @@ struct ClusterCall {
     target: Target,
     body: Option<Value>,
     action: String,
+    /// Whether the ONLY document that can grant this call's action is the target
+    /// cluster's own resource-based policy.
+    ///
+    /// Such a call reaches no grant when the target resolves to no cluster of this
+    /// endpoint — the document lives ON the cluster — so the account the ARN names
+    /// does not decide it, and it is outside the account-boundary reading below
+    /// (asserted in `vpc_connection_target_reaches_no_grant.rs` instead). Part of
+    /// the table, so a renamed row cannot silently change what this suite covers.
+    only_a_cluster_policy_can_grant: bool,
 }
 
 impl ClusterCall {
@@ -104,6 +113,7 @@ impl ClusterCall {
             },
             body,
             action: format!("kafka:{case}"),
+            only_a_cluster_policy_can_grant: false,
         }
     }
 
@@ -330,6 +340,7 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "clientSubnets": ["subnet-0a1b2c3d"],
                 "securityGroups": ["sg-0a1b2c3d"],
             })),
+            only_a_cluster_policy_can_grant: true,
             ..ClusterCall::control("CreateVpcConnection", "POST", "", None)
         },
         ClusterCall {
@@ -486,12 +497,21 @@ async fn the_decision_precedes_body_validation() {
 /// ARN of the caller's own account is never refused by it — the call reaches the
 /// checks and the lookups it always did, and a cluster the caller owns is served.
 /// What this endpoint holds under such an ARN is then each operation's own to answer.
+///
+/// A call only the target cluster's own resource-based policy can grant
+/// (`only_a_cluster_policy_can_grant`) is outside this reading and is asserted
+/// elsewhere (`vpc_connection_target_reaches_no_grant.rs`): that document lives on
+/// the cluster, so a target this endpoint resolves no cluster for reaches no grant
+/// whichever account its ARN names.
 #[tokio::test]
 async fn a_cluster_arn_of_the_callers_own_account_is_never_denied() {
     let emulator = Emulator::new();
     let absent = format!("arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/absent/{GHOST_ID}");
 
     for call in cluster_calls() {
+        if call.only_a_cluster_policy_can_grant {
+            continue;
+        }
         let (uri, body) = call.request(&absent);
         let reply = emulator.call(call.method, &uri, body).await;
         assert_ne!(

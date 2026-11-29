@@ -101,9 +101,15 @@
 //! * `ServiceUnavailableException` (HTTP 503) — Returns information about an error.
 //! * `TooManyRequestsException` (HTTP 429) — Returns information about an error.
 //! * `UnauthorizedException` (HTTP 401) — Returns information about an error.
-//! * `NotFoundException` (HTTP 404) — widened in through `extra_errors` (see below): the
-//!   refusal a `TargetClusterArn` that resolves to no cluster of this endpoint earns,
-//!   which this operation's own `errors` list omits.
+//!
+//! The operation's modelled error union carries NO `NotFoundException`, and the
+//! service answers none here: `kafka:CreateVpcConnection` is an action only the
+//! TARGET cluster's own resource-based policy can grant, so a target this
+//! endpoint resolves no cluster for carries no document that could grant it and
+//! the call reaches no grant
+//! ([`crate::state::authorization::no_grant_for_unaddressed_target`]) — the
+//! authorization denial, taken over the wildcard because the target is named in
+//! the body rather than addressed by the request.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -119,21 +125,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-kafka-kafka.json");
 // here — hence the `CreateVpcConnectionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// `NotFoundException` is widened in through `extra_errors`: `TargetClusterArn` is a
-// reference to a cluster this endpoint may not hold, and this SERVICE models the shape
-// for exactly that case (`com.amazonaws.kafka#NotFoundException`, HTTP 404) — it is
-// simply not listed on this operation, and the service answers the code whatever its
-// published model lists.
-#[smithy_macros::operation_error(
-    "com.amazonaws.kafka#CreateVpcConnection",
-    extra_errors = ["NotFoundException"]
-)]
+// The union carries exactly what the model declares: no `NotFoundException`. A
+// `TargetClusterArn` this endpoint resolves no cluster for is answered by the
+// authorization decision instead
+// ([`crate::state::authorization::no_grant_for_unaddressed_target`]), which is the
+// refusal the real service answers for it.
+#[smithy_macros::operation_error("com.amazonaws.kafka#CreateVpcConnection")]
 #[derive(Debug)]
 pub enum CreateVpcConnectionErrorModeled {
     BadRequestException(BadRequestException),
     ForbiddenException(ForbiddenException),
     InternalServerErrorException(InternalServerErrorException),
-    NotFoundException(NotFoundException),
     ServiceUnavailableException(ServiceUnavailableException),
     TooManyRequestsException(TooManyRequestsException),
     UnauthorizedException(UnauthorizedException),
@@ -248,14 +250,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // whether or not anybody called.
             let Some(cluster) = state.settled_cluster_in(&region, &input.target_cluster_arn, now)
             else {
-                // A reference this endpoint resolves no cluster for is a
-                // resource that is not there, not a request that cannot be
-                // read: the create is refused as a not-found, in the service's
-                // one fixed sentence for one, blaming the cluster the request
-                // asked to be connected to. The shape is widened in through
-                // `extra_errors` above, since this operation's own model does
-                // not list it.
-                return Err(cluster_not_found());
+                // A reference this endpoint resolves no cluster for reaches no
+                // GRANT: this action can be granted only by the target
+                // cluster's own resource-based policy, and a cluster this
+                // endpoint holds no record of carries no such document. So the
+                // answer is the authorization decision that was actually taken
+                // — not an absence, which this operation's modelled error union
+                // cannot carry at all.
+                return Err(crate::state::authorization::no_grant_for_unaddressed_target(
+                    &*self.engine,
+                    ctx,
+                    Self::NAME,
+                ));
             };
             cluster_admits_connection(
                 &*self.engine,
@@ -366,7 +372,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.authentication,
                 &input.client_subnets,
             )?,
-            None => return Err(cluster_not_found()),
+            None => {
+                return Err(crate::state::authorization::no_grant_for_unaddressed_target(
+                    &*self.engine,
+                    ctx,
+                    Self::NAME,
+                ))
+            }
         }
 
         // The monotonic counter is what makes each connection's ARN distinct; it
@@ -444,22 +456,6 @@ fn bad_request(parameter: &str, message: String) -> CreateVpcConnectionError {
         invalid_parameter: Some(parameter.to_string()),
         message: Some(message),
     })
-    .into()
-}
-
-/// The refusal a create whose `TargetClusterArn` resolves to no cluster of this
-/// endpoint earns: the service's `NotFoundException` (HTTP 404), carrying its one
-/// fixed sentence for a resource it does not hold and blaming the cluster the
-/// request named — reported as the CLUSTER's own ARN member, which is what the
-/// service calls the parameter at fault here, and which is the same thing every
-/// cluster-scoped operation tells a caller about a cluster that is not there.
-///
-/// Built in one place, so the lookup before the body is validated and the one
-/// under the lock the connection is registered with cannot answer differently.
-fn cluster_not_found() -> CreateVpcConnectionError {
-    CreateVpcConnectionErrorModeled::NotFoundException(crate::state::resource_not_found(
-        crate::state::CLUSTER_ARN_MEMBER,
-    ))
     .into()
 }
 

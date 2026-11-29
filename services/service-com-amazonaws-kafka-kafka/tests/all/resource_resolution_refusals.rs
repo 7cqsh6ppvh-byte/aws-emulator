@@ -13,9 +13,11 @@
 //!    with the request member at fault carried in `invalidParameter` —
 //!    by the camelCase wire name the request itself uses — and nothing of the
 //!    request or of this endpoint's own state (no ARN, no region, no account) in
-//!    the text. It holds for the operation that CREATES a resource against
-//!    another one too: `CreateVpcConnection` cannot connect to a cluster that is
-//!    not there, which is a missing resource and not a malformed body. Every
+//!    the text. It holds for every operation whose modelled error union carries
+//!    that shape. `CreateVpcConnection` is NOT one of them — its union binds no
+//!    not-found error, and a target it resolves nothing for reaches no grant, so
+//!    it answers the authorization denial
+//!    (`vpc_connection_target_reaches_no_grant.rs`). Every
 //!    resource family of this service words that one sentence the same way,
 //!    whether or not this endpoint ever held one — the REPLICATOR surface carrying
 //!    it under its own `Invalid parameter <member>: ` framing.
@@ -128,18 +130,6 @@ fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
     );
 }
 
-/// A `CreateVpcConnection` body against `cluster`, every other member usable, so
-/// a refusal of it is about the cluster alone.
-fn vpc_connection_body(cluster: &str) -> Value {
-    json!({
-        "targetClusterArn": cluster,
-        "authentication": "SASL_IAM",
-        "vpcId": "vpc-0a1b2c3d",
-        "clientSubnets": ["subnet-0a1b2c3d", "subnet-0a1b2c3e"],
-        "securityGroups": ["sg-0a1b2c3d"],
-    })
-}
-
 /// One `KafkaClusters` entry naming an Amazon MSK cluster by ARN, with the client
 /// VPC configuration every entry carries.
 fn msk_cluster(arn: &str) -> Value {
@@ -189,11 +179,9 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
         }
     }
 
-    // The rows span the surfaces that resolve a reference: both cluster readers,
-    // the cluster sub-resource readers, the replicator reader and its delete, the
-    // two SCRAM batch writers, and the VPC-connection create — which names its
-    // cluster in a BODY member rather than in the path, and whose own model lists
-    // no not-found error, yet answers the service's one anyway.
+    // The rows span the surfaces that resolve a reference and model the shape:
+    // both cluster readers, the cluster sub-resource readers, the replicator
+    // reader and its delete, and the two SCRAM batch writers.
     let rows: Vec<Row> = vec![
         row(
             "DescribeCluster",
@@ -266,14 +254,6 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
             None,
             "replicatorArn",
             &replicator,
-        ),
-        row(
-            "CreateVpcConnection",
-            "POST",
-            "/v1/vpc-connection".to_string(),
-            Some(vpc_connection_body(&cluster)),
-            "clusterArn",
-            &cluster,
         ),
     ];
 
@@ -431,9 +411,12 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
 
 /// RULE 2: the resource a call acts on is resolved BEFORE the rest of the body is
 /// read, so a request that both names a cluster this endpoint holds none of and
-/// carries a `SecretArnList` entry the service would not accept is answered about
-/// the CLUSTER. The same request against a cluster that IS there is answered about
-/// the entry, which is what makes this a gate ORDER rather than a blanket answer.
+/// carries a `SecretArnList` entry naming a resource the service would not accept
+/// is answered about the CLUSTER. The same request against a cluster that IS there
+/// is answered about the entry, which is what makes this a gate ORDER rather than
+/// a blanket answer. An entry that references no resource at all is not of this
+/// rule: it is decided from the request alone
+/// (`scram_secret_reference_order.rs`).
 #[tokio::test]
 async fn a_scram_batch_answers_the_cluster_miss_before_the_secret_list() {
     let emulator = Emulator::new();
@@ -445,19 +428,25 @@ async fn a_scram_batch_answers_the_cluster_miss_before_the_secret_list() {
         })
         .await;
 
-    // The rows differ along HOW the secret list is unusable — not an ARN at all,
-    // another service's ARN, an empty entry, and an unusable entry behind a usable
-    // one — and along which batch operation is asked for.
+    // The rows differ along HOW the secret list is unusable — another service's
+    // ARN, this service's own, a Secrets Manager ARN naming no secret, and an
+    // unusable entry behind a usable one — and along which batch operation is
+    // asked for. Every entry IS an ARN, so each references some resource and the
+    // absent cluster is what the request is answered about.
     let lists: Vec<(&str, Value)> = vec![
-        ("not-an-arn", json!(["not-a-secret-arn"])),
         (
             "another-service",
             json!(["arn:aws:s3:::a-bucket/a-key"]),
         ),
-        ("empty-entry", json!([""])),
+        (
+            "a-secret-arn-naming-no-secret",
+            json!([format!(
+                "arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:"
+            )]),
+        ),
         (
             "usable-then-unusable",
-            json!([GOOD_SECRET, "not-a-secret-arn"]),
+            json!([GOOD_SECRET, "arn:aws:s3:::a-bucket/a-key"]),
         ),
     ];
 

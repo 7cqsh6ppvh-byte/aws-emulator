@@ -13,7 +13,10 @@
 //!   another account's cluster, or a value naming no cluster of this account at
 //!   all — is refused HTTP 403 `AccessDeniedException` with the sentence AWS words
 //!   that denial in, never a parameter complaint, and whatever else the body
-//!   carried.
+//!   carried. The same denial answers a well-formed target this endpoint resolves
+//!   no cluster for, that cluster carrying none of the resource-based policy this
+//!   action's only grant could rest on
+//!   (`vpc_connection_target_reaches_no_grant.rs`).
 //! * The cluster's own RESOURCE-BASED POLICY: an explicit deny of the action
 //!   refuses the call with the same code and status, ahead of every precondition
 //!   below, and the call reverts to its previous answer once the policy is
@@ -900,9 +903,10 @@ async fn a_target_that_names_no_cluster_of_this_account_is_an_authorization_refu
     );
 
     // A well-formed cluster ARN of THIS account names a cluster the account could
-    // hold, so it is resolved rather than denied: absent, it is the not-found
-    // refusal; present and ready, the call is served. Nothing was registered by
-    // any of the denials above.
+    // hold, so it is resolved rather than refused on its shape — and a cluster
+    // this endpoint holds none of carries no resource-based policy either, which
+    // is the only document able to grant this action: the same denial over the
+    // wildcard. Nothing was registered by any of the denials above.
     let absent = format!("arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/absent/{GHOST_ID}");
     let reply = emulator
         .create_vpc_connection(&ConnectionRequest {
@@ -910,12 +914,10 @@ async fn a_target_that_names_no_cluster_of_this_account_is_an_authorization_refu
             ..ConnectionRequest::to("")
         })
         .await;
-    assert_eq!(
-        (reply.status, reply.error_code()),
-        (404, "NotFoundException"),
-        "case an absent cluster of this account: expected the not-found refusal, got {} {}",
-        reply.status,
-        reply.body
+    assert_access_denied(
+        &reply,
+        "an absent cluster of this account",
+        &not_authorized(action, wildcard),
     );
     assert!(
         listed_connections(&emulator).await.is_empty(),

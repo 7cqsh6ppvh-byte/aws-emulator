@@ -184,6 +184,30 @@ pub fn catalogued_kafka_versions() -> &'static [&'static str] {
     &CATALOGUED
 }
 
+/// Every version the service still OFFERS, each ONCE, in published order: the
+/// versions [`catalogued_kafka_versions`] holds whose published status is
+/// [`KAFKA_VERSION_ACTIVE`] ([`is_offered_kafka_version`]).
+///
+/// The LIVE set — what the service currently runs brokers on, whichever broker
+/// category and whichever operation asks — as against the whole published
+/// catalog, which goes on publishing the versions it has retired so the clusters
+/// still running them stay discoverable. An answer about what the service CHECKS
+/// a value against is therefore computed over this set: a version it no longer
+/// offers is software it no longer consults.
+///
+/// Derived from the catalog once, like [`catalogued_kafka_versions`]: both
+/// factors are constants.
+pub fn offered_kafka_versions() -> &'static [&'static str] {
+    static OFFERED: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+        catalogued_kafka_versions()
+            .iter()
+            .filter(|version| is_offered_kafka_version(version))
+            .copied()
+            .collect()
+    });
+    &OFFERED
+}
+
 /// The version of every ROW the catalog publishes, in published order — a version
 /// published on more than one row appearing once PER ROW.
 ///
@@ -643,23 +667,22 @@ const KAFKA_VERSIONS_FOR_EXPRESS_BROKERS_ONLY: &[&str] = &["4.2.x.kraft"];
 /// order it names them in when it refuses a version a create may not name
 /// ([`create_kafka_version_violation`]).
 ///
-/// A category's offering is the set of versions the catalog publishes an `ACTIVE`
-/// row for ([`kafka_version_status`]) — "a version the catalog publishes with
-/// Status=ACTIVE is a version MSK still offers for a new cluster" — narrowed, for
-/// the standard brokers, by the lines MSK offers the Express brokers alone
-/// ([`KAFKA_VERSIONS_FOR_EXPRESS_BROKERS_ONLY`]). It is therefore narrower than the
-/// published catalog, which goes on publishing a version — and going on offering it
-/// as an upgrade target — after the service has deprecated it for a cluster that
-/// does not exist yet.
+/// A category's offering is the set of versions the service still OFFERS
+/// ([`offered_kafka_versions`], the catalog's `ACTIVE` rows — "a version the
+/// catalog publishes with Status=ACTIVE is a version MSK still offers for a new
+/// cluster") — narrowed, for the standard brokers, by the lines MSK offers the
+/// Express brokers alone ([`KAFKA_VERSIONS_FOR_EXPRESS_BROKERS_ONLY`]). It is
+/// therefore narrower than the published catalog, which goes on publishing a
+/// version — and going on offering it as an upgrade target — after the service has
+/// deprecated it for a cluster that does not exist yet.
 ///
 /// Derived from the catalog rather than recorded beside it, so the listing and the
 /// create gate cannot contradict each other: a version the listing publishes as
 /// offered is one a create of the standard category may name, and a version it
 /// publishes as deprecated is one no create may.
 fn new_cluster_offering(category: &str) -> Vec<&'static str> {
-    catalogued_kafka_versions()
+    offered_kafka_versions()
         .iter()
-        .filter(|version| kafka_version_status(version) == Some(KAFKA_VERSION_ACTIVE))
         .filter(|version| {
             category == BROKER_CATEGORY_EXPRESS
                 || !KAFKA_VERSIONS_FOR_EXPRESS_BROKERS_ONLY.contains(version)

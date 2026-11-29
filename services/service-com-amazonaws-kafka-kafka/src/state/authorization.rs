@@ -647,6 +647,37 @@ pub fn authorize_target_cluster<Eng: Send + Sync + 'static, E>(
     )
 }
 
+/// The refusal a call whose target cluster is named in the BODY earns when that
+/// target resolves to no cluster of this endpoint at all.
+///
+/// Same reading as the gate above, carried through to the RESOLUTION: the actions
+/// taken over such a target are ones only the target cluster's OWN resource-based
+/// policy can grant ([`CLUSTER_POLICY_ACTIONS`]), that document lives ON the
+/// cluster, and a cluster this endpoint holds no record of carries no document —
+/// so the call reaches no grant whether the submitted value was no ARN at all, an
+/// identifier no cluster of this service was ever issued under, or a reference to
+/// a cluster that is simply not here. One condition, one answer: the
+/// authorization refusal, in the sentence AWS words a request nothing granted
+/// ([`no_grant_for_cluster`]), taken over the wildcard because a target named in
+/// the body is not the resource the request ADDRESSED
+/// ([`UngrantedResource::Unaddressed`]) — so nothing of the submitted value
+/// reaches the message and a caller it refuses learns nothing about what this
+/// registry holds.
+///
+/// It is what such a call answers INSTEAD of an absence: an operation whose
+/// modelled error union carries no `NotFoundException` cannot report one, so the
+/// resolution's miss is reported as the decision that was actually taken.
+///
+/// `operation` is the caller's own `Operation::NAME`, so the action can never
+/// drift from the operation taking the decision.
+pub fn no_grant_for_unaddressed_target<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    no_grant_for_cluster(engine, ctx, &control_plane_action(operation), ANY_RESOURCE)
+}
+
 /// The refusal for a request whose target value identifies no cluster of this
 /// service: there is no cluster resource for a permission to be scoped to, so
 /// nothing grants the action on it.

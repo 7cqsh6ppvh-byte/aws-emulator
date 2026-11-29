@@ -264,8 +264,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // BOUNDED at both factors, as the create's refusal is: at most
         // `MAX_REPORTED_PROPERTIES` declarations are reported, and the versions
-        // each names are the versions this service publishes, so that list is at
-        // most `catalogued_kafka_versions().len()` long whatever the request or
+        // each names are the versions this service still offers, so that list is
+        // at most `offered_kafka_versions().len()` long whatever the request or
         // the record carried.
         let reported: Vec<_> = unconfigurable
             .into_iter()
