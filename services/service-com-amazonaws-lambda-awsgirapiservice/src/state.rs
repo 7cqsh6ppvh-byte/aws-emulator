@@ -350,6 +350,11 @@ pub use vpc_interfaces::{
     VpcAttachment,
 };
 
+/// Whether the subnets and groups a configuration NAMES are references EC2 can resolve at
+/// all, asked before any of them is attached to anything ([`vpc_references`]).
+pub mod vpc_references;
+pub use vpc_references::unresolvable_vpc_config;
+
 /// Following a container-image package's reference into the Amazon ECR registry — whether
 /// it names an image at all, whether that registry lets this service pull it, and which
 /// image bytes the function is frozen to — lives in [`image_source`], reached through the
@@ -1648,6 +1653,19 @@ pub const CONFIGURATION_REVISION_PRECONDITION_MESSAGE: &str =
 pub const LAYER_VERSION_REVISION_PRECONDITION_MESSAGE: &str =
     "The Revision Id provided does not match the latest Revision Id. Call the GetLayerPolicy \
      API to retrieve the latest Revision Id";
+
+/// The refusal an operation that acts on the UNPUBLISHED version alone answers a
+/// `FunctionName` carrying a qualifier with.
+///
+/// "These settings can vary between versions of a function and are locked when you publish a
+/// version. You can't modify the configuration of a published version, only the unpublished
+/// version" (`UpdateFunctionConfiguration`), and the same sentence covers a published
+/// version's code (`UpdateFunctionCode`): such a call takes a name, a `$LATEST` qualifier or
+/// an unqualified ARN and nothing else. AWS states that as what the API SUPPORTS, in fixed
+/// text that carries nothing of the request — neither the qualifier nor the name — so both
+/// operations answer it from here rather than each wording the same refusal its own way.
+pub const QUALIFIER_UNSUPPORTED_MESSAGE: &str =
+    "This API only supports unqualified ARN or $LATEST.";
 
 /// The qualifier a `FunctionName`/`Qualifier` pair NAMES, as opposed to the
 /// [`VERSION_LATEST`] an unqualified request resolves to. It may come from either, and
@@ -4249,124 +4267,6 @@ pub fn mint_revision_id() -> String {
     ::uuid::Uuid::new_v4().to_string()
 }
 
-/// AWS's published Lambda quota for environment variables: 4 KB for all of a function's
-/// environment variables combined.
-pub const MAX_ENVIRONMENT_BYTES: usize = 4 * 1024;
-
-/// The environment variable names Lambda sets itself and will not let a function's
-/// configuration set.
-///
-/// The Lambda Developer Guide's "Use Lambda environment variables" lists these as the
-/// RESERVED runtime environment variables: "Lambda reserves [them] … you cannot set these
-/// keys in your function's configuration." The variables the runtime sets that the guide
-/// does NOT reserve (`TZ`, `LANG`, `PATH`, `LD_LIBRARY_PATH`,
-/// `AWS_XRAY_CONTEXT_MISSING`, the X-Ray daemon address and port) are deliberately absent:
-/// a function may set those, and the run's own environment applies its value
-/// (`crate::state::execution`). A request naming a reserved key is refused whole, so the
-/// function keeps the environment it had.
-const RESERVED_ENVIRONMENT_KEYS: &[&str] = &[
-    "AWS_ACCESS_KEY",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_DEFAULT_REGION",
-    "AWS_EXECUTION_ENV",
-    "AWS_LAMBDA_FUNCTION_MEMORY_SIZE",
-    "AWS_LAMBDA_FUNCTION_NAME",
-    "AWS_LAMBDA_FUNCTION_VERSION",
-    "AWS_LAMBDA_INITIALIZATION_TYPE",
-    "AWS_LAMBDA_LOG_GROUP_NAME",
-    "AWS_LAMBDA_LOG_STREAM_NAME",
-    "AWS_LAMBDA_RUNTIME_API",
-    "AWS_REGION",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SECRET_KEY",
-    "AWS_SESSION_TOKEN",
-    "LAMBDA_RUNTIME_DIR",
-    "LAMBDA_TASK_ROOT",
-    "_HANDLER",
-    "_X_AMZN_TRACE_ID",
-];
-
-/// How large a set of environment variables measures against the budget: the bytes of every
-/// key and every value in it, summed.
-///
-/// The quota is on the variables "in aggregate" rather than on any one of them, and what it
-/// counts is the variables THEMSELVES — each name and each value, in the UTF-8 bytes they
-/// travel and reach the execution environment as — and not the punctuation of any one
-/// rendering of the mapping, which belongs to the rendering rather than to the environment it
-/// describes. It is the number AWS's refusal reports it measured
-/// ([`environment_too_large_message`]), so one quantity is both compared against the budget
-/// and reported.
-#[must_use]
-pub fn measured_environment_bytes(variables: &BTreeMap<String, String>) -> usize {
-    variables
-        .iter()
-        .map(|(key, value)| key.len().saturating_add(value.len()))
-        .fold(0_usize, usize::saturating_add)
-}
-
-/// The refusal a set of environment variables past [`MAX_ENVIRONMENT_BYTES`] gets.
-///
-/// Fixed text, with the SIZE the quota was measured on as its one variable part: the bytes
-/// the variables measure in aggregate ([`measured_environment_bytes`]). That number is what
-/// tells a caller how far over the limit it is, and it is the only part of the request the
-/// refusal carries — a refusal that quoted the mapping itself would hand the whole
-/// environment back, values included.
-#[must_use]
-pub fn environment_too_large_message(measured: usize) -> String {
-    format!(
-        "Lambda was unable to configure your environment variables because the environment \
-         variables you have provided exceeded the 4KB limit. String measured: {measured}"
-    )
-}
-
-/// The refusal a set of environment variables naming a key Lambda reserves gets.
-///
-/// Fixed text, with the reserved keys the REQUEST used as its one variable part — which is
-/// what tells a caller which of its own variables to drop. Listed in the order
-/// [`RESERVED_ENVIRONMENT_KEYS`] states, so one request is refused one way.
-#[must_use]
-pub fn reserved_environment_keys_message(reserved: &[&str]) -> String {
-    format!(
-        "Lambda was unable to configure your environment variables because the environment \
-         variables you have provided contains reserved keys that are currently not supported \
-         for modification. Reserved keys used in this request: {}",
-        reserved.join(", ")
-    )
-}
-
-/// The environment variables an `Environment` member asks a function to hold, ordered so
-/// a read reports them deterministically.
-///
-/// `Err` carries the message of the refusal, in the words AWS gives each: the set names a
-/// key Lambda reserves for the runtime, or it is larger than the documented quota. Both
-/// state what Lambda could not do and then the part of the REQUEST that stopped it — the
-/// reserved keys the request used, and the SIZE the set was measured at — so a caller can
-/// see which of its own variables to change. Every operation that accepts an `Environment`
-/// applies the same two rules, so the check lives here rather than once per operation.
-pub fn environment_variables(
-    environment: Option<&Environment>,
-) -> Result<BTreeMap<String, String>, String> {
-    let variables: BTreeMap<String, String> = environment
-        .and_then(|environment| environment.variables.clone())
-        .map(|variables| variables.into_iter().collect())
-        .unwrap_or_default();
-    // The reserved keys are checked FIRST: a request naming one is refused for the key
-    // whatever the set's size, because the key is what the caller has to drop.
-    let reserved: Vec<&str> = RESERVED_ENVIRONMENT_KEYS
-        .iter()
-        .copied()
-        .filter(|key| variables.contains_key(*key))
-        .collect();
-    if !reserved.is_empty() {
-        return Err(reserved_environment_keys_message(&reserved));
-    }
-    let measured = measured_environment_bytes(&variables);
-    if measured > MAX_ENVIRONMENT_BYTES {
-        return Err(environment_too_large_message(measured));
-    }
-    Ok(variables)
-}
-
 /// A `FunctionName` the wire accepted, split into the parts that identify a record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionReference {
@@ -4972,3 +4872,8 @@ pub use caller_cognito_identity::{caller_cognito_identity, InvocationIdentity};
 /// module's own header.
 mod arn_member_form;
 pub use arn_member_form::{arn_or_empty_refusal, is_arn_or_empty, ARN_OR_EMPTY_PATTERN};
+
+/// The rules an `Environment` a request carries is judged by — the shape of each variable's
+/// name, the names Lambda reserves and the published size quota; see the module's own header.
+mod environment_rules;
+pub use environment_rules::*;

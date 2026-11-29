@@ -501,13 +501,16 @@ async fn a_name_and_a_qualifier_that_disagree_are_refused_with_one_sentence() {
 /// The variables of an environment that MEASURES exactly `measured` bytes against the
 /// budget, spread over `count` variables.
 ///
-/// The budget is on the variables in aggregate — the bytes of every name and every value,
-/// summed — so a row states the size it wants and this builds a set of that size, counting
-/// those bytes HERE rather than asking the service for them: what the refusal reports is then
-/// a size this suite stated, and a change of counting convention fails these rows.
+/// The budget is on the variables in aggregate — the one string they serialize to, which is
+/// the JSON object of names and values, so its braces, quotes, colons and commas count beside
+/// their characters — so a row states the size it wants and this builds a set of that size,
+/// counting those bytes HERE rather than asking the service for them: what the refusal reports
+/// is then a size this suite stated, and a change of counting convention fails these rows.
 fn environment_of(count: usize, measured: usize) -> BTreeMap<String, String> {
     let aggregate = |variables: &BTreeMap<String, String>| -> usize {
-        variables.iter().map(|(key, value)| key.len() + value.len()).sum()
+        serde_json::to_string(variables)
+            .expect("a map of strings renders")
+            .len()
     };
     let mut variables: BTreeMap<String, String> = (0..count)
         .map(|index| (format!("VAR_{index}"), String::new()))
@@ -530,9 +533,9 @@ fn environment_of(count: usize, measured: usize) -> BTreeMap<String, String> {
 }
 
 /// RULE: the published 4 KB environment budget is measured on the variables IN AGGREGATE —
-/// the bytes of every name and every value, summed — so a set measuring exactly 4096 bytes is
-/// accepted and one measuring 4097 is refused, with the SIZE that was measured in the
-/// refusal, and both write paths apply it.
+/// the string they serialize to — so a set measuring exactly 4096 bytes is accepted and one
+/// measuring 4097 is refused, with the SIZE that was measured in the refusal, and both write
+/// paths apply it.
 ///
 /// The rows span what the rule generalises over: the measured size (just under, exactly at,
 /// one byte over and far over the budget) and how many variables carry it.
@@ -586,8 +589,8 @@ async fn the_environment_budget_is_measured_on_the_variables_in_aggregate() {
         if refused {
             let expected = format!(
                 "Lambda was unable to configure your environment variables because the \
-                 environment variables you have provided exceeded the 4KB limit. String \
-                 measured: {measured}"
+                 environment variables you have provided exceeded the 4KB limit. Measured \
+                 size: {measured} bytes"
             );
             assert_refused(
                 &format!("CreateFunction with {case}"),

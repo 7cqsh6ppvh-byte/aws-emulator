@@ -339,18 +339,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The function's code is locked when you publish a version. You can't modify
         // the code of a published version, only the unpublished version." A qualifier
         // names a published version or an alias, and neither has code this call can
-        // replace.
-        if let Some(qualifier) = reference
+        // replace, so it is refused with the sentence AWS states for what such an API
+        // supports (see [`crate::state::QUALIFIER_UNSUPPORTED_MESSAGE`]).
+        if reference
             .qualifier
             .as_deref()
-            .filter(|qualifier| *qualifier != crate::state::VERSION_LATEST)
+            .is_some_and(|qualifier| qualifier != crate::state::VERSION_LATEST)
         {
-            return Err(invalid_parameter(format!(
-                "The code of a published version is locked: the qualifier '{qualifier}' in \
-                 'functionName' names a published version or an alias, and only the \
-                 unpublished {latest} version's code can be updated",
-                latest = crate::state::VERSION_LATEST
-            )));
+            return Err(invalid_parameter(
+                crate::state::QUALIFIER_UNSUPPORTED_MESSAGE.to_string(),
+            ));
         }
 
         let now = ::std::time::SystemTime::now();

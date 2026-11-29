@@ -108,6 +108,12 @@ pub(crate) fn form_encode(value: &str) -> String {
 /// Lambda over the SAME engine as IAM, so the gate resolves the execution role in the
 /// service that owns it — exactly what `core/router` assembles.
 pub(crate) fn router_with_iam() -> MultiServiceRouter {
+    router_with_iam_on().0
+}
+
+/// As [`router_with_iam`], with the engine handed back as well, for a suite that has to seed
+/// another service's records on it (a network a `VpcConfig` names, say).
+pub(crate) fn router_with_iam_on() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = router_on(&engine);
     router.register_service(
@@ -115,7 +121,7 @@ pub(crate) fn router_with_iam() -> MultiServiceRouter {
             &engine,
         )),
     );
-    router
+    (router, engine)
 }
 
 /// One IAM call: IAM speaks `awsQuery`, so its parameters travel as a form body and its

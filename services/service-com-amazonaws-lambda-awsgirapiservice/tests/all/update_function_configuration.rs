@@ -27,7 +27,7 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::ComAmazonawsLambdaAwsg
 use service_com_amazonaws_lambda_awsgirapiservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::function_lifecycle::seed_image;
+use crate::function_lifecycle::{seed_image, seed_network};
 
 /// A SigV4 credential scope naming this service's signing name (`lambda`), which is what
 /// routes a request here. Nothing in it is verified: the harness turns request
@@ -255,7 +255,7 @@ struct Case {
 /// past the quota).
 /// The enum values come from the model's own enums (`Runtime`, `TracingMode`, `LogFormat`,
 /// `ApplicationLogLevel`, `SystemLogLevel`, `SnapStartApplyOn`).
-fn cases() -> Vec<Case> {
+fn cases(network: &crate::vpc_attachment_interfaces::Network) -> Vec<Case> {
     vec![
         Case {
             label: "description-replaced",
@@ -360,16 +360,22 @@ fn cases() -> Vec<Case> {
         Case {
             label: "vpc-attached",
             package: Package::Zip,
+            // The subnets and the group are the ones Amazon EC2 MINTED on this engine: a
+            // `VpcConfig` is resolved against the account's own inventory before it is
+            // applied.
             patch: json!({
                 "VpcConfig": {
-                    "SubnetIds": ["subnet-0a1b2c3d", "subnet-4e5f6a7b"],
-                    "SecurityGroupIds": ["sg-0123456789abcdef0"],
+                    "SubnetIds": network.subnet_ids.clone(),
+                    "SecurityGroupIds": [network.group_id.clone()],
                 },
             }),
             expected: json!({
                 "VpcConfig": {
-                    "SubnetIds": ["subnet-0a1b2c3d", "subnet-4e5f6a7b"],
-                    "SecurityGroupIds": ["sg-0123456789abcdef0"],
+                    "SubnetIds": network.subnet_ids.clone(),
+                    "SecurityGroupIds": [network.group_id.clone()],
+                    // The VPC the configured subnets belong to, which EC2's own record of
+                    // them names rather than anything the request carried.
+                    "VpcId": network.vpc_id.clone(),
                     // The attachment's dual-stack egress setting is a setting it HAS, so the
                     // response reports it as off rather than omitting it for a request that
                     // did not turn it on.
@@ -486,8 +492,8 @@ fn cases() -> Vec<Case> {
             // the function that mounts one is attached to that VPC in the same request.
             patch: json!({
                 "VpcConfig": {
-                    "SubnetIds": ["subnet-0123456789abcdef0"],
-                    "SecurityGroupIds": ["sg-0123456789abcdef0"],
+                    "SubnetIds": [network.subnet_ids[0].clone()],
+                    "SecurityGroupIds": [network.group_id.clone()],
                 },
                 "FileSystemConfigs": [{
                     "Arn": "arn:aws:elasticfilesystem:us-east-1:000000000000:access-point/fsap-0123456789abcdef0",
@@ -569,8 +575,10 @@ async fn a_named_setting_is_replaced_and_every_other_setting_is_left_alone() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     seed_image(&engine, IMAGE_URI).await;
+    // The network the VPC rows attach to, minted by EC2 itself on this engine.
+    let network = seed_network(&engine, "the attached network", 61, 2).await;
 
-    for case in cases() {
+    for case in cases(&network) {
         let name = case.label;
         let create = match case.package {
             Package::Zip => create_zip_request(name),

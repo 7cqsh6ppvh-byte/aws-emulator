@@ -310,6 +310,33 @@ pub(crate) async fn seed_image(
         .to_string()
 }
 
+/// One VPC with `subnets` subnets and one security group, minted by Amazon EC2 ITSELF on
+/// `engine`, so the ids a suite names in a `VpcConfig` are ids the account holds.
+///
+/// A `VpcConfig` is resolved against the account's EC2 inventory before it is applied
+/// (`crate::state::vpc_references`), so a suite that attaches a function cannot name ids of
+/// its own. The network goes in through EC2's OWN
+/// `CreateVpc`/`CreateSubnet`/`CreateSecurityGroup`, over a router carrying EC2 alone on this
+/// engine, exactly as [`seed_image`] pushes an image through the registry's own API.
+///
+/// `prefix` is the second octet of the VPC's CIDR, so two networks on one engine do not
+/// overlap; `case` only names the caller in a panic.
+pub(crate) async fn seed_network(
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    prefix: u8,
+    subnets: usize,
+) -> crate::vpc_attachment_interfaces::Network {
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
+        Arc::clone(engine),
+    ));
+    let callback = smithy_server_runtime::EmbeddedEmulator::from_router(router);
+    let ec2 = crate::vpc_attachment_interfaces::ec2_client(&callback);
+    crate::vpc_attachment_interfaces::network(&ec2, case, prefix, subnets).await
+}
+
 /// Create a function and bring it to `Active`, the state every invocation test needs.
 pub(crate) async fn create_active_function(
     router: &MultiServiceRouter,

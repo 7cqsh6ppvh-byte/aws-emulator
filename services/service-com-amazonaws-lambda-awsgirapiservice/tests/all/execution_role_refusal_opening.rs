@@ -36,11 +36,13 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mapping_role_access::{
     allow, assert_refused, call_refusal, create_function_as, given_role, logs_only,
-    router_with_iam, QUEUE_READS,
+    router_with_iam_on, QUEUE_READS,
 };
 use crate::event_source_mappings::{
     call, create_mapping, create_request, get_mapping, list_mappings, Answer, QUEUE_SOURCE,
 };
+use crate::function_lifecycle::seed_network;
+use crate::vpc_attachment_interfaces::Network;
 
 /// Where `CreateFunction` is bound, and `GetFunctionConfiguration` under it.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
@@ -78,12 +80,6 @@ const EC2: &str = "EC2";
 /// This account's network interfaces in the Region the functions below are configured in,
 /// which is the resource those calls are made on.
 const INTERFACES: &str = "arn:aws:ec2:us-east-1:000000000000:network-interface/*";
-
-/// The subnet an attaching `VpcConfig` names, and the security group applied to the interface
-/// stood up in it.
-const SUBNET: &str = "subnet-0a1b2c3d4e5f60718";
-/// See [`SUBNET`].
-const SECURITY_GROUP: &str = "sg-0a1b2c3d4e5f60718";
 
 /// How a sentence about a call Lambda makes on the running function's behalf OPENS.
 const FUNCTION_OPENING: &str = "The function execution role";
@@ -132,10 +128,18 @@ async fn get_configuration(router: &MultiServiceRouter, name: &str) -> Answer {
     .await
 }
 
+/// The subnet an attaching `VpcConfig` names, and the security group applied to the interface
+/// stood up in it, are the ones Amazon EC2 MINTED on the row's own engine
+/// ([`seed_network`]): a `VpcConfig` is resolved against the account's inventory before the
+/// role is asked about at all.
+///
 /// An attaching `VpcConfig`: the subnet to stand an interface up in, and the group to apply
 /// to it.
-fn attaching_config() -> Value {
-    json!({ "SubnetIds": [SUBNET], "SecurityGroupIds": [SECURITY_GROUP] })
+fn attaching_config(network: &Network) -> Value {
+    json!({
+        "SubnetIds": [network.subnet_ids[0].clone()],
+        "SecurityGroupIds": [network.group_id.clone()],
+    })
 }
 
 /// WHOSE call a row's gate decides, which is what the opening of its sentence follows from.
@@ -187,6 +191,7 @@ impl Gate {
         case: &str,
         function: &str,
         role: &str,
+        network: &Network,
     ) -> Answer {
         match self {
             // The two mapping gates are decided by the call that WIRES an existing function to
@@ -214,8 +219,13 @@ impl Gate {
                 .await
             }
             Self::VpcAttachment => {
-                create_function_with(router, function, role, &json!({ "VpcConfig": attaching_config() }))
-                    .await
+                create_function_with(
+                    router,
+                    function,
+                    role,
+                    &json!({ "VpcConfig": attaching_config(network) }),
+                )
+                .await
             }
         }
     }
@@ -253,6 +263,7 @@ impl Gate {
         case: &str,
         function: &str,
         answer: &Answer,
+        network: &Network,
     ) {
         match self {
             Self::SourceRead | Self::MappingFailureWrite => {
@@ -294,7 +305,7 @@ impl Gate {
                     .unwrap_or(Value::Null);
                 assert_eq!(
                     held,
-                    json!([SUBNET]),
+                    json!([network.subnet_ids[0].clone()]),
                     "case {case:?}: the stored attachment must name the subnet it asked for, \
                      got {held} in {}",
                     reading.text()
@@ -437,7 +448,8 @@ fn assert_names_nothing_of_the_request(case: &str, message: &str, named: &[&str]
 async fn a_withheld_call_is_refused_with_the_sentence_of_whose_call_it_is() {
     for (index, row) in rows().iter().enumerate() {
         let case = row.case;
-        let router = router_with_iam();
+        let (router, engine) = router_with_iam_on();
+        let network = seed_network(&engine, case, 80, 1).await;
         let role = given_role(
             &router,
             case,
@@ -447,7 +459,10 @@ async fn a_withheld_call_is_refused_with_the_sentence_of_whose_call_it_is() {
         .await;
         let function = format!("role-opening-fn-{index}");
 
-        let answer = row.gate.attempt(&router, case, &function, &role).await;
+        let answer = row
+            .gate
+            .attempt(&router, case, &function, &role, &network)
+            .await;
 
         let Some(expected) = row.refusal.as_deref() else {
             assert_eq!(
@@ -459,7 +474,7 @@ async fn a_withheld_call_is_refused_with_the_sentence_of_whose_call_it_is() {
                 answer.text()
             );
             row.gate
-                .assert_persisted(&router, case, &function, &answer)
+                .assert_persisted(&router, case, &function, &answer, &network)
                 .await;
             continue;
         };
@@ -473,7 +488,13 @@ async fn a_withheld_call_is_refused_with_the_sentence_of_whose_call_it_is() {
         assert_names_nothing_of_the_request(
             case,
             &message,
-            &[&role, &function, QUEUE_SOURCE, LETTER_QUEUE, SUBNET],
+            &[
+                &role,
+                &function,
+                QUEUE_SOURCE,
+                LETTER_QUEUE,
+                &network.subnet_ids[0],
+            ],
         );
         row.gate
             .assert_nothing_persisted(&router, case, &function)
@@ -487,7 +508,8 @@ async fn one_withheld_write_is_worded_by_whose_call_it_would_have_been() {
     // each kind: the call and the service in the two sentences are identical, and only the
     // opening differs, so a client reading this error class can tell the two apart.
     let case = "one role short of the queue write, asked for by both kinds of gate";
-    let router = router_with_iam();
+    let (router, engine) = router_with_iam_on();
+    let network = seed_network(&engine, case, 81, 1).await;
     let role = given_role(
         &router,
         case,
@@ -500,10 +522,10 @@ async fn one_withheld_write_is_worded_by_whose_call_it_would_have_been() {
     .await;
 
     let on_the_functions_behalf = Gate::MappingFailureWrite
-        .attempt(&router, case, "role-opening-pair-mapping", &role)
+        .attempt(&router, case, "role-opening-pair-mapping", &role, &network)
         .await;
     let standing_a_resource_up = Gate::DeadLetterTarget
-        .attempt(&router, case, "role-opening-pair-function", &role)
+        .attempt(&router, case, "role-opening-pair-function", &role, &network)
         .await;
 
     assert_refused(

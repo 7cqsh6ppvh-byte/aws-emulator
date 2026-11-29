@@ -40,7 +40,8 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::ComAmazonawsLambdaAwsg
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::efs_access_point_mounted_by_lambda::{
-    access_point_arn, available_file_system, emulator_on, lambda, member, Answer,
+    access_point_arn, available_file_system, emulator_on, lambda, member, vpc_network, Answer,
+    Network,
 };
 use crate::lambda_signing_name_routing::{ACCOUNT, REGION, ROLE, ZIP_FILE};
 
@@ -85,16 +86,17 @@ fn message(answer: &Answer) -> String {
     }
 }
 
-/// A `VpcConfig` naming `subnets` subnets and `groups` security groups. Zero of either is
-/// the empty list, which is how a request spells "attach the function to nothing".
-fn vpc_config(subnets: usize, groups: usize) -> Value {
+/// A `VpcConfig` naming the first `subnets` subnets and the first `groups` security groups of
+/// `network`. Zero of either is the empty list, which is how a request spells "attach the
+/// function to nothing".
+///
+/// The ids are the ones EC2 MINTED for that network: Lambda resolves a configuration's
+/// references against the account's inventory before it stores one, so a row cannot name ids
+/// of its own.
+fn vpc_config(network: &Network, subnets: usize, groups: usize) -> Value {
     json!({
-        "SubnetIds": (0..subnets)
-            .map(|index| format!("subnet-{index:017x}"))
-            .collect::<Vec<String>>(),
-        "SecurityGroupIds": (0..groups)
-            .map(|index| format!("sg-{index:017x}"))
-            .collect::<Vec<String>>(),
+        "SubnetIds": network.subnet_ids[..subnets].to_vec(),
+        "SecurityGroupIds": network.group_ids[..groups].to_vec(),
     })
 }
 
@@ -166,8 +168,9 @@ fn make_modifiable(engine: &Arc<engine::InMemoryEngine>) {
 /// mounts, where it mounts it, and whether Lambda stores it.
 struct Row {
     case: &'static str,
-    /// The VPC configuration the request carries, if any.
-    vpc: Option<Value>,
+    /// How many subnets and groups the row's `VpcConfig` names, or `None` for a request that
+    /// carries no such member at all.
+    vpc: Option<(usize, usize)>,
     /// Whether the mount is the access point EFS minted; otherwise the Amazon S3 one.
     efs_mount: bool,
     path: &'static str,
@@ -187,35 +190,35 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "an EFS access point with both lists empty, which attaches nothing",
-            vpc: Some(vpc_config(0, 0)),
+            vpc: Some((0, 0)),
             efs_mount: true,
             path: "/mnt/shared",
             stored: false,
         },
         Row {
             case: "an EFS access point with two subnets and no security group",
-            vpc: Some(vpc_config(2, 0)),
+            vpc: Some((2, 0)),
             efs_mount: true,
             path: "/mnt/data-1",
             stored: false,
         },
         Row {
             case: "an EFS access point with a security group and no subnet",
-            vpc: Some(vpc_config(0, 1)),
+            vpc: Some((0, 1)),
             efs_mount: true,
             path: "/mnt/x.y-z_1",
             stored: false,
         },
         Row {
             case: "an EFS access point with one subnet and one group",
-            vpc: Some(vpc_config(1, 1)),
+            vpc: Some((1, 1)),
             efs_mount: true,
             path: "/mnt/data",
             stored: true,
         },
         Row {
             case: "an EFS access point with three subnets and two groups",
-            vpc: Some(vpc_config(3, 2)),
+            vpc: Some((3, 2)),
             efs_mount: true,
             path: "/mnt/shared",
             stored: true,
@@ -229,7 +232,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "an Amazon S3 file system access point with both lists empty",
-            vpc: Some(vpc_config(0, 0)),
+            vpc: Some((0, 0)),
             efs_mount: false,
             path: "/mnt/objects",
             stored: true,
@@ -241,6 +244,7 @@ fn rows() -> Vec<Row> {
 async fn a_create_mounting_an_efs_access_point_needs_the_function_in_a_vpc() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = emulator_on(&engine);
+    let network = vpc_network(&router, 95, 3, 2).await;
     let file_system = available_file_system(&router, "lambda-mount-reachability").await;
     let minted = access_point_arn(&router, "the mounted access point", &file_system, "reach-1").await;
 
@@ -253,11 +257,10 @@ async fn a_create_mounting_an_efs_access_point_needs_the_function_in_a_vpc() {
         };
         let name = format!("efs-reach-{index}");
         let configs = json!([{ "Arn": arn, "LocalMountPath": row.path }]);
-        let created = create_function(
-            &router,
-            create_body(&name, &arn, row.path, row.vpc.clone()),
-        )
-        .await;
+        let vpc = row
+            .vpc
+            .map(|(subnets, groups)| vpc_config(&network, subnets, groups));
+        let created = create_function(&router, create_body(&name, &arn, row.path, vpc)).await;
 
         if row.stored {
             assert_eq!(
@@ -330,10 +333,11 @@ async fn a_create_mounting_an_efs_access_point_needs_the_function_in_a_vpc() {
 async fn an_update_is_judged_on_the_pair_the_function_would_run_with() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = emulator_on(&engine);
+    let network = vpc_network(&router, 96, 2, 1).await;
     let file_system = available_file_system(&router, "lambda-mount-updates").await;
     let minted = access_point_arn(&router, "the updated access point", &file_system, "update-1").await;
     let mount = json!([{ "Arn": minted, "LocalMountPath": "/mnt/shared" }]);
-    let attached = vpc_config(2, 1);
+    let attached = vpc_config(&network, 2, 1);
 
     // A function that mounts nothing and is in no VPC: a configuration Lambda stores.
     let name = "efs-update-reach";
@@ -368,17 +372,17 @@ async fn an_update_is_judged_on_the_pair_the_function_would_run_with() {
         ),
         (
             "the attachment taken away from a function that still mounts it",
-            json!({ "VpcConfig": vpc_config(0, 0) }),
+            json!({ "VpcConfig": vpc_config(&network, 0, 0) }),
             false,
         ),
         (
             "the group taken away, leaving the subnets",
-            json!({ "VpcConfig": vpc_config(2, 0) }),
+            json!({ "VpcConfig": vpc_config(&network, 2, 0) }),
             false,
         ),
         (
             "the mount and the attachment both taken away",
-            json!({ "VpcConfig": vpc_config(0, 0), "FileSystemConfigs": [] }),
+            json!({ "VpcConfig": vpc_config(&network, 0, 0), "FileSystemConfigs": [] }),
             true,
         ),
     ];

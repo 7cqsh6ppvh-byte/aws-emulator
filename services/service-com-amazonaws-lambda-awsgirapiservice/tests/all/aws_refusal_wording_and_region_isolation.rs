@@ -44,6 +44,8 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::{ACTIVATION_DELAY, UPD
 use service_com_amazonaws_lambda_awsgirapiservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::function_lifecycle::make_update_due;
+
 /// Where `CreateFunction` is bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
@@ -87,6 +89,21 @@ const RESPONSE_QUOTA: usize = 6_291_556;
 /// AWS's published quota for all of a function's environment variables combined, which its
 /// own refusal for a set past it states as `4KB`, measured on the variables in aggregate.
 const ENVIRONMENT_QUOTA: usize = 4 * 1024;
+
+/// How many bytes the variables `entries` measure against [`ENVIRONMENT_QUOTA`]: the length
+/// of the one string they serialize to, which is the JSON object of names and values —
+/// `{"NAME":"VALUE","NAME":"VALUE"}`.
+///
+/// Spelled out here rather than taken from a serializer, so a row states the convention it
+/// expects: the two braces, plus per entry its name, its value, the four quotes around the two
+/// and the colon between them, plus one comma between entries.
+fn rendered_environment_bytes(entries: &[(&str, &str)]) -> usize {
+    let content: usize = entries
+        .iter()
+        .map(|(name, value)| name.len() + value.len() + 5)
+        .sum();
+    content + entries.len().saturating_sub(1) + 2
+}
 
 /// What a dispatched request answered.
 struct Answer {
@@ -862,14 +879,17 @@ async fn an_environment_is_refused_for_its_budget_and_for_a_reserved_key() {
 
     // Each row is one variable set and the message it must be refused with, or `None` for a
     // set that must be accepted. The budget is measured on the variables IN AGGREGATE — the
-    // bytes of every name and every value, summed — and the refusal reports that size, so a
-    // row's name counts as much as its value: `BULK` is four of the bytes its row measures.
-    // Every size below is stated by the row itself rather than read from the service, so the
-    // counting convention is what these assertions constrain.
+    // one string they serialize to, which is the JSON object of names and values — and the
+    // refusal reports that size, so a row's punctuation counts as much as its characters:
+    // `BULK` is four of the bytes its row measures and the braces, quotes and colon around it
+    // are seven more ([`rendered_environment_bytes`]). Every size below is stated by the row
+    // itself rather than read from the service, so the counting convention is what these
+    // assertions constrain.
     let bulk = "BULK";
-    let at_budget = "v".repeat(ENVIRONMENT_QUOTA - bulk.len());
-    let over_budget = "v".repeat(ENVIRONMENT_QUOTA - bulk.len() + 1);
-    let two_over = json!({ "A": over_budget.clone(), "B": over_budget.clone() });
+    let one_variable_punctuation = rendered_environment_bytes(&[("", "")]);
+    let at_budget = "v".repeat(ENVIRONMENT_QUOTA - bulk.len() - one_variable_punctuation);
+    let over_budget = "v".repeat(ENVIRONMENT_QUOTA - bulk.len() - one_variable_punctuation + 1);
+    let two_over = json!({ "AA": over_budget.clone(), "BB": over_budget.clone() });
     let rows: Vec<(&str, Value, Option<String>)> = vec![
         ("an empty set", json!({}), None),
         (
@@ -886,8 +906,8 @@ async fn an_environment_is_refused_for_its_budget_and_for_a_reserved_key() {
             "one byte over the budget",
             json!({ "BULK": over_budget.clone() }),
             Some(format!(
-                "{OPENING} exceeded the 4KB limit. String measured: {}",
-                // The name's four bytes and the value's, which is one past the budget.
+                "{OPENING} exceeded the 4KB limit. Measured size: {} bytes",
+                // The row is built one byte past the budget, so that is what it measures.
                 ENVIRONMENT_QUOTA + 1
             )),
         ),
@@ -895,10 +915,10 @@ async fn an_environment_is_refused_for_its_budget_and_for_a_reserved_key() {
             "far over the budget, spread over two variables",
             two_over.clone(),
             Some(format!(
-                "{OPENING} exceeded the 4KB limit. String measured: {}",
-                // Two one-byte names and two values of the same length, each one past the
-                // budget on its own.
-                2 * (1 + over_budget.len())
+                "{OPENING} exceeded the 4KB limit. Measured size: {} bytes",
+                // Two two-byte names and two values of the same length, each one past the
+                // budget on its own, inside the one rendering they travel in.
+                rendered_environment_bytes(&[("AA", &over_budget), ("BB", &over_budget)])
             )),
         ),
         (
@@ -910,12 +930,18 @@ async fn an_environment_is_refused_for_its_budget_and_for_a_reserved_key() {
             )),
         ),
         (
-            "the handler the runtime sets",
+            // A key the runtime sets whose NAME the map's key shape does not admit (it opens
+            // with an underscore): the shape of the request is judged before what the
+            // environment means, so this one is refused for the shape
+            // (`tests/all/environment_variable_name_shape.rs` is that rule's own suite).
+            "the handler the runtime sets, whose name is outside the key shape",
             json!({ "_HANDLER": "other.handler" }),
-            Some(format!(
-                "{OPENING} contains reserved keys that are currently not supported for \
-                 modification. Reserved keys used in this request: _HANDLER"
-            )),
+            Some(
+                "1 validation error detected: Value at 'environment.variables' failed to \
+                 satisfy constraint: Map keys must satisfy constraint: [Member must satisfy \
+                 regular expression pattern: [a-zA-Z]([a-zA-Z0-9_])+]"
+                    .to_string(),
+            ),
         ),
         (
             "a credential the runtime sets",
@@ -973,9 +999,10 @@ async fn an_environment_is_refused_for_its_budget_and_for_a_reserved_key() {
         )
         .await;
         // An accepted configuration write leaves the function updating for the window the
-        // update documents, so the next row waits past the instant the clock made that
-        // window end rather than being refused for the overlap.
-        tokio::time::sleep(UPDATE_DELAY + SLACK).await;
+        // update documents, so the next row starts from the settled record a caller that
+        // waited would see: that settle is owed by the CLOCK, and bringing it forward is what
+        // this suite does instead of waiting it out.
+        make_update_due(&engine);
         for (operation, answer) in [("CreateFunction", created), ("UpdateFunctionConfiguration", updated)] {
             match expected {
                 None => assert!(

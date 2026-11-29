@@ -23,9 +23,10 @@
 //! shared engine, exactly as the router mounts them.
 //!
 //! The rows differ along what the rule generalises over: how many subnets a configuration
-//! names, which VPC they belong to, how many security groups it names, whether the subnet is
-//! one a client minted or one of the account's default network, and whether a named subnet
-//! resolves at all.
+//! names, which VPC they belong to, how many security groups it names, and whether the subnet
+//! is one a client minted or one of the account's default network. A configuration naming a
+//! subnet or a group EC2 cannot resolve is refused before anything is attached, which is the
+//! rule `tests/all/vpc_config_reference_resolution.rs` covers.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -39,10 +40,6 @@ use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 use crate::function_lifecycle::{
     create_function, json_call, make_update_due, package_bytes, zip_file, REGION, ROLE,
 };
-
-/// A form-valid subnet id no account ever minted: the id form a `SubnetIds` member takes,
-/// naming nothing.
-const UNKNOWN_SUBNET: &str = "subnet-0000000000bad0bad";
 
 /// The `NetworkInterfaceType` a function's own interfaces are of, from the modelled EC2
 /// enum's `lambda` member (`smithy_query(query="shape",shape="NetworkInterfaceType")`).
@@ -372,7 +369,7 @@ async fn read_vpc_config(
 }
 
 /// RULE: a create that attaches the function reports the VPC its subnets belong to and holds
-/// one interface per resolvable subnet, carrying the groups it named.
+/// one interface per subnet it names, carrying the groups it named.
 #[tokio::test]
 async fn an_attached_function_reports_its_vpc_and_holds_one_interface_per_subnet() {
     let emulator = emulator();
@@ -410,13 +407,6 @@ async fn an_attached_function_reports_its_vpc_and_holds_one_interface_per_subnet
             vec![one.group_id.clone()],
             Some(one.vpc_id.clone()),
             [one.subnet_ids[0].clone()].into_iter().collect(),
-        ),
-        (
-            "an id of the right form naming no subnet at all",
-            vec![UNKNOWN_SUBNET.to_string()],
-            vec![one.group_id.clone()],
-            None,
-            BTreeSet::new(),
         ),
     ];
 

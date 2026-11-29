@@ -364,21 +364,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             })?;
 
-        // "These settings can vary between versions of a function and are locked when
-        // you publish a version. You can't modify the configuration of a published
-        // version, only the unpublished version." A name qualified with anything but the
-        // unpublished version therefore names a configuration no update can touch.
-        if let Some(qualifier) = reference
+        // "These settings can vary between versions of a function and are locked when you
+        // publish a version. You can't modify the configuration of a published version, only
+        // the unpublished version." A name qualified with anything but the unpublished
+        // version therefore names a configuration no update can touch, and the refusal is the
+        // one sentence AWS states for what such an API supports (see
+        // [`crate::state::QUALIFIER_UNSUPPORTED_MESSAGE`]).
+        if reference
             .qualifier
             .as_deref()
-            .filter(|qualifier| *qualifier != crate::state::VERSION_LATEST)
+            .is_some_and(|qualifier| qualifier != crate::state::VERSION_LATEST)
         {
-            return Err(invalid_parameter(format!(
-                "UpdateFunctionConfiguration modifies the unpublished {latest} configuration, \
-                 and the qualifier '{qualifier}' in 'functionName' names a published version \
-                 or an alias",
-                latest = crate::state::VERSION_LATEST
-            )));
+            return Err(invalid_parameter(
+                crate::state::QUALIFIER_UNSUPPORTED_MESSAGE.to_string(),
+            ));
         }
 
         // AWS's published Lambda quotas on `Timeout` (900 seconds), `MemorySize`
@@ -406,6 +405,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::log_level_format_refusal(input.logging_config.as_ref())
         {
             return Err(invalid_parameter(message.to_string()));
+        }
+
+        // "Environment variables that are accessible from function code during execution":
+        // the `@pattern` the key shape of that map declares is the one constraint of this
+        // request no walk ahead of this handler applies (see
+        // [`crate::state::environment_key_shape_refusal`]), so it is applied here — on the
+        // REQUEST, before the record is read or touched, and answered the way the framework's
+        // own constraint walk answers a value outside a declared shape.
+        if let Some(message) =
+            crate::state::environment_key_shape_refusal(input.environment.as_ref())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
         // A member whose `@pattern` ALTERNATES whole-value branches is satisfied only by a
@@ -547,6 +558,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Layers` below reads the layer slice of this same store.
         if !store.functions.contains_key(&reference.name) {
             return Err(not_found(&region, &reference.name));
+        }
+
+        // The references a `VpcConfig` NAMES, resolved against the account's EC2 inventory
+        // before anything of this request is applied and before the state of the function is
+        // asked about at all: Lambda has to READ those resources from EC2 to create an
+        // interface in them, so a reference EC2 refuses to read is a permanent input error
+        // whatever this function's state happens to be, and the refusal relays EC2's own
+        // answer (see [`crate::state::vpc_references`], including the case that resolves
+        // nothing and refuses nothing).
+        if let Some(vpc_config) = input.vpc_config.as_ref() {
+            if let Some(message) =
+                crate::state::unresolvable_vpc_config(&*self.engine, &region, vpc_config)
+            {
+                return Err(invalid_parameter(message));
+            }
         }
 
         // The code-signing configuration this function deploys under, read BEFORE the

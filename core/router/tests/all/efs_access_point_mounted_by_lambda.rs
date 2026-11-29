@@ -26,7 +26,9 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::elbv2_network_resolution::EC2_API_VERSION;
 use crate::lambda_signing_name_routing::{AUTHORIZATION, REGION, ROLE, ZIP_FILE};
+use crate::query_wire::{element, form_encode};
 
 /// A SigV4 `Authorization` header scoped to EFS's signing name and to [`REGION`], which is
 /// what the router routes an EFS request on and what the EFS handlers read the Region of a
@@ -46,6 +48,11 @@ fn emulator() -> MultiServiceRouter {
 
 /// The same pair of services mounted on an engine the CALLER holds, for a suite that drives
 /// the stored clock as well as the wire.
+///
+/// Amazon EC2 rides along: a function that mounts an EFS access point is attached to a VPC,
+/// and Lambda resolves the subnets and groups a `VpcConfig` names against the account's EC2
+/// inventory before it stores one — so the ids a row names have to be ids EC2 minted
+/// ([`vpc_network`]).
 pub(crate) fn emulator_on(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
     let engine = Arc::clone(engine);
     let mut router = MultiServiceRouter::new();
@@ -55,6 +62,9 @@ pub(crate) fn emulator_on(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceR
             &engine,
         )),
     );
+    router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
     router.register_service(
         service_com_amazonaws_lambda_awsgirapiservice::EmulatedService::new(engine),
     );
@@ -141,6 +151,107 @@ pub(crate) async fn lambda(
 /// The string member `key` of `body`.
 pub(crate) fn member(body: &Value, key: &str) -> String {
     body[key].as_str().unwrap_or_default().to_string()
+}
+
+/// The network a VPC-attached function of this suite sits on: the subnets its interfaces go
+/// in and the groups that govern them, as the ids EC2 MINTED for them.
+pub(crate) struct Network {
+    pub(crate) subnet_ids: Vec<String>,
+    pub(crate) group_ids: Vec<String>,
+}
+
+/// One ec2Query action, driven over the same router: EC2 speaks a form body and answers XML,
+/// so this answers the response text for [`element`] to read.
+async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
+    let host = format!("ec2.{REGION}.amazonaws.com");
+    let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
+    for (name, value) in params {
+        body.push('&');
+        body.push_str(&form_encode(name));
+        body.push('=');
+        body.push_str(&form_encode(value));
+    }
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://{host}/"))
+        .header("host", &host)
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDTESTEC2/20260101/{REGION}/ec2/aws4_request, \
+                 SignedHeaders=host, Signature=0000000000000000000000000000000000000000"
+            ),
+        )
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Bytes::from(body))
+        .expect("a well-formed EC2 request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let text = String::from_utf8_lossy(response.body()).to_string();
+    assert_eq!(
+        status, 200,
+        "setup: EC2 {action} must succeed, got {status} {text}"
+    );
+    text
+}
+
+/// One VPC with `subnets` subnets and `groups` security groups, created through EC2's OWN
+/// `CreateVpc`/`CreateSubnet`/`CreateSecurityGroup` on the same engine — so every id a
+/// `VpcConfig` of this suite names is one EC2 minted rather than one written here, which is
+/// what Lambda resolves it against.
+///
+/// `prefix` is the second octet of the VPC's CIDR, so two networks on one engine do not
+/// overlap.
+pub(crate) async fn vpc_network(
+    router: &MultiServiceRouter,
+    prefix: u8,
+    subnets: usize,
+    groups: usize,
+) -> Network {
+    let vpc_id = element(
+        &ec2(
+            router,
+            "CreateVpc",
+            &[("CidrBlock", &format!("10.{prefix}.0.0/16"))],
+        )
+        .await,
+        "vpcId",
+    );
+    let mut subnet_ids = Vec::with_capacity(subnets);
+    for index in 0..subnets {
+        subnet_ids.push(element(
+            &ec2(
+                router,
+                "CreateSubnet",
+                &[
+                    ("VpcId", vpc_id.as_str()),
+                    ("CidrBlock", &format!("10.{prefix}.{index}.0/24")),
+                ],
+            )
+            .await,
+            "subnetId",
+        ));
+    }
+    let mut group_ids = Vec::with_capacity(groups);
+    for index in 0..groups {
+        group_ids.push(element(
+            &ec2(
+                router,
+                "CreateSecurityGroup",
+                &[
+                    ("VpcId", vpc_id.as_str()),
+                    ("GroupName", &format!("efs-mount-{prefix}-{index}")),
+                    ("GroupDescription", "the group a mounted function carries"),
+                ],
+            )
+            .await,
+            "groupId",
+        ));
+    }
+    Network {
+        subnet_ids,
+        group_ids,
+    }
 }
 
 /// How long a poll here waits for a clock-owed EFS transition to land before giving up.
@@ -239,8 +350,9 @@ pub(crate) async fn access_point_arn(
 /// Every such function is attached to a VPC: an EFS file system is reached through a mount
 /// target inside one, so Lambda takes a function that mounts an access point of it only when
 /// the function's own configuration names the subnet its network interface sits in and the
-/// security group that governs it.
-fn create_body(name: &str, configs: &Value) -> Value {
+/// security group that governs it. Both are ids EC2 minted ([`vpc_network`]), because Lambda
+/// resolves them against the account's inventory before it stores the configuration.
+fn create_body(name: &str, configs: &Value, network: &Network) -> Value {
     json!({
         "FunctionName": name,
         "Role": ROLE,
@@ -248,8 +360,8 @@ fn create_body(name: &str, configs: &Value) -> Value {
         "Handler": "index.handler",
         "Code": { "ZipFile": ZIP_FILE },
         "VpcConfig": {
-            "SubnetIds": ["subnet-0123456789abcdef0"],
-            "SecurityGroupIds": ["sg-0123456789abcdef0"],
+            "SubnetIds": network.subnet_ids.clone(),
+            "SecurityGroupIds": network.group_ids.clone(),
         },
         "FileSystemConfigs": configs,
     })
@@ -258,6 +370,7 @@ fn create_body(name: &str, configs: &Value) -> Value {
 #[tokio::test]
 async fn lambda_mounts_the_access_point_efs_minted() {
     let router = emulator();
+    let network = vpc_network(&router, 93, 1, 1).await;
     let shared = available_file_system(&router, "lambda-shared-mount").await;
     let other = available_file_system(&router, "lambda-other-mount").await;
 
@@ -302,7 +415,7 @@ async fn lambda_mounts_the_access_point_efs_minted() {
             &router,
             "POST",
             "/2015-03-31/functions",
-            Some(create_body(name, &configs)),
+            Some(create_body(name, &configs, &network)),
         )
         .await;
         assert_eq!(
@@ -342,6 +455,7 @@ async fn lambda_mounts_the_access_point_efs_minted() {
 #[tokio::test]
 async fn an_access_point_arn_of_another_width_is_refused_at_lambda_s_boundary() {
     let router = emulator();
+    let network = vpc_network(&router, 94, 1, 1).await;
     let file_system = available_file_system(&router, "lambda-width-rows").await;
     let minted = access_point_arn(&router, "the minted access point", &file_system, "width-1").await;
     let body = minted
@@ -388,7 +502,7 @@ async fn an_access_point_arn_of_another_width_is_refused_at_lambda_s_boundary() 
             &router,
             "POST",
             "/2015-03-31/functions",
-            Some(create_body(&name, &configs)),
+            Some(create_body(&name, &configs, &network)),
         )
         .await;
         if admitted {

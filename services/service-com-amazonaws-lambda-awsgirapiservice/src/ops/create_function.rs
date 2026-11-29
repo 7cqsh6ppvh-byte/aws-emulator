@@ -463,6 +463,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
+        // "Environment variables that are accessible from function code during execution":
+        // the `@pattern` the key shape of that map declares is the one constraint of this
+        // request no walk ahead of this handler applies (see
+        // [`crate::state::environment_key_shape_refusal`]), so it is applied here, the way
+        // the tag keys above are — on the REQUEST, before anything is created, and answered
+        // the way the framework's own constraint walk answers a value outside a shape.
+        if let Some(message) =
+            crate::state::environment_key_shape_refusal(input.environment.as_ref())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         // The level filters a `LoggingConfig` names are a feature of the structured log
         // format alone, so a configuration asking for one on the plain-text format is
         // refused before anything is created, rather than stored as filtering the function
@@ -700,6 +712,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(message.to_string()),
                 })
                 .into());
+            }
+        }
+
+        // The references that configuration NAMES, resolved against the account's EC2
+        // inventory before anything is created: Lambda has to READ those resources from EC2
+        // to create an interface in them, so a reference EC2 refuses to read is a permanent
+        // input error and the refusal relays EC2's own answer — the same reading
+        // `UpdateFunctionConfiguration` makes of a configuration applied later (see
+        // [`crate::state::vpc_references`], including the case that resolves nothing and
+        // refuses nothing).
+        if let Some(vpc_config) = input.vpc_config.as_ref() {
+            if let Some(message) =
+                crate::state::unresolvable_vpc_config(&*self.engine, &region, vpc_config)
+            {
+                return Err(invalid_parameter(message));
             }
         }
 

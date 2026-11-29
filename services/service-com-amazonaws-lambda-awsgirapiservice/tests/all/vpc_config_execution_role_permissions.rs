@@ -37,6 +37,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mapping_role_access::{allow, assert_refused, create_function_as, given_role, logs_only};
 use crate::event_source_mappings::{call, router_on, Answer};
+use crate::function_lifecycle::seed_network;
+use crate::vpc_attachment_interfaces::Network;
 
 /// Where `CreateFunction` is bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
@@ -63,13 +65,32 @@ const INTERFACES_WILDCARD: &str = "arn:aws:ec2:*:*:network-interface/*";
 /// Another account's interfaces, for the row whose grant names the wrong resource.
 const OTHER_ACCOUNT_INTERFACES: &str = "arn:aws:ec2:us-east-1:000000000001:network-interface/*";
 
-/// A VPC configuration that asks for an attachment: two subnets to create an interface in and
-/// the security group to apply to each.
-fn attaching_config() -> Value {
-    json!({
-        "SubnetIds": ["subnet-0a1b2c3d4e5f60718", "subnet-0a1b2c3d4e5f60719"],
-        "SecurityGroupIds": ["sg-0a1b2c3d4e5f60718"],
-    })
+/// Which attachment a row's `VpcConfig` asks for. The ids themselves are the ones Amazon EC2
+/// MINTED on the row's own engine ([`crate::function_lifecycle::seed_network`]), because a
+/// configuration is resolved against the account's inventory before the role is asked about
+/// at all — so a row names a KIND of attachment and the ids are filled in per engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attachment {
+    /// Two subnets to create an interface in and the security group to apply to each.
+    Subnets,
+    /// A security group alone, which still asks for an attachment.
+    SecurityGroupOnly,
+    /// "To remove the function's VPC configuration, pass an empty list."
+    Removed,
+}
+
+/// The `VpcConfig` body `attachment` asks for, over the network `network`.
+fn attaching_config(attachment: Attachment, network: &Network) -> Value {
+    match attachment {
+        Attachment::Subnets => json!({
+            "SubnetIds": network.subnet_ids.clone(),
+            "SecurityGroupIds": [network.group_id.clone()],
+        }),
+        Attachment::SecurityGroupOnly => json!({
+            "SecurityGroupIds": [network.group_id.clone()],
+        }),
+        Attachment::Removed => json!({ "SubnetIds": [], "SecurityGroupIds": [] }),
+    }
 }
 
 /// How Lambda words the refusal of a role that may not make `call`.
@@ -132,12 +153,12 @@ fn reported_config(answer: &Answer) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// One row: the statements of the role's one inline policy, the VPC configuration the call
-/// writes, and the sentence it must be refused with (`None` when it must be served).
+/// One row: the statements of the role's one inline policy, the attachment the call writes,
+/// and the sentence it must be refused with (`None` when it must be served).
 struct Row {
     case: &'static str,
     statements: Value,
-    vpc_config: Value,
+    attachment: Attachment,
     refusal: Option<String>,
 }
 
@@ -149,32 +170,32 @@ fn rows() -> Vec<Row> {
             // The recorded case: a role carrying only the log writes.
             case: "only the log writes granted",
             statements: json!([logs_only()]),
-            vpc_config: attaching_config(),
+            attachment: Attachment::Subnets,
             refusal: Some(refusal(ENI_CALLS[0])),
         },
         Row {
             // The positive control: exactly the three calls, on this account's interfaces.
             case: "every call granted on this account's interfaces",
             statements: json!([logs_only(), allow(EC2, &ENI_CALLS, INTERFACES)]),
-            vpc_config: attaching_config(),
+            attachment: Attachment::Subnets,
             refusal: None,
         },
         Row {
             case: "granted through a namespace wildcard",
             statements: json!([allow(EC2, &["*"], "*")]),
-            vpc_config: attaching_config(),
+            attachment: Attachment::Subnets,
             refusal: None,
         },
         Row {
             case: "granted through an ARN wildcard",
             statements: json!([allow(EC2, &ENI_CALLS, INTERFACES_WILDCARD)]),
-            vpc_config: attaching_config(),
+            attachment: Attachment::Subnets,
             refusal: None,
         },
         Row {
             case: "granted on another account's interfaces",
             statements: json!([allow(EC2, &ENI_CALLS, OTHER_ACCOUNT_INTERFACES)]),
-            vpc_config: attaching_config(),
+            attachment: Attachment::Subnets,
             refusal: Some(refusal(ENI_CALLS[0])),
         },
         Row {
@@ -185,7 +206,7 @@ fn rows() -> Vec<Row> {
                 &[ENI_CALLS[0], ENI_CALLS[1]],
                 INTERFACES
             )]),
-            vpc_config: attaching_config(),
+            attachment: Attachment::Subnets,
             refusal: Some(refusal(ENI_CALLS[2])),
         },
         Row {
@@ -199,7 +220,7 @@ fn rows() -> Vec<Row> {
                     "Resource": INTERFACES,
                 },
             ]),
-            vpc_config: attaching_config(),
+            attachment: Attachment::Subnets,
             refusal: Some(refusal(ENI_CALLS[1])),
         },
         Row {
@@ -207,23 +228,25 @@ fn rows() -> Vec<Row> {
             // configuration stands up no interface, so it takes no grant.
             case: "a configuration that removes the attachment",
             statements: json!([logs_only()]),
-            vpc_config: json!({ "SubnetIds": [], "SecurityGroupIds": [] }),
+            attachment: Attachment::Removed,
             refusal: None,
         },
         Row {
             case: "a configuration naming only a security group",
             statements: json!([logs_only()]),
-            vpc_config: json!({ "SecurityGroupIds": ["sg-0a1b2c3d4e5f60718"] }),
+            attachment: Attachment::SecurityGroupOnly,
             refusal: Some(refusal(ENI_CALLS[0])),
         },
     ]
 }
-
 #[tokio::test]
 async fn an_update_attaches_a_function_only_where_its_role_may_create_the_interfaces() {
     for (index, row) in rows().iter().enumerate() {
         let case = row.case;
         let (router, engine) = emulator();
+        // The network the row attaches to, minted by EC2 itself on this row's own engine.
+        let network = seed_network(&engine, case, 70, 2).await;
+        let vpc_config = attaching_config(row.attachment, &network);
         let role = given_role(
             &router,
             case,
@@ -238,7 +261,7 @@ async fn an_update_attaches_a_function_only_where_its_role_may_create_the_interf
         make_activation_due(&engine);
 
         let answer =
-            update_configuration(&router, &function, &json!({ "VpcConfig": row.vpc_config })).await;
+            update_configuration(&router, &function, &json!({ "VpcConfig": vpc_config })).await;
 
         if let Some(expected) = row.refusal.as_deref() {
             assert_refused(case, &answer, expected);
@@ -273,11 +296,7 @@ async fn an_update_attaches_a_function_only_where_its_role_may_create_the_interf
         );
         let stored = reported_config(&reading);
         for member in ["SubnetIds", "SecurityGroupIds"] {
-            let asked = row
-                .vpc_config
-                .get(member)
-                .cloned()
-                .unwrap_or(json!([]));
+            let asked = vpc_config.get(member).cloned().unwrap_or(json!([]));
             let held = stored.get(member).cloned().unwrap_or(json!([]));
             assert_eq!(
                 held, asked,
@@ -310,7 +329,9 @@ async fn a_create_attaches_a_function_only_where_its_role_may_create_the_interfa
     ];
 
     for (index, (case, statements, refused)) in rows.into_iter().enumerate() {
-        let (router, _engine) = emulator();
+        let (router, engine) = emulator();
+        let network = seed_network(&engine, case, 71, 2).await;
+        let vpc_config = attaching_config(Attachment::Subnets, &network);
         let role = given_role(
             &router,
             case,
@@ -329,7 +350,7 @@ async fn a_create_attaches_a_function_only_where_its_role_may_create_the_interfa
                 "Runtime": "python3.12",
                 "Handler": "index.handler",
                 "Code": { "ZipFile": "" },
-                "VpcConfig": attaching_config(),
+                "VpcConfig": vpc_config.clone(),
             }),
         )
         .await;
@@ -357,7 +378,7 @@ async fn a_create_attaches_a_function_only_where_its_role_may_create_the_interfa
                 let reading = get_configuration(&router, &function).await;
                 assert_eq!(
                     reported_config(&reading).get("SubnetIds").cloned(),
-                    attaching_config().get("SubnetIds").cloned(),
+                    vpc_config.get("SubnetIds").cloned(),
                     "case {case:?}: the created function must hold the subnets it asked for, \
                      got {}",
                     reading.text()
@@ -374,6 +395,8 @@ async fn a_role_nothing_is_known_about_refuses_nothing() {
     // role may do, and the attachment is served.
     let case = "a role this account's IAM holds no record of";
     let (router, engine) = emulator();
+    let network = seed_network(&engine, case, 72, 2).await;
+    let vpc_config = attaching_config(Attachment::Subnets, &network);
     let role = "arn:aws:iam::000000000000:role/service-role/provisioned-elsewhere";
     create_function_as(&router, case, "vpc-unknown-role", role).await;
     make_activation_due(&engine);
@@ -381,7 +404,7 @@ async fn a_role_nothing_is_known_about_refuses_nothing() {
     let answer = update_configuration(
         &router,
         "vpc-unknown-role",
-        &json!({ "VpcConfig": attaching_config() }),
+        &json!({ "VpcConfig": vpc_config.clone() }),
     )
     .await;
     assert_eq!(
@@ -394,7 +417,7 @@ async fn a_role_nothing_is_known_about_refuses_nothing() {
     let reading = get_configuration(&router, "vpc-unknown-role").await;
     assert_eq!(
         reported_config(&reading).get("SubnetIds").cloned(),
-        attaching_config().get("SubnetIds").cloned(),
+        vpc_config.get("SubnetIds").cloned(),
         "case {case:?}: the attachment must read back, got {}",
         reading.text()
     );
