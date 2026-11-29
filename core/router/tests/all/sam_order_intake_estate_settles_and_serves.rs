@@ -170,7 +170,13 @@ const ESTATE_TYPES: &[&str] = &[
 
 /// The handler the intake function runs: it publishes the submitted order to the queue the
 /// deployment named it and answers the proxy envelope the client is served.
-const INTAKE_HANDLER: &str = r#"
+///
+/// `pub(crate)` here and on [`WORKER_HANDLER`], [`invoke`] and [`awaited_item`] because the
+/// sibling suite [`crate::yaml_authored_order_intake_estate_settles_and_serves`] states the same
+/// rule about the same estate authored in the OTHER form a template comes in: one copy of the
+/// application behind it and of the two calls that drive it, so neither suite can drift onto a
+/// different application while claiming the same rule.
+pub(crate) const INTAKE_HANDLER: &str = r#"
 import json
 import os
 
@@ -192,7 +198,7 @@ def handler(event, context):
 
 /// The handler the worker function runs: one row per record the mapping hands it, written into
 /// the table the deployment named it.
-const WORKER_HANDLER: &str = r#"
+pub(crate) const WORKER_HANDLER: &str = r#"
 import json
 import os
 
@@ -516,7 +522,7 @@ fn published(case: &str, described: &str, key: &str) -> String {
 /// the host is the api's own `{rest-api-id}.execute-api.{region}.amazonaws.com` endpoint and the
 /// path is the stage and the resource path. The URL is taken APART rather than rebuilt, so what
 /// is driven is the value the stack told the caller to use.
-async fn invoke(
+pub(crate) async fn invoke(
     router: &MultiServiceRouter,
     invoke_url: &str,
     method: &str,
@@ -545,7 +551,7 @@ async fn invoke(
 /// The item the table holds under `order`, polled until it is there or the deadline passes: the
 /// worker's write is owed from the instant the mapping hands it the record, which no fixed sleep
 /// names.
-async fn awaited_item(
+pub(crate) async fn awaited_item(
     router: &MultiServiceRouter,
     case: &str,
     table: &str,
