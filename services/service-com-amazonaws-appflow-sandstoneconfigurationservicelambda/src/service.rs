@@ -20,9 +20,11 @@
 //!   request's resolved route key against this service's signing name. Edit it
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
-//! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//! - `override_operation` — EDITED HERE. One operation of this service is served behind a
+//!   layer of its own: `CancelFlowExecutions` decides what it refuses from the STORE rather
+//!   than from the shape of the values a request carries, which a service-level seam cannot
+//!   express (see [`cancel_flow_executions_boundary`]). Every other request resolves through
+//!   the generated routing table.
 //! - `override_refusal` — EDITED HERE. A request refused for violating a modelled
 //!   constraint is stated the way AppFlow states it: the framework's own envelope and
 //!   clause, with a `@pattern` requirement quoted as the expression the SERVICE validates
@@ -60,11 +62,22 @@
 //! member that reaches it and every operation that takes one, and neither depends on the
 //! request. The CHECK is unaffected: it is still the model's pattern as written, so only
 //! the quoting changes.
+//!
+//! One operation does not reach that seam at all. `CancelFlowExecutions` decides what it
+//! refuses from the STORE rather than from the shape of the values a request carries, which
+//! a service-level seam cannot express: it is served through the per-operation layer in
+//! [`cancel_flow_executions_boundary`].
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
+
+/// How a `CancelFlowExecutions` request is judged before its handler runs: the modelled
+/// bounds on the values it carries are not applied ahead of the lookup and the
+/// classification that answer it, and a body with no `flowName` is refused in the words
+/// AppFlow's own front door states.
+mod cancel_flow_executions_boundary;
 
 /// The `@pattern` expressions this service VALIDATES with that its published model spells
 /// differently, as (what the model declares, what the service names) pairs.
@@ -109,6 +122,11 @@ fn stated_pattern(declared: &str) -> String {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The operations this service serves through a per-operation layer of its own, keyed
+    /// by the routing key the protocol resolves — the key the generated table uses — and
+    /// built from the SAME shared engine, so a wrapped operation reads and writes the one
+    /// store. Today exactly one: see [`cancel_flow_executions_boundary`].
+    judged_operations: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -117,6 +135,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
+            judged_operations: cancel_flow_executions_boundary::judged_operations(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -144,12 +163,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the key is the one the generated table's own protocol resolves,
+        // and the operation it names is the one served — wrapped in the layer that judges
+        // its request the way AppFlow judges it (see [`cancel_flow_executions_boundary`]).
+        // A key that layer serves no operation for resolves to `None`, exactly as a key the
+        // model does not name does, so every other request resolves through the generated
+        // table and the router's routing-error path is unchanged.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.judged_operations.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

@@ -35,12 +35,40 @@ pub fn conflict(detail: &str) -> String {
 ///
 /// One sentence for the whole class: a flow that was never created, and one a `DeleteFlow`
 /// has taken away, are the same absence to the caller, so `DescribeFlow`, `StartFlow`,
-/// `StopFlow`, `UpdateFlow`, `DeleteFlow`, `CancelFlowExecutions` and
-/// `DescribeFlowExecutionRecords` all state it this way. The flow name is the only
-/// variable part and is taken verbatim from the request, at the END of the sentence, which
-/// is where a client parsing it out looks.
+/// `StopFlow`, `UpdateFlow`, `DeleteFlow` and `DescribeFlowExecutionRecords` all state it
+/// this way. The flow name is the only variable part and is taken verbatim from the
+/// request, at the END of the sentence, which is where a client parsing it out looks.
+///
+/// `CancelFlowExecutions` is the one operation that words the same absence differently —
+/// AppFlow states the DEFINITION it failed to find there ([`no_flow_definition`]).
 pub fn no_such_flow(flow_name: &str) -> String {
     format!("There is no flow with the name {flow_name}")
+}
+
+/// The message of the `ResourceNotFoundException` `CancelFlowExecutions` answers when the
+/// account holds no flow of the name whose runs it was asked to cancel.
+///
+/// A per-operation sentence, not a second wording of [`no_such_flow`]: AppFlow states this
+/// absence as the flow DEFINITION it looked the name up in. Fixed text plus the flow name,
+/// taken verbatim from the request and placed at the END of the sentence, after the colon,
+/// which is where a client parsing it out looks.
+pub fn no_flow_definition(flow_name: &str) -> String {
+    format!("No Flow Definition with flow name found: {flow_name}")
+}
+
+/// The message of the `ValidationException` a `CancelFlowExecutions` is refused with when it
+/// names more runs than this emulator classifies in one request
+/// ([`super::MAX_NAMED_EXECUTIONS_PER_CANCELLATION`]).
+///
+/// The ceiling and the count the request named are the variable parts: the first is this
+/// emulator's own, the second comes from the request. It stays inside the character class
+/// `ErrorMessage` declares (`smithy_query(query="shape", shape="ErrorMessage")` — no colon,
+/// comma or apostrophe).
+pub fn too_many_named_executions(named: usize, ceiling: usize) -> String {
+    format!(
+        "At most {ceiling} flow executions may be cancelled in one request but {named} were \
+         named"
+    )
 }
 
 /// The message of the `ResourceNotFoundException` a request that names a connector profile

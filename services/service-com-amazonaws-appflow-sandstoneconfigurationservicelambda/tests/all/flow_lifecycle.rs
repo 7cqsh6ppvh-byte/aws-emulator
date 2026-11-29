@@ -1734,10 +1734,27 @@ fn request_addressing(path: &str, flow_name: &str) -> Value {
     }
 }
 
+/// The sentence the call to `path` states for a flow the account does not hold.
+///
+/// One sentence for the reads and writes that ADDRESS a flow, and
+/// `CancelFlowExecutions`'s own, which states the flow DEFINITION it failed to find
+/// (`crate::cancel_flow_executions_refusals` is where that operation's own suite drives
+/// it). The flow name is the only variable part of either.
+fn absence_sentence(path: &str, flow_name: &str) -> String {
+    if path == "/cancel-flow-executions" {
+        format!("No Flow Definition with flow name found: {flow_name}")
+    } else {
+        format!("There is no flow with the name {flow_name}")
+    }
+}
+
 /// A flow the account does not hold is ONE absence, whichever call addressed it and
 /// however it came to be absent: every operation that names a flow answers 404 /
-/// `ResourceNotFoundException` with the same sentence, which ends in the name the request
-/// used, verbatim.
+/// `ResourceNotFoundException` with a sentence that ends in the name the request used,
+/// verbatim. The reads and writes that ADDRESS a flow share one sentence;
+/// `CancelFlowExecutions` states that absence as the flow DEFINITION it failed to find
+/// (`crate::cancel_flow_executions_refusals` drives that path over the whole class of
+/// names), so the sentence asserted here is the one its own operation states.
 ///
 /// The rows differ along how the flow came to be missing (never created, or taken away by
 /// a delete) and along the form of the name — including the punctuation `FlowName`'s
@@ -1802,7 +1819,7 @@ async fn every_call_addressing_a_missing_flow_states_one_absence_sentence() {
             );
             assert_eq!(
                 answer.string("message"),
-                format!("There is no flow with the name {flow_name}"),
+                absence_sentence(path, flow_name),
                 "case {case:?} via {operation}: expected AppFlow's absence sentence, got {:?}",
                 answer.body
             );

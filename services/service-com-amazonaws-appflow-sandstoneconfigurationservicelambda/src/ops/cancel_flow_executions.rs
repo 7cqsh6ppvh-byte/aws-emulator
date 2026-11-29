@@ -5,6 +5,17 @@
 //! to `CancelStarted` and the clock then owes it `Canceled`, while every run the
 //! request named and this flow could not cancel comes back in `invalidExecutions`.
 //!
+//! Two requirements this operation's input declares are not applied on the wire, because
+//! what they bound is decided by the store instead: the flow name is resolved by a LOOKUP
+//! (a name the account holds no flow for is the modelled 404, whatever the name looks like)
+//! and the run ids are CLASSIFIED (a run this flow cannot cancel is reported back in the
+//! answer, however many were named). Everything else this input declares keeps its refusal
+//! — see `crate::service::cancel_flow_executions_boundary`, which is also where a body that
+//! omits the required `flowName` is refused, in the words AppFlow's own front door uses.
+//! What one call may cost is bounded by this emulator's own ceiling on the ids it classifies
+//! (`crate::state::MAX_NAMED_EXECUTIONS_PER_CANCELLATION`), checked here before anything is
+//! read or allocated.
+//!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
 //! ---
@@ -143,10 +154,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
 
+        // What one request costs this emulator is bounded before any of it is paid: the
+        // published maximum on this list is not applied here (see
+        // `crate::service::cancel_flow_executions_boundary`), so the ceiling on the ids one
+        // call classifies — and on the entries it reports back for them — is this emulator's
+        // own, checked ahead of the lookup and of every allocation it sizes.
+        if let Some(execution_ids) = input.execution_ids.as_ref() {
+            if execution_ids.len() > crate::state::MAX_NAMED_EXECUTIONS_PER_CANCELLATION {
+                return Err(CancelFlowExecutionsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::too_many_named_executions(
+                            execution_ids.len(),
+                            crate::state::MAX_NAMED_EXECUTIONS_PER_CANCELLATION,
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
         let mut store = state.lock();
         let flow = store.flows.get_mut(&input.flow_name).ok_or_else(|| {
             CancelFlowExecutionsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: Some(crate::state::no_such_flow(&input.flow_name)),
+                message: Some(crate::state::no_flow_definition(&input.flow_name)),
             })
         })?;
 
@@ -154,24 +184,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already reached, so a run it finished before this call is not cancelled now.
         flow.settle_due_executions(now);
 
-        let invalid_executions: Vec<String> = match input.execution_ids {
-            // The runs a request names must belong to the flow it names, and a run that
-            // has already finished cannot be cancelled: each such id is reported back
-            // rather than failing the whole request.
-            Some(execution_ids) => execution_ids
-                .into_iter()
-                .filter(|execution_id| !flow.begin_cancelling_execution(execution_id, now))
-                .collect(),
+        let Some(execution_ids) = input.execution_ids else {
             // A request that names no run ends every active run of the flow, so there is
-            // no named run it could have failed to cancel.
-            None => {
-                flow.begin_cancelling_all_executions(now);
-                Vec::new()
-            }
+            // no named run to classify and nothing to report: the answer carries no member
+            // at all.
+            flow.begin_cancelling_all_executions(now);
+            return Ok(CancelFlowExecutionsOutput::default());
         };
+
+        // The runs a request names must belong to the flow it names, and a run that has
+        // already finished cannot be cancelled: each such id is reported back — bare in
+        // `invalidExecutions` and with the reason in `invalidExecutionsWithContext` —
+        // rather than failing the whole request.
+        let mut valid_executions: Vec<String> = Vec::new();
+        let mut invalid_executions: Vec<String> = Vec::new();
+        let mut invalid_executions_with_context: Vec<InvalidExecutionWithContext> = Vec::new();
+        for execution_id in execution_ids {
+            let cancellation = flow.begin_cancelling_execution(&execution_id, now);
+            match cancellation.to_invalid_execution(&execution_id) {
+                None => valid_executions.push(execution_id),
+                Some(reported) => {
+                    invalid_executions_with_context.push(reported);
+                    invalid_executions.push(execution_id);
+                }
+            }
+        }
 
         Ok(CancelFlowExecutionsOutput {
             invalid_executions: Some(invalid_executions),
+            valid_executions: Some(valid_executions),
+            invalid_executions_with_context: Some(invalid_executions_with_context),
         })
     }
 }

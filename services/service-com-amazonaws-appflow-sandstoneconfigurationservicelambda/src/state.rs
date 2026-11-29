@@ -117,6 +117,18 @@ pub const MAX_FLOWS_PER_ACCOUNT: usize = 1000;
 /// likely to read are the ones kept.
 pub const MAX_EXECUTIONS_PER_FLOW: usize = 100;
 
+/// The most run ids one `CancelFlowExecutions` request CLASSIFIES.
+///
+/// CHOSEN, not published: `ExecutionIds` declares a maximum of 100 and AppFlow serves a
+/// longer batch anyway, so this operation does not apply that maximum (see
+/// `crate::service::cancel_flow_executions_boundary`) — and the clamp on what one request
+/// costs moves HERE rather than disappearing with it. It bounds both halves of the
+/// per-request work a caller sizes: the ids classified one by one, and the entry the answer
+/// reports for each one it could not cancel. Far above any batch AppFlow is recorded
+/// serving, so a client's full batch is still served; `CancelFlowExecutions` refuses a
+/// longer one with the modelled `ValidationException` ([`too_many_named_executions`]).
+pub const MAX_NAMED_EXECUTIONS_PER_CANCELLATION: usize = 10_000;
+
 /// `true` when a `Scheduled` trigger carries no schedule.
 ///
 /// A schedule is what makes a scheduled flow run, so AppFlow cannot store such a
@@ -257,6 +269,76 @@ impl ExecutionStatus {
         }
     }
 }
+
+/// What a cancellation did with ONE run it named: it either started cancelling the run,
+/// or could not — and WHICH of the two reasons a run cannot be cancelled for, because the
+/// answer reports that reason back beside the run's id.
+///
+/// A run is cancellable "only when the run is in progress"
+/// (`smithy_query(query="doc", shape="CancelFlowExecutions")`), so the two ways a named
+/// run is not cancellable are the only two there are: this flow has no run of that id, or
+/// it has one that has already reached a terminal status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedRunCancellation {
+    /// The run is this flow's and had not finished: its cancellation has started, and the
+    /// clock owes it `Canceled`.
+    Started,
+    /// This flow has no run of that id — one that belongs to another flow, or to none.
+    NoSuchRun,
+    /// The run is this flow's and had already reached the terminal status named here, so
+    /// there was nothing left to cancel.
+    AlreadyFinished(ExecutionStatus),
+}
+
+impl NamedRunCancellation {
+    /// The entry the answer reports for a run this flow could not cancel, or `None` for a
+    /// run whose cancellation started and so has nothing to report.
+    ///
+    /// `errorCode` names the modelled error the same failure is reported as when a request
+    /// addresses the resource on its own — the run is not there
+    /// ([`EXECUTION_NOT_FOUND_CODE`]), or it is there in a status that cannot be cancelled
+    /// ([`EXECUTION_NOT_CANCELLABLE_CODE`]) — and `errorMessage` states it in one sentence:
+    /// fixed text plus the run id the request named and the status the store holds for it.
+    /// Built here, once, so the context a cancellation reports cannot be worded two ways.
+    pub fn to_invalid_execution(
+        self,
+        execution_id: &str,
+    ) -> Option<crate::ops::types::InvalidExecutionWithContext> {
+        let (error_code, error_message) = match self {
+            Self::Started => return None,
+            Self::NoSuchRun => (
+                EXECUTION_NOT_FOUND_CODE,
+                format!("No Flow Execution with execution id found: {execution_id}"),
+            ),
+            Self::AlreadyFinished(status) => (
+                EXECUTION_NOT_CANCELLABLE_CODE,
+                format!(
+                    "Flow Execution {execution_id} is not in progress: {}",
+                    status.as_str()
+                ),
+            ),
+        };
+        Some(crate::ops::types::InvalidExecutionWithContext {
+            execution_id: Some(execution_id.to_string()),
+            error_code: Some(error_code.to_string()),
+            error_message: Some(error_message),
+        })
+    }
+}
+
+/// The error a cancellation names for a run it has no record of: the modelled shape this
+/// operation refuses a request that addresses a resource the account does not hold with
+/// (`smithy_query(query="operation", operation="CancelFlowExecutions")` lists
+/// `ResourceNotFoundException` among its errors), which a run id naming none of this flow's
+/// runs is.
+pub const EXECUTION_NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+
+/// The error a cancellation names for a run of this flow that had already finished: the
+/// modelled shape this service refuses a request that conflicts with the state a resource is
+/// in with (`smithy_query(query="shape", shape="ConflictException")` — "There was a conflict
+/// when processing the request"), which is what a run outside the window it can be cancelled
+/// in is.
+pub const EXECUTION_NOT_CANCELLABLE_CODE: &str = "ConflictException";
 
 /// What the clock owes a run when its span elapses: the status it ends in and the
 /// result it reports.
@@ -671,17 +753,30 @@ impl Flow {
         self.executions.iter().any(FlowExecution::is_active)
     }
 
-    /// Begin cancelling the run `execution_id`, answering whether this flow could
-    /// cancel it: a run that belongs to some OTHER flow, or to no flow at all, is not
-    /// this flow's to cancel, and nor is one that has already finished.
+    /// Begin cancelling the run `execution_id`, answering what this flow did with it: a
+    /// run that belongs to some OTHER flow, or to no flow at all, is not this flow's to
+    /// cancel, and nor is one that has already finished — and which of the two it was is
+    /// the context the answer reports back ([`NamedRunCancellation`]).
     ///
     /// Call [`Flow::settle_due_executions`] first, so the judgement is made against the
     /// statuses the clock has already reached.
-    pub fn begin_cancelling_execution(&mut self, execution_id: &str, now: SystemTime) -> bool {
-        self.executions
+    pub fn begin_cancelling_execution(
+        &mut self,
+        execution_id: &str,
+        now: SystemTime,
+    ) -> NamedRunCancellation {
+        let Some(execution) = self
+            .executions
             .iter_mut()
             .find(|execution| execution.execution_id == execution_id)
-            .is_some_and(|execution| execution.begin_cancellation(now))
+        else {
+            return NamedRunCancellation::NoSuchRun;
+        };
+        if execution.begin_cancellation(now) {
+            NamedRunCancellation::Started
+        } else {
+            NamedRunCancellation::AlreadyFinished(execution.execution_status)
+        }
     }
 
     /// Begin cancelling every unfinished run of this flow, answering how many were

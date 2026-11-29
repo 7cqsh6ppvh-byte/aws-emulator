@@ -18,9 +18,7 @@ pub struct CancelFlowExecutionsInput {
     pub execution_ids: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appflow#CancelFlowExecutionsResponse")]
-#[derive(Debug, Clone, Default)]
-pub struct CancelFlowExecutionsOutput {
-    pub invalid_executions: Option<Vec<String>>,
-}
+// `CancelFlowExecutionsOutput` is NOT declared here: AppFlow answers a cancellation with
+// members the published model does not declare, which the derive cannot express, so the
+// response type is written out in `super::cancel_flow_executions_wire` instead.
 
