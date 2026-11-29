@@ -183,6 +183,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &references,
             input.max_results,
             input.next_token.as_deref(),
+            // Like `ListExecutions`, this listing resumes a STORED sequence through the
+            // pagination-token codec, so a token it never issued is refused with that
+            // codec's report of the token: this operation's name and the wrapping schema
+            // read out of the submitted value.
+            crate::state::UnissuedPageTokenMessage::PaginationTokenException {
+                operation: Self::NAME,
+            },
             "The token must be one returned by a previous ListExports call.",
             ListExportsErrorModeled::ValidationException,
         )?;

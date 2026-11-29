@@ -30,6 +30,10 @@ tracing = { workspace = true }
 # generated id segment of an `ExportArn` (`state::new_export_id`).
 hex = { workspace = true }
 sha2 = { workspace = true }
+# The payload of a PAGINATION TOKEN travels base64-encoded, and the wrapping schema a
+# refusal of an unreadable token states is read out of that payload: the maintained codec
+# decodes it rather than a hand-written one.
+base64 = "0.22"
 # A real SQL parser for `DataQuery.QueryStatement`, so the tables a submitted query
 # names are read off the parsed statement rather than matched out of its text. The
 # `visitor` feature is what provides `ast::visit_relations`, the walk that reports every

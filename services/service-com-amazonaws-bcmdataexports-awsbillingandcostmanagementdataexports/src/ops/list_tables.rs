@@ -155,6 +155,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &entries,
             input.max_results,
             input.next_token.as_deref(),
+            // RECORDED behaviour of THIS listing: a `NextToken` it never issued is refused
+            // with the modelled 400 and no explanatory text at all, where the listings that
+            // page over a stored sequence report the token codec's own sentence. The catalog
+            // is service-owned data this listing walks by name, so the refusal states the
+            // error class and the member at fault and nothing more.
+            crate::state::UnissuedPageTokenMessage::Silent,
             "The token must be one returned by a previous ListTables call.",
             ListTablesErrorModeled::ValidationException,
         )?;

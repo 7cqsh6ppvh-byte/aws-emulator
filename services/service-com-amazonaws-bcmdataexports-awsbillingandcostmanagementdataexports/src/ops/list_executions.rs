@@ -227,6 +227,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &references,
             input.max_results,
             input.next_token.as_deref(),
+            // RECORDED behaviour of THIS listing: a `NextToken` it never issued is refused
+            // with the token codec's own report — the operation the call was made against,
+            // and the wrapping schema read out of the submitted token — so the refusal says
+            // WHY the token could not be read and which listing read it.
+            crate::state::UnissuedPageTokenMessage::PaginationTokenException {
+                operation: Self::NAME,
+            },
             "The token must be one returned by a previous ListExecutions call for this export.",
             ListExecutionsErrorModeled::ValidationException,
         )?;

@@ -1013,39 +1013,134 @@ fn decode_page_token(kind: PageTokenKind<'_>, token: &str) -> Option<String> {
     (encode_page_token(kind, &key) == token).then_some(key)
 }
 
-/// The sentence every listing refuses a `NextToken` it never issued with.
-const UNISSUED_PAGE_TOKEN_MESSAGE: &str =
-    "NextToken is not a pagination token issued by this service.";
-
 /// The input member a page-token refusal names.
 const PAGE_TOKEN_MEMBER: &str = "NextToken";
+
+/// How ONE listing words the message of its own refusal of a `NextToken` it never issued.
+///
+/// The condition is shared — the modelled 400 naming member [`PAGE_TOKEN_MEMBER`] with
+/// reason [`VALIDATION_REASON_FIELD_FAILED`] — but the SENTENCE it carries is the
+/// refusing operation's own, so each listing names which wording it answers with instead
+/// of every listing carrying one sentence written here. The wordings are the ones Amazon
+/// Web Services words this error class with; a listing picks its variant at its
+/// `page_or_token_refusal` call site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnissuedPageTokenMessage<'a> {
+    /// No explanatory text at all: the refusal reports the error class and the member at
+    /// fault, and its `Message` is the empty string — a legal value of the modelled
+    /// `ValidationException.Message`, which is `@required` over a `@length(0, 1024)`
+    /// string (smithy_query shape `ValidationException`, member `Message`). This is what
+    /// `ListTables` answers, whose sequence is the service-owned table catalog rather than
+    /// a stored one walked through the pagination-token codec.
+    Silent,
+    /// The pagination-token codec's own report of the token it could not read: the
+    /// operation the call was made against, and the WRAPPING SCHEMA number it read out of
+    /// the submitted token ([`page_token_wrapping_schema`]). This is what the listings
+    /// that page over stored sequences answer — `ListExecutions`, and with it `ListExports`
+    /// and `ListTagsForResource`, which resume through the same codec over a stored
+    /// sequence rather than over the catalog.
+    PaginationTokenException {
+        /// The operation the refused call was made against, as the model names it.
+        operation: &'a str,
+    },
+}
+
+impl UnissuedPageTokenMessage<'_> {
+    /// This wording's sentence for `token`, the value the refused call submitted.
+    fn message(self, token: &str) -> String {
+        match self {
+            Self::Silent => String::new(),
+            Self::PaginationTokenException { operation } => format!(
+                "Pagination token exception in operation '{operation}': invalid payload wrapping schema {}",
+                page_token_wrapping_schema(token),
+            ),
+        }
+    }
+}
+
+/// The wrapping-schema number a pagination-token refusal states for `token`: the leading
+/// two bytes of the token's payload, read as a big-endian SIGNED 16-bit integer — so the
+/// number a caller sees is a function of the token it submitted and of nothing else.
+///
+/// A pagination token travels base64-encoded and its payload opens with the schema its
+/// body is wrapped in, so the number a refusal states is read out of that payload: the
+/// token's base64 decoding, taken leniently (padding optional), of which the leading two
+/// bytes are the schema. The decoding is this refusal's own reading of a submitted value
+/// and not the reading of a token THIS service minted — the tokens it mints are hex
+/// ([`encode_page_token`]), and a token it minted never reaches this refusal. Bytes the
+/// decoding does not yield are absent rather than assumed: a token carrying no readable
+/// payload at all, or fewer than two bytes of one, states the number its bytes spell,
+/// which for an empty payload is zero.
+fn page_token_wrapping_schema(token: &str) -> i32 {
+    let payload = decode_page_token_payload(token);
+    let head = &payload[..payload.len().min(PAGE_TOKEN_SCHEMA_LEN)];
+    let magnitude = head
+        .iter()
+        .fold(0_i32, |value, byte| (value << 8) | i32::from(*byte));
+    // Two's complement over the bytes that were actually read: the leading bit of the
+    // first of them is the sign.
+    match head.first() {
+        Some(leading) if leading & 0x80 != 0 => magnitude - (1_i32 << (8 * head.len())),
+        _ => magnitude,
+    }
+}
+
+/// Bytes of a pagination token's payload that carry the schema its body is wrapped in.
+const PAGE_TOKEN_SCHEMA_LEN: usize = 2;
+
+/// The bytes `token` carries as a pagination token's payload: its base64 decoding with
+/// padding optional, or no bytes at all when the value is not base64 and so carries no
+/// payload to read.
+fn decode_page_token_payload(token: &str) -> Vec<u8> {
+    use ::base64::Engine as _;
+    static PAYLOAD_BASE64: ::base64::engine::GeneralPurpose = ::base64::engine::GeneralPurpose::new(
+        &::base64::alphabet::STANDARD,
+        ::base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(::base64::engine::DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    PAYLOAD_BASE64.decode(token).unwrap_or_default()
+}
 
 /// One page of `items` for the `kind` sequence, or the calling operation's own modelled
 /// `ValidationException` for a `token` that sequence never issued.
 ///
-/// `wrap` is that operation's `ValidationException` variant and `token_requirement` the
-/// sentence its own `NextToken` field carries, so every paginated listing reports the
-/// unissued-token condition — the modelled 400 naming member [`PAGE_TOKEN_MEMBER`] with
+/// `wrap` is that operation's `ValidationException` variant, `wording` how that operation
+/// words the refusal's own message ([`UnissuedPageTokenMessage`]) and `token_requirement`
+/// the sentence its own `NextToken` field carries, so every paginated listing reports the
+/// unissued-token CONDITION — the modelled 400 naming member [`PAGE_TOKEN_MEMBER`] with
 /// reason [`VALIDATION_REASON_FIELD_FAILED`] — through this ONE place and none of them can
-/// drift from the others. This is the only way to reach `page`, whose `None` is exactly
-/// that condition.
+/// drift from the others on it. This is the only way to reach `page`, whose `None` is
+/// exactly that condition.
 pub fn page_or_token_refusal<T: Clone, E>(
     kind: PageTokenKind<'_>,
     items: &[(String, T)],
     max_results: Option<i32>,
     token: Option<&str>,
+    wording: UnissuedPageTokenMessage<'_>,
     token_requirement: &str,
     wrap: impl FnOnce(ValidationException) -> E,
 ) -> Result<(Vec<T>, Option<String>), E> {
-    page(kind, items, max_results, token).ok_or_else(|| wrap(unissued_page_token(token_requirement)))
+    page(kind, items, max_results, token).ok_or_else(|| {
+        wrap(unissued_page_token(
+            wording,
+            token.unwrap_or_default(),
+            token_requirement,
+        ))
+    })
 }
 
-/// The modelled 400 a listing answers a `NextToken` it never issued with, carrying
-/// `token_requirement` as what the listing's own token must be.
-fn unissued_page_token(token_requirement: &str) -> ValidationException {
+/// The modelled 400 a listing answers a `NextToken` it never issued with: `wording`'s
+/// sentence for the submitted `token` as the message, and `token_requirement` as what the
+/// listing's own token must be.
+fn unissued_page_token(
+    wording: UnissuedPageTokenMessage<'_>,
+    token: &str,
+    token_requirement: &str,
+) -> ValidationException {
     field_validation_failed(
         PAGE_TOKEN_MEMBER,
-        UNISSUED_PAGE_TOKEN_MESSAGE.to_string(),
+        wording.message(token),
         token_requirement.to_string(),
     )
 }
@@ -1054,9 +1149,9 @@ fn unissued_page_token(token_requirement: &str) -> ValidationException {
 /// the key `token` names, plus the token that resumes immediately after the page.
 ///
 /// `None` when `token` was not issued by the `kind` sequence. Private: a listing reaches
-/// it through [`page_or_token_refusal`], which turns that `None` into the one modelled
-/// refusal every listing of this service shares. The returned token is `None` on the last
-/// page, so a paginating client stops.
+/// it through [`page_or_token_refusal`], which turns that `None` into the modelled refusal
+/// of an unissued token, worded as the refusing listing words it. The returned token is
+/// `None` on the last page, so a paginating client stops.
 fn page<T: Clone>(
     kind: PageTokenKind<'_>,
     items: &[(String, T)],
