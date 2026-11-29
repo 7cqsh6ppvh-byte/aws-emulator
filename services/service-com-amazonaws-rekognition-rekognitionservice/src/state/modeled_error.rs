@@ -246,7 +246,8 @@ pub fn user_id_does_not_exist(user_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException::with_message(format!("The user id: {user_id} does not exist"))
 }
 
-/// The fixed text an idempotency-token reuse is refused with.
+/// The fixed text an idempotency-token reuse is refused with by the operations ON a
+/// collection's users (`CreateUser`, `DeleteUser`, `AssociateFaces`, `DisassociateFaces`).
 ///
 /// It describes none of the request, and it does not restate the rule — "a
 /// `ClientRequestToken` input parameter was reused with an operation, but at least one
@@ -258,13 +259,29 @@ pub fn user_id_does_not_exist(user_id: &str) -> ResourceNotFoundException {
 /// implemented against, `rekognition.create-user-idempotent-token-mismatch-rejected`),
 /// and the wire message is part of the contract, so the service answers what AWS
 /// answers rather than a better-worded sentence of its own. It interpolates nothing:
-/// the caller sent both requests and so already holds every value that differs.
+/// the caller sent both requests and so already holds every value that differs. The
+/// stored-video family words the same class differently — see
+/// [`client_request_token_in_use_message`].
 pub const IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE: &str = "Service Unavailable";
 
 /// A `ClientRequestToken` reused for a request that differs from the one it already
-/// committed; one wording for every operation that takes one, since the rule is one.
+/// committed, as the operations ON a collection's users refuse it; see
+/// [`IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE`] for why that is the wording.
 pub fn idempotent_parameter_mismatch() -> IdempotentParameterMismatchException {
     IdempotentParameterMismatchException::with_message(IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE)
+}
+
+/// The sentence a STORED-VIDEO start refuses a reused `ClientRequestToken` with: fixed text
+/// quoting the token the request sent.
+///
+/// The class is the same as the one the collection operations answer
+/// ([`idempotent_parameter_mismatch`]) and the wording is not: a message is worded per family,
+/// and the recorded refusal of a `Start…` of this family QUOTES the token that collided, which
+/// is the one value of the request the refusal carries — it is what tells a caller which of its
+/// tokens it reused. The token is taken verbatim from the request and nothing else is
+/// interpolated.
+pub fn client_request_token_in_use_message(token: &str) -> String {
+    format!("The ClientRequestToken: '{token}' you have supplied is already in use.")
 }
 
 /// The fixed text a start refused because too many video analyses are already running is

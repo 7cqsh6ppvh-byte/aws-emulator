@@ -31,12 +31,13 @@
 //! differs in, how an identifier fails to name a job, how a pagination token fails to name a
 //! position, and how an unreachable video is unreachable.
 //!
-//! WHAT A FINISHED JOB REPORTS: no video decoder runs in this process, so an analysis here
-//! measures nothing of the media; a finished job reports its moderation-label array EMPTY
-//! rather than a detection nothing measured, and the members that are measurements OF the
-//! media (`VideoMetadata`) or of the model that would have made them
-//! (`ModerationModelVersion`) stay absent. The tests assert exactly that, so a later change
-//! that invents either is a failure.
+//! WHAT A FINISHED JOB REPORTS: whether a frame carries inappropriate, unwanted or offensive
+//! content is a trained classifier's judgement and no such classifier runs in this process, so
+//! a finished job reports its moderation-label array EMPTY rather than a detection nothing
+//! measured, and `ModerationModelVersion` stays absent. The media every row here stages is not
+//! a container this process reads either, so `VideoMetadata` — a measurement OF the media —
+//! stays absent as well. The tests assert exactly that, so a later change that invents any of
+//! them is a failure.
 //!
 //! The wire tests wait for the CONDITION and never for an elapsed time: a job is polled until
 //! it reports its terminal status, under a deadline generous enough that a loaded host still
@@ -79,14 +80,24 @@ const DEFAULT_AGGREGATE_BY: &str = "TIMESTAMPS";
 /// the class: no part of it comes from the request.
 const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token";
 
-/// The wording AWS answers an object it could not read the metadata of with, and the wording
-/// of an `InvalidParameterException`. Fixed text for each class.
+/// The wording AWS answers an object it could not read the metadata of with. Fixed text for
+/// the class.
 const UNREADABLE_OBJECT_MESSAGE: &str =
     "Unable to get object metadata from S3. Check object key, region and/or access permissions.";
-const INVALID_PARAMETERS_MESSAGE: &str = "Request has invalid parameters";
 
-/// The wording a reused `ClientRequestToken` that names a different request is refused with.
-const IDEMPOTENT_MISMATCH_MESSAGE: &str = "Service Unavailable";
+/// The wording each way of naming the video INCOMPLETELY is refused with: one sentence per
+/// condition, each naming the half of the reference that is missing.
+const MISSING_VIDEO_LOCATION_MESSAGE: &str = "S3 location of input video file not specified.";
+const MISSING_BUCKET_MESSAGE: &str =
+    "The bucket name parameter must be specified when requesting an object's metadata";
+const MISSING_KEY_MESSAGE: &str =
+    "The key parameter must be specified when requesting an object's metadata";
+
+/// The wording a reused `ClientRequestToken` that names a different request is refused with by
+/// a `Start…` of this family: fixed text QUOTING the token the request sent.
+fn idempotent_mismatch_message(token: &str) -> String {
+    format!("The ClientRequestToken: '{token}' you have supplied is already in use.")
+}
 
 /// How long a job is given to reach its terminal status, and how often it is looked at while
 /// it has not. The deadline is generous — far beyond the span the store owes the transition at
@@ -655,7 +666,7 @@ async fn a_reused_client_request_token_answers_with_the_same_job() {
                 case.case,
                 &reply,
                 "IdempotentParameterMismatchException",
-                IDEMPOTENT_MISMATCH_MESSAGE,
+                &idempotent_mismatch_message(token),
             );
         }
     }
@@ -681,9 +692,10 @@ async fn a_reused_client_request_token_answers_with_the_same_job() {
     );
 }
 
-/// A video this emulator's object store does not serve starts nothing: an object it does not
-/// hold is an unreadable S3 object, and a request that identifies no object at all is an
-/// invalid parameter.
+/// A video this emulator's object store does not serve starts nothing: a COMPLETE reference to
+/// an object it does not hold is an unreadable S3 object, and a reference that names no object
+/// — no `S3Object`, no bucket or no key — is the invalid parameter it is, worded for the half
+/// that is missing.
 #[tokio::test]
 async fn a_video_the_object_store_does_not_serve_starts_nothing() {
     let router = seeded().await;
@@ -716,20 +728,20 @@ async fn a_video_the_object_store_does_not_serve_starts_nothing() {
         ),
         (
             "an object named without its key",
-            "InvalidS3ObjectException",
-            UNREADABLE_OBJECT_MESSAGE,
+            "InvalidParameterException",
+            MISSING_KEY_MESSAGE,
             json!({ "S3Object": { "Bucket": BUCKET } }),
         ),
         (
             "an object named without its bucket",
-            "InvalidS3ObjectException",
-            UNREADABLE_OBJECT_MESSAGE,
+            "InvalidParameterException",
+            MISSING_BUCKET_MESSAGE,
             json!({ "S3Object": { "Name": KEYS[0] } }),
         ),
         (
             "a video identifying no object at all",
             "InvalidParameterException",
-            INVALID_PARAMETERS_MESSAGE,
+            MISSING_VIDEO_LOCATION_MESSAGE,
             json!({}),
         ),
     ];

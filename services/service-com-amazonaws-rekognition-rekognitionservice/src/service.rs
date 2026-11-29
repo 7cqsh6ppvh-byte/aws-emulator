@@ -159,6 +159,29 @@ fn in_float_value_rendering(refusal: &Refusal) -> Refusal {
     )
 }
 
+/// Whether the clause `violation` states must carry NO value: it is about the `@length` of a
+/// BLOB member.
+///
+/// A blob's content is never echoed — a clause that quoted it would hand the caller's own
+/// payload back — and the length alone is not a value any caller sent, so AWS states such a
+/// clause as `Value at '<member path>' failed to satisfy constraint: …`, naming the member and
+/// the modelled limit and nothing else. The validating walk has no text for a blob either and
+/// summarises it as `<n> bytes`, which is the one signal available here: the violation carries
+/// the constraint that was broken and not the KIND of shape that broke it, so the summary is
+/// read through the shared reading of it (`service_common::validation_message::blob_byte_count`)
+/// rather than by naming the members this model types as blobs.
+fn withholds_blob_value(violation: &aws_smithy_schema_server::Violation) -> bool {
+    matches!(
+        violation.kind,
+        aws_smithy_schema_server::ViolationKind::MinLength(_)
+            | aws_smithy_schema_server::ViolationKind::MaxLength(_)
+    ) && violation
+        .value
+        .as_deref()
+        .and_then(service_common::validation_message::blob_byte_count)
+        .is_some()
+}
+
 /// The `com-amazonaws-rekognition-rekognitionservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -220,16 +243,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // ONE rendering inside it is this service's: a FLOATING-POINT member's
         // submitted value is quoted back the way the service writes one — with its
         // fractional part, so a whole `101` for a float member reads `101.0`
-        // (`in_float_value_rendering`). Everything else is the shared statement's,
+        // (`in_float_value_rendering`). A clause about a BLOB member states NO value at all
+        // ([`withholds_blob_value`]). Everything else is the shared statement's,
         // including how a `@pattern` requirement is quoted: AWS publishes the
         // expression the model then wraps in `^`/`$` to turn a find into a whole-value
         // match, so the quoted expression drops that pair — the double-wrapped patterns
         // of this model (`^(^arn:…$)$`) keep their inner anchors, which is the form a
         // recorded refusal of such a member quotes. The CHECK uses the model's pattern
         // as written either way.
-        service_common::validation_message::aws_validation_refusal(&in_float_value_rendering(
-            refusal,
-        ))
+        service_common::validation_message::aws_validation_refusal_withholding_violations(
+            &in_float_value_rendering(refusal),
+            withholds_blob_value,
+        )
     }
 
     fn override_routing_error(

@@ -12,12 +12,11 @@
 //! on, the request it was started with and when it was started, and its status is a function
 //! of the clock and nothing else.
 //!
-//! WHAT THIS EMULATOR DOES NOT COMPUTE: no video decoder runs in this process, so nothing
-//! here measures a property of the media or finds anything IN it. A job records what the
-//! request asked for and when, which is exactly what a start operation answers for; the
-//! RESULTS of an analysis belong to the `Get…` operation that reports them, and the
-//! operations of this family that report results are unimplemented 501s until one is written
-//! (`GetFaceDetection`, …).
+//! WHAT A JOB CARRIES OF THE MEDIA: the start that minted it measures the video it was given
+//! ([`super::video_media`]) and the job keeps what was measured, so the `Get…` operation that
+//! reports the job reports that one analysis rather than measuring the media again on every
+//! poll. Media this process cannot read leaves the job with nothing measured, which is what
+//! the reporting operations then leave absent.
 //!
 //! The store lives in this process's memory, so it is BOUNDED twice: by how many jobs may be
 //! running at one instant ([`MAX_CONCURRENT_JOBS`], the condition the modelled
@@ -108,6 +107,10 @@ pub struct VideoJob {
     /// instant is STORED rather than waited for: nothing sleeps, and the status below is
     /// computed from the clock whenever it is asked for.
     pub completes_at: SystemTime,
+    /// What the start measured off the media this job runs on, or `None` for media this
+    /// process could not read. It is the job's RESULT, which the matching `Get…` operation
+    /// reports.
+    pub media: Option<super::video_media::MeasuredMedia>,
 }
 
 impl VideoJob {
@@ -129,6 +132,7 @@ impl VideoJob {
             parameters: Vec::new(),
             started_at,
             completes_at: started_at + COMPLETION_SPAN,
+            media: None,
         }
     }
 

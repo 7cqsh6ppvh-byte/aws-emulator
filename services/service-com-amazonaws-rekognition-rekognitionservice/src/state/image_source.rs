@@ -15,10 +15,12 @@
 //! bytes are here they are decoded exactly like inline bytes — one image answers the same
 //! whichever way it was submitted.
 //!
-//! HOW MUCH IS READ IS BOUNDED, and bounded twice: [`MAX_S3_IMAGE_BYTES`] is checked
-//! against the length Amazon S3's own answer DECLARES before a byte of the body is taken
-//! into this process, and against the bytes that did arrive, so an answer that declared no
-//! length cannot get past it either.
+//! HOW MUCH IS READ IS BOUNDED, by the ceiling AWS publishes for the operation doing the
+//! reading: every image path hands [`image_bytes`] that operation's own ceiling, and content
+//! past it is the modelled `ImageTooLargeException` whichever way it was submitted. For an
+//! S3-sourced image the ceiling is checked twice — against the length Amazon S3's own answer
+//! DECLARES before a byte of the body is taken into this process, and against the bytes that
+//! did arrive, so an answer that declared no length cannot get past it either.
 //!
 //! [`UnreadableImage`] is the one reason type the image paths refuse with: each variant has
 //! exactly one modelled answer, which the handler picks.
@@ -27,13 +29,26 @@ use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 
 use crate::ops::types::Image;
 
-/// The largest image this service reads out of an S3 object.
+/// The largest image the general image surface of this service analyses.
 ///
 /// AWS publishes 15 MB for an image stored in an Amazon S3 bucket (the inline form is
 /// capped at 5 MB by the model's own `ImageBlob` length constraint, which is refused before
-/// a handler runs). The size is checked against what Amazon S3 DECLARES the object holds
+/// a handler runs). It is the ceiling every operation of that surface hands
+/// [`image_bytes`], and it is checked against what Amazon S3 DECLARES the object holds
 /// before any of its bytes are taken into this process.
 pub const MAX_S3_IMAGE_BYTES: usize = 15 * 1024 * 1024;
+
+/// The largest image `DetectProtectiveEquipment` analyses.
+///
+/// That operation's published ceiling is SMALLER than the general image surface's — 4 MB of
+/// image bytes, which is also under the 5 MB the model's own `ImageBlob` constraint admits —
+/// and `ImageTooLargeException` says so for the operation by name: "the input image size
+/// exceeds the allowed limit. If you are calling DetectProtectiveEquipment, the image size or
+/// resolution exceeds the allowed limit"
+/// (`smithy_query(query="doc",shape="ImageTooLargeException")`). It bounds the image whichever
+/// way it was submitted, because it is a limit on the image the analysis runs on and not on
+/// how it arrived.
+pub const MAX_PROTECTIVE_EQUIPMENT_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 
 /// The message `InvalidS3ObjectException` is stated with: it names what the service could
 /// not do and what the caller should check, and carries nothing from the request — the
@@ -126,9 +141,16 @@ impl UnreadableImage {
 
 /// The bytes of the image a request submitted: its own inline `Bytes`, or the object this
 /// emulator's Amazon S3 holds at the location it named.
+///
+/// `ceiling` is the largest image the CALLING operation analyses, as AWS publishes it for that
+/// operation ([`MAX_S3_IMAGE_BYTES`] for the general image surface,
+/// [`MAX_PROTECTIVE_EQUIPMENT_IMAGE_BYTES`] for the operation whose own limit is smaller).
+/// An image past it is refused with the `ImageTooLargeException` the error class is for,
+/// before anything is measured off it.
 pub async fn image_bytes(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     image: &Image,
+    ceiling: usize,
 ) -> Result<Vec<u8>, UnreadableImage> {
     // The two content members are ALTERNATIVES, not a pair: an `Image` provides its content
     // "either as bytes or an S3 object". A request naming both identifies no single image to
@@ -141,6 +163,14 @@ pub async fn image_bytes(
     }
     if let Some(bytes) = image.bytes.as_ref() {
         if !bytes.is_empty() {
+            // The operation's own ceiling, on the content the request carried inline. The
+            // model's `ImageBlob` constraint refuses an image past ITS length at the
+            // boundary; an operation whose published ceiling is lower than that constraint
+            // refuses the sizes between the two here, which is what the too-large class is
+            // modelled for.
+            if bytes.len() > ceiling {
+                return Err(too_large());
+            }
             return Ok(bytes.clone());
         }
         // `Bytes` present and empty IS inline content, and none of it is an image — a
@@ -197,14 +227,14 @@ pub async fn image_bytes(
         .content_length()
         .and_then(|length| usize::try_from(length).ok())
     {
-        if declared > MAX_S3_IMAGE_BYTES {
+        if declared > ceiling {
             return Err(too_large());
         }
     }
     match read.body.collect().await {
         Ok(body) => {
             let bytes = body.into_bytes();
-            if bytes.len() > MAX_S3_IMAGE_BYTES {
+            if bytes.len() > ceiling {
                 return Err(too_large());
             }
             Ok(bytes.to_vec())
@@ -230,11 +260,11 @@ pub(super) fn store_denies_object(code: Option<&str>) -> bool {
     UNREADABLE_OBJECT_CODES.contains(&code.unwrap_or_default())
 }
 
-/// The refusal for an object larger than AWS serves an image analysis for.
+/// The refusal for an image larger than AWS serves the calling operation's analysis for.
 ///
-/// [`MAX_S3_IMAGE_BYTES`] is AWS's own published ceiling for an S3-sourced image, so the
+/// The ceiling it was measured against is AWS's own published one for that operation, so the
 /// refusal is AWS's own wording for the error class and carries nothing from the request:
-/// the caller already knows how large the object it named is.
+/// neither the ceiling nor the size, both of which the caller can already state.
 fn too_large() -> UnreadableImage {
     UnreadableImage::TooLarge(IMAGE_TOO_LARGE_MESSAGE.to_string())
 }

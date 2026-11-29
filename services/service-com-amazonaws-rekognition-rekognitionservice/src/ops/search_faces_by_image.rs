@@ -253,10 +253,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // too blurry to search with before the largest one is picked, so a filter can change
         // WHICH face the search uses, not only whether there is one.
         let bar = crate::state::face_detection::quality_bar(input.quality_filter.as_deref());
-        let mut detected =
-            crate::state::face_detection::measured_faces_in_submitted_image(ctx, &input.image)
-                .await
-                .map_err(unreadable_error)?;
+        let mut detected = crate::state::face_detection::measured_faces_in_submitted_image(
+            ctx,
+            &input.image,
+            crate::state::image_source::MAX_S3_IMAGE_BYTES,
+        )
+        .await
+        .map_err(unreadable_error)?;
         detected.retain(|face| face.meets_quality_bar(bar));
 
         // "First detects the largest face in the image, and then searches the specified

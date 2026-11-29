@@ -2,9 +2,17 @@
 
 //! @op GetLabelDetection
 //! Reports the stored-video label-detection job a `StartLabelDetection` call recorded: the
-//! job's status as the clock owes it, the request it was started with, and its results a page
-//! at a time. Resolving a job, its status and its pages is one rule for the whole `Get…`
-//! family, so it is run from [`crate::state::video_report`].
+//! job's status as the clock owes it, the request it was started with, what its analysis
+//! measured in the media, and its results a page at a time. Resolving a job, its status and its
+//! pages is one rule for the whole `Get…` family, so it is run from
+//! [`crate::state::video_report`].
+//!
+//! WHAT A FINISHED JOB REPORTS: the labels its own start measured in the frames of the video
+//! ([`crate::state::video_media`]), aggregated by timestamps or by segments and ordered by time
+//! or by name as THIS read asks, together with the media's own measured properties
+//! (`VideoMetadata`) and the version of the detector that measured the frames. A job whose
+//! media this process could not read measured nothing, so it reports an empty array and leaves
+//! those two members absent rather than carrying a property of a video nothing read.
 //!
 //! ## Shape of an operation
 //!
@@ -246,12 +254,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::video_report::report(&state, ANALYSIS, &input.job_id, SystemTime::now())
                 .map_err(not_reported)?;
 
-        // "An array of labels detected in the video" — and nothing in this process decodes a
-        // video, so this analysis measured no label in the media and the array it reports is
-        // EMPTY rather than carrying a detection nothing measured. The page is still computed,
-        // because WHICH results a caller is served is the request's to say: a `NextToken` no
-        // page of this analysis minted is refused whatever the results hold.
-        let detected: Vec<LabelDetection> = Vec::new();
+        // The choices of this read, each defaulted where the request made none: they decide how
+        // the detections are aggregated and in which order they are served, and they are also
+        // what `GetRequestMetadata` reports back.
+        let sort_by = input
+            .sort_by
+            .clone()
+            .unwrap_or_else(|| DEFAULT_SORT_BY.to_string());
+        let aggregate_by = input
+            .aggregate_by
+            .clone()
+            .unwrap_or_else(|| DEFAULT_AGGREGATE_BY.to_string());
+
+        // "An array of labels detected in the video. Each element contains the detected label
+        // and the time, in milliseconds from the start of the video, that the label was
+        // detected": the labels this job's own analysis measured in the frames of the media it
+        // was started on, aggregated and ordered the way THIS read asks for. A job whose media
+        // this process could not read measured nothing, and reports the empty array rather than
+        // a detection nothing measured. The page is computed whatever the results hold, because
+        // WHICH of them a caller is served is the request's to say: a `NextToken` no page of
+        // this analysis minted is refused either way.
+        let detected: Vec<LabelDetection> = reported
+            .job
+            .media
+            .as_ref()
+            .map(|media| reported_detections(media, &aggregate_by, &sort_by))
+            .unwrap_or_default();
         let page = crate::state::video_report::results_page(
             ANALYSIS,
             &detected,
@@ -262,7 +290,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "To get the results of the label detection operation, first check that the status
         // value published to the Amazon SNS topic is SUCCEEDED": the results of an analysis
-        // that is still running are not reported, and neither is a cursor into them.
+        // that is still running are not reported, and neither is a cursor into them, what was
+        // measured of the media, or the model that measured it.
+        let measured = match reported.status {
+            JobStatus::Succeeded => reported.job.media.as_ref(),
+            JobStatus::InProgress => None,
+        };
         let (labels, next_token) = match reported.status {
             JobStatus::Succeeded => (Some(page.results), page.next_token),
             JobStatus::InProgress => (None, None),
@@ -274,15 +307,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "If the job fails, StatusMessage provides a descriptive error message": no job
             // of this service fails, so nothing describes one.
             status_message: None,
-            // `VideoMetadata` is a measurement OF the media — its codec, duration, frame rate
-            // and pixel dimensions — and no decoder here measures one, so it stays absent
-            // rather than reporting a property of a video nothing read.
-            video_metadata: None,
+            // "Information about a video that Amazon Rekognition analyzed" — its codec, format,
+            // duration, frame rate and pixel dimensions, as the media the job runs on declares
+            // them. Media this process could not read measured none of it, so for such a job
+            // the member stays absent rather than carrying a property of a video nothing read.
+            video_metadata: measured.map(|media| media.metadata.clone()),
             next_token,
             labels,
             // "Version number of the label detection model that was used to detect labels":
-            // no such model ran, so there is no version of one to report.
-            label_model_version: None,
+            // the detector that measured the frames is the one `DetectLabels` reports its own
+            // version for, so the version reported is that one — and only where it ran.
+            label_model_version: measured
+                .filter(|media| !media.frames.is_empty())
+                .map(|_| crate::state::label_detection::LABEL_MODEL_VERSION.to_string()),
             // The job's own identity, as the start that minted it recorded it.
             job_id: Some(reported.job.job_id.clone()),
             video: Some(reported.job.video.modeled()),
@@ -290,15 +327,157 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "Information about the paramters used when getting a response": the sorting and
             // the aggregation THIS request chose, each defaulted where it chose none.
             get_request_metadata: Some(GetLabelDetectionRequestMetadata {
-                sort_by: Some(input.sort_by.unwrap_or_else(|| DEFAULT_SORT_BY.to_string())),
-                aggregate_by: Some(
-                    input
-                        .aggregate_by
-                        .unwrap_or_else(|| DEFAULT_AGGREGATE_BY.to_string()),
-                ),
+                sort_by: Some(sort_by),
+                aggregate_by: Some(aggregate_by),
             }),
         })
     }
+}
+
+/// The detections a finished job reports: what its analysis measured in the media's frames,
+/// aggregated as `aggregate_by` asks and ordered as `sort_by` asks.
+///
+/// "You can select how results are aggregated by using the AggregateBy input parameter. The
+/// default aggregation method is TIMESTAMPS. You can also aggregate by SEGMENTS, which
+/// aggregates all instances of labels detected in a given segment" (this operation's own
+/// documentation).
+fn reported_detections(
+    media: &crate::state::video_media::MeasuredMedia,
+    aggregate_by: &str,
+    sort_by: &str,
+) -> Vec<LabelDetection> {
+    let mut detections = if aggregate_by == AGGREGATE_BY_SEGMENTS {
+        segment_detections(media)
+    } else {
+        timestamp_detections(media)
+    };
+    sorted(&mut detections, sort_by);
+    detections
+}
+
+/// One detection per label per sampled frame, which is the aggregation by TIMESTAMPS:
+/// "Timestamp and Bounding box information are returned for detected Instances, only if
+/// aggregation is done by TIMESTAMPS", so each element keeps the moment the label was
+/// measured at and the instances measured for it, and the segment members a segment defines
+/// stay absent.
+fn timestamp_detections(
+    media: &crate::state::video_media::MeasuredMedia,
+) -> Vec<LabelDetection> {
+    media
+        .frames
+        .iter()
+        .flat_map(|frame| {
+            frame.labels.iter().map(move |label| LabelDetection {
+                timestamp: frame.timestamp_millis,
+                label: Some(label.clone()),
+                start_timestamp_millis: None,
+                end_timestamp_millis: None,
+                duration_millis: None,
+            })
+        })
+        .collect()
+}
+
+/// One detection per SEGMENT of the timeline a label was continuously detected over: "the
+/// StartTimestampMillis, EndTimestampMillis, and DurationMillis structures are what define a
+/// segment. Although the “Timestamp” structure is still returned with each label, its value is
+/// set to be the same as StartTimestampMillis … If aggregating by SEGMENTS, information about
+/// detected instances isn't returned."
+///
+/// A label measured in consecutive sampled frames is one segment; a label that stops being
+/// measured and is measured again later is two, because the segment is the span it was
+/// CONTINUOUSLY detected over. A segment runs to the end of the span its last frame stands
+/// for, so a label measured in one frame covers that frame's own span rather than no time at
+/// all. Its confidence is the strongest reading measured for it inside the segment.
+fn segment_detections(media: &crate::state::video_media::MeasuredMedia) -> Vec<LabelDetection> {
+    let covers = i64::try_from(crate::state::video_media::FRAME_SAMPLE_INTERVAL.as_millis())
+        .unwrap_or_default();
+    // The open segments of the frame before this one, by label name, so a label measured again
+    // in the next frame continues its segment instead of starting another.
+    let mut open: Vec<(String, LabelDetection)> = Vec::new();
+    let mut closed: Vec<LabelDetection> = Vec::new();
+    for frame in &media.frames {
+        let mut continuing: Vec<(String, LabelDetection)> = Vec::new();
+        for label in &frame.labels {
+            let name = label.name.clone().unwrap_or_default();
+            let end = frame.timestamp_millis.saturating_add(covers);
+            let mut segment = match open.iter().position(|(open_name, _)| *open_name == name) {
+                Some(at) => open.remove(at).1,
+                None => LabelDetection {
+                    timestamp: frame.timestamp_millis,
+                    label: Some(segmented(label)),
+                    start_timestamp_millis: Some(frame.timestamp_millis),
+                    end_timestamp_millis: None,
+                    duration_millis: None,
+                },
+            };
+            // The strongest reading behind the label over the whole segment.
+            let confidence = segment
+                .label
+                .as_ref()
+                .and_then(|carried| carried.confidence)
+                .unwrap_or_default()
+                .max(label.confidence.unwrap_or_default());
+            if let Some(carried) = segment.label.as_mut() {
+                carried.confidence = Some(confidence);
+            }
+            segment.end_timestamp_millis = Some(end);
+            segment.duration_millis =
+                Some(end.saturating_sub(segment.start_timestamp_millis.unwrap_or_default()));
+            continuing.push((name, segment));
+        }
+        // Whatever was open and is not measured in this frame has ended.
+        closed.extend(open.drain(..).map(|(_, segment)| segment));
+        open = continuing;
+    }
+    closed.extend(open.into_iter().map(|(_, segment)| segment));
+    closed
+}
+
+/// A measured label as a SEGMENT carries it: without the instances, which "isn't returned" for
+/// that aggregation, and with everything else the label itself was reported with.
+fn segmented(label: &Label) -> Label {
+    Label {
+        instances: None,
+        ..label.clone()
+    }
+}
+
+/// The order a read asks its results in: "use TIMESTAMP to sort array elements by the time
+/// labels are detected. Use NAME to alphabetically group elements for a label together. Within
+/// each label group, the array element are sorted by detection confidence" (`SortBy`'s own
+/// documentation).
+///
+/// Both sorts are stable, so elements a sort does not separate stay in the order the analysis
+/// measured them in.
+fn sorted(detections: &mut [LabelDetection], sort_by: &str) {
+    if sort_by == SORT_BY_NAME {
+        detections.sort_by(|left, right| {
+            label_name(left).cmp(label_name(right)).then_with(|| {
+                label_confidence(right).total_cmp(&label_confidence(left))
+            })
+        });
+    } else {
+        detections.sort_by_key(|detection| detection.timestamp);
+    }
+}
+
+/// The name of the label a detection carries, which is what the alphabetical grouping is by.
+fn label_name(detection: &LabelDetection) -> &str {
+    detection
+        .label
+        .as_ref()
+        .and_then(|label| label.name.as_deref())
+        .unwrap_or_default()
+}
+
+/// The confidence measured for the label a detection carries.
+fn label_confidence(detection: &LabelDetection) -> f32 {
+    detection
+        .label
+        .as_ref()
+        .and_then(|label| label.confidence)
+        .unwrap_or_default()
 }
 
 /// The analysis whose jobs this operation reports: the `Start…` operation that minted them.
@@ -317,6 +496,14 @@ const DEFAULT_SORT_BY: &str = "TIMESTAMP";
 /// method is TIMESTAMPS" (this operation's own documentation), one of the two values
 /// `LabelDetectionAggregateBy` admits.
 const DEFAULT_AGGREGATE_BY: &str = "TIMESTAMPS";
+
+/// The other value of each of those two enums
+/// (`smithy_query(query="shape",shape="LabelDetectionSortBy,LabelDetectionAggregateBy")`): the
+/// alphabetical grouping a read may ask its elements in, and the aggregation over segments it
+/// may ask them in. A value neither enum names cannot reach this handler — the model's own
+/// enum constraint refuses it at the boundary.
+const SORT_BY_NAME: &str = "NAME";
+const AGGREGATE_BY_SEGMENTS: &str = "SEGMENTS";
 
 /// The modelled answer for a job this operation did not report: one modelled error per reason,
 /// each carrying the reason's own message.

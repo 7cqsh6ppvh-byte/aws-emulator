@@ -214,6 +214,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 client_request_token: input.client_request_token.as_deref(),
                 job_tag: input.job_tag.as_deref(),
                 notification_channel: input.notification_channel.as_ref(),
+                // The FACES the video's frames carry ARE measured here: this analysis's
+                // detector is the geometric one `DetectFaces` runs over a still image, and the
+                // member that configures the analysis selects which ATTRIBUTES of a detected
+                // face its results carry.
+                measurement: crate::state::video_media::Measurement::Faces,
                 parameters: vec![("FaceAttributes".to_string(), input.face_attributes.clone())],
             },
         )
@@ -246,7 +251,7 @@ fn not_started(reason: crate::state::video_analysis::NotStarted) -> StartFaceDet
                 LimitExceededException::with_message(message),
             )
         }
-        NotStarted::Unreachable(UnreachableVideo::NoObject(_)) => {
+        NotStarted::Unreachable(UnreachableVideo::Incomplete(_)) => {
             StartFaceDetectionErrorModeled::InvalidParameterException(
                 InvalidParameterException::with_message(message),
             )

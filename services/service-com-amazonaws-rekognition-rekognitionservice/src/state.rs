@@ -64,17 +64,20 @@
 //! it covers a body part are a judgement no detector here makes, so each person the summary
 //! covers is reported as one whose PPE adornment could not be determined.
 //!
-//! The same rule governs a video: no video decoder runs in this process either, so nothing
-//! measures a property of the media and nothing is found IN it. What IS real about a
-//! stored-video analysis is the JOB — a `Start…` operation establishes with this emulator's
-//! own Amazon S3 that the object it was given is served ([`video_source`]), records the
-//! request as a job of [`video_jobs`] and hands back the identifier the matching `Get…`
-//! operation reads that job by, with the job's status owed by the clock. That start is one
-//! sequence for the whole family, so it lives once in [`video_analysis`], and REPORTING the
+//! The same rule governs a video, over media this process really reads: a `Start…` operation
+//! establishes with this emulator's own Amazon S3 that the object it was given is served and
+//! takes the media in ([`video_source`]), MEASURES it — the codec, the container, the geometry,
+//! the rate and the duration its own container declares, and, where the analysis has a detector
+//! in this process, the labels its decoded frames carry ([`video_media`]) — records the request
+//! and that measurement as a job of [`video_jobs`], and hands back the identifier the matching
+//! `Get…` operation reads that job by, with the job's status owed by the clock. That start is
+//! one sequence for the whole family, so it lives once in [`video_analysis`], and REPORTING the
 //! job a start recorded is one sequence too, so it lives once in [`video_report`]: a `Get…`
 //! operation resolves the identifier to a job of its own analysis, reports the status the
-//! clock owes it and serves its results a page at a time. Those results are EMPTY — nothing
-//! in this process decodes a video, so no detection is reported that nothing measured.
+//! clock owes it and serves its results a page at a time. What those results hold is what was
+//! measured and nothing else: an analysis whose detections would be a trained classifier's
+//! judgement reports none, and media this process could not read leaves both the results and
+//! the media's own properties absent rather than invented.
 //!
 //! The one comparison this emulator can make about two STORED faces is IDENTITY:
 //! [`image_signature`] digests what an image is, so two indexed faces can be told to have
@@ -95,6 +98,7 @@ pub mod project_policies;
 pub mod user_search;
 pub mod video_analysis;
 pub mod video_jobs;
+pub mod video_media;
 pub mod video_report;
 pub mod video_source;
 

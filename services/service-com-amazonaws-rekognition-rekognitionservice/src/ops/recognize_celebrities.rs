@@ -226,10 +226,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         // The faces, with the appearance each is resolved against the catalogue by. `ctx` is
         // what an S3-sourced read of the image goes through.
-        let measured =
-            crate::state::face_detection::measured_faces_in_submitted_image(ctx, &input.image)
-                .await
-                .map_err(unreadable_error)?;
+        let measured = crate::state::face_detection::measured_faces_in_submitted_image(
+            ctx,
+            &input.image,
+            crate::state::image_source::MAX_S3_IMAGE_BYTES,
+        )
+        .await
+        .map_err(unreadable_error)?;
         // "RecognizeCelebrities returns the 64 largest faces in the image": the detector
         // reports the faces it found largest first, so the ones past the cap are the
         // smallest of them.

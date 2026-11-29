@@ -237,11 +237,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(not_reported)?;
 
         // "The detected inappropriate, unwanted, or offensive content moderation labels and the
-        // time(s) they were detected" — and nothing in this process decodes a video, so this
-        // analysis measured no label in the media and the array it reports is EMPTY rather than
-        // carrying a detection nothing measured. The page is still computed, because WHICH
-        // results a caller is served is the request's to say: a `NextToken` no page of this
-        // analysis minted is refused whatever the results hold.
+        // time(s) they were detected" — which is a trained classifier's judgement, and no such
+        // classifier runs in this process, so this analysis measured no moderation label and the
+        // array it reports is EMPTY rather than carrying a detection nothing measured. The page
+        // is still computed, because WHICH results a caller is served is the request's to say: a
+        // `NextToken` no page of this analysis minted is refused whatever the results hold.
         let detected: Vec<ContentModerationDetection> = Vec::new();
         let page = crate::state::video_report::results_page(
             ANALYSIS,
@@ -253,7 +253,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "To get the results of the content analysis, first check that the status value
         // published to the Amazon SNS topic is SUCCEEDED": the results of an analysis that is
-        // still running are not reported, and neither is a cursor into them.
+        // still running are not reported, and neither is a cursor into them or what was
+        // measured of the media.
+        let measured = match reported.status {
+            JobStatus::Succeeded => reported.job.media.as_ref(),
+            JobStatus::InProgress => None,
+        };
         let (moderation_labels, next_token) = match reported.status {
             JobStatus::Succeeded => (Some(page.results), page.next_token),
             JobStatus::InProgress => (None, None),
@@ -266,10 +271,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "If the job fails, StatusMessage provides a descriptive error message": no job of
             // this service fails, so nothing describes one.
             status_message: None,
-            // `VideoMetadata` is a measurement OF the media — its codec, duration, frame rate
-            // and pixel dimensions — and no decoder here measures one, so it stays absent
-            // rather than reporting a property of a video nothing read.
-            video_metadata: None,
+            // "Information about a video that Amazon Rekognition analyzed" — its codec, format,
+            // duration, frame rate and pixel dimensions, as the media the job runs on declares
+            // them ([`crate::state::video_media`]). Media this process could not read measured
+            // none of it, so for such a job the member stays absent rather than carrying a
+            // property of a video nothing read.
+            video_metadata: measured.map(|media| media.metadata.clone()),
             moderation_labels,
             next_token,
             // "Version number of the moderation detection model that was used to detect

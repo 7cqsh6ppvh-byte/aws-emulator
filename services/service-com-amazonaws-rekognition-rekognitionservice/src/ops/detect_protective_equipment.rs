@@ -16,6 +16,14 @@
 //! what was measured, and a refusal is reserved for an image this service could not read at
 //! all.
 //!
+//! THE IMAGE IS BOUNDED BY THIS OPERATION'S OWN CEILING, which is smaller than the one the
+//! rest of this service's image surface analyses: an image past
+//! [`crate::state::image_source::MAX_PROTECTIVE_EQUIPMENT_IMAGE_BYTES`] is refused with
+//! `ImageTooLargeException`, whose own documentation names this operation for exactly that
+//! ("if you are calling DetectProtectiveEquipment, the image size or resolution exceeds the
+//! allowed limit"), whichever way the image was submitted. The sizes above the model's own
+//! `ImageBlob` length constraint are refused at the boundary before this handler runs.
+//!
 //! It PERSISTS NOTHING, and reads no stored resource: "this is a stateless API operation.
 //! That is, the operation does not persist any data" (the operation's own documentation,
 //! below). The whole answer is a function of the submitted image, so two identical calls
@@ -233,9 +241,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read or write and the engine this operation was constructed with goes unused.
         // `ctx` is what the S3-sourced read of the image goes through.
         let _ = &self.engine;
-        let faces = crate::state::face_detection::faces_in_submitted_image(ctx, &input.image)
-            .await
-            .map_err(unreadable_error)?;
+        let faces = crate::state::face_detection::faces_in_submitted_image(
+            ctx,
+            &input.image,
+            // This operation's OWN published ceiling, which is smaller than the general image
+            // surface's: an image past it is answered with the too-large error whose own
+            // documentation names this operation.
+            crate::state::image_source::MAX_PROTECTIVE_EQUIPMENT_IMAGE_BYTES,
+        )
+        .await
+        .map_err(unreadable_error)?;
         // "The API returns all persons detected in the input image": the request's own
         // `MinConfidence` narrows the SUMMARY, never this list.
         let persons: Vec<ProtectiveEquipmentPerson> = faces

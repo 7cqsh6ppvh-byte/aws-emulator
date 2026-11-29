@@ -234,6 +234,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 client_request_token: input.client_request_token.as_deref(),
                 job_tag: input.job_tag.as_deref(),
                 notification_channel: input.notification_channel.as_ref(),
+                // The labels of the entities the video's frames carry ARE measured here: this
+                // analysis's detector is the one `DetectLabels` runs over a still image, and
+                // the request's own floor and filters are what it narrows them by.
+                measurement: crate::state::video_media::Measurement::Labels {
+                    min_confidence: input.min_confidence,
+                    settings: input
+                        .settings
+                        .as_ref()
+                        .and_then(|settings| settings.general_labels.clone()),
+                },
                 parameters: analysis_parameters(&input),
             },
         )
@@ -319,7 +329,7 @@ fn not_started(reason: crate::state::video_analysis::NotStarted) -> StartLabelDe
                 LimitExceededException::with_message(message),
             )
         }
-        NotStarted::Unreachable(UnreachableVideo::NoObject(_)) => {
+        NotStarted::Unreachable(UnreachableVideo::Incomplete(_)) => {
             StartLabelDetectionErrorModeled::InvalidParameterException(
                 InvalidParameterException::with_message(message),
             )

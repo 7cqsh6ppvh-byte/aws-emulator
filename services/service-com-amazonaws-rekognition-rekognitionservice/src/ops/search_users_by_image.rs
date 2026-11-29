@@ -216,10 +216,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let bar = crate::state::face_detection::quality_bar(input.quality_filter.as_deref());
-        let detected =
-            crate::state::face_detection::measured_faces_in_submitted_image(ctx, &input.image)
-                .await
-                .map_err(unreadable_error)?;
+        let detected = crate::state::face_detection::measured_faces_in_submitted_image(
+            ctx,
+            &input.image,
+            crate::state::image_source::MAX_S3_IMAGE_BYTES,
+        )
+        .await
+        .map_err(unreadable_error)?;
         let split = crate::state::user_search::searchable_faces(detected, bar);
 
         let threshold = input

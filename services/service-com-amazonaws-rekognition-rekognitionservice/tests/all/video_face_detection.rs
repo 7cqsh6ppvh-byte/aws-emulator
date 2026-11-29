@@ -16,10 +16,11 @@
 //! JOB. It establishes that the object store serves the video the request names, mints a
 //! `JobId` for the job, persists the request under it and answers with that identifier; a
 //! `ClientRequestToken` makes the start idempotent, so the same token with the same request
-//! answers with the SAME job and the same token with a different request is refused; and a
-//! video it cannot reach is refused with the modelled error for the reason — an object the
-//! store does not serve is an unreadable S3 object, a request that identifies no object at
-//! all is an invalid parameter.
+//! answers with the SAME job and the same token with a different request is refused with the
+//! sentence that quotes that token; and a video it cannot reach is refused with the modelled
+//! error for the reason — a COMPLETE reference the store does not serve is an unreadable S3
+//! object, and a reference that names no object (no `S3Object`, no bucket or no key) is an
+//! invalid parameter, worded for the half that is missing.
 //!
 //! Each test asserts that rule over a TABLE whose rows differ along what the rule
 //! generalises over: which object the video names (bucket, key, prefix depth, extension,
@@ -28,14 +29,16 @@
 //! in, and how an unreachable video is unreachable. The recorded case the issue was filed
 //! from — a start on an S3 object nothing was staged at — is one row of the refusal table.
 //!
-//! Nothing of the media is ever read, so the staged objects are opaque bytes: a start
-//! establishes that the object is SERVED and reports nothing about what is in it.
+//! The staged objects are not containers this process reads, so a start on one of them
+//! establishes that the object is SERVED and its analysis measures nothing of the media; what
+//! a job started on a video this process DOES decode measures is the subject of its own suite
+//! (`video_measured_label_detection`).
 //!
-//! The last test is about the one thing the clock owes a job and no wire read reports yet
-//! (`GetFaceDetection` is a scaffold stub of its own, because reporting the FACES an
-//! analysis found needs a video decoder this process does not have): it drives the job
-//! record's own status rule at instants it is handed, so it is decided by arithmetic and
-//! never by how fast the host runs.
+//! The last test is about the one thing the clock owes a job, driven at instants the job
+//! record is HANDED rather than waited for, so it is decided by arithmetic and never by how
+//! fast the host runs. What a `Get…` of this family reports about a job is the subject of the
+//! reporting suites (`video_measured_face_detection`, `video_measured_label_detection`,
+//! `video_label_detection_results`).
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -72,11 +75,21 @@ const STAGED_KEYS: &[&str] = &[
 const UNREADABLE_OBJECT_MESSAGE: &str =
     "Unable to get object metadata from S3. Check object key, region and/or access permissions.";
 
-/// The wording AWS answers an `InvalidParameterException` with. Fixed text for the class.
-const INVALID_PARAMETERS_MESSAGE: &str = "Request has invalid parameters";
+/// The wording each way of naming the video INCOMPLETELY is refused with: one sentence per
+/// condition, each fixed text naming the half of the reference that is missing and nothing of
+/// the request.
+const MISSING_VIDEO_LOCATION_MESSAGE: &str = "S3 location of input video file not specified.";
+const MISSING_BUCKET_MESSAGE: &str =
+    "The bucket name parameter must be specified when requesting an object's metadata";
+const MISSING_KEY_MESSAGE: &str =
+    "The key parameter must be specified when requesting an object's metadata";
 
-/// The wording a reused `ClientRequestToken` that names a different request is refused with.
-const IDEMPOTENT_MISMATCH_MESSAGE: &str = "Service Unavailable";
+/// The wording a reused `ClientRequestToken` that names a different request is refused with by
+/// a `Start…` of this family: fixed text QUOTING the token the request sent, which is the one
+/// value of the request it carries.
+fn idempotent_mismatch_message(token: &str) -> String {
+    format!("The ClientRequestToken: '{token}' you have supplied is already in use.")
+}
 
 /// A notification channel whose two required members satisfy the patterns the model puts on
 /// them (`smithy_query(query="shape",shape="NotificationChannel")`).
@@ -92,8 +105,8 @@ fn channel(topic: &str) -> Value {
 
 /// The emulator with the videos of [`STAGED_KEYS`] staged in [`BUCKET`].
 ///
-/// The bytes are opaque: nothing in this process decodes video, so what a start operation
-/// can establish about them is that the store serves the object.
+/// The bytes are not a container this process reads, so what a start can establish about them
+/// is that the store serves the object.
 async fn seeded() -> MultiServiceRouter {
     let router = harness_with_object_store();
     stage_videos(&router).await;
@@ -400,7 +413,7 @@ async fn a_reused_client_request_token_answers_with_the_job_it_already_started()
             case,
             &reply,
             "IdempotentParameterMismatchException",
-            IDEMPOTENT_MISMATCH_MESSAGE,
+            &idempotent_mismatch_message(token),
         );
         let still = job_id_of("the token after a refused reuse", &start(&router, request.clone()).await);
         assert_eq!(
@@ -411,53 +424,69 @@ async fn a_reused_client_request_token_answers_with_the_job_it_already_started()
     }
 }
 
-/// A video the object store does not serve is refused as an unreadable S3 object, however it
-/// fails to name one the store holds.
+/// A video the object store does not serve is refused as an unreadable S3 object, however a
+/// COMPLETE reference fails to name one the store holds — while a reference that is merely
+/// incomplete is the invalid parameter it is, worded for the half that is missing.
 #[tokio::test]
 async fn a_video_the_store_does_not_serve_is_refused_as_an_unreadable_object() {
     let router = seeded().await;
-    let unreachable: Vec<(&str, Value)> = vec![
+    // (case, the video, the modelled code, the wording of that class)
+    let unreachable: Vec<(&str, Value, &str, &str)> = vec![
         // The recorded case this issue was filed from: a start on an object nothing staged.
         (
             "a bucket the store does not hold",
             json!({ "S3Object": { "Bucket": ABSENT_BUCKET, "Name": "clip.mp4" } }),
+            "InvalidS3ObjectException",
+            UNREADABLE_OBJECT_MESSAGE,
         ),
         (
             "a key the bucket does not hold",
             json!({ "S3Object": { "Bucket": BUCKET, "Name": "absent.mp4" } }),
+            "InvalidS3ObjectException",
+            UNREADABLE_OBJECT_MESSAGE,
         ),
         (
             "a key that only prefixes a stored one",
             json!({ "S3Object": { "Bucket": BUCKET, "Name": "clip" } }),
+            "InvalidS3ObjectException",
+            UNREADABLE_OBJECT_MESSAGE,
         ),
         (
             "a key that only extends a stored one",
             json!({ "S3Object": { "Bucket": BUCKET, "Name": "clip.mp4.part" } }),
+            "InvalidS3ObjectException",
+            UNREADABLE_OBJECT_MESSAGE,
         ),
         (
             "a version the bucket never held",
             json!({ "S3Object": { "Bucket": BUCKET, "Name": "clip.mp4", "Version": "0123456789abcdef" } }),
+            "InvalidS3ObjectException",
+            UNREADABLE_OBJECT_MESSAGE,
         ),
-        // An object named incompletely is an object nothing could be read from: there is no
-        // address to read without both a bucket and a key.
+        // An object named incompletely names no object for the store to be asked about, so it
+        // is the PARAMETER that is refused — and the refusal says which half never arrived.
         (
             "a bucket with no key",
             json!({ "S3Object": { "Bucket": BUCKET } }),
+            "InvalidParameterException",
+            MISSING_KEY_MESSAGE,
         ),
         (
             "a key with no bucket",
             json!({ "S3Object": { "Name": "clip.mp4" } }),
+            "InvalidParameterException",
+            MISSING_BUCKET_MESSAGE,
         ),
-        ("an object naming neither", json!({ "S3Object": {} })),
+        (
+            "an object naming neither",
+            json!({ "S3Object": {} }),
+            "InvalidParameterException",
+            MISSING_BUCKET_MESSAGE,
+        ),
     ];
-    for (case, video) in unreachable {
+    for (case, video, code, message) in unreachable {
         let reply = start(&router, json!({ "Video": video })).await;
-        assert_refusal(
-            case,
-            &reply,
-            "InvalidS3ObjectException",
-            UNREADABLE_OBJECT_MESSAGE,
-        );
+        assert_refusal(case, &reply, code, message);
     }
 }
 
@@ -489,7 +518,7 @@ async fn a_request_that_identifies_no_video_is_refused_as_an_invalid_parameter()
             case,
             &reply,
             "InvalidParameterException",
-            INVALID_PARAMETERS_MESSAGE,
+            MISSING_VIDEO_LOCATION_MESSAGE,
         );
     }
 }
@@ -967,7 +996,7 @@ async fn a_reused_label_detection_token_answers_with_the_job_it_already_started(
             case,
             &reply,
             "IdempotentParameterMismatchException",
-            IDEMPOTENT_MISMATCH_MESSAGE,
+            &idempotent_mismatch_message(token),
         );
         let still = job_id_of(
             "the token after a refused reuse",
@@ -1070,7 +1099,7 @@ async fn an_empty_list_member_states_the_same_request_as_one_left_out() {
             case,
             &reply,
             "IdempotentParameterMismatchException",
-            IDEMPOTENT_MISMATCH_MESSAGE,
+            &idempotent_mismatch_message(token),
         );
     }
 }
@@ -1105,14 +1134,20 @@ async fn a_label_detection_start_on_an_unreachable_video_is_refused() {
         (
             "a key with no bucket",
             json!({ "S3Object": { "Name": "clip.mp4" } }),
-            "InvalidS3ObjectException",
-            UNREADABLE_OBJECT_MESSAGE,
+            "InvalidParameterException",
+            MISSING_BUCKET_MESSAGE,
+        ),
+        (
+            "a bucket with no key",
+            json!({ "S3Object": { "Bucket": BUCKET } }),
+            "InvalidParameterException",
+            MISSING_KEY_MESSAGE,
         ),
         (
             "a request that identifies no object at all",
             json!({}),
             "InvalidParameterException",
-            INVALID_PARAMETERS_MESSAGE,
+            MISSING_VIDEO_LOCATION_MESSAGE,
         ),
     ];
     // The analysis's own members do not change how an unreachable video is refused, so each

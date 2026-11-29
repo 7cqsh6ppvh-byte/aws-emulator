@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetFaceDetection
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetFaceDetection`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the stored-video face-detection job a `StartFaceDetection` call recorded: the job's
+//! status as the clock owes it, the request it was started with, what its analysis measured in
+//! the media, and its results a page at a time. Resolving a job, its status and its pages is one
+//! rule for the whole `Get…` family, so it is run from [`crate::state::video_report`].
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetFaceDetection::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! WHAT A FINISHED JOB REPORTS: "an array of faces detected in the video. Each element contains
+//! a detected face's details and the time, in milliseconds from the start of the video, the face
+//! was detected" — the faces the geometric detector located in the frames of the media the job
+//! was started on ([`crate::state::video_media`]), the same detector `DetectFaces` reports for a
+//! still image — together with the media's own measured properties (`VideoMetadata`). The faces
+//! are reported in the order of the media's timeline, which is the order they were detected in
+//! ("GetFaceDetection returns an array of detected faces (Faces) sorted by the time the faces
+//! were detected"). A job whose media this process could not read measured nothing, so it
+//! reports an empty array and leaves `VideoMetadata` absent rather than carrying a property of a
+//! video nothing read.
+//!
+//! WHAT A REPORTED FACE CARRIES is what the detector MEASURED off the frame's pixels — the box,
+//! the agreement that it is a face, the landmarks, the pose and the quality — and no member it
+//! did not measure, so the attribute set the start asked for selects from exactly those: the
+//! members a trained classifier would add (an age range, an emotion, an accessory) are a
+//! judgement nothing in this process makes, and `FaceOccluded` and `EyeDirection` are documented
+//! as "always null" for this operation anyway.
 //!
 //! ## Shape of an operation
 //!
@@ -122,6 +135,13 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::SystemTime;
+
+// Every modelled error this handler answers with is built through this trait, so each one
+// carries its `Code` member beside its `Message`.
+use crate::state::modeled_error::ModeledError;
+use crate::state::video_jobs::JobStatus;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -196,18 +216,116 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetFaceDetection` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetFaceDetectionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetFaceDetection"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetFaceDetectionErrorModeled::InternalServerError(
+                crate::state::modeled_error::store_unavailable(),
+            )
+        })?;
+
+        // Reporting a stored-video analysis job is one sequence for the whole `Get…` family —
+        // the identifier resolved to a job of THIS analysis, the status the clock owes it, then
+        // the page of results asked for — so it is run from [`crate::state::video_report`]
+        // rather than written out here. Nothing is written: this operation reports a job, and a
+        // job's status is the same for the caller that polls it and the caller that does not.
+        let reported =
+            crate::state::video_report::report(&state, ANALYSIS, &input.job_id, SystemTime::now())
+                .map_err(not_reported)?;
+
+        // The faces this job's own analysis located in the frames of its media, in the order of
+        // the media's timeline — which is the order they were detected in. A job whose media
+        // this process could not read measured none, and reports the empty array rather than a
+        // detection nothing measured. The page is computed whatever the results hold, because
+        // WHICH of them a caller is served is the request's to say: a `NextToken` no page of
+        // this analysis minted is refused either way.
+        let detected: Vec<FaceDetection> = reported
+            .job
+            .media
+            .as_ref()
+            .map(detected_faces)
+            .unwrap_or_default();
+        let page = crate::state::video_report::results_page(
+            ANALYSIS,
+            &detected,
+            input.max_results,
+            input.next_token.as_deref(),
+        )
+        .map_err(not_reported)?;
+
+        // "To get the results of the face detection operation, first check that the status value
+        // published to the Amazon SNS topic is SUCCEEDED": the results of an analysis that is
+        // still running are not reported, and neither is a cursor into them or what was measured
+        // of the media.
+        let measured = match reported.status {
+            JobStatus::Succeeded => reported.job.media.as_ref(),
+            JobStatus::InProgress => None,
+        };
+        let (faces, next_token) = match reported.status {
+            JobStatus::Succeeded => (Some(page.results), page.next_token),
+            JobStatus::InProgress => (None, None),
+        };
+
+        Ok(GetFaceDetectionOutput {
+            // "The current status of the face detection job", which is the clock's answer.
+            job_status: Some(reported.status.modeled().to_string()),
+            // "If the job fails, StatusMessage provides a descriptive error message": no job of
+            // this service fails, so nothing describes one.
+            status_message: None,
+            // "Information about a video that Amazon Rekognition Video analyzed" — the codec,
+            // format, duration, frame rate and pixel dimensions the media the job runs on
+            // declares ([`crate::state::video_media`]).
+            video_metadata: measured.map(|media| media.metadata.clone()),
+            next_token,
+            faces,
+            // The job's own identity, as the start that minted it recorded it.
+            job_id: Some(reported.job.job_id.clone()),
+            video: Some(reported.job.video.modeled()),
+            job_tag: reported.job.job_tag.clone(),
+        })
     }
+}
+
+/// The analysis whose jobs this operation reports: the `Start…` operation that minted them.
+///
+/// "You start face detection by calling StartFaceDetection which returns a job identifier
+/// (JobId)", so the jobs this operation can report are that operation's, and an identifier
+/// minted by another analysis of the family names none of them.
+const ANALYSIS: &str = "StartFaceDetection";
+
+/// The faces a finished job reports: one element per face the detector located in a measured
+/// frame, each carrying the moment of the media that frame was taken at.
+///
+/// The frames are measured in the order of the media's own timeline and a frame's faces are
+/// reported largest first, as the detector reports them, so the array is "sorted by the time the
+/// faces were detected" without anything being re-ordered here.
+fn detected_faces(media: &crate::state::video_media::MeasuredMedia) -> Vec<FaceDetection> {
+    media
+        .frames
+        .iter()
+        .flat_map(|frame| {
+            frame.faces.iter().map(move |face| FaceDetection {
+                timestamp: frame.timestamp_millis,
+                face: Some(face.clone()),
+            })
+        })
+        .collect()
+}
+
+/// The modelled answer for a job this operation did not report: one modelled error per reason,
+/// each carrying the reason's own message.
+fn not_reported(reason: crate::state::video_report::NotReported) -> GetFaceDetectionError {
+    use crate::state::video_report::NotReported;
+
+    let message = reason.message().to_string();
+    match reason {
+        NotReported::UnknownJob(_) => GetFaceDetectionErrorModeled::ResourceNotFoundException(
+            ResourceNotFoundException::with_message(message),
+        ),
+        NotReported::InvalidPaginationToken(_) => {
+            GetFaceDetectionErrorModeled::InvalidPaginationTokenException(
+                InvalidPaginationTokenException::with_message(message),
+            )
+        }
+    }
+    .into()
 }

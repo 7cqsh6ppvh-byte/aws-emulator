@@ -329,9 +329,13 @@ async fn comparable_faces(
     image: &Image,
     bar: f32,
 ) -> Result<Vec<crate::state::face_detection::MeasuredFace>, CompareFacesError> {
-    let mut faces = crate::state::face_detection::measured_faces_in_submitted_image(ctx, image)
-        .await
-        .map_err(unreadable_error)?;
+    let mut faces = crate::state::face_detection::measured_faces_in_submitted_image(
+        ctx,
+        image,
+        crate::state::image_source::MAX_S3_IMAGE_BYTES,
+    )
+    .await
+    .map_err(unreadable_error)?;
     faces.retain(|face| face.meets_quality_bar(bar));
     Ok(faces)
 }

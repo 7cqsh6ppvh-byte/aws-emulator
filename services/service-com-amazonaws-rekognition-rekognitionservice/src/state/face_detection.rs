@@ -356,11 +356,15 @@ pub fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
 
 /// The faces in the image a request submitted — its own inline `Bytes`, or the object this
 /// emulator's Amazon S3 holds at the location it named — detected OFF the async worker.
+///
+/// `ceiling` is the largest image the calling operation analyses, as AWS publishes it for that
+/// operation: see [`image_source::image_bytes`].
 pub async fn faces_in_submitted_image(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     image: &Image,
+    ceiling: usize,
 ) -> Result<Vec<FaceDetail>, UnreadableImage> {
-    Ok(measured_faces_in_submitted_image(ctx, image)
+    Ok(measured_faces_in_submitted_image(ctx, image, ceiling)
         .await?
         .into_iter()
         .map(|face| face.detail)
@@ -373,8 +377,9 @@ pub async fn faces_in_submitted_image(
 pub async fn measured_faces_in_submitted_image(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     image: &Image,
+    ceiling: usize,
 ) -> Result<Vec<MeasuredFace>, UnreadableImage> {
-    let bytes = image_source::image_bytes(ctx, image).await?;
+    let bytes = image_source::image_bytes(ctx, image, ceiling).await?;
     match ::tokio::task::spawn_blocking(move || measured_faces_in_image(&bytes)).await {
         Ok(detected) => detected,
         Err(error) => {

@@ -271,12 +271,16 @@ pub struct ImageAnalysis {
 
 /// What the image a request submitted carries — its own inline `Bytes`, or the object this
 /// emulator's Amazon S3 holds at the location it named — measured OFF the async worker.
+///
+/// `ceiling` is the largest image the calling operation analyses, as AWS publishes it for that
+/// operation: see [`image_source::image_bytes`].
 pub async fn analysed_submitted_image(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     image: &Image,
     requested: Requested,
+    ceiling: usize,
 ) -> Result<ImageAnalysis, UnreadableImage> {
-    let bytes = image_source::image_bytes(ctx, image).await?;
+    let bytes = image_source::image_bytes(ctx, image, ceiling).await?;
     match ::tokio::task::spawn_blocking(move || analysed_image(&bytes, requested)).await {
         Ok(analysis) => analysis,
         Err(error) => {
@@ -318,6 +322,25 @@ pub fn analysed_image(
         labels,
         image_properties,
     })
+}
+
+/// The labels of the entities ONE already decoded frame carries, as `DetectLabels` reports
+/// them for a still image: the same measurement, over a frame that was decoded elsewhere.
+///
+/// It is what a stored-video analysis measures its own frames with
+/// ([`super::video_media`]), so a label reported for a frame of a video and a label reported
+/// for the same picture submitted as an image are measured by one detector rather than two.
+/// `ImageProperties` is not asked for here: a video analysis reports no properties OF a
+/// frame, so no instance carries dominant colours.
+///
+/// CPU-bound, like [`analysed_image`], which is this with the decode and the properties in
+/// front.
+pub fn labels_in_decoded_frame(decoded: &DynamicImage) -> Vec<Label> {
+    detected_labels(
+        &face_detection::faces_in_decoded_image(decoded),
+        &Plane::of(decoded),
+        None,
+    )
 }
 
 /// The labels a request asked for, narrowed the way it asked for them: the filters its

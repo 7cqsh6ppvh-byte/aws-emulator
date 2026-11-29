@@ -227,6 +227,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 client_request_token: input.client_request_token.as_deref(),
                 job_tag: input.job_tag.as_deref(),
                 notification_channel: input.notification_channel.as_ref(),
+                // Whether a frame carries inappropriate, unwanted or offensive content is a
+                // trained classifier's judgement, and no such classifier runs in this
+                // process, so what the start measures off the media is its own properties.
+                measurement: crate::state::video_media::Measurement::Properties,
                 parameters: vec![(
                     "MinConfidence".to_string(),
                     input.min_confidence.map(|confidence| confidence.to_string()),
@@ -262,7 +266,7 @@ fn not_started(reason: crate::state::video_analysis::NotStarted) -> StartContent
                 LimitExceededException::with_message(message),
             )
         }
-        NotStarted::Unreachable(UnreachableVideo::NoObject(_)) => {
+        NotStarted::Unreachable(UnreachableVideo::Incomplete(_)) => {
             StartContentModerationErrorModeled::InvalidParameterException(
                 InvalidParameterException::with_message(message),
             )

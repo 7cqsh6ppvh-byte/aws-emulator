@@ -11,8 +11,10 @@
 //! 1. a `ClientRequestToken` the SAME operation already committed decides the answer before
 //!    anything else is looked at: the same request again is the job it already started, and a
 //!    token naming a different request is refused ([`super::idempotency`]);
-//! 2. the object store is asked whether it serves the video the request names, which is the
-//!    one thing a start establishes about the media ([`super::video_source`]);
+//! 2. the object store is asked for the video the request names, and the media it serves is
+//!    MEASURED — the properties the container declares, and, for an analysis this process has
+//!    a detector for, what its frames carry ([`super::video_source`],
+//!    [`super::video_media`]);
 //! 3. a start past the ceiling on concurrently running jobs is refused, the condition
 //!    `LimitExceededException` is modelled for ([`super::video_jobs::MAX_CONCURRENT_JOBS`]);
 //! 4. the job is recorded with a freshly minted `JobId`, which is the answer.
@@ -31,6 +33,7 @@ use std::time::SystemTime;
 use crate::ops::types::{NotificationChannel, Video};
 
 use super::video_jobs::{self, VideoJob};
+use super::video_media::{self, Measurement};
 use super::video_source::{self, UnreachableVideo};
 use super::ComAmazonawsRekognitionRekognitionserviceState;
 
@@ -58,6 +61,10 @@ pub struct StartRequest<'a> {
     pub job_tag: Option<&'a str>,
     /// `NotificationChannel`, when the request carried one.
     pub notification_channel: Option<&'a NotificationChannel>,
+    /// What THIS analysis measures off the media: every analysis measures the video's own
+    /// properties, and one with a detector in this process also measures what its frames
+    /// carry (see [`Measurement`]).
+    pub measurement: Measurement,
     /// The members that configure THIS analysis, by their modelled member names; see
     /// [`StatedMember`].
     pub parameters: Vec<StatedMember>,
@@ -131,7 +138,7 @@ pub async fn start(
         {
             super::idempotency::TokenUse::Mismatch => {
                 return Err(NotStarted::IdempotentParameterMismatch(
-                    super::modeled_error::IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE.to_string(),
+                    super::modeled_error::client_request_token_in_use_message(token),
                 ));
             }
             super::idempotency::TokenUse::Retry => {
@@ -146,12 +153,19 @@ pub async fn start(
         }
     }
 
-    // The one thing a start operation establishes about the video: that the object store
-    // serves the object it names. Nothing of the media is read — see
-    // [`super::video_source`].
-    let video = video_source::locate_video(ctx, request.video)
+    // The video the analysis runs on: the object store's answer that it serves the object the
+    // request names, and the media it served. Both are read before any lock is taken.
+    let stored = video_source::locate_video(ctx, request.video)
         .await
         .map_err(NotStarted::Unreachable)?;
+
+    // What the analysis MEASURED off that media, which is the job's result. It is measured on
+    // the blocking pool, bounded before any of it starts, and media this process cannot read
+    // leaves the job with nothing measured.
+    let measured = match stored.media {
+        Some(media) => video_media::measured_media(media, request.measurement).await,
+        None => None,
+    };
 
     let started_at = SystemTime::now();
     let mut state = state.lock();
@@ -168,10 +182,12 @@ pub async fn start(
     }
 
     let job_id = super::new_job_id();
-    let mut job = VideoJob::new(job_id.clone(), request.analysis, video, started_at);
+    let mut job = VideoJob::new(job_id.clone(), request.analysis, stored.location, started_at);
     job.client_request_token = request.client_request_token.map(str::to_string);
     job.job_tag = request.job_tag.map(str::to_string);
     job.notification_channel = request.notification_channel.cloned();
+    // What the analysis measured off the media, which is what the matching `Get…` reports.
+    job.media = measured;
     // The analysis's own parameters, kept as the request STATED them: a member the request
     // left out is left off the record rather than recorded at whatever the service would
     // apply for it.

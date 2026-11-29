@@ -245,9 +245,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // through.
         let _ = &self.engine;
         let requested = requested_analyses(&input);
-        let analysis = label_detection::analysed_submitted_image(ctx, &input.image, requested)
-            .await
-            .map_err(unreadable_error)?;
+        let analysis = label_detection::analysed_submitted_image(
+            ctx,
+            &input.image,
+            requested,
+            crate::state::image_source::MAX_S3_IMAGE_BYTES,
+        )
+        .await
+        .map_err(unreadable_error)?;
         Ok(DetectLabelsOutput {
             // The labels measured, narrowed the way the request asked for them — an empty
             // list where nothing was measured or nothing survived the narrowing.

@@ -19,13 +19,16 @@
 //!    `Get…` of this service minted is refused at with the modelled
 //!    `InvalidPaginationTokenException`.
 //!
-//! WHAT A FINISHED ANALYSIS REPORTS: no video decoder runs in this process, so nothing here
-//! measures a property of the media and nothing is found IN it (see [`super::video_source`]).
-//! A finished job therefore reports an EMPTY results list rather than a detection nothing
-//! measured, the same way every other answer of this service leaves a judgement nothing made
-//! absent. What IS real about a stored-video analysis is the JOB — that it exists, which
-//! analysis started it, on which video, under which tag, and where the clock has taken its
-//! status — and that is what the `Get…` operations of the family report.
+//! WHAT A FINISHED ANALYSIS REPORTS: what its own start MEASURED off the media and nothing
+//! else ([`super::video_media`]). An analysis with a detector in this process reports the
+//! detections it measured, and one whose detections would be a trained classifier's judgement
+//! reports an EMPTY results list rather than a detection nothing measured — the same way every
+//! other answer of this service leaves a judgement nothing made absent. Media this process
+//! could not read measured nothing at all, so a job over it reports neither a detection nor a
+//! property of the media. What is also real about a stored-video analysis is the JOB — that it
+//! exists, which analysis started it, on which video, under which tag, and where the clock has
+//! taken its status — and that is what the `Get…` operations of the family report beside the
+//! results.
 
 use std::time::SystemTime;
 

@@ -22,11 +22,13 @@
 //! many results a page is cut from. The recorded case the issue was filed from — a started
 //! label-detection job read until it reaches its terminal status — is the first test.
 //!
-//! WHAT A FINISHED JOB REPORTS: no video decoder runs in this process, so an analysis here
-//! measures nothing of the media; a finished job reports its label array EMPTY rather than a
-//! detection nothing measured, and the members that are measurements OF the media
-//! (`VideoMetadata`) or of the model that made them (`LabelModelVersion`) stay absent. The
-//! tests assert exactly that, so a later change that invents either is a failure.
+//! WHAT A FINISHED JOB REPORTS HERE: every row of this suite stages media that is NOT a
+//! container this process reads, so its analysis measured nothing of the media; such a job
+//! reports its label array EMPTY rather than a detection nothing measured, and the members that
+//! are measurements OF the media (`VideoMetadata`) or of the model that made them
+//! (`LabelModelVersion`) stay absent. The tests assert exactly that, so a later change that
+//! invents either is a failure. What a job started on a video this process DOES decode reports
+//! is the subject of its own suite (`video_measured_label_detection`).
 //!
 //! The one thing the clock owes a job is driven at instants the test HANDS the store
 //! ([`video_report::report`]), so the status rule is decided by arithmetic and never by how
@@ -59,7 +61,8 @@ const BUCKET: &str = "rekognition-label-detection-videos";
 /// The keys this suite stages a video at, one per container format `Video` documents as
 /// supported ("the supported file formats are .mp4, .mov and .avi",
 /// `smithy_query(query="shape",shape="Video")`), with one under a key prefix because a key is
-/// a key whatever it looks like. The bytes are opaque: nothing in this process decodes video.
+/// a key whatever it looks like. The bytes are not a container this process reads, so what the
+/// analysis of one of them measures is nothing.
 const KEYS: &[&str] = &["clip.mp4", "recordings/2026/02/clip.mov", "clip.avi"];
 
 /// The analysis a label-detection job is recorded under, and one of the family's others.

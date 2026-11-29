@@ -191,9 +191,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read or write and the engine this operation was constructed with goes unused.
         // `ctx` is what the S3-sourced read of the image goes through.
         let _ = &self.engine;
-        let faces = crate::state::face_detection::faces_in_submitted_image(ctx, &input.image)
-            .await
-            .map_err(unreadable_error)?;
+        let faces = crate::state::face_detection::faces_in_submitted_image(
+            ctx,
+            &input.image,
+            crate::state::image_source::MAX_S3_IMAGE_BYTES,
+        )
+        .await
+        .map_err(unreadable_error)?;
         Ok(DetectFacesOutput {
             // The faces that were found, which is an empty list for an image carrying
             // none — the answer AWS gives for an image with no face in it.
