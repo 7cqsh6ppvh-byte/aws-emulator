@@ -64,6 +64,10 @@ pub struct CertificateTransfer {
 /// rather than in the handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CertificateTransferRefusal {
+    /// A request whose destination account is the account that already holds the
+    /// certificate, so there is no ownership to move: `InvalidRequestException` (HTTP 400),
+    /// "The request is not valid".
+    SelfTransfer(String),
     /// An id the account holds no certificate under: `ResourceNotFoundException`
     /// (HTTP 404).
     NotFound(String),
@@ -81,9 +85,10 @@ impl CertificateTransferRefusal {
     /// The message the refusal states, whichever class it names.
     pub fn message(&self) -> &str {
         match self {
-            Self::NotFound(message) | Self::State(message) | Self::AttachedPolicies(message) => {
-                message
-            }
+            Self::SelfTransfer(message)
+            | Self::NotFound(message)
+            | Self::State(message)
+            | Self::AttachedPolicies(message) => message,
         }
     }
 }
@@ -113,6 +118,17 @@ impl CertificateTransferCancellationRefusal {
             Self::NotFound(message) | Self::NotInTransfer(message) => message,
         }
     }
+}
+
+/// The message a transfer refuses a request whose destination account is the account that
+/// already owns the certificate with.
+///
+/// A transfer moves a certificate from the account that holds it to another one, so the
+/// account that already holds it is not a destination a transfer can name: AWS IoT states
+/// this one as entirely fixed text, interpolating neither the account nor the certificate,
+/// so nothing of the request appears in it.
+pub fn self_transfer_message() -> &'static str {
+    "Cannot perform a self-transfer"
 }
 
 /// The message a transfer refuses a certificate whose status is
@@ -204,6 +220,11 @@ impl super::ComAmazonawsIotAwsiotserviceState {
     /// certificate's transfer state reports as its transfer date and what stamps the
     /// record as last modified.
     ///
+    /// The destination the request names is checked first, before the certificate is even
+    /// resolved: a transfer hands the certificate to ANOTHER account, so naming the
+    /// account that already owns it is refused ([`self_transfer_message`]) rather than
+    /// written as a transfer to nowhere.
+    ///
     /// Both documented preconditions are read from the account's own state before anything
     /// is written, so a refused transfer leaves the certificate exactly as it was: the
     /// status first (an ACTIVE certificate, or one already on its way to another account),
@@ -219,6 +240,18 @@ impl super::ComAmazonawsIotAwsiotserviceState {
         transfer_message: Option<&str>,
         now: SystemTime,
     ) -> Result<RegisteredCertificate, CertificateTransferRefusal> {
+        // The DESTINATION is checked before anything is resolved: whether the account the
+        // request names can receive the certificate at all is a property of the request,
+        // not of the store, and every certificate this store holds belongs to the one
+        // account the emulator serves ([`::engine::emulator_account_id`]) — the account
+        // whose credentials signed the call — so a request naming that account as its
+        // destination asks for ownership to move to the owner it already has.
+        if target_aws_account == ::engine::emulator_account_id() {
+            return Err(CertificateTransferRefusal::SelfTransfer(
+                self_transfer_message().to_string(),
+            ));
+        }
+
         // The policy-attachment relation is read FIRST, into the one fact the refusal
         // needs, so the certificate itself is reached exactly once, mutably: the attached
         // policies are a relation beside the certificate ([`super::PolicyTarget::key`]) and

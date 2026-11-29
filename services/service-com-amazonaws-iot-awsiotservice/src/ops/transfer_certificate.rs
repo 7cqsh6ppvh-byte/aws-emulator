@@ -7,11 +7,13 @@
 //! The transfer is a STATE the certificate enters rather than an event: "You can cancel the
 //! transfer until it is accepted by the recipient", so the certificate stays in this
 //! account's store carrying `PENDING_TRANSFER` and the transfer the request named, which is
-//! what the next `DescribeCertificate` reports as its `transferData`. The write, and the two
-//! documented preconditions it is refused for — a certificate that "must not be in the
-//! ACTIVE state" and one that "must not have any policies attached to it" — live beside the
-//! certificate record in [`crate::state::certificate_transfers`], so one rule serves this
-//! operation and the cancellation that takes the transfer back.
+//! what the next `DescribeCertificate` reports as its `transferData`. The write, the
+//! destination it refuses outright — the account that already owns the certificate, since
+//! a transfer moves ownership to ANOTHER account — and the two documented preconditions it
+//! is refused for — a certificate that "must not be in the ACTIVE state" and one that
+//! "must not have any policies attached to it" — live beside the certificate record in
+//! [`crate::state::certificate_transfers`], so one rule serves this operation and the
+//! cancellation that takes the transfer back.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -208,6 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.target_aws_account,
             match &transferred {
                 Ok(_) => "transfer-started",
+                Err(crate::state::CertificateTransferRefusal::SelfTransfer(_)) => "self-transfer",
                 Err(crate::state::CertificateTransferRefusal::NotFound(_)) => {
                     "no-such-certificate"
                 }
@@ -225,6 +228,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Err(refusal) => {
                 let message = Some(refusal.message().to_string());
                 return Err(match refusal {
+                    crate::state::CertificateTransferRefusal::SelfTransfer(_) => {
+                        TransferCertificateErrorModeled::InvalidRequestException(
+                            InvalidRequestException { message },
+                        )
+                    }
                     crate::state::CertificateTransferRefusal::NotFound(_) => {
                         TransferCertificateErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException { message },

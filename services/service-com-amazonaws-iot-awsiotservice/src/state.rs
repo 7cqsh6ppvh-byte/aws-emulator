@@ -3455,7 +3455,7 @@ pub use certificate_signing_requests::{
 // names are re-exported here so a handler reaches them as `crate::state::<name>`.
 pub mod certificate_transfers;
 pub use certificate_transfers::{
-    active_certificate_transfer_message, attached_policies_transfer_message,
+    active_certificate_transfer_message, attached_policies_transfer_message, self_transfer_message,
     transfer_in_progress_message, transfer_not_in_progress_message, CertificateTransfer,
     CertificateTransferCancellationRefusal, CertificateTransferRefusal,
 };

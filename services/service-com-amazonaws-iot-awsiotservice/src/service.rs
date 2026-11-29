@@ -49,8 +49,8 @@
 //! named bare, which is what the framework's serializer already writes, except where the
 //! PLANE an operation belongs to names one of its own that way
 //! ([`plane_namespaced_error_shapes`]): this one endpoint stands in front of several planes,
-//! and the managed-job-template catalog names the not-found shape qualified where the
-//! others name it bare.
+//! and the managed-job-template catalog and the certificate-transfer plane name the
+//! not-found shape qualified where the others name it bare.
 //!
 //! It is the SHAPE that is named that way, not the layer that answered it, so the name is
 //! the same wherever one of those two shapes comes from: the service's own validation
@@ -204,11 +204,22 @@ const NO_SHAPES: &[&str] = &[];
 const MANAGED_JOB_TEMPLATE_OPERATIONS: &[&str] =
     &["DescribeManagedJobTemplate", "ListManagedJobTemplates"];
 
-/// What the managed-job-template plane names qualified that the service as a whole does not:
-/// the not-found shape, which that plane reports a template the published catalog does not
-/// hold with — the form a client of it resolves the shape from, and the form the plane's own
+/// The operations of the CERTIFICATE-TRANSFER plane, read off this service's own model
+/// (`smithy_query(query="list_operations")`): the transfer a source account starts, the
+/// cancellation that takes a pending one back, and the two answers the destination account
+/// gives it.
+const CERTIFICATE_TRANSFER_OPERATIONS: &[&str] = &[
+    "AcceptCertificateTransfer",
+    "CancelCertificateTransfer",
+    "RejectCertificateTransfer",
+    "TransferCertificate",
+];
+
+/// What a plane that names the not-found shape QUALIFIED names beyond the service-wide
+/// shapes: the shape AWS IoT reports a resource that does not exist with — the form a client
+/// of such a plane resolves the shape from, and the form the plane's own
 /// `InvalidRequestException` refusals already carry.
-const MANAGED_JOB_TEMPLATE_NAMESPACED_SHAPES: &[&str] = &[RESOURCE_NOT_FOUND_EXCEPTION];
+const NAMESPACED_NOT_FOUND_SHAPES: &[&str] = &[RESOURCE_NOT_FOUND_EXCEPTION];
 
 /// The error shapes the PLANE `operation` belongs to names qualified with
 /// [`IOT_DOC_NAMESPACE`] beyond [`NAMESPACED_ERROR_SHAPES`], which every operation of this
@@ -218,14 +229,17 @@ const MANAGED_JOB_TEMPLATE_NAMESPACED_SHAPES: &[&str] = &[RESOURCE_NOT_FOUND_EXC
 /// not-found shape alike, so this is not a property of the shape alone. The evidence is the
 /// observed behaviour of the planes themselves: the managed-job-template catalog reports a
 /// template it does not publish with the shape QUALIFIED — the same form its
-/// `InvalidRequestException` refusals carry, which the whole service already writes — while
-/// the planes that are not named here report it BARE, the fleet-metric read among them,
-/// which is what the framework's serializer already writes. An operation therefore has to be
-/// named here only to be answered qualified, and a plane observed to qualify it is added by
-/// naming its operations beside the catalog's.
+/// `InvalidRequestException` refusals carry, which the whole service already writes — and so
+/// does the certificate-transfer plane for an id it resolves no certificate, and so no
+/// pending transfer, under; while the planes that are not named here report it BARE, the
+/// fleet-metric read among them, which is what the framework's serializer already writes. An
+/// operation therefore has to be named here only to be answered qualified, and a plane
+/// observed to qualify it is added by naming its operations beside the two below.
 fn plane_namespaced_error_shapes(operation: &str) -> &'static [&'static str] {
-    if MANAGED_JOB_TEMPLATE_OPERATIONS.contains(&operation) {
-        MANAGED_JOB_TEMPLATE_NAMESPACED_SHAPES
+    if MANAGED_JOB_TEMPLATE_OPERATIONS.contains(&operation)
+        || CERTIFICATE_TRANSFER_OPERATIONS.contains(&operation)
+    {
+        NAMESPACED_NOT_FOUND_SHAPES
     } else {
         NO_SHAPES
     }
