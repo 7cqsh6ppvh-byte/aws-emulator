@@ -315,8 +315,11 @@ async fn a_developer_provider_entry_buys_no_credential_at_the_exchange() {
 
 /// RULE: the presented login is decided BEFORE the request's role-selection parameters, so a
 /// developer-provider entry is answered for the login — not with the `CustomRoleArn` parameter
-/// refusal and not with the pool-configuration one — while a request whose login stands up
-/// still meets both of those rules.
+/// refusal and not with the pool-configuration one — while a request whose login stands up is
+/// answered about the role it named: for the PARAMETER where that login is an identity
+/// provider's own credential of a provider that offered no choice of role, and for the LOGIN
+/// where the value handed over is a token of this service's own mint, which carries no choice
+/// to read a role from.
 #[tokio::test]
 async fn the_developer_provider_entry_is_decided_before_the_role_the_vend_would_assume() {
     let emulator = Emulator::new();
@@ -382,12 +385,16 @@ async fn the_developer_provider_entry_is_decided_before_the_role_the_vend_would_
             NOT_A_COGNITO_TOKEN,
         ),
         (
+            // Naming a role at all is a choice among the roles the identity provider's token
+            // carried, and this service's own mint states none in the token it hands back:
+            // the request handed over no Cognito identity-provider token for the choice to be
+            // read from, so it is answered for the login rather than for the parameter.
             "the identity's own live token beside that same CustomRoleArn",
             identity_id.as_str(),
             json!({COGNITO_IDENTITY_PROVIDER: &own_token}),
             Some(custom_role_arn.as_str()),
-            "InvalidParameterException",
-            CUSTOM_ROLE_ARN_UNSUPPORTED,
+            "NotAuthorizedException",
+            NOT_A_COGNITO_TOKEN,
         ),
         (
             // The same parameter refusal for an identity-provider login, of a provider that

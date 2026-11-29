@@ -295,8 +295,10 @@ async fn a_value_this_pool_never_minted_is_refused_as_the_token_it_claims_to_be(
 
 /// RULE: the presented login is decided BEFORE the role the vend would assume, so a value this
 /// pool never minted is answered for the login — not with the `CustomRoleArn` parameter refusal
-/// and not with the pool-configuration one — while a request whose login stands up still meets
-/// both of those rules.
+/// and not with the pool-configuration one — and a request naming a role while presenting a
+/// token of this service's own mint, which carries no choice of role to read, is answered for
+/// its login as well, while a request whose login stands up and names no role still meets the
+/// pool-configuration rule.
 #[tokio::test]
 async fn the_presented_login_is_decided_before_the_role_the_vend_would_assume() {
     let emulator = Emulator::new();
@@ -312,6 +314,12 @@ async fn the_presented_login_is_decided_before_the_role_the_vend_would_assume() 
     // provider of these pools is a SAML provider or one the pool holds a `RoleMappings` entry
     // for, so naming a custom role at all is the parameter refusal.
     let custom_role_arn = seeded_role_arn("login-token-ordering", "custom");
+
+    // An identity of the same pool reached through its PUBLIC provider: that exchange presents
+    // an identity provider's OWN credential, which is the login the parameter refusal is about.
+    let public_identity = emulator
+        .identity(&configured, Some(json!({PUBLIC_PROVIDER: "an-oauth-access-token"})))
+        .await;
 
     // (case, the identity, the logins presented, the CustomRoleArn, the code owed, the
     // sentence owed)
@@ -337,12 +345,18 @@ async fn the_presented_login_is_decided_before_the_role_the_vend_would_assume() 
             COULD_NOT_VERIFY_TOKEN,
         ),
         (
+            // Naming a role at all is a choice among the roles the identity provider's token
+            // carried for the exchange, and this service's own mint states none in the token
+            // it hands back: such a request handed over no Cognito identity-provider token
+            // for the choice to be read from, so it too is answered for its login. The
+            // parameter refusal belongs to a request whose login IS a provider's own
+            // credential (`developer_provider_login_exchange`'s rows show it).
             "the identity's own token beside a CustomRoleArn the pool does not permit",
             identity_id.as_str(),
             json!({COGNITO_IDENTITY_PROVIDER: &own_token}),
             Some(custom_role_arn.as_str()),
-            "InvalidParameterException",
-            CUSTOM_ROLE_ARN_UNSUPPORTED,
+            "NotAuthorizedException",
+            NOT_A_COGNITO_TOKEN,
         ),
         (
             "an opaque value against a pool that configures no role",
@@ -352,6 +366,18 @@ async fn the_presented_login_is_decided_before_the_role_the_vend_would_assume() 
             "NotAuthorizedException",
             NOT_A_COGNITO_TOKEN,
         ),
+        (
+            // The contrast: a login that IS an identity provider's own credential, of a
+            // provider that is neither a SAML one nor one this pool maps roles for, had one
+            // role to assume and nothing to choose between — so naming one is the bad input
+            // parameter it is, and the refusal is about the member rather than the login.
+            "a public-provider login beside that same CustomRoleArn",
+            public_identity.as_str(),
+            json!({PUBLIC_PROVIDER: "an-oauth-access-token"}),
+            Some(custom_role_arn.as_str()),
+            "InvalidParameterException",
+            CUSTOM_ROLE_ARN_UNSUPPORTED,
+        ),
     ];
 
     for (case, identity, logins, custom_role_arn, code, owed) in &rows {
@@ -359,9 +385,9 @@ async fn the_presented_login_is_decided_before_the_role_the_vend_would_assume() 
         assert_refused(case, status, &body, code, owed);
     }
 
-    // The control for the last row: the same pool, the same identity, a login that DOES stand
-    // up — that request is the one the pool's own configuration refuses, which is how the row
-    // above is known to have been answered for its login rather than for the pool.
+    // The control for the unconfigured-pool row: the same pool, the same identity, a login
+    // that DOES stand up — that request is the one the pool's own configuration refuses, which
+    // is how that row is known to have been answered for its login rather than for the pool.
     let (status, body) = exchange(
         &emulator,
         &bare_identity,

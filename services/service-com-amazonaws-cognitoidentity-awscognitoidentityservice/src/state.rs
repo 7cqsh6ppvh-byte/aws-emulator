@@ -14,6 +14,11 @@
 /// writes anything.
 pub mod authorization;
 
+/// WHICH role a credential exchange may be asked to assume by name, and how a request naming
+/// one it may not is refused.
+pub mod custom_role_arn;
+pub use custom_role_arn::*;
+
 /// The DATA events of this service's identity data plane: what a record of one carries, and
 /// where the account's trails deliver it.
 pub mod data_events;
@@ -1851,7 +1856,8 @@ pub fn custom_role_arn_not_in_token_message(role_arn: &str) -> String {
 
 /// Whether an exchange presenting `logins` against `pool`, configured with `roles`, may name
 /// a `CustomRoleArn` AT ALL — "Only SAML providers and providers with RoleMappings support
-/// custom role ARN", which is how the service words the refusal of one that may not.
+/// custom role ARN", which is one of the two ways the service refuses a request that may not
+/// ([`refuse_custom_role_arn`] decides which).
 ///
 /// The member substitutes one of the SEVERAL roles the identity provider's own answer
 /// offered ("the role to be assumed when multiple roles were received in the token from the
@@ -2352,7 +2358,9 @@ pub const UNVERIFIABLE_LOGIN_TOKEN_MESSAGE: &str =
 /// developer user identifier, a token of another issuer's form — and a token ANOTHER identity
 /// pool minted, read against the pool that owns the identity the call names, each identity
 /// belonging to the pool that minted it, so a token some other pool minted is no Cognito
-/// token of this one whatever it claims. An issuance the pool has already REDEEMED carries it
+/// token of this one whatever it claims. It is also the sentence a request asking for one of
+/// SEVERAL roles an identity provider's token offered is answered with when the login it
+/// handed over is no such token ([`refuse_custom_role_arn`]).
 /// Fixed text with no request- or state-derived part, as the other refusals of a presented
 /// token are: the caller of a credential exchange holds no credential yet, so the refusal
 /// names neither pool, neither identity, nor the token it was made with.

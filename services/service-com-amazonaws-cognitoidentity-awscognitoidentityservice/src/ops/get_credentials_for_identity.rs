@@ -56,7 +56,12 @@
 //! `NotAuthorizedException` (HTTP 403). A `CustomRoleArn` naming a role the exchange's own
 //! identity provider did not offer — a role absent from the presented token's role claims,
 //! the pool's own default roles among them — is that same authorization refusal, and it
-//! names the role the request asked for.
+//! names the role the request asked for. Naming a role at all is a choice among the roles
+//! the identity provider's token carried, so a request that names one while presenting a
+//! login no such choice can be read from is refused for that LOGIN where the login is a
+//! token of this service's own mint, and for the bad input PARAMETER where it is a
+//! provider's own credential of a provider that offered no choice
+//! ([`crate::state::refuse_custom_role_arn`]).
 //!
 //! `Logins` selects WHICH flow the exchange is: a request that presents a login is an
 //! authenticated one, and the pool's `authenticated` role is the one assumed where no
@@ -562,25 +567,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
             // refused with `NotAuthorizedException` rather than falling back to a role the
             // mapping refused.
             let configured = store.identity_pool_roles.get(&identity_pool_id);
-            // Naming a `CustomRoleArn` at all is something only an exchange whose identity
-            // provider offered SEVERAL roles may do — "Only SAML providers and providers
-            // with RoleMappings support custom role ARN"
-            // ([`crate::state::custom_role_arn_is_supported`]) — so an exchange of any other
-            // provider is refused the bad parameter it sent, before the roles that exchange
-            // could have resolved are considered at all. The logins the exchange presents
-            // are decided BEFORE this: whether the request may name a role at all is a
-            // question about a request whose login stands up, so a login that does not is
-            // answered for the login rather than for the parameter.
-            if input.custom_role_arn.is_some()
-                && !crate::state::custom_role_arn_is_supported(pool, configured, &logins)
-            {
-                return Err(GetCredentialsForIdentityErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(
-                            crate::state::CUSTOM_ROLE_ARN_UNSUPPORTED_MESSAGE.to_string(),
-                        ),
-                    },
-                )
+            // Naming a `CustomRoleArn` at all is a CHOICE among the roles the identity
+            // provider's own token carried for this exchange — "the role to be assumed when
+            // multiple roles were received in the token from the identity provider"
+            // (`GetCredentialsForIdentityInput$CustomRoleArn`) — so a request naming one is
+            // decided against the login the choice would be read out of, before the roles
+            // that exchange could have resolved are considered at all
+            // ([`crate::state::refuse_custom_role_arn`]). An exchange whose login carried no
+            // such choice is refused: for the LOGIN it presented where that login is a token
+            // of THIS service's own mint rather than an identity provider's — nothing a
+            // Cognito identity-provider token's role claims could be read from — and for the
+            // bad input PARAMETER it sent where the login is a provider's own credential of a
+            // provider that offered no choice. The logins the exchange presents are decided
+            // BEFORE both: whether the request may name a role at all is a question about a
+            // request whose login stands up, so a login that does not is answered for the
+            // login rather than for the role it asked for.
+            if let Some(refusal) = crate::state::refuse_custom_role_arn(
+                pool,
+                configured,
+                &logins,
+                input.custom_role_arn.as_deref(),
+            ) {
+                let message = Some(refusal.message().to_string());
+                return Err(if refusal.refuses_the_login() {
+                    GetCredentialsForIdentityErrorModeled::NotAuthorizedException(
+                        NotAuthorizedException { message },
+                    )
+                } else {
+                    GetCredentialsForIdentityErrorModeled::InvalidParameterException(
+                        InvalidParameterException { message },
+                    )
+                }
                 .into());
             }
             let role_arn = match (&input.custom_role_arn, configured) {

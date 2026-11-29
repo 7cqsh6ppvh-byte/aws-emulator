@@ -21,9 +21,10 @@
 //! and the unlink both read one.
 //!
 //! And a request is still decided for its presented login BEFORE its role-selection
-//! parameters, so a request whose login is fine and whose `CustomRoleArn` the pool does not
-//! permit is answered for the parameter — the token, having nothing wrong with it, is not what
-//! the refusal names.
+//! parameters: naming a `CustomRoleArn` is a choice among the roles the identity provider's
+//! token carried, and a token of this service's own mint carries none, so such a request is
+//! answered for the login it handed over — and that refusal, like every other, leaves the
+//! token exchangeable.
 //!
 //! The rows span what the rule generalises over: how the token was minted (`GetOpenIdToken`
 //! for an unauthenticated identity, `GetOpenIdToken` for a federated one,
@@ -66,8 +67,6 @@ const REFUSED_STATUS: u16 = 400;
 const NOT_A_COGNITO_TOKEN: &str = "Invalid login token. Not a Cognito token.";
 const UNMATCHED_LOGINS: &str = "Logins don't match. Please include at least one valid login \
                                 for this identity or identity pool.";
-const CUSTOM_ROLE_ARN_UNSUPPORTED: &str =
-    "Only SAML providers and providers with RoleMappings support custom role ARN.";
 
 /// How many issuances of one identity the last case holds outstanding at once: more than two,
 /// so "one each" is not "the second one".
@@ -359,11 +358,12 @@ async fn a_served_exchange_leaves_the_token_it_was_presented_with_exchangeable()
 }
 
 /// RULE, against the request's role-selection parameters: the presented login is decided
-/// FIRST, so a request whose token is good and whose `CustomRoleArn` the pool does not permit
-/// is answered for the parameter — and that refusal leaves the token exchangeable, as every
-/// refusal does.
+/// FIRST, and naming a `CustomRoleArn` asks for one of the roles the identity provider's token
+/// carried — which a token of this service's own mint states none of — so a request presenting
+/// such a token beside one is answered for the LOGIN it handed over, and that refusal leaves
+/// the token exchangeable, as every refusal does.
 #[tokio::test]
-async fn a_good_token_beside_an_impermissible_custom_role_arn_is_answered_for_the_parameter() {
+async fn a_good_token_beside_an_impermissible_custom_role_arn_is_answered_for_the_login() {
     let emulator = Emulator::new();
     let pool_id = vending_pool(&emulator, "token-reuse-custom-role").await;
     // A role ARN this pool's configuration does not permit an exchange to name at all:
@@ -392,14 +392,8 @@ async fn a_good_token_beside_an_impermissible_custom_role_arn_is_answered_for_th
             &case,
             status,
             &body,
-            "InvalidParameterException",
-            CUSTOM_ROLE_ARN_UNSUPPORTED,
-        );
-        assert_ne!(
-            body["message"].as_str(),
-            Some(NOT_A_COGNITO_TOKEN),
-            "case {case:?}: a token an exchange was served with is no less a Cognito token, \
-             got {body}"
+            "NotAuthorizedException",
+            NOT_A_COGNITO_TOKEN,
         );
 
         // And the parameter's refusal cost the token nothing.
@@ -436,8 +430,8 @@ async fn a_refused_exchange_leaves_the_token_exchangeable() {
                     &identity_id,
                     json!({COGNITO_IDENTITY_PROVIDER: &token}),
                     Some(custom_role_arn.as_str()),
-                    "InvalidParameterException",
-                    CUSTOM_ROLE_ARN_UNSUPPORTED,
+                    "NotAuthorizedException",
+                    NOT_A_COGNITO_TOKEN,
                 ),
                 Refused::AnotherIdentity => (
                     &other_identity,
