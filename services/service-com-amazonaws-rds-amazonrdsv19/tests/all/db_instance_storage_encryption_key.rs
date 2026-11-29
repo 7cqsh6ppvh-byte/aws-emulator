@@ -9,15 +9,19 @@
 //! the `KmsKeyId` parameter, then Amazon RDS uses your default KMS key. There is a default KMS
 //! key for your Amazon Web Services account. Your Amazon Web Services account has a different
 //! default KMS key for each Amazon Web Services Region",
-//! `smithy_query(query="doc",shape="CreateDBInstanceMessage",member="KmsKeyId")`) — so that
-//! key's identifier is reported by every envelope that projects the instance, and an instance
+//! `smithy_query(query="doc",shape="CreateDBInstanceMessage",member="KmsKeyId")`) — and the
+//! identifier it REPORTS for that key is the key's own ARN, whichever of the four spellings
+//! the member admits the request carried ("the key ARN, key ID, alias ARN, or alias name for
+//! the KMS key"): the spelling SELECTS the key, while the member that reports it names the key
+//! itself, which only the key ARN does unambiguously across Regions and accounts. An instance
 //! whose storage is NOT encrypted reports no key, because none encrypts it.
 //!
 //! Asserted over a TABLE spanning what the rule generalises over: whether the request turns
 //! encryption on (named `true`, named `false`, left out), whether it names a key and in which
-//! of the forms the member accepts (a bare key id, a key ARN), and the engine family the
-//! instance runs — crossed with the two envelopes that project the stored instance
-//! (`CreateDBInstance`'s own answer and the `DescribeDBInstances` read-back).
+//! of the four forms the member accepts (a bare key id, a key ARN, an alias name, an alias
+//! ARN), and the engine family the instance runs — crossed with the two envelopes that project
+//! the stored instance (`CreateDBInstance`'s own answer and the `DescribeDBInstances`
+//! read-back).
 //!
 //! The key an encrypted instance that named none reports is then checked against the account's
 //! own `aws/rds` key AS KMS REPORTS IT: the suite asks KMS for that alias itself and asserts
@@ -28,6 +32,9 @@
 //! A second test follows that key THROUGH the resources an encrypted instance begets — the
 //! snapshot taken of it and the read replica created from it, neither of which names a key —
 //! since a client audits encryption, grants the key or copies the snapshot by that identifier.
+//! A third names a key on the COPY of a snapshot, in each of the four spellings, because a
+//! cross-region copy is the case the ARN form exists for: the copy has to say which Region's
+//! and account's key encrypted it.
 //!
 //! Every call goes over the wire as a real awsQuery form POST, and KMS is mounted beside this
 //! service on ONE engine exactly as the assembled router mounts them, so the key is resolved
@@ -59,7 +66,7 @@ const CLASS: &str = "db.t3.medium";
 enum ExpectedKey {
     /// The account's AWS managed key for this service: the request named none.
     AccountDefault,
-    /// Exactly the key the request named, in the form it named it.
+    /// The ARN of the key the request named, whichever spelling it named it by.
     Named(String),
     /// No key at all: nothing encrypts this instance's storage.
     NoKey,
@@ -78,8 +85,20 @@ struct Row {
 }
 
 /// The rows: every combination of "is encryption on" and "is a key named, in which form",
-/// over three engine families.
-fn rows(key_id: &str, key_arn: &str) -> Vec<Row> {
+/// over three engine families. Every row that names a key names the SAME key, so what the
+/// expectation holds for each of them is the one ARN that key publishes.
+fn rows(key: &CustomerKey) -> Vec<Row> {
+    let named = |case: &str, identifier: &str, engine: &'static str, value: &str| Row {
+        case: case.to_string(),
+        identifier: identifier.to_string(),
+        engine,
+        extra: vec![
+            ("StorageEncrypted", "true".to_string()),
+            ("KmsKeyId", value.to_string()),
+        ],
+        encrypted: true,
+        expected: ExpectedKey::Named(key.key_arn.clone()),
+    };
     vec![
         Row {
             case: "encryption on, no key named, mysql".to_string(),
@@ -105,28 +124,30 @@ fn rows(key_id: &str, key_arn: &str) -> Vec<Row> {
             encrypted: true,
             expected: ExpectedKey::AccountDefault,
         },
-        Row {
-            case: "encryption on, a key named by its key id".to_string(),
-            identifier: "emu-storage-key-named-id".to_string(),
-            engine: "mysql",
-            extra: vec![
-                ("StorageEncrypted", "true".to_string()),
-                ("KmsKeyId", key_id.to_string()),
-            ],
-            encrypted: true,
-            expected: ExpectedKey::Named(key_id.to_string()),
-        },
-        Row {
-            case: "encryption on, the same key named by its ARN".to_string(),
-            identifier: "emu-storage-key-named-arn".to_string(),
-            engine: "postgres",
-            extra: vec![
-                ("StorageEncrypted", "true".to_string()),
-                ("KmsKeyId", key_arn.to_string()),
-            ],
-            encrypted: true,
-            expected: ExpectedKey::Named(key_arn.to_string()),
-        },
+        named(
+            "encryption on, a key named by its key id",
+            "emu-storage-key-named-id",
+            "mysql",
+            &key.key_id,
+        ),
+        named(
+            "encryption on, the same key named by its ARN",
+            "emu-storage-key-named-arn",
+            "postgres",
+            &key.key_arn,
+        ),
+        named(
+            "encryption on, the same key named by an alias name",
+            "emu-storage-key-named-alias",
+            "mysql",
+            &key.alias_name,
+        ),
+        named(
+            "encryption on, the same key named by that alias's ARN",
+            "emu-storage-key-named-alias-arn",
+            "mariadb",
+            &key.alias_arn,
+        ),
         Row {
             case: "StorageEncrypted left out of the request".to_string(),
             identifier: "emu-storage-key-unencrypted-default".to_string(),
@@ -161,9 +182,18 @@ fn the_snapshot(case: &str, xml: &str) -> String {
     found.into_iter().next().expect("checked just above")
 }
 
-/// A key this emulator's own KMS holds for the account, as the two forms that name it: its
-/// key id and its ARN, both as KMS itself reports them.
-async fn customer_key(router: &MultiServiceRouter) -> (String, String) {
+/// One key of this emulator's own KMS, in each of the four spellings `KmsKeyId` admits.
+struct CustomerKey {
+    key_id: String,
+    key_arn: String,
+    alias_name: String,
+    alias_arn: String,
+}
+
+/// A key this emulator's own KMS holds for the account, in the four forms that name it: its
+/// key id and its ARN as KMS itself reports them, and an alias of this account pointed at it,
+/// by name and by ARN.
+async fn customer_key(router: &MultiServiceRouter) -> CustomerKey {
     let created = kms(router)
         .create_key()
         .description("the key these rows name themselves")
@@ -173,13 +203,23 @@ async fn customer_key(router: &MultiServiceRouter) -> (String, String) {
     let metadata = created
         .key_metadata()
         .expect("the created key reports its metadata");
-    (
-        metadata.key_id().to_string(),
-        metadata
+    let alias_name = "alias/emu-storage-key";
+    kms(router)
+        .create_alias()
+        .alias_name(alias_name)
+        .target_key_id(metadata.key_id())
+        .send()
+        .await
+        .expect("the emulated KMS points the alias at the key");
+    CustomerKey {
+        key_id: metadata.key_id().to_string(),
+        key_arn: metadata
             .arn()
             .expect("the created key reports its ARN")
             .to_string(),
-    )
+        alias_arn: format!("arn:aws:kms:{REGION}:{ACCOUNT}:{alias_name}"),
+        alias_name: alias_name.to_string(),
+    }
 }
 
 /// The ARN of the account's AWS managed RDS key, as KMS reports it, having also asserted that
@@ -239,8 +279,8 @@ fn assert_storage_key(
             assert_eq!(
                 key.as_deref(),
                 Some(named.as_str()),
-                "case {case:?}: the {envelope} envelope must report the key the request named \
-                 {named:?}, got {key:?} in {instance}"
+                "case {case:?}: the {envelope} envelope must report the ARN of the key the \
+                 request named, {named:?}, got {key:?} in {instance}"
             );
         }
         ExpectedKey::NoKey => {
@@ -289,7 +329,7 @@ async fn available_instance(router: &MultiServiceRouter, case: &str, identifier:
 #[tokio::test]
 async fn an_encrypted_db_instance_reports_the_key_its_storage_is_encrypted_under() {
     let (router, _engine) = emulator();
-    let (key_id, key_arn) = customer_key(&router).await;
+    let key = customer_key(&router).await;
     let account_default = account_rds_key_arn(&router).await;
     // The account's default key is a key of this Region, named as a KMS key is named: the
     // member carries "the key ARN, key ID, alias ARN, or alias name for the KMS key", and the
@@ -300,8 +340,15 @@ async fn an_encrypted_db_instance_reports_the_key_its_storage_is_encrypted_under
         "the account's AWS managed RDS key is a key of this Region: expected an ARN under \
          {prefix:?}, got {account_default:?}"
     );
+    assert!(
+        key.key_arn.starts_with(&prefix) && key.key_arn.ends_with(&key.key_id),
+        "the key these rows name is a key of this Region: expected an ARN under {prefix:?} \
+         naming {:?}, got {:?}",
+        key.key_id,
+        key.key_arn
+    );
 
-    for row in rows(&key_id, &key_arn) {
+    for row in rows(&key) {
         let created = create(&router, &row).await;
         assert_storage_key(
             &row.case,
@@ -426,4 +473,120 @@ async fn the_default_key_an_encrypted_instance_carries_follows_it_into_what_it_b
         &ExpectedKey::Named(account_default.clone()),
         &account_default,
     );
+}
+
+/// RULE: the copy of a DB snapshot reports the ARN of the key it was given, whichever of the
+/// four spellings `KmsKeyId` admits the request named that key by — the form that says which
+/// Region's and account's key encrypted the copy, which is what a client comparing the copy
+/// against `kms:DescribeKey` reads.
+#[tokio::test]
+async fn a_copied_snapshot_reports_the_arn_of_the_key_it_was_given() {
+    let (router, _engine) = emulator();
+    let key = customer_key(&router).await;
+
+    let source = "emu-copy-key-source";
+    let row = Row {
+        case: "the instance the copies are made from".to_string(),
+        identifier: source.to_string(),
+        engine: "postgres",
+        extra: Vec::new(),
+        encrypted: false,
+        expected: ExpectedKey::NoKey,
+    };
+    create(&router, &row).await;
+    available_instance(&router, &row.case, source).await;
+    let snapshot = "emu-copy-key-source-snap";
+    expect_ok(
+        &row.case,
+        call(
+            &router,
+            "CreateDBSnapshot",
+            &[
+                ("DBInstanceIdentifier", source),
+                ("DBSnapshotIdentifier", snapshot),
+            ],
+        )
+        .await,
+    );
+    // Only an available snapshot can be copied, and it becomes available on its own: the
+    // CONDITION is polled for.
+    let described = [("DBSnapshotIdentifier", snapshot.to_string())];
+    poll_until(
+        &row.case,
+        &format!("{snapshot} reaching available"),
+        || call(&router, "DescribeDBSnapshots", &described),
+        |status, body| {
+            status == 200
+                && subtrees(body, "DBSnapshot").first().is_some_and(|snapshot| {
+                    optional_text(snapshot, "Status").as_deref() == Some("available")
+                })
+        },
+    )
+    .await;
+
+    // The four spellings the member admits, each on a copy of its own: the key id, the key
+    // ARN, an alias of this account and that alias's ARN.
+    for (case, target, named) in [
+        ("a copy given the bare key id", "emu-copy-key-by-id", &key.key_id),
+        ("a copy given the key ARN", "emu-copy-key-by-arn", &key.key_arn),
+        (
+            "a copy given an alias name",
+            "emu-copy-key-by-alias",
+            &key.alias_name,
+        ),
+        (
+            "a copy given an alias ARN",
+            "emu-copy-key-by-alias-arn",
+            &key.alias_arn,
+        ),
+    ] {
+        let copied = the_snapshot(
+            case,
+            &expect_ok(
+                case,
+                call(
+                    &router,
+                    "CopyDBSnapshot",
+                    &[
+                        ("SourceDBSnapshotIdentifier", snapshot.to_string()),
+                        ("TargetDBSnapshotIdentifier", target.to_string()),
+                        ("KmsKeyId", named.clone()),
+                    ],
+                )
+                .await,
+            ),
+        );
+        for (envelope, body) in [("CopyDBSnapshot", copied.clone()), {
+            // Read back through the describe: the key is a fact of the STORED copy, not of
+            // the answer the copy call happened to build.
+            let read = [("DBSnapshotIdentifier", target.to_string())];
+            let (body, _polls) = poll_until(
+                case,
+                &format!("{target} reaching available"),
+                || call(&router, "DescribeDBSnapshots", &read),
+                |status, body| {
+                    status == 200
+                        && subtrees(body, "DBSnapshot").first().is_some_and(|snapshot| {
+                            optional_text(snapshot, "Status").as_deref() == Some("available")
+                        })
+                },
+            )
+            .await;
+            ("DescribeDBSnapshots", the_snapshot(case, &body))
+        }] {
+            assert_eq!(
+                text(&body, "Encrypted"),
+                "true",
+                "case {case:?}: the {envelope} envelope reports a copy encrypted under the \
+                 key it was given: {body}"
+            );
+            let reported = optional_text(&body, "KmsKeyId");
+            assert_eq!(
+                reported.as_deref(),
+                Some(key.key_arn.as_str()),
+                "case {case:?}: the {envelope} envelope must report the ARN of the key named \
+                 {named:?}, got {reported:?} in {body}"
+            );
+        }
+    }
 }

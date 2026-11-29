@@ -289,6 +289,9 @@ async fn serve_session(
         server_id: facts.server_id.clone(),
         activity: context.activity.clone(),
         lock_wait: super::activity_samples::LockWaitClock::default(),
+        // The zone this session reads the clock in, as the instance's own `time_zone`
+        // parameter stands NOW; see the PostgreSQL wire, which captures it the same way.
+        time_zone: SessionFacts::opening_time_zone(EngineWire::MySql, &facts.runtime),
     };
     // `max_connections` bounds the sessions a MySQL server holds at once too, and the
     // server refuses the connection that would exceed it.

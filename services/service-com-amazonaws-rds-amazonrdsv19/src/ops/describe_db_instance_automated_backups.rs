@@ -182,10 +182,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // replicated automated backups", so its value has a GRAMMAR: a value that is no ARN
         // naming an automated backup names none of any Region or account, which is a bad
         // request answered before any lookup rather than a report that found none — the same
-        // reading the delete of a backup holds the member to
-        // ([`crate::state::check_automated_backups_arn`]).
+        // reading the delete of a backup holds the member to, except for the value the
+        // refusal NAMES: this operation reads the backup id out of the ARN and validates
+        // that, so it is that id the sentence names
+        // ([`crate::state::check_described_automated_backups_arn`]).
         if let Some(arn) = &input.db_instance_automated_backups_arn {
-            crate::state::check_automated_backups_arn(arn)
+            crate::state::check_described_automated_backups_arn(arn)
                 .map_err(DescribeDBInstanceAutomatedBackupsError::invalid_parameter_value)?;
         }
         // `DbiResourceId` is "the resource ID of the DB instance that is the source of the

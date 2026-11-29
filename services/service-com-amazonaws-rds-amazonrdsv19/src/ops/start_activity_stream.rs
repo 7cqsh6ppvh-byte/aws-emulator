@@ -252,6 +252,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And the key the stream REPORTS as encrypting its messages is that key's own ARN,
+        // whichever of the four spellings `KmsKeyId` admits the request carried, through the
+        // one resolution every member of this service that reports an encryption key shares
+        // ([`crate::state::resolved_storage_encryption_key_id`]).
+        let kms_key_id =
+            crate::state::resolved_storage_encryption_key_id(ctx, &region, &kms_key_id).await;
+
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot resolve the resource at all; 501 is the honest answer, never a stream
         // nothing started.

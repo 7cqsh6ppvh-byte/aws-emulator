@@ -293,6 +293,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // And the key the copy is reported as encrypted UNDER is that key's own ARN: the
+        // member reports the key itself, which only the key ARN names unambiguously across
+        // Regions — the form a cross-region copy's caller has to compare against — whichever
+        // of the four spellings `KmsKeyId` admits the request carried. Resolved in the
+        // DESTINATION Region, where the copy's key lives, through the one resolution every
+        // member of this service that reports an encryption key shares
+        // ([`crate::state::resolved_storage_encryption_key_id`]), and before the store's
+        // guard is taken, since a guard cannot be held across an await.
+        let requested_kms_key_id = match input.kms_key_id.as_deref() {
+            Some(key_id) => {
+                Some(crate::state::resolved_storage_encryption_key_id(ctx, &region, key_id).await)
+            }
+            None => None,
+        };
+
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
         // 501 is the honest answer, never a fabricated copy.
@@ -407,8 +422,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the DB snapshot is encrypted with the same Amazon Web Services KMS key as the
             // source DB snapshot" — and a copy encrypted under a named key is an encrypted
             // snapshot even when the source was not.
-            encrypted: source.encrypted || input.kms_key_id.is_some(),
-            kms_key_id: input.kms_key_id.clone().or_else(|| source.kms_key_id.clone()),
+            encrypted: source.encrypted || requested_kms_key_id.is_some(),
+            kms_key_id: requested_kms_key_id
+                .clone()
+                .or_else(|| source.kms_key_id.clone()),
             // `CopyTags`: "Specifies whether to copy all tags from the source DB snapshot to
             // the target DB snapshot. By default, tags aren't copied." It is independent of
             // `Tags`, the caller's own list, so a request that sets both gets both

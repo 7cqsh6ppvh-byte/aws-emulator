@@ -487,6 +487,12 @@ pub struct ServerView {
     /// ([`super::mysql_insert_id`]). `None` for one of the server's own statements, which
     /// runs under no session.
     pub insert_id: Option<super::mysql_insert_id::SessionInsertId>,
+    /// The TIME ZONE the session running this statement reads the clock in: the value its
+    /// engine's time-zone setting names ([`super::wire_session::SessionFacts::time_zone`]),
+    /// which is what the date-and-time functions of the session's own local time are
+    /// rendered in ([`super::engine_time`]). Empty for one of the server's own statements,
+    /// which belongs to no session and reads the clock in UTC.
+    pub time_zone: String,
 }
 
 /// How many rows ONE statement's row ids are read for, which is how many rows it may take

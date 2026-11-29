@@ -11,10 +11,12 @@
 //!
 //! * a member whose value has to be an Amazon Resource Name carries a value with a GRAMMAR,
 //!   so a value outside it names no resource of any Region or account and is refused on the
-//!   INPUT — `InvalidParameterValue`, before any lookup, worded "The provided ARN (<arn>) is
-//!   invalid for this parameter (<parameter>)." — while a WELL-FORMED ARN that names no
-//!   stored backup is the operation's own not-found fault, which is a different answer to a
-//!   different question;
+//!   INPUT — `InvalidParameterValue`, before any lookup, worded "The provided ARN (<value>) is
+//!   invalid for this parameter (<parameter>).", whose one variable part is the value THAT
+//!   operation validated (the whole ARN where the operation validates the ARN, the backup id
+//!   where it reads that id out of the ARN and validates it) — while a WELL-FORMED ARN that
+//!   names no stored backup is the operation's own not-found fault, which is a different
+//!   answer to a different question;
 //! * an instance that was keeping automated backups leaves them behind when it is deleted
 //!   (`DBInstanceAutomatedBackup$Status` `retained`, "automated backups for deleted
 //!   instances", addressable by the source instance's `DbiResourceId` and by the backups'
@@ -110,13 +112,35 @@ const MALFORMED: &[ArnCase] = &[
     },
 ];
 
-/// The sentence the refusal of such a value carries: fixed text, with the value exactly as
-/// the request submitted it and the member Amazon RDS names in it as its variable parts.
-fn expected_invalid_arn(value: &str) -> String {
+/// The sentence the refusal of such a value carries: fixed text naming the member, and as
+/// its one variable part the value THAT operation validated — the whole ARN for the delete,
+/// which validates the ARN, and the backup id for the report, which reads that id out of a
+/// well-formed automated-backup ARN and validates it.
+fn expected_invalid_arn(operation: &str, value: &str) -> String {
+    let named = match (operation, resource_id_of(value)) {
+        ("DescribeDBInstanceAutomatedBackups", Some(resource_id)) => resource_id,
+        _ => value,
+    };
     format!(
-        "The provided ARN ({value}) is invalid for this parameter \
+        "The provided ARN ({named}) is invalid for this parameter \
          (DbInstanceAutomatedBackupsArn)."
     )
+}
+
+/// The trailing resource-id segment of `value` where it is an automated-backup ARN of a
+/// Region and an account — the envelope the report accepts before it reads the id — else
+/// `None`.
+fn resource_id_of(value: &str) -> Option<&str> {
+    let fields: Vec<&str> = value.splitn(6, ':').collect();
+    let ["arn", _partition, "rds", region, account, resource] = fields.as_slice() else {
+        return None;
+    };
+    let well_formed_envelope = !region.is_empty()
+        && account.len() == 12
+        && account.bytes().all(|digit| digit.is_ascii_digit());
+    let (resource_type, resource_id) = resource.split_once(':')?;
+    (well_formed_envelope && resource_type == "auto-backup" && !resource_id.is_empty())
+        .then_some(resource_id)
 }
 
 /// RULE: `DBInstanceAutomatedBackupsArn` is validated as an ARN BEFORE any lookup, by every
@@ -146,7 +170,7 @@ async fn a_value_that_is_no_arn_is_refused_on_the_input_by_both_operations() {
             let message = text(&refused, "Message");
             assert_eq!(
                 message,
-                expected_invalid_arn(row.value),
+                expected_invalid_arn(operation, row.value),
                 "case {case:?}: expected the ARN refusal for {:?}, got {message:?}",
                 row.value
             );

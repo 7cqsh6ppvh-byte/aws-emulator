@@ -220,6 +220,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // than through a second signed call.
         let _ = &input.pre_signed_url;
 
+        // `KmsKeyId` names the key the replicated backups are encrypted under, and the member
+        // that REPORTS it reports the key itself — its ARN — whichever of the four spellings
+        // the request named it by. It is the DESTINATION Region's key ("the KMS key
+        // identifier for encryption of the replicated automated backups" is a key of the
+        // Region they are replicated into), resolved through the one resolution every member
+        // of this service that reports an encryption key shares
+        // ([`crate::state::resolved_storage_encryption_key_id`]) and before the store's guard
+        // is taken, since a guard cannot be held across an await.
+        let requested_kms_key_id = match input.kms_key_id.as_deref() {
+            Some(key_id) => Some(
+                crate::state::resolved_storage_encryption_key_id(ctx, &destination, key_id).await,
+            ),
+            None => None,
+        };
+
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
         // 501 is the honest answer, never a replication nothing performed.
@@ -355,7 +370,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if let Some(period) = input.backup_retention_period {
                     record.backup_retention_period = period;
                 }
-                if let Some(key) = input.kms_key_id.clone() {
+                if let Some(key) = requested_kms_key_id.clone() {
                     record.kms_key_id = Some(key);
                 }
                 crate::state::merge_tags(&mut record.tags, &tags);
@@ -365,7 +380,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &destination,
                 &instance,
                 input.backup_retention_period,
-                input.kms_key_id.clone(),
+                requested_kms_key_id.clone(),
                 tags,
             ),
         };

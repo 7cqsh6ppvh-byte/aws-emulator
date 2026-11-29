@@ -277,6 +277,13 @@ async fn serve_session(
         server_id: facts.server_id.clone(),
         activity: context.activity.clone(),
         lock_wait: super::activity_samples::LockWaitClock::default(),
+        // The zone this session reads the clock in, as the instance's own time-zone
+        // parameter stands NOW: it belongs to the session from here on, so a parameter group
+        // changed under it leaves it reading this zone.
+        time_zone: wire_session::SessionFacts::opening_time_zone(
+            EngineWire::Postgres,
+            &facts.runtime,
+        ),
     };
     // `max_connections` — "the maximum number of concurrent connections to the database
     // server" — is what a PostgreSQL server bounds its session table by, and it refuses the
@@ -337,7 +344,12 @@ async fn serve_session(
         ("server_encoding", "UTF8".to_string()),
         ("client_encoding", "UTF8".to_string()),
         ("DateStyle", "ISO, MDY".to_string()),
-        ("TimeZone", "UTC".to_string()),
+        // `TimeZone` is the zone this session reads and prints `timestamp with time zone`
+        // values in, which a PostgreSQL server reports to the client as it opens: the value
+        // the instance's own `timezone` parameter puts in force, so a session opened after a
+        // parameter group's time zone was applied is told THAT zone
+        // ([`wire_session::SessionFacts::time_zone`]).
+        ("TimeZone", session_facts.time_zone()),
         ("integer_datetimes", "on".to_string()),
         ("standard_conforming_strings", "on".to_string()),
         ("is_superuser", "off".to_string()),

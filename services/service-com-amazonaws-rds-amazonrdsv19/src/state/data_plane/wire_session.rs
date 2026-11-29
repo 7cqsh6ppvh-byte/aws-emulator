@@ -1628,6 +1628,14 @@ pub struct SessionFacts {
     /// How long the statement running now has spent WAITING for a row another transaction
     /// held, which is the wait the sampler files under the engine's row-lock wait event.
     pub lock_wait: super::activity_samples::LockWaitClock,
+    /// The TIME ZONE this session reads the clock in, as the resource's own time-zone
+    /// parameter stood when the session OPENED ([`Self::time_zone`]).
+    ///
+    /// Captured at login rather than re-read per statement, unlike [`Self::runtime`]: the
+    /// zone a session reads timestamps in is part of how that session was started, so a
+    /// parameter change applied under it leaves it reading the zone it opened with while the
+    /// sessions opened after the change read the new one.
+    pub time_zone: String,
 }
 
 impl SessionFacts {
@@ -1674,12 +1682,56 @@ impl SessionFacts {
         if let Some(value) = self.settings.get(&lowered) {
             return Some(value.clone());
         }
+        // The TIME ZONE is the one setting this session holds of its OWN: it was read when
+        // the session opened, so a parameter group changed under it does not move it
+        // ([`Self::time_zone`]) — and what the session READS for the parameter is therefore
+        // the zone it is really rendering timestamps in.
+        if lowered == TIMEZONE_PARAMETER || lowered == MYSQL_TIMEZONE_PARAMETER {
+            return Some(self.time_zone());
+        }
         // The instance's own configuration parameters come before the settings the server
         // answers for itself, so a parameter group that sets one is what the session reads.
         if let Some(value) = self.runtime.parameter(&lowered) {
             return Some(value.to_string());
         }
         server_setting(self, &lowered)
+    }
+
+    /// The TIME ZONE this session reads the clock in: what it `SET` for itself, else the zone
+    /// the resource's own time-zone setting named when the session OPENED
+    /// ([`Self::time_zone`], the field) — PostgreSQL's `timezone` ("sets the time zone for
+    /// displaying and interpreting time stamps") and the MySQL family's `time_zone` ("the
+    /// current time zone" of the session).
+    ///
+    /// The functions of the session's own local time are rendered in it
+    /// ([`super::engine_time`]), and a PostgreSQL session is told it as it opens.
+    #[must_use]
+    pub fn time_zone(&self) -> String {
+        let named = match self.wire {
+            EngineWire::Postgres => TIMEZONE_PARAMETER,
+            EngineWire::MySql => MYSQL_TIMEZONE_PARAMETER,
+        };
+        self.settings
+            .get(named)
+            .cloned()
+            .unwrap_or_else(|| self.time_zone.clone())
+    }
+
+    /// The zone a session OPENING on `runtime` reads the clock in: the value the resource's
+    /// own time-zone parameter holds now, else the engine's default.
+    ///
+    /// What both wires capture onto [`Self::time_zone`] as they open a session, so neither
+    /// reads the parameter its own way.
+    #[must_use]
+    pub fn opening_time_zone(wire: EngineWire, runtime: &EngineRuntime) -> String {
+        let named = match wire {
+            EngineWire::Postgres => TIMEZONE_PARAMETER,
+            EngineWire::MySql => MYSQL_TIMEZONE_PARAMETER,
+        };
+        runtime
+            .parameter(named)
+            .map(str::to_string)
+            .unwrap_or_else(|| ::service_common::sql_dialect_time::UTC_ZONE.to_string())
     }
 
     /// Whether this session's transaction runs at the SERIALIZABLE isolation level, which is
@@ -1759,6 +1811,14 @@ impl SessionFacts {
                 settings.insert(name.to_string(), value);
             }
         }
+        // The TIME ZONE is the session's OWN, read when it opened, so it stands over both the
+        // instance's parameter as it is now and the server's own default — the one reading of
+        // it every surface shares ([`Self::time_zone`]), so `current_setting` and
+        // `pg_settings` cannot disagree with `SHOW` and with the clock the session reads.
+        let time_zone = self.time_zone();
+        for name in [TIMEZONE_PARAMETER, MYSQL_TIMEZONE_PARAMETER] {
+            settings.insert(name.to_string(), time_zone.clone());
+        }
         for (name, value) in &self.settings {
             settings.insert(name.clone(), value.clone());
         }
@@ -1789,6 +1849,12 @@ impl SessionFacts {
 /// The host pattern of the account Amazon RDS grants the master user: `%`, "any host",
 /// because an RDS DB instance is reached from whatever host the client is on.
 pub const MYSQL_MASTER_HOST_PATTERN: &str = "%";
+
+/// The name of each engine's own TIME-ZONE setting: PostgreSQL's `timezone` and the MySQL
+/// family's `time_zone`, the parameter a DB parameter group carries the resource's time zone
+/// in and the variable a session sets its own with ([`SessionFacts::time_zone`]).
+pub const TIMEZONE_PARAMETER: &str = "timezone";
+pub const MYSQL_TIMEZONE_PARAMETER: &str = "time_zone";
 
 /// The settings the SERVER itself answers for, by name — the ones that are not
 /// parameter-group parameters at all. See [`server_setting`], which answers each of them.
@@ -1859,7 +1925,9 @@ fn server_setting(facts: &SessionFacts, lowered: &str) -> Option<String> {
             EngineWire::Postgres => None,
         },
         "datestyle" => Some("ISO, MDY".to_string()),
-        "timezone" | "time_zone" => Some("UTC".to_string()),
+        TIMEZONE_PARAMETER | MYSQL_TIMEZONE_PARAMETER => {
+            Some(::service_common::sql_dialect_time::UTC_ZONE.to_string())
+        }
         "integer_datetimes" | "standard_conforming_strings" => on_off(true),
         // The master user is not a superuser on either engine (`rds_superuser` /
         // the RDS master account), which is what the privilege refusals rest on.
@@ -2774,6 +2842,9 @@ pub fn server_view(facts: &SessionFacts) -> super::sql_engine::ServerView {
         snapshot_per_statement: facts.snapshot_per_statement(),
         deadline: None,
         insert_id: Some(facts.insert_id.clone()),
+        // The zone the session's own local-time functions are rendered in, which its
+        // engine's time-zone setting names ([`SessionFacts::time_zone`]).
+        time_zone: facts.time_zone(),
     }
 }
 

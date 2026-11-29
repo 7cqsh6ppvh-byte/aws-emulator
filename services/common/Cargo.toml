@@ -55,6 +55,11 @@ flate2 = "1"
 # month and day of its prefix and the minute in its name), from the maintained calendar
 # crate rather than by slicing a rendered timestamp.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# `sql_dialect_time`: the IANA time-zone calendar a session's own time zone is read against,
+# so the offset `now()` carries for a zone like `Asia/Karachi` — daylight saving included —
+# comes from the maintained zone database rather than from a table written here. The
+# `chrono` extension of that database, already in this workspace's lock file.
+chrono-tz = "0.10"
 # `xray_segments`: the in-process X-Ray client a service REPORTS its own segments through —
 # the API Gateway stage that served a traced request, the Lambda invocation it reached — built
 # once here for every producer. Only the generated client is needed: the emulator supplies the

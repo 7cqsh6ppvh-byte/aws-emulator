@@ -522,10 +522,7 @@ async fn an_automated_backups_arn_is_held_to_the_form_the_backup_id_is_written_i
             let message = text(&refused, "Message");
             assert_eq!(
                 message,
-                format!(
-                    "The provided ARN ({value}) is invalid for this parameter \
-                     (DbInstanceAutomatedBackupsArn)."
-                ),
+                expected_invalid_arn(operation, value),
                 "case {case:?}: expected the ARN refusal for {value:?}, got {message:?}"
             );
         }
@@ -568,6 +565,22 @@ fn expected_not_found(operation: &str, named: &str) -> String {
 /// a client that composed one itself would send.
 fn auto_backup_arn(id: &str) -> String {
     format!("arn:aws:rds:{REGION}:{ACCOUNT}:auto-backup:{BACKUP_ID_PREFIX}{id}")
+}
+
+/// The sentence each operation refuses an unusable `DBInstanceAutomatedBackupsArn` with:
+/// fixed text naming the member, and as its one variable part the value THAT operation
+/// validated — the whole ARN for the delete, and the backup id the report reads out of it.
+fn expected_invalid_arn(operation: &str, value: &str) -> String {
+    let named = match operation {
+        "DescribeDBInstanceAutomatedBackups" => value
+            .rsplit_once(":auto-backup:")
+            .map_or(value, |(_, resource)| resource),
+        _ => value,
+    };
+    format!(
+        "The provided ARN ({named}) is invalid for this parameter \
+         (DbInstanceAutomatedBackupsArn)."
+    )
 }
 
 /// Assert `arn` is written in the form an automated backup's ARN is published in: this

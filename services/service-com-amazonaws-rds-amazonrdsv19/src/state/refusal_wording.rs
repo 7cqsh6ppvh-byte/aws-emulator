@@ -887,24 +887,20 @@ pub const AUTOMATED_BACKUPS_ARN_PARAMETER: &str = "DbInstanceAutomatedBackupsArn
 /// Every other pair is a different database: its storage format, its catalogs and its wire
 /// are another engine's, so the restored instance could not serve the snapshot's data at all
 /// — which is why the constraint is checked BEFORE anything is created
-/// ([`restore_engine_incompatible_message`]).
+/// ([`RESTORE_ENGINE_INCOMPATIBLE_MESSAGE`]).
 pub fn restore_engine_is_compatible(engine: &str, source: &str) -> bool {
     engine.eq_ignore_ascii_case(source)
         || crate::ops::describe_engine_default_parameters::engines_of_one_family(engine, source)
 }
 
 /// How this service words the refusal of a restore whose requested `engine` cannot run the
-/// data of a snapshot taken of `source`; see [`restore_engine_is_compatible`].
+/// data of a snapshot taken of another one; see [`restore_engine_is_compatible`].
 ///
-/// The sentence states the constraint the member documents and names both engines — the one
-/// the request asked for and the one the snapshot was taken of, read from the stored snapshot
-/// — because those are the two values the caller has to reconcile.
-pub fn restore_engine_incompatible_message(engine: &str, source: &str) -> String {
-    format!(
-        "The engine {engine} isn't compatible with the engine of the source DB snapshot \
-         ({source})."
-    )
-}
+/// Entirely FIXED text: Amazon RDS states the pair that cannot hold — the DB snapshot named
+/// and the engine asked for — and substitutes NEITHER engine, because the way out is an
+/// engine compatible with that snapshot and the request already carries both values.
+pub const RESTORE_ENGINE_INCOMPATIBLE_MESSAGE: &str =
+    "Requested DBSnapshot and Engine are incompatible.";
 
 /// How `DescribeDBInstanceAutomatedBackups` words `DBInstanceAutomatedBackupNotFoundFault`:
 /// a statement about the automated backup of ONE DB instance, with the value the request

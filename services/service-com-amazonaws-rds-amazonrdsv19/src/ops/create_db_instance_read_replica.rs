@@ -445,6 +445,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
         }
+        // And the key the replica REPORTS as encrypting its storage is that key's own ARN,
+        // whichever of the four spellings `KmsKeyId` admits the request carried — the one
+        // resolution every member of this service that reports an encryption key shares
+        // ([`crate::state::resolved_storage_encryption_key_id`]), asked here for the same
+        // reason as the check above.
+        let requested_kms_key_id = match input.kms_key_id.as_deref() {
+            Some(key_id) => {
+                Some(crate::state::resolved_storage_encryption_key_id(ctx, &region, key_id).await)
+            }
+            None => None,
+        };
 
         // `EnableCloudwatchLogsExports` is STORED on the replica, so the list's length and
         // each entry are bounded where they enter the handler, exactly as the create of an
@@ -762,8 +773,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 iops: input.iops.or(source.iops),
                 max_allocated_storage: input.max_allocated_storage,
                 allocated_storage: input.allocated_storage.or(source.allocated_storage),
-                kms_key_id: input.kms_key_id.clone().or(source.kms_key_id.clone()),
-                storage_encrypted: source.storage_encrypted || input.kms_key_id.is_some(),
+                kms_key_id: requested_kms_key_id.clone().or(source.kms_key_id.clone()),
+                storage_encrypted: source.storage_encrypted || requested_kms_key_id.is_some(),
                 publicly_accessible: input
                     .publicly_accessible
                     .unwrap_or(source.publicly_accessible),

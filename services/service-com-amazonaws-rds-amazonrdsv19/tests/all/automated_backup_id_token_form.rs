@@ -358,10 +358,7 @@ async fn a_token_outside_the_published_width_or_alphabet_names_no_backup() {
             let message = text(&refused, "Message");
             assert_eq!(
                 message,
-                format!(
-                    "The provided ARN ({value}) is invalid for this parameter \
-                     (DbInstanceAutomatedBackupsArn)."
-                ),
+                expected_invalid_arn(operation, &value),
                 "case {case:?}: expected the ARN refusal for {value:?}, got {message:?}"
             );
         }
@@ -391,6 +388,22 @@ async fn a_token_outside_the_published_width_or_alphabet_names_no_backup() {
 /// what a client that composed one itself would send.
 fn auto_backup_arn(token: &str) -> String {
     format!("arn:aws:rds:{REGION}:{ACCOUNT}:auto-backup:{BACKUP_ID_PREFIX}{token}")
+}
+
+/// The sentence each operation refuses an unusable `DBInstanceAutomatedBackupsArn` with:
+/// fixed text naming the member, and as its one variable part the value THAT operation
+/// validated — the whole ARN for the delete, and the backup id the report reads out of it.
+fn expected_invalid_arn(operation: &str, value: &str) -> String {
+    let named = match operation {
+        "DescribeDBInstanceAutomatedBackups" => value
+            .rsplit_once(":auto-backup:")
+            .map_or(value, |(_, resource)| resource),
+        _ => value,
+    };
+    format!(
+        "The provided ARN ({named}) is invalid for this parameter \
+         (DbInstanceAutomatedBackupsArn)."
+    )
 }
 
 /// Assert `arn` names an automated backup of `region` by an id of the published form: the

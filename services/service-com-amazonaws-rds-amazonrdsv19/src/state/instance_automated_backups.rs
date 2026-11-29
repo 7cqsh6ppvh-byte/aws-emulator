@@ -494,6 +494,13 @@ pub fn check_automated_backups_arn(value: &str) -> Result<(), String> {
 
 /// Whether `value` is of the published form above; see [`check_automated_backups_arn`].
 fn names_an_automated_backup(value: &str) -> bool {
+    names_an_automated_backup_arn(value) && names_an_automated_backup_id(value)
+}
+
+/// Whether the ARN ENVELOPE of `value` is an automated backup's: an ARN of this service
+/// naming a Region, an account and this resource type — everything the form publishes except
+/// the id the resource field carries.
+fn names_an_automated_backup_arn(value: &str) -> bool {
     // An ARN of this service at all, by the one shared reading of that form.
     if check_arn_parameter(AUTOMATED_BACKUPS_ARN_PARAMETER, value).is_err() {
         return false;
@@ -511,13 +518,51 @@ fn names_an_automated_backup(value: &str) -> bool {
     if fields.region.is_empty() || !owned_by_an_account {
         return false;
     }
-    // The resource it names: this type, with an automated backup's own id behind the `ab-`
-    // prefix — an id of the FORM this service publishes one in
-    // ([`automated_backup_id`]). A value carrying anything else behind the prefix names no
-    // automated backup of any account.
-    let names_this_type = parse_rds_resource_arn(value)
-        .is_some_and(|arn| arn.resource_type.eq_ignore_ascii_case(AUTOMATED_BACKUP_RESOURCE));
-    names_this_type && automated_backup_id_in(value).is_some_and(is_an_automated_backup_id)
+    parse_rds_resource_arn(value)
+        .is_some_and(|arn| arn.resource_type.eq_ignore_ascii_case(AUTOMATED_BACKUP_RESOURCE))
+}
+
+/// Whether the RESOURCE field of `value` carries an automated backup's own id: the `ab-`
+/// prefix and an id of the FORM this service publishes one in ([`automated_backup_id`]). A
+/// value carrying anything else behind the prefix names no automated backup of any account.
+fn names_an_automated_backup_id(value: &str) -> bool {
+    automated_backup_id_in(value).is_some_and(is_an_automated_backup_id)
+}
+
+/// The same reading, for the REPORT of the automated backups of one DB instance.
+///
+/// Both operations that take `DBInstanceAutomatedBackupsArn` refuse a value that is no ARN of
+/// an automated backup with `InvalidParameterValue` before any lookup, under the one sentence
+/// an unusable ARN value is refused with ([`invalid_arn_for_parameter_message`]) — but each
+/// names in it the value IT validated, which is not the same value. The delete validates the
+/// ARN as a whole, so it names the whole value as the request sent it
+/// ([`check_automated_backups_arn`]); the report reads the BACKUP ID out of the ARN and
+/// validates that, so where the value's envelope is an automated backup's and only the id it
+/// carries is not, the sentence names that id — the trailing resource-id segment — rather
+/// than the ARN around it. A value that is no automated-backup ARN at all carried no id to
+/// read, so the whole value is what was validated and what is named.
+pub fn check_described_automated_backups_arn(value: &str) -> Result<(), String> {
+    if names_an_automated_backup(value) {
+        return Ok(());
+    }
+    let named = match names_an_automated_backup_arn(value) {
+        true => automated_backup_resource_field(value).unwrap_or(value),
+        false => value,
+    };
+    Err(invalid_arn_for_parameter_message(
+        named,
+        AUTOMATED_BACKUPS_ARN_PARAMETER,
+    ))
+}
+
+/// The whole RESOURCE-ID segment of an automated backup's ARN — the characters behind its
+/// `:auto-backup:` segment, `ab-` prefix included — or `None` for a value that carries no
+/// such segment.
+fn automated_backup_resource_field(value: &str) -> Option<&str> {
+    value
+        .rsplit_once(AUTOMATED_BACKUP_ARN_SEGMENT)
+        .map(|(_, resource)| resource)
+        .filter(|resource| !resource.is_empty())
 }
 
 /// Whether `token` — the characters behind the `ab-` prefix of an automated backup's own id —

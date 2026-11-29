@@ -101,14 +101,9 @@ const TABLE: &[EngineCase] = &[
     },
 ];
 
-/// The sentence the refusal carries: fixed text, with the engine the request asked for and
-/// the engine the snapshot was taken of as its variable parts.
-fn expected_message(requested: &str, source: &str) -> String {
-    format!(
-        "The engine {requested} isn't compatible with the engine of the source DB snapshot \
-         ({source})."
-    )
-}
+/// The sentence the refusal carries: Amazon RDS's own fixed text, which names the PAIR that
+/// cannot hold rather than either engine.
+const EXPECTED_MESSAGE: &str = "Requested DBSnapshot and Engine are incompatible.";
 
 #[tokio::test]
 async fn a_restore_takes_only_an_engine_the_snapshots_own_engine_is_compatible_with() {
@@ -154,15 +149,11 @@ async fn a_restore_takes_only_an_engine_the_snapshots_own_engine_is_compatible_w
         }
         let answer = call(&router, "RestoreDBInstanceFromDBSnapshot", &request).await;
         if !row.served {
-            let requested = row
-                .requested_engine
-                .expect("a refused row names the engine it asked for");
             let refused =
                 expect_error(row.case, answer, 400, INVALID_PARAMETER_COMBINATION);
             let message = text(&refused, "Message");
             assert_eq!(
-                message,
-                expected_message(requested, row.source_engine),
+                message, EXPECTED_MESSAGE,
                 "case {:?}: expected the compatibility refusal, got {message:?}",
                 row.case
             );

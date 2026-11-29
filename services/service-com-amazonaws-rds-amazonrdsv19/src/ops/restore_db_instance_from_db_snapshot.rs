@@ -513,10 +513,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !crate::state::restore_engine_is_compatible(&engine, &source.engine) {
                 return Err(
                     RestoreDBInstanceFromDBSnapshotError::invalid_parameter_combination(
-                        crate::state::restore_engine_incompatible_message(
-                            &engine,
-                            &source.engine,
-                        ),
+                        crate::state::RESTORE_ENGINE_INCOMPATIBLE_MESSAGE.to_string(),
                     ),
                 );
             }

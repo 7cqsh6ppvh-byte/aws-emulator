@@ -78,15 +78,31 @@ pub fn is_defined_on(function: &str, wire: EngineWire) -> Option<bool> {
 }
 
 /// Register every time function on `conn`, each reading the session view the statement runs
-/// under.
+/// under: the view's WIRE decides which family's functions it has, and the view's TIME ZONE
+/// is the zone the functions of the session's own local time are rendered in — a statement
+/// the server runs for itself belongs to no session and reads the clock in UTC
+/// ([`::service_common::sql_dialect_time::UTC_ZONE`]).
 pub fn register_time_functions(
     conn: &Connection,
     view: &Arc<Mutex<ServerView>>,
 ) -> Result<(), EngineError> {
-    let view = Arc::clone(view);
-    shared::register_time_functions(conn, move || {
-        family_of(view.lock().unwrap_or_else(PoisonError::into_inner).wire)
-    })
+    let family_view = Arc::clone(view);
+    let zone_view = Arc::clone(view);
+    shared::register_time_functions_in_zone(
+        conn,
+        move || family_of(family_view.lock().unwrap_or_else(PoisonError::into_inner).wire),
+        move || {
+            let named = zone_view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .time_zone
+                .clone();
+            match named.is_empty() {
+                true => shared::UTC_ZONE.to_string(),
+                false => named,
+            }
+        },
+    )
     .map_err(|error| EngineError::new(EngineErrorKind::Internal, error.to_string()))
 }
 

@@ -30,12 +30,31 @@ pub async fn default_storage_encryption_key_id(
     managed_master_secret::resolve_key_arn(ctx, region, RDS_DEFAULT_KEY_ALIAS).await
 }
 
+/// The `KmsKeyId` a resource of this service reports for the key reference `named`: that
+/// key's own ARN.
+///
+/// `KmsKeyId` is documented the same way wherever this service takes one — "the key ARN, key
+/// ID, alias ARN, or alias name for the KMS key" — and a member that REPORTS the key
+/// something is encrypted under reports the key itself, which only the key ARN names
+/// unambiguously across Regions and accounts. So whichever of the four spellings a request
+/// carried, the stored identifier is the ARN the reference resolves to, through the ONE key
+/// resolution this crate has ([`managed_master_secret::resolve_key_arn`]) — the same way the
+/// managed master user secret reports its key, and with the same fallback when KMS answers
+/// nothing.
+pub async fn resolved_storage_encryption_key_id(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    named: &str,
+) -> String {
+    managed_master_secret::resolve_key_arn(ctx, region, named).await
+}
+
 /// The `KmsKeyId` to STORE for a resource created with `requested` and `storage_encrypted`.
 ///
-/// The key the request named stands as the caller gave it; a resource encrypted without one
-/// named carries the account's default key ([`default_storage_encryption_key_id`]); and a
-/// resource whose storage is not encrypted carries no key, because there is none encrypting
-/// it.
+/// The key the request named is resolved to its own ARN
+/// ([`resolved_storage_encryption_key_id`]); a resource encrypted without one named carries
+/// the account's default key ([`default_storage_encryption_key_id`]); and a resource whose
+/// storage is not encrypted carries no key, because there is none encrypting it.
 pub async fn storage_encryption_key_id(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -43,7 +62,7 @@ pub async fn storage_encryption_key_id(
     storage_encrypted: bool,
 ) -> Option<String> {
     match requested {
-        Some(named) => Some(named),
+        Some(named) => Some(resolved_storage_encryption_key_id(ctx, region, &named).await),
         None if storage_encrypted => Some(default_storage_encryption_key_id(ctx, region).await),
         None => None,
     }
