@@ -30,11 +30,14 @@
 //! several, one the resource never carried), and the order the calls arrive in.
 
 use std::collections::BTreeMap;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_chimesdkmeetings_chimemeetingssdkservice::state::{
-    INVALID_MEETING_ID_MESSAGE as INVALID_MEETING_ID, MAX_TAGS_PER_RESOURCE,
+    service_state, INVALID_MEETING_ID_MESSAGE as INVALID_MEETING_ID, MAX_TAGS_PER_RESOURCE,
 };
 use service_com_amazonaws_chimesdkmeetings_chimemeetingssdkservice::EmulatedService;
 use service_common::chime_tags::{ChimeTagDirectory, WithdrawnClass};
@@ -939,6 +942,185 @@ async fn every_spelling_of_this_services_resource_type_resolves_against_this_sto
                 stored.is_empty(),
                 "case {case:?}: expected the refused TagResource to write nothing under \
                  {arn}, got {stored:?} stored"
+            );
+        }
+    }
+}
+
+/// How long the observer below keeps looking at this service's meeting store while the
+/// family's shared tag directory is held.
+///
+/// A bound on LOOKING, not a measurement: nothing here asserts on elapsed time, and an
+/// observer that cannot even take the meeting store — because the delete under test holds it
+/// across both halves of its publication — is the rule holding rather than a slow host.
+const OBSERVER_WINDOW: Duration = Duration::from_secs(1);
+
+/// How long that observer waits between two looks, so a window that opens is seen without
+/// spinning on the lock.
+const OBSERVER_POLL: Duration = Duration::from_millis(5);
+
+/// How long this suite waits for the observer's report: generously longer than
+/// [`OBSERVER_WINDOW`], which is when an observer that CAN read the store reports at the
+/// latest, so only an observer blocked on a store the delete holds reaches it.
+const REPORT_DEADLINE: Duration = Duration::from_secs(3);
+
+/// Look at this service's meeting store, from a thread of its own, until the meeting
+/// `meeting_id` names is gone from it or [`OBSERVER_WINDOW`] passes, and report whether it
+/// was still there at the last look.
+///
+/// A thread and a channel rather than a plain call, because `DeleteMeeting` may be holding
+/// that store for as long as this suite holds the shared tag directory: a look that cannot
+/// even start must leave the suite free to carry on — that it cannot start is itself the
+/// rule holding — instead of blocking behind the writer it is observing.
+fn watch_for_the_removal(
+    engine: &Arc<engine::InMemoryEngine>,
+    meeting_id: &str,
+) -> mpsc::Receiver<bool> {
+    let store = service_state(&**engine).expect("this service's store resolves on this engine");
+    let meeting_id = meeting_id.to_string();
+    let (report, reports) = mpsc::channel();
+    thread::spawn(move || {
+        let until = Instant::now() + OBSERVER_WINDOW;
+        loop {
+            let present = store.lock().meetings.contains_key(&meeting_id);
+            if !present || Instant::now() >= until {
+                let _ = report.send(present);
+                return;
+            }
+            thread::sleep(OBSERVER_POLL);
+        }
+    });
+    reports
+}
+
+/// One row: which create minted the meeting, and the tags it carried when it was deleted.
+struct RemovalCase {
+    case: &'static str,
+    with_attendees: bool,
+    tags: Vec<(String, String)>,
+}
+
+/// RULE: a deleted meeting's two facts — that this service's store no longer holds it, and
+/// that its ARN is withdrawn in the family's shared ARN-keyed directory — are published
+/// together, under one critical section, so no caller reading that directory finds a meeting
+/// this store has already dropped still served there as a live, tagged resource.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_publishes_the_removal_and_the_withdrawal_as_one_fact() {
+    let rows = vec![
+        RemovalCase {
+            case: "a meeting created with one tag",
+            with_attendees: false,
+            tags: owned(&[("env", "dev")]),
+        },
+        RemovalCase {
+            case: "a meeting created with several tags, one of them empty-valued",
+            with_attendees: false,
+            tags: owned(&[("team", "collab"), ("owner", ""), ("tier", "gold")]),
+        },
+        RemovalCase {
+            case: "a meeting created with no tags at all",
+            with_attendees: false,
+            tags: Vec::new(),
+        },
+        RemovalCase {
+            case: "a meeting created through CreateMeetingWithAttendees, with one tag",
+            with_attendees: true,
+            tags: owned(&[("stage", "beta")]),
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let RemovalCase {
+            case,
+            with_attendees,
+            tags,
+        } = row;
+        let emulator = Emulator::new();
+        let token = format!("tok-atomic-{index}");
+        let external_id = format!("ext-atomic-{index}");
+        let (meeting_id, arn) = if with_attendees {
+            emulator
+                .meeting_with_attendees(&token, &external_id, &tags)
+                .await
+        } else {
+            emulator.meeting(&token, &external_id, &tags).await
+        };
+        assert_eq!(
+            as_map(&emulator.stored_tags(&arn)),
+            as_map(&tags),
+            "case {case:?}: expected the created meeting to carry its tags before the delete, \
+             got {:?}",
+            emulator.stored_tags(&arn)
+        );
+
+        // The lock a member serving a tagging call holds while it reads an ARN's tags and
+        // its withdrawal record. Taking it here stands in for that member mid-read: the read
+        // itself cannot be a request, because it would queue behind the delete under test.
+        //
+        // The guard lives in a block of its own, which holds no `await`: the delete runs on
+        // a task and the observation is a blocking receive, so nothing here needs the
+        // runtime while a lock of the emulator's state is held.
+        let directory = emulator.engine.state::<ChimeTagDirectory>();
+        let deleting = {
+            let shared = directory.lock();
+
+            let deleting = tokio::spawn({
+                let worker = Emulator {
+                    router: emulator.router.clone(),
+                    engine: Arc::clone(&emulator.engine),
+                };
+                let path = format!("/meetings/{meeting_id}");
+                async move { worker.call("DELETE", &path, None).await }
+            });
+            let reports = watch_for_the_removal(&emulator.engine, &meeting_id);
+
+            match reports.recv_timeout(REPORT_DEADLINE) {
+                // The delete holds the meeting store across both halves of its publication,
+                // so no reader of that store can be between them.
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("case {case:?}: the observer ended without reporting")
+                }
+                // The meeting is still there: nothing of the removal is published yet.
+                Ok(true) => {}
+                // The removal IS published. The directory held here must already report the
+                // ARN as withdrawn and carry none of its tags.
+                Ok(false) => {
+                    let carried = shared.tags_of(&arn);
+                    let withdrawn = shared.withdrawn_refusal(&arn).is_some();
+                    assert!(
+                        carried.is_empty() && withdrawn,
+                        "case {case:?}: the delete had removed the meeting from this store \
+                         while the shared directory still served {arn} as a live resource, so \
+                         a member serving a tagging call would report a deleted meeting as a \
+                         live one; expected no tags and a recorded withdrawal, got tags \
+                         {carried:?} and withdrawn={withdrawn}"
+                    );
+                }
+            }
+            deleting
+        };
+
+        let (status, body) = deleting.await.expect("the delete answered");
+        assert_eq!(
+            status, 204,
+            "case {case:?}: expected DeleteMeeting to answer 204, got {status} {body:?}"
+        );
+
+        // Once the call has returned, both halves stand: no tags under the ARN, and every
+        // tagging route refuses it with the modelled 400 naming the meeting id as invalid.
+        let stored = emulator.stored_tags(&arn);
+        assert!(
+            stored.is_empty(),
+            "case {case:?}: expected the deleted meeting to leave no tags under {arn}, got \
+             {stored:?}"
+        );
+        for (route, _served_status, status, body) in emulator.tagging_routes(&arn).await {
+            assert_eq!(
+                (status, body["Code"].as_str(), body["Message"].as_str()),
+                (400, Some("BadRequest"), Some(INVALID_MEETING_ID)),
+                "case {case:?} ({route} on the deleted meeting's ARN): expected the modelled \
+                 400 reporting the meeting id as invalid, got {status} {body:?}"
             );
         }
     }

@@ -1055,8 +1055,10 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 /// sibling serving a tagging call, which would then report "no tags" for a meeting that
 /// has them.
 ///
-/// LOCK ORDER: a writer takes [`service_state`] first and this directory second, and no
-/// reader holds this one while taking another store, so the order cannot invert.
+/// LOCK ORDER: a caller that needs both takes [`service_state`] first and this directory
+/// second — the order [`lock_store_and_tag_directory`] states once for every such caller —
+/// and holds the first across what it does with the second, so a fact spanning the two
+/// stores is published and read as one and the order cannot invert.
 ///
 /// Answer `None` with a modelled server error, never with a fresh engine.
 pub fn chime_tags<Eng: Send + Sync + 'static>(

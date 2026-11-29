@@ -155,16 +155,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The tags of any Chime resource live in the family's shared ARN-keyed directory;
         // see `TagResource` for why they are not on this service's own records.
-        let directory = crate::state::chime_tags(&*self.engine).ok_or_else(|| {
+        let tag_directory = crate::state::chime_tags(&*self.engine).ok_or_else(|| {
             UntagResourceErrorModeled::ServiceFailureException(crate::state::store_unavailable())
         })?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UntagResourceErrorModeled::ServiceFailureException(crate::state::store_unavailable())
         })?;
+        // Both stores, locked TOGETHER and in the one order this crate declares, and held
+        // across the verdict AND the write it admits — see `TagResource`.
+        let (store, mut tags) = crate::state::lock_store_and_tag_directory(&state, &tag_directory);
         // The verdict on the ARN — see `TagResource` — is the shared one; this handler only
         // names the variants of its own error enum.
         if let Some(refusal) =
-            crate::state::tagging_address_refusal(&state, &directory, &input.resource_arn)
+            crate::state::tagging_address_refusal(&store, &tags, &input.resource_arn)
         {
             return Err(match refusal {
                 crate::state::TaggingAddressRefusal::BadRequest(payload) => {
@@ -184,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation's own documentation puts it, no error is raised when a key the
         // resource does not carry is named, so repeating the call answers the same as
         // making it once.
-        directory.lock().untag(&input.resource_arn, &input.tag_keys);
+        tags.untag(&input.resource_arn, &input.tag_keys);
 
         Ok(UntagResourceOutput {})
     }

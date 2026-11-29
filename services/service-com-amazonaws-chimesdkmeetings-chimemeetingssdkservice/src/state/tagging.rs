@@ -40,23 +40,53 @@ pub enum TaggingAddressRefusal {
     ResourceNotFound(ResourceNotFoundException),
 }
 
+/// This service's meeting store and the family's shared tag directory, LOCKED TOGETHER
+/// in the order [`chime_tags`] declares — the store first, the directory second.
+///
+/// A call that spans the two stores spans ONE fact about one resource: that a meeting
+/// exists and carries these tags, or that it is gone and its ARN addresses nothing. The
+/// two halves of such a fact are published and read while BOTH guards are held, because a
+/// caller landing between them observes a resource in neither state — a meeting already
+/// removed from this store whose tags are still in the shared directory with no withdrawal
+/// recorded, which is exactly the "deleted resource reported as a live one" that
+/// withdrawal record exists to rule out, or tags written under an ARN whose meeting was
+/// deleted meanwhile, which no later delete withdraws.
+///
+/// Stating the order in ONE place is what keeps every one of those calls taking the two
+/// guards the same way round, so the order cannot invert and no pair of them can deadlock.
+pub fn lock_store_and_tag_directory<'stores>(
+    state: &'stores ::engine::ServiceState<
+        ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState,
+    >,
+    directory: &'stores ::engine::ServiceState<::service_common::chime_tags::ChimeTagDirectory>,
+) -> (
+    ::std::sync::MutexGuard<'stores, ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState>,
+    ::std::sync::MutexGuard<'stores, ::service_common::chime_tags::ChimeTagDirectory>,
+) {
+    let store = state.lock();
+    let tags = directory.lock();
+    (store, tags)
+}
+
 /// The refusal a tagging call naming `resource_arn` earns, or `None` when the call may be
 /// served.
 ///
-/// `state` is this service's own store and `directory` the family's shared ARN-keyed tag
-/// directory, in the lock order [`chime_tags`] documents: the store is read and released
-/// first, then the directory. Read by `TagResource`, `UntagResource` and
-/// `ListTagsForResource`, so one ARN gets one verdict whichever of them read it.
+/// `store` is this service's own state and `directory` the family's shared ARN-keyed tag
+/// directory, BOTH already locked by the caller ([`lock_store_and_tag_directory`]) and held
+/// across the directory read or write this verdict admits: the verdict and the access it
+/// permits are one call's view of one resource, so a delete must not land between them.
+/// Read by `TagResource`, `UntagResource` and `ListTagsForResource`, so one ARN gets one
+/// verdict whichever of them read it.
 #[must_use]
 pub fn tagging_address_refusal(
-    state: &::engine::ServiceState<ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState>,
-    directory: &::engine::ServiceState<::service_common::chime_tags::ChimeTagDirectory>,
+    store: &ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState,
+    directory: &::service_common::chime_tags::ChimeTagDirectory,
     resource_arn: &str,
 ) -> Option<TaggingAddressRefusal> {
     // A meeting's tags live exactly as long as the meeting, so an ARN of this service whose
     // meeting the store does not hold carries an id that is not one of this service's; a
     // value that names no resource of this family at all resolves to nothing.
-    if let Some(refusal) = state.lock().tagging_refusal(resource_arn) {
+    if let Some(refusal) = store.tagging_refusal(resource_arn) {
         return Some(match refusal {
             TaggingRefusal::InvalidMeetingId => {
                 TaggingAddressRefusal::BadRequest(invalid_meeting_id())
@@ -70,7 +100,6 @@ pub fn tagging_address_refusal(
     // service that owns it — is refused with that owner's class and wording, read from the
     // shared directory because this store cannot see a sibling's resources.
     let withdrawn = directory
-        .lock()
         .withdrawn_refusal(resource_arn)
         .map(|refusal| (refusal.class, refusal.message.to_string()));
     withdrawn.map(|(class, message)| match class {

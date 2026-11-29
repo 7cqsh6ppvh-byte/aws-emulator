@@ -146,7 +146,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // A reporting operation: it reads the family's shared tag directory — where every
         // Chime resource's tags live, see `TagResource` — and writes nothing.
-        let directory = crate::state::chime_tags(&*self.engine).ok_or_else(|| {
+        let tag_directory = crate::state::chime_tags(&*self.engine).ok_or_else(|| {
             ListTagsForResourceErrorModeled::ServiceFailureException(
                 crate::state::store_unavailable(),
             )
@@ -156,10 +156,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::store_unavailable(),
             )
         })?;
+        // Both stores, locked TOGETHER and in the one order this crate declares, and held
+        // across the verdict AND the read it admits: the answer reports the meeting and its
+        // tags as they stand at ONE instant, so a delete landing mid-call cannot make this
+        // call report a meeting it admitted as one carrying no tags.
+        let (store, tags) = crate::state::lock_store_and_tag_directory(&state, &tag_directory);
         // The verdict on the ARN — see `TagResource` — is the shared one; this handler only
         // names the variants of its own error enum.
         if let Some(refusal) =
-            crate::state::tagging_address_refusal(&state, &directory, &input.resource_arn)
+            crate::state::tagging_address_refusal(&store, &tags, &input.resource_arn)
         {
             return Err(match refusal {
                 crate::state::TaggingAddressRefusal::BadRequest(payload) => {
@@ -175,8 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let tags: Vec<Tag> = directory
-            .lock()
+        let reported: Vec<Tag> = tags
             .tags_of(&input.resource_arn)
             .into_iter()
             .map(|(key, value)| Tag { key, value })
@@ -185,7 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(ListTagsForResourceOutput {
             // The member is reported even when the resource carries no tags: the answer
             // is the list of its tags, which is then empty, not an absent member.
-            tags: Some(tags),
+            tags: Some(reported),
         })
     }
 }

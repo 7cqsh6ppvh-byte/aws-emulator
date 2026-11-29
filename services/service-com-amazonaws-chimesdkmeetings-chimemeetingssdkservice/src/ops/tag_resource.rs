@@ -147,7 +147,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // records: the five Chime SDK services bind these same three routes, so the tags
         // this one writes have to be the ones whichever member serves the next tagging
         // call reads.
-        let directory = crate::state::chime_tags(&*self.engine).ok_or_else(|| {
+        let tag_directory = crate::state::chime_tags(&*self.engine).ok_or_else(|| {
             TagResourceErrorModeled::ServiceFailureException(crate::state::store_unavailable())
         })?;
         // A resource of THIS service has to exist to be tagged; a resource of a sibling
@@ -155,12 +155,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TagResourceErrorModeled::ServiceFailureException(crate::state::store_unavailable())
         })?;
+        // Both stores, locked TOGETHER and in the one order this crate declares, and held
+        // across the verdict AND the write it admits: the meeting whose existence admits
+        // this call must still be there when the pairs are written, or they would be left
+        // under the ARN of a meeting a concurrent delete ended, which no later delete
+        // withdraws.
+        let (store, mut tags) = crate::state::lock_store_and_tag_directory(&state, &tag_directory);
         // WHICH ARNs the three generic tagging routes serve, and how one they do not serve
         // is refused, is decided in `crate::state::tagging_address_refusal` for all three:
         // this handler only lifts the class it answers into the variant THIS operation's
         // model declares for it.
         if let Some(refusal) =
-            crate::state::tagging_address_refusal(&state, &directory, &input.resource_arn)
+            crate::state::tagging_address_refusal(&store, &tags, &input.resource_arn)
         {
             return Err(match refusal {
                 crate::state::TaggingAddressRefusal::BadRequest(payload) => {
@@ -181,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .map(|tag| (tag.key, tag.value))
             .collect::<Vec<_>>();
-        let outcome = directory.lock().tag_within(
+        let outcome = tags.tag_within(
             &input.resource_arn,
             pairs,
             crate::state::MAX_TAGS_PER_RESOURCE,

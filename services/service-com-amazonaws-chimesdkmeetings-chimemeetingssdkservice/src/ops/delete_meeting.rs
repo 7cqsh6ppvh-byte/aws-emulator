@@ -182,7 +182,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let tag_directory = crate::state::chime_tags(&*self.engine).ok_or_else(|| {
             DeleteMeetingErrorModeled::ServiceFailureException(crate::state::store_unavailable())
         })?;
-        let mut store = state.lock();
+        // Both stores this delete publishes to, locked TOGETHER and in the one order this
+        // crate declares, so the removal and the withdrawal are published as one fact:
+        // nothing observes a meeting this store has already dropped whose ARN the shared
+        // directory still serves as a live, tagged resource.
+        let (mut store, mut tags) =
+            crate::state::lock_store_and_tag_directory(&state, &tag_directory);
         // `forget_meeting` drops the meeting, the attendees nested in it and its
         // `ClientRequestToken` record together, so nothing outlives the meeting it
         // belongs to and a reused token after a delete creates a fresh meeting. It
@@ -201,17 +206,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // modelled `NotFoundException`, because each of those has a value to report or a
         // record to attach and there is no meeting to take it from.
         let removed = store.forget_meeting(&input.meeting_id);
-        drop(store);
         if let Some(arn) = removed
             .as_ref()
             .and_then(|stored| stored.meeting.meeting_arn.as_deref())
         {
-            tag_directory.lock().withdraw(
+            tags.withdraw(
                 arn,
                 ::service_common::chime_tags::WithdrawnClass::InvalidRequest,
                 crate::state::INVALID_MEETING_ID_MESSAGE,
             );
         }
+        // Both guards are released here, together: the first caller to reach either store
+        // after this call sees the meeting gone AND its ARN withdrawn.
+        drop(tags);
+        drop(store);
         Ok(DeleteMeetingOutput)
     }
 }

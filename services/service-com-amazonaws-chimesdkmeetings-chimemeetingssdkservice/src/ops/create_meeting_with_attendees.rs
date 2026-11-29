@@ -210,7 +210,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::store_unavailable(),
             )
         })?;
-        let mut store = state.lock();
+        // Both stores this create publishes to, locked TOGETHER and in the one order this
+        // crate declares, so the meeting and the tags it was created with are published as
+        // one fact: nothing observes the stored meeting as a resource carrying none of
+        // them.
+        let (mut store, mut tags) =
+            crate::state::lock_store_and_tag_directory(&state, &tag_directory);
 
         // The documented rules on `ExternalMeetingId` — its character pattern and the
         // reserved prefix — applied before anything is resolved, minted or stored.
@@ -436,19 +441,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let meeting = stored.announced_meeting(ctx);
-        drop(store);
 
         // The pairs go to the family's shared directory, which is the one place any
         // tagging call reads them from.
-        let tags: Vec<(String, String)> = input
+        let pairs: Vec<(String, String)> = input
             .tags
             .unwrap_or_default()
             .into_iter()
             .map(|tag| (tag.key, tag.value))
             .collect();
-        if !tags.is_empty() {
-            tag_directory.lock().tag(&meeting_arn, tags);
+        if !pairs.is_empty() {
+            tags.tag(&meeting_arn, pairs);
         }
+        // Both guards are released here, together: the first caller to reach either store
+        // after this call sees the meeting AND the tags it was created with.
+        drop(tags);
+        drop(store);
 
         Ok(CreateMeetingWithAttendeesOutput {
             meeting: Some(meeting),
