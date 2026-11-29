@@ -186,6 +186,74 @@ impl ComAmazonawsEc2Amazonec2State {
             }
         }
     }
+
+    /// Charge the usage of the endpoint `vpc_endpoint_id` inside the scope `scope` to
+    /// `payer_responsibility_type`, and answer the settings the endpoint holds afterwards —
+    /// or `None` when NOTHING was written: this store holds no endpoint under that id, or
+    /// either value is outside the set the model publishes for it.
+    ///
+    /// "The scope of usage/charges for which the billing account is being modified"
+    /// (`ModifyVpcEndpointPayerResponsibilityRequest$Scope`): a setting belongs to ONE scope,
+    /// so a scope already settled is RE-settled rather than listed twice, and every other
+    /// scope's setting is left as it was. The entries are held in scope order, so two callers
+    /// that settle the same scopes read the same list back whatever order they settled them
+    /// in.
+    ///
+    /// Both values are held to their own published sets HERE
+    /// ([`crate::ops::types::PAYER_RESPONSIBILITY_SCOPE_VALUES`] and
+    /// [`crate::ops::types::PAYER_RESPONSIBILITY_TYPE_VALUES`]) rather than assumed of the
+    /// caller, through [`catalog_member`] — the crate's one reader of a catalog member, and
+    /// what keeps request text out of a store — so what is stored is the MODEL's own spelling
+    /// rather than the bytes the request carried. This record therefore holds at most one
+    /// entry per published scope whatever reaches it, and no stream of calls can grow it or
+    /// the mirrored copy below. That bound is what makes the entries fixed-size state, charged
+    /// against the store's byte budget no more than the endpoint's own enumerated members are,
+    /// and what keeps the walk and the two clones per call constant work.
+    ///
+    /// The ONE writer of a payer responsibility setting, so the set the endpoint's consumer
+    /// reads off the endpoint ("the payer responsibility settings for the endpoint",
+    /// `VpcEndpoint$PayerResponsibilities`) and the set the service's owner reads off its
+    /// connection (`VpcEndpointConnection$PayerResponsibilities`, the same sentence) cannot
+    /// drift apart.
+    pub fn set_vpc_endpoint_payer_responsibility(
+        &mut self,
+        vpc_endpoint_id: &str,
+        scope: &str,
+        payer_responsibility_type: &str,
+    ) -> Option<Vec<PayerResponsibilityEntry>> {
+        // The published spellings this write stores, found in the model's own value sets
+        // through the crate's one reader of a catalog member: a value outside either set names
+        // no scope and no payer account, so nothing is written for it at all.
+        let scope: &'static str =
+            catalog_member(crate::ops::types::PAYER_RESPONSIBILITY_SCOPE_VALUES, scope)?;
+        let payer_responsibility_type: &'static str = catalog_member(
+            crate::ops::types::PAYER_RESPONSIBILITY_TYPE_VALUES,
+            payer_responsibility_type,
+        )?;
+        let endpoint = self.vpc_endpoints.get_mut(vpc_endpoint_id)?;
+        let mut settings = endpoint.payer_responsibilities.take().unwrap_or_default();
+        match settings
+            .iter_mut()
+            .find(|entry| entry.scope.as_deref() == Some(scope))
+        {
+            Some(settled) => {
+                settled.payer_responsibility_type = Some(payer_responsibility_type.to_string());
+            }
+            None => settings.push(PayerResponsibilityEntry {
+                scope: Some(scope.to_string()),
+                payer_responsibility_type: Some(payer_responsibility_type.to_string()),
+            }),
+        }
+        // One entry per published scope, so a record that somehow carried more than the model
+        // publishes is cut back to the bound rather than reported and stored as it stands.
+        settings.sort_by(|left, right| left.scope.cmp(&right.scope));
+        settings.truncate(crate::ops::types::PAYER_RESPONSIBILITY_SCOPE_VALUES.len());
+        endpoint.payer_responsibilities = Some(settings.clone());
+        if let Some(connection) = self.vpc_endpoint_connections.get_mut(vpc_endpoint_id) {
+            connection.payer_responsibilities = Some(settings.clone());
+        }
+        Some(settings)
+    }
 }
 
 /// The description EC2 gives the endpoint network interface serving the endpoint

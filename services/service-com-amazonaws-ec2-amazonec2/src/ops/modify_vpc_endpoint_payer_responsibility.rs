@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyVpcEndpointPayerResponsibility
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyVpcEndpointPayerResponsibility`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: charges the usage of the STORED VPC endpoint the request names, inside the
+//! scope it names, to the account it names, and answers that endpoint's id with the payer
+//! responsibility settings it holds afterwards. `DescribeVpcEndpoints` reports the settings
+//! this operation left, and `DescribeVpcEndpointConnections` reports the same settings to the
+//! owner of the service the endpoint connects to.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyVpcEndpointPayerResponsibility::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A setting belongs to ONE scope, so settling a scope a second time REPLACES that scope's
+//! setting and leaves every other scope's as it was. The endpoint's own id is read the way
+//! every operation that resolves a `VpcEndpointId` as the subject of the call reads one — the
+//! form first, then the lookup — so an id this account holds no endpoint for changes nothing.
+//!
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -140,20 +143,106 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyVpcEndpointPayerResponsibility` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyVpcEndpointPayerResponsibilityErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyVpcEndpointPayerResponsibility"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state;
+
+        // The three members the model marks required are `clientOptional`, so a request may
+        // reach a handler carrying none of them: an empty value names no endpoint, no scope
+        // and no account, which is the parameter being absent.
+        let endpoint_id = input.vpc_endpoint_id.as_str();
+        if endpoint_id.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter VpcEndpointId",
+            ));
+        }
+
+        // "The scope of usage/charges for which the billing account is being modified"
+        // (`Scope`) and "The Amazon Web Services account to which the usage of VPC endpoint is
+        // charged" (`PayerResponsibility`): each names one member of its own enum, so a value
+        // outside it names no scope and no account. Both are read through the crate's one
+        // reader of a requested catalog word — the boundary's constraint walk refuses a
+        // spelling outside the enum before any handler runs, and reading it here keeps one from
+        // reaching the store whatever reaches the handler, worded the way the boundary words
+        // the same class. What it answers is the MODEL's own spelling of the member named,
+        // which is what the store is given below; a member the request leaves empty is absent
+        // rather than outside the enum.
+        let Some(scope) = state::requested_word(
+            "scope",
+            Some(input.scope.as_str()).filter(|value| !value.is_empty()),
+            PAYER_RESPONSIBILITY_SCOPE_VALUES,
+        )?
+        else {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter Scope",
+            ));
+        };
+        let Some(payer_responsibility) = state::requested_word(
+            "payerResponsibility",
+            Some(input.payer_responsibility.as_str()).filter(|value| !value.is_empty()),
+            PAYER_RESPONSIBILITY_TYPE_VALUES,
+        )?
+        else {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter PayerResponsibility",
+            ));
+        };
+
+        // "The ID of the VPC endpoint service" (`ServiceId`): optional — the endpoint already
+        // names the service it connects to — so only its FORM is read here, and a value that
+        // is not an endpoint service id at all is refused as malformed rather than ignored.
+        if let Some(service_id) = input.service_id.as_deref().filter(|id| !id.is_empty()) {
+            state::require_well_formed_id(
+                state::VPC_ENDPOINT_SERVICE_ID_PREFIX,
+                service_id,
+                state::INVALID_VPC_ENDPOINT_SERVICE_ID_MALFORMED,
+            )?;
+        }
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST, and provides an error response" (`DryRun`): a question about the
+        // CALLER, answered once the request's own form has been read and before anything is
+        // resolved or written.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // "The ID of the VPC endpoint" (`VpcEndpointId`): a value that is not an endpoint id
+        // at all names nothing to look up, and a well-formed id this account holds no endpoint
+        // for has nothing to modify — the two refusals, in that order, that every reader of a
+        // `VpcEndpointId` in this crate answers.
+        if !state::vpc_endpoint_id_is_well_formed(endpoint_id) {
+            return Err(Scaffolded::service_error(
+                state::INVALID_VPC_ENDPOINT_ID_MALFORMED,
+                400,
+                state::invalid_id_message(endpoint_id),
+            ));
+        }
+
+        let endpoints = state::require_service_state(&*self.engine)?;
+        let mut store = endpoints.lock();
+        // A move the clock already owed a record of this store fell due whether or not anybody
+        // called, so those moves are applied before this write reads it.
+        store.materialize_due_transitions();
+
+        // The modification itself, through the ONE writer of a payer responsibility setting,
+        // so the endpoint's consumer and the endpoint service's owner read one set of
+        // settings. That writer holds both values to their own published sets as well, and
+        // they are the model's own spellings here, so `None` from it means the store holds no
+        // endpoint under this id.
+        let Some(payer_responsibilities) =
+            store.set_vpc_endpoint_payer_responsibility(endpoint_id, scope, payer_responsibility)
+        else {
+            return Err(state::invalid_vpc_endpoint_id_not_found(endpoint_id));
+        };
+
+        // "The payer responsibility settings for the VPC endpoint" (`PayerResponsibilities`)
+        // and "The ID of the VPC endpoint" (`VpcEndpointId`): the endpoint as this call leaves
+        // it, which is what the describe reports from now on.
+        Ok(ModifyVpcEndpointPayerResponsibilityOutput {
+            vpc_endpoint_id: Some(endpoint_id.to_string()),
+            payer_responsibilities: Some(payer_responsibilities),
+        })
     }
 }
