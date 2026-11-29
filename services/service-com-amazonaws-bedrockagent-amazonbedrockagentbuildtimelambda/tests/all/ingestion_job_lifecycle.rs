@@ -251,12 +251,12 @@ fn s3_data_source(name: &str) -> Value {
     })
 }
 
-/// A CUSTOM data source request: a kind whose documents are pushed in rather
-/// than crawled.
-fn custom_data_source(name: &str) -> Value {
+/// A REDSHIFT_METADATA data source request: a kind the model pairs with no
+/// connection member of its own.
+fn metadata_data_source(name: &str) -> Value {
     json!({
         "name": name,
-        "dataSourceConfiguration": { "type": "CUSTOM" },
+        "dataSourceConfiguration": { "type": "REDSHIFT_METADATA" },
     })
 }
 
@@ -296,16 +296,16 @@ async fn started_ingestion_jobs_round_trip_through_get_ingestion_job() {
             json!({ "description": "the nightly crawl of the demo bucket" }),
         ),
         (
-            "a CUSTOM data source, started with a description and a client token",
-            custom_data_source("custom_documents"),
+            "a REDSHIFT_METADATA data source, started with a description and a client token",
+            metadata_data_source("metadata_documents"),
             json!({
                 "description": "d",
                 "clientToken": "ingestion-token-for-the-custom-source",
             }),
         ),
         (
-            "a CUSTOM data source, started with a client token only",
-            custom_data_source("custom-documents-2"),
+            "a REDSHIFT_METADATA data source, started with a client token only",
+            metadata_data_source("metadata-documents-2"),
             json!({ "clientToken": "IngestionTokenForTheSecondSource000" }),
         ),
         (
@@ -511,7 +511,7 @@ async fn ingestion_jobs_are_scoped_to_the_data_source_that_ran_them() {
         .data_source(&knowledge_base_id, s3_data_source("scope-source-1"))
         .await;
     let second_source = emulator
-        .data_source(&knowledge_base_id, custom_data_source("scope-source-2"))
+        .data_source(&knowledge_base_id, metadata_data_source("scope-source-2"))
         .await;
 
     // Rows: a well-formed knowledgeBaseId the store does not hold, and a
@@ -616,7 +616,7 @@ async fn start_ingestion_job_replays_its_token_and_refuses_a_concurrent_job() {
         ),
         (
             "a start carrying no idempotency token",
-            custom_data_source("tokenless-source"),
+            metadata_data_source("tokenless-source"),
             None,
         ),
     ];
@@ -713,7 +713,7 @@ async fn an_idempotency_token_is_scoped_to_the_data_source_it_started() {
         .data_source(&knowledge_base_id, s3_data_source("token-scope-source-1"))
         .await;
     let second_source = emulator
-        .data_source(&knowledge_base_id, custom_data_source("token-scope-source-2"))
+        .data_source(&knowledge_base_id, metadata_data_source("token-scope-source-2"))
         .await;
 
     let request = json!({ "clientToken": "ingestion-token-shared-by-two-sources" });

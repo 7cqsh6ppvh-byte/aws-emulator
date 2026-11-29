@@ -50,8 +50,11 @@
 //! removal of what an earlier one did.
 //!
 //! A data source whose documents are pushed in through the service's own
-//! document API has no source of its own to enumerate: the documents the store
-//! holds for it ARE its source documents, so they are what such a job scans.
+//! document API has no source of its own at all, so there is no ingestion to
+//! begin for it and no job is ever started over one
+//! ([`pushed_documents_only_type`]). For a data source that names a source this
+//! emulator does not enumerate, the documents the store already holds for it are
+//! what the job accounts for ([`ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState::pushed_ingestion_outcome`]).
 //!
 //! LOCK ORDER: the functions that reach the object store or the vector store
 //! take that store's lock and hold no other while they do, and hand back owned
@@ -106,6 +109,40 @@ pub const METADATA_FILE_SUFFIX: &str = ".metadata.json";
 /// source this service enumerates itself
 /// (`smithy_query(query="shape",shape="DataSourceType")`).
 pub const S3_DATA_SOURCE_TYPE: &str = "S3";
+
+/// The kind of source the documents of the data source `configuration`
+/// describes come from when that kind is one the service never reads itself —
+/// the documents are PUSHED in through the service's own document API — and
+/// `None` for a data source there is somewhere for the service to read documents
+/// FROM.
+///
+/// `StartIngestionJob` "begins a data ingestion job. Data sources are ingested
+/// into your knowledge base", and the documents of such a data source are put
+/// there by `IngestKnowledgeBaseDocuments` instead, so there is no ingestion to
+/// begin for it. The kind is the kind of CONTENT the data source holds
+/// ([`ingestible_content_type`]): a managed knowledge base connector spells it
+/// in the connector its `connectorParameters` name rather than in the data
+/// source's own `DataSourceType`, and every other kind spells it as that type —
+/// so one notion answers for both, and it is also the kind the refusal's
+/// sentence names ([`ingestion_unsupported_for_type_message`]).
+pub fn pushed_documents_only_type(
+    configuration: &DataSourceConfiguration,
+) -> Option<&'static str> {
+    ingestible_content_type(configuration).filter(|kind| *kind == CUSTOM_CONTENT_TYPE)
+}
+
+/// The `ValidationException` message a call that starts an ingestion job answers
+/// for a data source there is no ingestion to begin for
+/// ([`pushed_documents_only_type`]).
+///
+/// RECORDED, not modelled: the model states no restriction on the kind of data
+/// source a job may be started for, and the service refuses one whose documents
+/// are pushed in. The kind of source those documents come from, read from the
+/// stored data source, fills the one variable part; the rest is fixed text for
+/// this error class.
+pub fn ingestion_unsupported_for_type_message(data_source_type: &str) -> String {
+    format!("{data_source_type} data sources don't support the StartIngestionJob operation.")
+}
 
 /// One source document an ingestion job found in its data source's source.
 #[derive(Debug, Clone, PartialEq)]

@@ -683,7 +683,7 @@ async fn an_ingestion_job_is_refused_on_a_data_source_whose_status_does_not_serv
     // A data source the service has nothing to connect out for is ready as soon
     // as it is stored, so its ingestion job is accepted.
     let ready = emulator
-        .data_source_id(&vector_kb, data_source_of_type("gate-ready", "CUSTOM"))
+        .data_source_id(&vector_kb, data_source_of_type("gate-ready", "REDSHIFT_METADATA"))
         .await;
     let started = emulator.start_ingestion_job(&vector_kb, &ready).await;
     assert_eq!(
@@ -744,13 +744,16 @@ async fn an_ingestion_job_is_refused_on_a_data_source_whose_status_does_not_serv
     // status, or the clock has already settled the data source back to ready
     // and the start is served — never a job on a data source that is not ready.
     let updating = emulator
-        .data_source_id(&vector_kb, data_source_of_type("gate-updating", "CUSTOM"))
+        .data_source_id(
+            &vector_kb,
+            data_source_of_type("gate-updating", "REDSHIFT_METADATA"),
+        )
         .await;
     let updated = emulator
         .update_data_source(
             &vector_kb,
             &updating,
-            data_source_of_type("gate-updating", "CUSTOM"),
+            data_source_of_type("gate-updating", "REDSHIFT_METADATA"),
         )
         .await;
     assert_eq!(

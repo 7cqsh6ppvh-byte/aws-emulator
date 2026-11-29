@@ -308,9 +308,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // content — one whose documents the service crawls from a source of its
         // own — corresponds to no document's content and takes none. The kind
         // also names which member carries the document's own details, so
-        // content that carries none of them identifies no document. Both are
-        // bad requests, and nothing is written for any document of a request
-        // carrying one.
+        // content that carries none of them identifies no document. A document
+        // whose content comes from inside the request while its metadata comes
+        // from outside it is a third bad request. Nothing is written for any
+        // document of a request carrying one of them.
         let mut keys: Vec<crate::state::DocumentKey> = Vec::with_capacity(input.documents.len());
         for (index, document) in input.documents.iter().enumerate() {
             let path = format!("documents[{index}].content");
@@ -322,6 +323,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             message: Some(crate::state::document_data_source_type_message(
                                 content_type,
                             )),
+                            field_list: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            // A document's content and its metadata are each discriminated by
+            // where they come FROM, and the two have to agree: content whose
+            // bytes travel in the request takes metadata that travels in the
+            // request too, so metadata naming a source outside it is refused
+            // (`crate::state::document_metadata_source_refusal`).
+            if let Some(message) = crate::state::document_metadata_source_refusal(document) {
+                return Err(
+                    IngestKnowledgeBaseDocumentsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(message),
                             field_list: None,
                         },
                     )

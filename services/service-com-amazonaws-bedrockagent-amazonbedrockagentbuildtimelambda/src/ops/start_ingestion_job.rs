@@ -16,6 +16,11 @@
 //! bound store did not take, is reported failed rather than indexed and named in
 //! the job's `failureReasons` (`crate::state::ingestion`).
 //!
+//! A data source whose documents are PUSHED in through
+//! `IngestKnowledgeBaseDocuments` has no source for the service to read, so no
+//! job is started over one: the request is refused as malformed
+//! ([`crate::state::pushed_documents_only_type`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -229,6 +234,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             let data_source_configuration = data_source.data_source_configuration.clone();
             let data_source_status = data_source.status;
+
+            // A data source whose documents are PUSHED into the knowledge base
+            // through the service's own document API has no source for the
+            // service to read them from, so there is no ingestion to begin for
+            // it at all: the request names a data source no job can ever run
+            // over, which is a bad request rather than a job. Judged on the
+            // STORED data source — the kind its documents come from is a
+            // property of the resource and not of this request — and before
+            // anything else about the request, so nothing is minted or
+            // remembered for one.
+            if let Some(data_source_type) =
+                crate::state::pushed_documents_only_type(&data_source_configuration)
+            {
+                return Err(StartIngestionJobErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::ingestion_unsupported_for_type_message(
+                            data_source_type,
+                        )),
+                        field_list: None,
+                    },
+                )
+                .into());
+            }
 
             // `clientToken` is an @idempotencyToken: a repeat of the same
             // request returns the job it already started rather than starting a

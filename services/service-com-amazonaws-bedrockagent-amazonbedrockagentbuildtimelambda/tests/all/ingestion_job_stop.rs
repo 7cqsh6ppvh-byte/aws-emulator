@@ -308,11 +308,13 @@ fn s3_data_source(name: &str) -> Value {
     })
 }
 
-/// A CUSTOM data source: its documents are pushed in rather than crawled.
-fn custom_data_source(name: &str) -> Value {
+/// A REDSHIFT_METADATA data source: a kind the model pairs with no connection
+/// member of its own, so a job over it reads a source this emulator enumerates
+/// nothing from.
+fn metadata_data_source(name: &str) -> Value {
     json!({
         "name": name,
-        "dataSourceConfiguration": { "type": "CUSTOM" },
+        "dataSourceConfiguration": { "type": "REDSHIFT_METADATA" },
     })
 }
 
@@ -325,8 +327,9 @@ async fn stopping_a_running_job_halts_it_short_of_complete() {
     let emulator = Emulator::new();
 
     // The rows differ along what the rule generalises over: the kind of data
-    // source the job ingests (crawled, pushed) and which optional members the
-    // start carried (none, a description, an `@idempotencyToken`).
+    // source the job ingests (one crawled from a bucket, one whose kind carries
+    // no connection member) and which optional members the start carried (none,
+    // a description, an `@idempotencyToken`).
     let cases: Vec<(&str, Value, Value)> = vec![
         (
             "a job over a crawled data source, started with its required members only",
@@ -334,8 +337,8 @@ async fn stopping_a_running_job_halts_it_short_of_complete() {
             json!({}),
         ),
         (
-            "a job over a pushed data source, started with a description",
-            custom_data_source("stop_custom_documents"),
+            "a job over a data source with no connection member, started with a description",
+            metadata_data_source("stop_metadata_documents"),
             json!({ "description": "the nightly crawl of the demo bucket" }),
         ),
         (
@@ -541,7 +544,7 @@ async fn stopping_a_job_nothing_holds_is_a_missing_resource() {
     let emulator = Emulator::new();
     let knowledge_base_id = emulator.knowledge_base("absent-stop-kb").await;
     let data_source_id = emulator
-        .data_source(&knowledge_base_id, custom_data_source("absent-stop-source"))
+        .data_source(&knowledge_base_id, metadata_data_source("absent-stop-source"))
         .await;
     let started = emulator
         .start_ingestion_job(&knowledge_base_id, &data_source_id, json!({}))
@@ -639,8 +642,8 @@ async fn a_stop_keeps_the_instant_the_job_started_and_stamps_the_halt() {
             json!({}),
         ),
         (
-            "a job over a pushed data source, started with a description",
-            custom_data_source("halt_stamp_documents"),
+            "a job over a data source with no connection member, started with a description",
+            metadata_data_source("halt_stamp_documents"),
             json!({ "description": "the run the caller changed its mind about" }),
         ),
         (
@@ -735,7 +738,7 @@ async fn a_stop_halts_only_the_job_its_triple_names() {
     let sibling_source = emulator
         .data_source(
             &first_knowledge_base,
-            custom_data_source("confined_sibling_source"),
+            metadata_data_source("confined_sibling_source"),
         )
         .await;
     let other_base_source = emulator

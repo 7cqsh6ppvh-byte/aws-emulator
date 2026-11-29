@@ -237,8 +237,9 @@ impl Emulator {
         created.string(&["knowledgeBase", "knowledgeBaseId"])
     }
 
-    /// Attach one CUSTOM data source to a knowledge base and report its minted
-    /// id.
+    /// Attach one REDSHIFT_METADATA data source to a knowledge base and report
+    /// its minted id: a kind that carries no connection member of its own and
+    /// that an ingestion job can be started over.
     async fn data_source(&self, case: &str, knowledge_base_id: &str, name: &str) -> String {
         let created = self
             .call(
@@ -246,7 +247,7 @@ impl Emulator {
                 &format!("/knowledgebases/{knowledge_base_id}/datasources/"),
                 Some(json!({
                     "name": name,
-                    "dataSourceConfiguration": { "type": "CUSTOM" },
+                    "dataSourceConfiguration": { "type": "REDSHIFT_METADATA" },
                 })),
             )
             .await;

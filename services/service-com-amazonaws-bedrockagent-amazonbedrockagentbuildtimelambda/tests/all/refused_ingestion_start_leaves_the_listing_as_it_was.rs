@@ -40,6 +40,22 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 const KB_ROLE: &str =
     "arn:aws:iam::000000000000:role/service-role/AmazonBedrockExecutionRoleForKnowledgeBase";
 
+/// An embedding model ARN matching the modelled `BedrockEmbeddingModelArn`.
+const EMBEDDING_MODEL: &str =
+    "arn:aws:bedrock:eu-west-1::foundation-model/amazon.titan-embed-text-v2:0";
+
+/// The vector store the self-managed knowledge base here binds to.
+const VECTOR_BUCKET: &str = "arn:aws:s3vectors:::bucket/refused-start-vectors";
+
+/// The index in [`VECTOR_BUCKET`] that store holds.
+const VECTOR_INDEX: &str = "refused-start-index";
+
+/// A `description` longer than the modelled `Description` member admits
+/// (`len 1..200`,
+/// `smithy_query(query="operation",operation="StartIngestionJob")`), so a start
+/// carrying it is refused as malformed before any job could be minted.
+const OVERLONG_DESCRIPTION_LENGTH: usize = 201;
+
 /// The fixed text of the `ConflictException` sentence a start refused on a data
 /// source whose status does not serve ingestion words; the data source's own
 /// `DataSourceStatus` and a period close it.
@@ -105,6 +121,15 @@ struct Emulator {
 impl Emulator {
     fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        // The self-managed knowledge base below binds to an S3 Vectors index,
+        // which `CreateKnowledgeBase` resolves in the service that owns it — so
+        // the index is created first, as a caller creates it first against AWS.
+        crate::vector_store_fixture::seed_index(
+            &engine,
+            VECTOR_BUCKET,
+            VECTOR_INDEX,
+            crate::vector_store_fixture::EMBEDDING_DIMENSION,
+        );
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
         router.register_service(EmulatedService::new(engine));
@@ -173,6 +198,41 @@ impl Emulator {
         created.string(&["knowledgeBase", "knowledgeBaseId"])
     }
 
+    /// Create the SELF-MANAGED knowledge base the rows that need an accepted
+    /// start attach their data source to, and report its minted id: a job is
+    /// begun only for a data source the service has a source to read, and the
+    /// kinds that carry one belong to a self-managed knowledge base.
+    async fn self_managed_knowledge_base(&self, case: &str, name: &str) -> String {
+        let created = self
+            .call(
+                "PUT",
+                "/knowledgebases/",
+                Some(json!({
+                    "name": name,
+                    "roleArn": KB_ROLE,
+                    "knowledgeBaseConfiguration": {
+                        "type": "VECTOR",
+                        "vectorKnowledgeBaseConfiguration": {
+                            "embeddingModelArn": EMBEDDING_MODEL,
+                        },
+                    },
+                    "storageConfiguration": {
+                        "type": "S3_VECTORS",
+                        "s3VectorsConfiguration": {
+                            "vectorBucketArn": VECTOR_BUCKET,
+                            "indexName": VECTOR_INDEX,
+                        },
+                    },
+                })),
+            )
+            .await;
+        assert_eq!(
+            created.status, 202,
+            "case {case}: expected CreateKnowledgeBase -> 202, got {created:?}"
+        );
+        created.string(&["knowledgeBase", "knowledgeBaseId"])
+    }
+
     /// Attach one data source to a knowledge base and report its minted id.
     async fn data_source(&self, case: &str, knowledge_base_id: &str, request: Value) -> String {
         let created = self
@@ -187,26 +247,6 @@ impl Emulator {
             "case {case}: expected CreateDataSource -> 200, got {created:?}"
         );
         created.string(&["dataSource", "dataSourceId"])
-    }
-
-    async fn update_data_source(
-        &self,
-        case: &str,
-        knowledge_base_id: &str,
-        data_source_id: &str,
-        request: Value,
-    ) {
-        let updated = self
-            .call(
-                "PUT",
-                &format!("/knowledgebases/{knowledge_base_id}/datasources/{data_source_id}"),
-                Some(request),
-            )
-            .await;
-        assert_eq!(
-            updated.status, 200,
-            "case {case}: expected UpdateDataSource -> 200, got {updated:?}"
-        );
     }
 
     /// The status a read of the data source reports for it.
@@ -259,13 +299,25 @@ impl Emulator {
     /// `StartIngestionJob`, exactly as a client sends it — whatever the service
     /// answers.
     async fn start(&self, knowledge_base_id: &str, data_source_id: &str) -> Answer {
+        self.start_with(knowledge_base_id, data_source_id, json!({}))
+            .await
+    }
+
+    /// `StartIngestionJob` carrying `request`, exactly as a client sends it —
+    /// whatever the service answers.
+    async fn start_with(
+        &self,
+        knowledge_base_id: &str,
+        data_source_id: &str,
+        request: Value,
+    ) -> Answer {
         self.call(
             "PUT",
             &format!(
                 "/knowledgebases/{knowledge_base_id}/datasources/{data_source_id}\
                  /ingestionjobs/"
             ),
-            Some(json!({})),
+            Some(request),
         )
         .await
     }
@@ -322,22 +374,20 @@ impl Emulator {
     }
 }
 
-/// A `MANAGED_KNOWLEDGE_BASE_CONNECTOR` data source whose connector names NO
-/// source outside the service — its documents are pushed in through the
-/// service's own document API — so it is ready for ingestion as soon as it is
-/// stored.
+/// A data source of a SELF-MANAGED knowledge base whose documents the service
+/// crawls from a source of its own, which is what a job is begun for: it is
+/// ready for ingestion as soon as it is stored, there being no connection for
+/// the service to bring up for it.
 ///
-/// Source: the `DataSourceConfiguration` and
-/// `ManagedKnowledgeBaseConnectorConfiguration` structures of this service's
-/// Smithy model (`smithy_query(query="shape",shape="DataSourceConfiguration")`).
-fn connector_over_no_external_source(name: &str) -> Value {
+/// Source: the `DataSourceType` enum and the `DataSourceConfiguration` and
+/// `S3DataSourceConfiguration` structures of this service's Smithy model
+/// (`smithy_query(query="shape",shape="DataSourceType,DataSourceConfiguration")`).
+fn crawled_data_source(name: &str) -> Value {
     json!({
         "name": name,
         "dataSourceConfiguration": {
-            "type": "MANAGED_KNOWLEDGE_BASE_CONNECTOR",
-            "managedKnowledgeBaseConnectorConfiguration": {
-                "connectorParameters": { "type": "CUSTOM", "version": "1" },
-            },
+            "type": "S3",
+            "s3Configuration": { "bucketArn": "arn:aws:s3:::refused-start-docs" },
         },
     })
 }
@@ -347,7 +397,9 @@ fn connector_over_no_external_source(name: &str) -> Value {
 /// data source can serve ingestion, so it does not serve ingestion once the
 /// clock has settled the outcome of bringing it up.
 ///
-/// Source: as [`connector_over_no_external_source`].
+/// Source: the `DataSourceConfiguration` and
+/// `ManagedKnowledgeBaseConnectorConfiguration` structures of this service's
+/// Smithy model (`smithy_query(query="shape",shape="DataSourceConfiguration")`).
 fn connector_over_an_external_source(name: &str) -> Value {
     json!({
         "name": name,
@@ -434,52 +486,51 @@ async fn the_listing_enumerates_only_the_starts_the_service_accepted() {
 
     // Row 2 — one accepted start already in the listing: the job that
     // acceptance minted is what the listing reports, by the id it answered
-    // with.
+    // with. A job is begun only for a data source the service has a source to
+    // read, so this row's pair is a crawled data source of a self-managed
+    // knowledge base.
     let case = "a data source ready for ingestion";
-    let ready = emulator
-        .data_source(
-            case,
-            &knowledge_base_id,
-            connector_over_no_external_source("refused-start-ready"),
-        )
+    let crawled_kb = emulator
+        .self_managed_knowledge_base(case, "refused-start-crawled-kb")
         .await;
-    let started = emulator.start(&knowledge_base_id, &ready).await;
+    let ready = emulator
+        .data_source(case, &crawled_kb, crawled_data_source("refused-start-ready"))
+        .await;
+    let started = emulator.start(&crawled_kb, &ready).await;
     assert_eq!(
         started.status, 202,
         "case {case}: expected StartIngestionJob -> 202, got {started:?}"
     );
     let accepted = started.string(&["ingestionJob", "ingestionJobId"]);
     assert_eq!(
-        emulator
-            .listed_job_ids(case, &knowledge_base_id, &ready)
-            .await,
+        emulator.listed_job_ids(case, &crawled_kb, &ready).await,
         vec![accepted.clone()],
         "case {case}: the accepted start is the one job the listing enumerates"
     );
 
-    // An update that stores a configuration whose connection has to be brought
-    // up moves this data source out of the status that serves ingestion, so the
-    // next start is refused — and the listing still reports exactly the job the
-    // earlier acceptance minted.
-    let case = "a data source an update moved out of the status that serves ingestion, \
-                one start accepted";
-    emulator
-        .update_data_source(
-            case,
-            &knowledge_base_id,
+    // Row 3 — a start the service refuses as malformed over the SAME pair: the
+    // request is answered the modelled validation refusal and no second job is
+    // minted, so the listing still reports exactly the job the earlier
+    // acceptance left behind.
+    let case = "a start refused as malformed, one start accepted";
+    let refused = emulator
+        .start_with(
+            &crawled_kb,
             &ready,
-            connector_over_an_external_source("refused-start-ready"),
+            json!({ "description": "d".repeat(OVERLONG_DESCRIPTION_LENGTH) }),
         )
         .await;
-    let status = emulator
-        .data_source_settled_outside_ready(case, &knowledge_base_id, &ready)
-        .await;
-    let refused = emulator.start(&knowledge_base_id, &ready).await;
-    assert_blocked_by_status(case, &status, &refused);
     assert_eq!(
-        emulator
-            .listed_job_ids(case, &knowledge_base_id, &ready)
-            .await,
+        refused.status, 400,
+        "case {case}: expected HTTP 400, got {refused:?}"
+    );
+    assert_eq!(
+        refused.error_type_header.as_deref(),
+        Some("ValidationException"),
+        "case {case}: expected x-amzn-errortype: ValidationException, got {refused:?}"
+    );
+    assert_eq!(
+        emulator.listed_job_ids(case, &crawled_kb, &ready).await,
         vec![accepted],
         "case {case}: the refused start persisted no job, so the listing still enumerates \
          only the accepted one"

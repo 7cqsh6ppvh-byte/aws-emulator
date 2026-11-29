@@ -192,6 +192,10 @@ mod pushed_documents;
 /// how a refusal of a batch outside that bound quotes the documents it carried.
 mod document_batch;
 
+/// Where one pushed document's content and its metadata have to come from the same
+/// kind of place, and the refusal a document whose two sources disagree gets.
+mod inline_document_metadata;
+
 /// The service role a knowledge base acts as, resolved against the account's own
 /// IAM records.
 mod service_role;
@@ -240,6 +244,7 @@ pub use document_batch::*;
 pub use flow_aliases::*;
 pub use flow_listing::*;
 pub use ingestion::*;
+pub use inline_document_metadata::*;
 pub use ingestion_job_listing::*;
 pub use ingestion_record::*;
 pub use knowledge_base_names::*;
