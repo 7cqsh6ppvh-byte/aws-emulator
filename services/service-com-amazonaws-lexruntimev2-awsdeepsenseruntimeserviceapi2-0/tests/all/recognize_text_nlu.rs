@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::harness::Emulator;
+use crate::harness::{bot_alias_not_valid, Emulator, LOCALE_NOT_VALID};
 
 /// An IAM role ARN satisfying the modelled `RoleArn` shape
 /// (len 32..2048, pattern `^arn:aws:iam::[0-9]{12}:role/.*$`).
@@ -864,11 +864,6 @@ async fn the_resolution_strategy_decides_what_an_answer_resolves_to() {
 /// locale is built.
 #[tokio::test]
 async fn a_turn_addressed_to_a_locale_with_no_built_model_is_refused() {
-    /// What Amazon Lex V2 says when the bot and locale a turn addresses have no
-    /// model it can serve. Fixed text: it names neither the bot nor the locale.
-    const NOT_VALID: &str = "The provided BotId/BotLocale combination is not valid. Please \
-                             update the BotId/BotLocale combination and retry your request.";
-
     let emulator = Emulator::new();
     // Authored but NOT built: a locale leaves `Creating` for `NotBuilt`, the
     // status AWS documents for one that "was saved but not built".
@@ -904,8 +899,8 @@ async fn a_turn_addressed_to_a_locale_with_no_built_model_is_refused() {
     // address refusals are worded differently: a `botId`/`botAliasId` pair that
     // resolves to no alias names both ids, while a locale with no built model
     // carries the fixed BotId/BotLocale sentence. The READ of that session
-    // resolves no address at all — it reports the session held under the four
-    // labels — so on every row it carries the absent-session sentence instead.
+    // resolves the same address first, so on every row it is refused with the
+    // same sentence as the turn.
     let rows: Vec<(&str, String, String)> = vec![
         (
             "the bot's own locale, never built",
@@ -913,7 +908,7 @@ async fn a_turn_addressed_to_a_locale_with_no_built_model_is_refused() {
                 "/bots/{}/botAliases/{}/botLocales/{}/sessions/unbuilt",
                 bot.bot_id, bot.bot_alias_id, bot.locale_id
             ),
-            NOT_VALID.to_string(),
+            LOCALE_NOT_VALID.to_string(),
         ),
         (
             "a bot id nothing was ever created for",
@@ -921,10 +916,7 @@ async fn a_turn_addressed_to_a_locale_with_no_built_model_is_refused() {
                 "/bots/ZZZZZZZZZZ/botAliases/{}/botLocales/{}/sessions/unbuilt",
                 bot.bot_alias_id, bot.locale_id
             ),
-            format!(
-                "ZZZZZZZZZZ/{} is not a valid BotId/BotAliasId combination.",
-                bot.bot_alias_id
-            ),
+            bot_alias_not_valid("ZZZZZZZZZZ", &bot.bot_alias_id),
         ),
         (
             "an alias id the bot does not have",
@@ -932,10 +924,7 @@ async fn a_turn_addressed_to_a_locale_with_no_built_model_is_refused() {
                 "/bots/{}/botAliases/NOSUCHALIAS/botLocales/{}/sessions/unbuilt",
                 bot.bot_id, bot.locale_id
             ),
-            format!(
-                "{}/NOSUCHALIAS is not a valid BotId/BotAliasId combination.",
-                bot.bot_id
-            ),
+            bot_alias_not_valid(&bot.bot_id, "NOSUCHALIAS"),
         ),
         (
             "a locale id the bot has no locale for",
@@ -943,7 +932,7 @@ async fn a_turn_addressed_to_a_locale_with_no_built_model_is_refused() {
                 "/bots/{}/botAliases/{}/botLocales/de_DE/sessions/unbuilt",
                 bot.bot_id, bot.bot_alias_id
             ),
-            NOT_VALID.to_string(),
+            LOCALE_NOT_VALID.to_string(),
         ),
     ];
 
@@ -973,21 +962,20 @@ async fn a_turn_addressed_to_a_locale_with_no_built_model_is_refused() {
             refused.json()
         );
 
-        // The read reports the SESSION held under those labels, and the refused
-        // turn started none, so on every row it is the absent session that is
-        // reported — never the address, which a read does not resolve.
+        // The read resolves the same address, and this one names no model the
+        // runtime can serve, so it is refused exactly as the turn was — the
+        // absent session is a condition no caller reached here.
         let read = emulator.send("GET", path, None).await;
         assert_eq!(
             read.status, 404,
-            "case {case:?}: the read of a session nothing started is refused too, got {} {:?}",
+            "case {case:?}: the read of an address with no model is refused too, got {} {:?}",
             read.status,
             String::from_utf8_lossy(&read.body)
         );
-        let absent = "The session for user unbuilt doesn\u{2019}t exist or has expired.";
         assert_eq!(
             at(&read.json(), "/message").as_deref(),
-            Some(absent),
-            "case {case:?}: expected the read refused with {absent:?}, got {:?}",
+            Some(expected_message.as_str()),
+            "case {case:?}: expected the read refused with {expected_message:?}, got {:?}",
             read.json()
         );
     }

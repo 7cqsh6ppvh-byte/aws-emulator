@@ -4,15 +4,14 @@
 //! end over HTTP.
 //!
 //! The rule under test: a session call names a bot, an alias of that bot, a
-//! locale of the version the alias points at and a session id. A call that
-//! INTERPRETS an utterance or SEEDS a dialog state needs the bot's own built
-//! model, so it resolves that address first and refuses it as the address — an
-//! alias id that is no alias of that bot, or a locale that version cannot serve,
-//! is the modelled 404 in Amazon Lex V2's own words for the condition it hit. The
-//! two calls that only REPORT or REMOVE the session held under those labels
-//! resolve no address: the session is stored under the whole address, so a lookup
-//! that finds none is reported as the session that is not there, whichever label
-//! of the address names nothing.
+//! locale of the version the alias points at and a session id, and EVERY one of
+//! the five resolves that address against the control plane before it touches the
+//! session store — an alias id that is no alias of that bot, or a locale that
+//! version cannot serve, is the modelled 404 in Amazon Lex V2's own words for the
+//! condition it hit, whether the call interprets an utterance, seeds a dialog
+//! state, reports the session or removes it. Only once the address resolves is
+//! the session itself the subject: one nothing stored there is reported as the
+//! session that is not there.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -20,7 +19,7 @@
 //!   under, a well-formed `botAliasId` the bot does not have, an alias of ANOTHER
 //!   bot, a locale the bot has no record for, and a locale that was created but
 //!   never built — beside the fully resolving address as the control;
-//! * every operation the four labels address, on both sides of that rule;
+//! * every operation the four labels address;
 //! * the `sessionId` the absent-session sentence names, over the forms
 //!   `SessionId` admits (`smithy_query(query="shape",shape="SessionId")`:
 //!   `@length 2..100`, pattern `^[0-9a-zA-Z._:-]+$`) — at both ends of its length
@@ -34,24 +33,16 @@
 use bytes::Bytes;
 use serde_json::{json, Value};
 
-use crate::harness::{session_absent, session_id_forms as session_ids, Emulator, TEST_ALIAS};
+use crate::harness::{
+    bot_alias_not_valid as alias_not_valid, session_absent, session_id_forms as session_ids,
+    Emulator, LOCALE_NOT_VALID, TEST_ALIAS,
+};
 
 /// The locale the bots under test are built in.
 const LOCALE: &str = "en_US";
 
 /// The text `requestContentType` `RecognizeUtterance` accepts.
 const TEXT_REQUEST_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
-
-/// What Amazon Lex V2 answers a call addressed to a bot and locale whose model it
-/// cannot serve. Entirely fixed text: it names neither the bot nor the locale.
-const LOCALE_NOT_VALID: &str = "The provided BotId/BotLocale combination is not valid. \
-     Please update the BotId/BotLocale combination and retry your request.";
-
-/// The sentence a `botId`/`botAliasId` pair that is no alias of that bot earns:
-/// the two ids the request carried, then fixed text.
-fn alias_not_valid(bot_id: &str, bot_alias_id: &str) -> String {
-    format!("{bot_id}/{bot_alias_id} is not a valid BotId/BotAliasId combination.")
-}
 
 /// One operation addressed to a session: the two that report or remove it, the
 /// one that seeds it, and the two encodings of one turn. Every row of the table
@@ -134,10 +125,9 @@ fn session_calls() -> [Call; 5] {
 }
 
 /// RULE: an address that resolves to no alias of the bot, or to a locale the
-/// alias's version cannot serve, is refused as the ADDRESS by the three calls
-/// that interpret an utterance or seed a dialog state, while the read and the
-/// delete report the session held under those labels — which nothing stored, so
-/// they state the absent session.
+/// alias's version cannot serve, is refused as the ADDRESS by every call the four
+/// labels address — the read and the delete included, since a conversation the
+/// runtime cannot serve has no session to report or remove.
 #[tokio::test]
 async fn every_session_call_refuses_an_address_that_resolves_to_nothing() {
     let emulator = Emulator::new();
@@ -236,13 +226,11 @@ async fn every_session_call_refuses_an_address_that_resolves_to_nothing() {
                 "case {case}: expected ResourceNotFoundException, got {:?}",
                 reply.error_type()
             );
-            // The read and the delete report the SESSION held under the labels,
-            // which is absent here; the other three resolve the address and are
-            // refused as the address.
-            let expected = match call.answers_from_a_stored_session() {
-                true => session_absent(&session_id),
-                false => expected.clone(),
-            };
+            // Every one of the five resolves the address, so each carries the
+            // sentence for the condition the ADDRESS hit — never the
+            // absent-session sentence, which states a condition this request
+            // never reached.
+            let expected = expected.as_str();
             let message = reply.error_message();
             assert_eq!(
                 message, expected,
@@ -250,7 +238,9 @@ async fn every_session_call_refuses_an_address_that_resolves_to_nothing() {
             );
 
             // The refusal had no effect: the same session id on the bot's own
-            // resolving address is still absent.
+            // resolving address is still absent — and there the absent-session
+            // sentence is what answers, which is what tells the two refusals
+            // apart.
             let read = emulator
                 .send("GET", &bot.session_path(&session_id), None)
                 .await;

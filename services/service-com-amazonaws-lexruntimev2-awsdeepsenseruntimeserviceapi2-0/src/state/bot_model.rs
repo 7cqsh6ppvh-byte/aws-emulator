@@ -18,11 +18,13 @@
 //! actually built.
 //!
 //! Resolving the ADDRESS — the bot/alias pair and the locale behind it — is the
-//! other half of the same reading, and every operation that interprets an
-//! utterance or seeds a dialog state resolves it here ([`built_locale`]). The two
-//! operations that only report or remove the session held under those labels
-//! resolve no address at all: the session is stored under the whole address, so a
-//! lookup that finds none is the answer they owe.
+//! other half of the same reading, and EVERY operation addressed by the four
+//! session labels resolves it here before it touches the session store: the ones
+//! that interpret an utterance or seed a dialog state need the model that comes
+//! with it ([`built_locale`]), while the ones that only report or remove the
+//! session held under those labels need the address alone
+//! ([`servable_address`]). An address naming no alias of that bot, or a locale
+//! that version cannot serve, is refused AS the address by all of them.
 
 use crate::ops::types::{Button, ImageResponseCard, Message, Value};
 use crate::state::FALLBACK_INTENT;
@@ -393,6 +395,27 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
         nlu_intent_confidence_threshold,
         intents,
     })
+}
+
+/// The ADDRESS the four session labels name, resolved against the control
+/// plane's store and nothing more: the bot/alias pair, then that version's
+/// locale, exactly as [`built_locale`] resolves them before it reads the model a
+/// turn is interpreted against.
+///
+/// This is what an operation that needs no model behind the address calls — one
+/// that reports or removes the session held under those labels — so that the
+/// same four labels resolve to the same answer whichever operation carries them.
+pub fn servable_address<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    bot_id: &str,
+    bot_alias_id: &str,
+    locale_id: &str,
+) -> Result<(), LocaleUnavailable> {
+    let control_plane =
+        lexmodels::state::service_state(engine).ok_or(LocaleUnavailable::StoreUnavailable)?;
+    let mut control_plane = control_plane.lock();
+    servable_version(&mut control_plane, bot_id, bot_alias_id, locale_id)?;
+    Ok(())
 }
 
 /// The bot version the addressed pair resolves to, once that version's locale is

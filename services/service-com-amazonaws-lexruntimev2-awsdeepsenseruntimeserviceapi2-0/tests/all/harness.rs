@@ -66,6 +66,22 @@ pub(crate) fn session_absent(session_id: &str) -> String {
     format!("The session for user {session_id} doesn\u{2019}t exist or has expired.")
 }
 
+/// How this runtime words an address whose `botId`/`botAliasId` pair is no alias
+/// of that bot: the two ids the request carried, then fixed text.
+///
+/// Held here with [`locale_not_valid`] and [`session_absent`] because every
+/// suite that drives a session address asserts these THREE sentences against one
+/// another, and a wording that drifted between the suites would assert nothing.
+pub(crate) fn bot_alias_not_valid(bot_id: &str, bot_alias_id: &str) -> String {
+    format!("{bot_id}/{bot_alias_id} is not a valid BotId/BotAliasId combination.")
+}
+
+/// How this runtime words an address whose locale has no model it can serve:
+/// entirely fixed text, naming neither the bot nor the locale. See
+/// [`bot_alias_not_valid`] for why it lives here.
+pub(crate) const LOCALE_NOT_VALID: &str = "The provided BotId/BotLocale combination is not valid. \
+     Please update the BotId/BotLocale combination and retry your request.";
+
 /// Every `sessionId` form a suite drives a session address with, and what makes
 /// each different from the others.
 ///

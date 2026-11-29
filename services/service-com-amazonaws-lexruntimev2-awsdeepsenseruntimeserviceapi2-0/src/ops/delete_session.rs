@@ -5,14 +5,16 @@
 //! Removes the stored session addressed by the four `@httpLabel` values and
 //! echoes the four back. A later `GetSession` for that key is a 404.
 //!
-//! What this operation resolves is the SESSION held under those four labels, and
-//! nothing else: a session is stored under the whole address, so a delete that
-//! finds none removes nothing and is reported as the session that is not there —
-//! whichever label of the address names nothing — with the sentence Amazon Lex V2
-//! states an absent session in ([`crate::state::session_not_found_message`]). The
-//! three calls that interpret an utterance or seed a dialog state need the bot's
-//! own built model and so resolve the address; removing the session held at an
-//! address does not.
+//! The ADDRESS comes first: "if you specify a bot or alias ID that doesn't
+//! exist", and "if the locale doesn't exist in the bot, or if the locale hasn't
+//! been enables for the alias", are failure conditions of this operation, so the
+//! bot/alias pair and the locale behind them are resolved against the control
+//! plane ([`crate::state::bot_model::servable_address`]) before the session store
+//! is touched, and an address this runtime cannot serve is refused AS the address
+//! in Amazon Lex V2's own words for the condition hit. Only once the address
+//! resolves is the session itself the subject: one that is not stored there
+//! removes nothing and is the sentence Amazon Lex V2 states an absent session in
+//! ([`crate::state::session_not_found_message`]).
 //!
 //! ## Shape of an operation
 //!
@@ -92,8 +94,34 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::bot_model::{servable_address, AddressRefused, LocaleUnavailable};
 use crate::state::SessionKey;
 use std::time::SystemTime;
+
+/// The bot alias and locale this session is addressed to hold nothing this
+/// runtime can serve, so there is no conversation at that address to remove —
+/// the same two refusals every sibling addressed by the same four labels gives,
+/// worded as Amazon Lex V2 words each: an alias id that is not an alias of that
+/// bot resolves to nothing, while a locale that was never built (or that the
+/// control plane has since dropped) has no runtime model.
+fn locale_unavailable(
+    error: LocaleUnavailable,
+    bot_id: &str,
+    bot_alias_id: &str,
+) -> DeleteSessionError {
+    match error.refusal(bot_id, bot_alias_id) {
+        AddressRefused::NotFound(message) => {
+            DeleteSessionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message,
+            })
+            .into()
+        }
+        AddressRefused::Internal(message) => {
+            DeleteSessionErrorModeled::InternalServerException(InternalServerException { message })
+                .into()
+        }
+    }
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -176,6 +204,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // A session is a conversation with ONE bot alias in one locale, so the
+        // address is resolved before the store is touched: a bot or alias id
+        // that does not exist, and a locale that does not exist in the bot or
+        // was never built for it, are this operation's own failure conditions,
+        // and a delete addressed that way removes nothing.
+        servable_address(
+            &*self.engine,
+            &input.bot_id,
+            &input.bot_alias_id,
+            &input.locale_id,
+        )
+        .map_err(|error| locale_unavailable(error, &input.bot_id, &input.bot_alias_id))?;
+
         let key = SessionKey::new(
             &input.bot_id,
             &input.bot_alias_id,
@@ -183,11 +224,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.session_id,
         );
 
-        // Deleting a session that is not there — or one the clock has already
-        // expired — removes nothing, so it is the modelled 404 rather than a
-        // success that claims a removal, and that is the answer for every address
-        // nothing is stored under, since the session is held under the whole
-        // address.
+        // The address resolves, so what is left to resolve is the session: one
+        // that is not there — or one the clock has already expired — removes
+        // nothing, so it is the modelled 404 rather than a success that claims a
+        // removal.
         if state
             .lock()
             .remove_session(&key, SystemTime::now())

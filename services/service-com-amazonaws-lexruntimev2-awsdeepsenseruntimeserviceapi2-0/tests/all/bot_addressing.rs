@@ -11,16 +11,15 @@
 //! The rules under test, each over a TABLE of inputs rather than one recorded
 //! request:
 //!
-//! 1. A call addressed by the four session labels that needs the bot's built
-//!    model (`PutSession`, `RecognizeText`, `RecognizeUtterance`)
+//! 1. Every call addressed by the four session labels (`GetSession`,
+//!    `DeleteSession`, `PutSession`, `RecognizeText`, `RecognizeUtterance`)
 //!    resolves the bot ADDRESS behind those labels before it touches the session
 //!    store: the `botId`/`botAliasId` PAIR and the addressed locale are resolved
 //!    against the control plane, so an alias that is not an alias of that bot,
 //!    and a locale the alias's version cannot serve, are refused with HTTP 404
 //!    `ResourceNotFoundException` in AWS's own words — and the refusal has no
-//!    effect, so no session comes into existence. `GetSession` and
-//!    `DeleteSession` resolve the SESSION held under those labels instead, and
-//!    report its absence. The whole
+//!    effect, so no session comes into existence and none that exists is
+//!    removed. The whole
 //!    rule is asserted over its own table in `session_address_resolution.rs`.
 //! 2. A `sessionState` seeded by `PutSession` names resources the resolved
 //!    locale defines: an intent it does not declare, or an elicited slot that
@@ -38,8 +37,9 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 
 use crate::harness::{
-    session_absent as session_not_found, Bot, Emulator, CLOSING_MESSAGE, CONFIRMATION_PROMPT,
-    DRAFT, INTENT, SLOT, SLOT_PROMPT, TEST_ALIAS,
+    bot_alias_not_valid as alias_not_valid, session_absent as session_not_found, Bot, Emulator,
+    CLOSING_MESSAGE, CONFIRMATION_PROMPT, DRAFT, INTENT, LOCALE_NOT_VALID, SLOT, SLOT_PROMPT,
+    TEST_ALIAS,
 };
 
 /// The text `requestContentType` `RecognizeUtterance` accepts.
@@ -48,11 +48,6 @@ const TEXT_REQUEST_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 /// The intent every locale is created with, which the control plane adds to a
 /// locale as it creates it.
 const FALLBACK_INTENT: &str = "FallbackIntent";
-
-/// What the sentence for a locale that has no built model is: entirely fixed
-/// text, so it is the same for every bot and every locale.
-const LOCALE_NOT_VALID: &str = "The provided BotId/BotLocale combination is not valid. \
-     Please update the BotId/BotLocale combination and retry your request.";
 
 /// One operation addressed to a session: `PutSession`, which seeds a session's
 /// dialog state, the two encodings of one turn, and the two operations that read
@@ -141,12 +136,6 @@ fn session_calls() -> [Call; 5] {
         Call::RecognizeText,
         Call::RecognizeUtterance,
     ]
-}
-
-/// The sentence AWS states for a `botId`/`botAliasId` pair that is not one of
-/// its bot's: the two ids from the request, then fixed text.
-fn alias_not_valid(bot_id: &str, bot_alias_id: &str) -> String {
-    format!("{bot_id}/{bot_alias_id} is not a valid BotId/BotAliasId combination.")
 }
 
 /// Seed the session the path addresses with `PutSession`, so a call that answers
@@ -258,14 +247,9 @@ async fn a_call_is_refused_unless_the_bot_alias_pair_resolves() {
                 reply.error_type()
             );
             let message = reply.error_message();
-            // The three calls that interpret an utterance or seed a dialog state
-            // resolve the pair, so they carry the PAIR's own sentence; the read
-            // and the delete report the session held under the labels, and
-            // nothing stored one here.
-            let expected = match call.needs_a_stored_session() {
-                true => session_not_found(&session_id),
-                false => alias_not_valid(bot_id, bot_alias_id),
-            };
+            // Every one of the five resolves the pair, so each carries the
+            // PAIR's own sentence.
+            let expected = alias_not_valid(bot_id, bot_alias_id);
             assert_eq!(
                 message, expected,
                 "case {case:?} on {}: expected {expected:?}, got {message:?}",
@@ -357,14 +341,9 @@ async fn a_call_is_refused_until_the_locale_is_built() {
                 call.name(),
                 reply.error_type()
             );
-            // The three calls that interpret an utterance or seed a dialog state
-            // resolve the locale behind the labels, so they are refused as the
-            // ADDRESS; the read and the delete report the session held under the
-            // labels, and none of these rows holds one.
-            let expected = match call.needs_a_stored_session() {
-                true => session_not_found(&session_id),
-                false => LOCALE_NOT_VALID.to_string(),
-            };
+            // Every one of the five resolves the locale behind the labels, so
+            // each is refused as the ADDRESS, with the locale's own sentence.
+            let expected = LOCALE_NOT_VALID.to_string();
             let message = reply.error_message();
             assert_eq!(
                 message, expected,
@@ -433,10 +412,9 @@ async fn a_call_is_refused_until_the_locale_is_built() {
 
 /// Rule 1, after the fact: once the control plane drops the locale a session was
 /// stored in, that address resolves to no locale this runtime can serve, so every
-/// call that needs the bot's built model is refused as the ADDRESS; the session
-/// the runtime stored is left exactly as it was, and the read — which resolves
-/// the session held under the labels rather than the address — still reports it,
-/// before and after the locale is built again.
+/// call the four labels address is refused as the ADDRESS — the read and the
+/// delete included; the session the runtime stored is left exactly as it was, and
+/// is reported again once the locale is built back.
 #[tokio::test]
 async fn a_stored_session_outlives_the_control_plane_dropping_its_locale() {
     let (emulator, bot) = Emulator::with_bot().await;
@@ -486,11 +464,10 @@ async fn a_stored_session_outlives_the_control_plane_dropping_its_locale() {
     );
 
     // The address now resolves to no locale the runtime can serve, so every call
-    // that needs the bot's built model is refused with the locale's own sentence.
+    // the four labels address is refused with the locale's own sentence — the
+    // read and the delete included: there is no conversation at an address this
+    // runtime cannot serve.
     for call in session_calls() {
-        if call.needs_a_stored_session() {
-            continue;
-        }
         let reply = call.send(&emulator, &path).await;
         assert_eq!(
             reply.status,
@@ -514,27 +491,6 @@ async fn a_stored_session_outlives_the_control_plane_dropping_its_locale() {
             call.name()
         );
     }
-
-    // And the READ still reports the session while the locale is dropped: the
-    // session is held under the four labels, so what it reports is the stored
-    // conversation, untouched by the control plane's delete.
-    let while_dropped = emulator.send("GET", &path, None).await;
-    assert_eq!(
-        while_dropped.status,
-        200,
-        "the stored session is reported while the locale is dropped, got {} {:?}",
-        while_dropped.status,
-        String::from_utf8_lossy(&while_dropped.body)
-    );
-    assert_eq!(
-        while_dropped
-            .json()
-            .pointer("/sessionState/sessionAttributes/marker")
-            .and_then(Value::as_str),
-        Some("kept"),
-        "the read reports the session the seed stored, got {:?}",
-        while_dropped.json()
-    );
 
     // Built again, and the session is exactly as it was left: none of the
     // refused calls touched the store.
