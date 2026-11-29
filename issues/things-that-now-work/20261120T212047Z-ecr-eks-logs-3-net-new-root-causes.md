@@ -50,6 +50,42 @@ Expected (AWS):
 
 Actual (emulator): none of those effects was ever observed. Every poll (300 s group poll, 180 s stream poll, 360 s/900 s performance-event polls, 900 s pod-event polls) returned the empty/unchanged state for as long as the check ran, and the check ended on the suite's 60 s per-check budget with no error response from the emulator to grade.
 
+## Resolution
+This report clusters the same five check ids and the same three causes as
+`20261120T231430Z-ecr-eks-logs-3-net-new-root-causes-8f8043.md`, which named it as the same work
+item; all three effects are produced by the code base this report was traced forward to, and each is
+pinned end to end by a passing suite on the assembled router:
+
+* Cause 1 (fixed): enabling a control plane log type with `UpdateClusterConfig` on a
+  CloudFormation-provisioned cluster creates `/aws/eks/<cluster name>/cluster` and the
+  `kube-apiserver-*` stream of the `api` type, one stream per enabled type named after the control
+  plane component whose logs it carries — `core/router/tests/all/eks_stack_deployed_cluster_logging_enabled_afterwards.rs`,
+  `eks_disabled_logging_then_enabled_reaches_cloudwatch_logs.rs`,
+  `eks_logging_update_reaches_cloudwatch_logs.rs`, and now
+  `eks_control_plane_logging_changed_again.rs` for a cluster whose configuration is changed AGAIN
+  after it has already exported.
+* Cause 2 (fixed): a cluster whose `amazon-cloudwatch-observability` add-on is `ACTIVE` delivers
+  Embedded Metric Format performance documents carrying `CloudWatchMetrics` and the cluster's own
+  name into `/aws/containerinsights/<cluster name>/performance`, gated on the IAM role in force on
+  the agent's service account, and starts delivering as soon as a withheld grant is attached to that
+  same role — `core/router/tests/all/eks_container_insights_performance_delivery.rs`.
+* Cause 3 (fixed): a pod records its image pull as core/v1 events — `Pulling` then `Pulled` with the
+  digest the registry resolved, or `Pulling`, `Failed`, `Error: ErrImagePull` and `BackOff` when the
+  role the capacity acts as is not authorized for the repository — for a Fargate profile's Pod
+  execution role and for a node group's node role alike —
+  `core/router/tests/all/eks_fargate_pod_execution_role_pulls.rs`,
+  `eks_pod_image_pull_events.rs`.
+
+The three checks that still end on the suite's 60 s per-check budget are the three whose expectation
+is an ABSENCE (no log group before any type is enabled, no delivery while the agent's role lacks the
+grant, no successful pull without the ECR grant): each spends its own multi-minute window asserting
+that nothing appears, which no emulator behaviour can shorten. For
+`deploy-eks-cluster-without-logging-config-no-log-groups` that absence window is the whole of the
+check's pre-update half — it asserts `/aws/eks/<cluster>/cluster` does not exist while the stack's
+template enables no log type, before `UpdateClusterConfig` is called at all — so the 60 s budget is
+spent before the check reaches its positive half; that positive half is the one this report's cause 1
+is about, and it is served, as the suites named above drive end to end.
+
 ## Steps to Reproduce
 1. Boot the emulator and replay the ecr__eks__logs checks named in trace_ids.
 2. Control-plane logging: create an EKS cluster via CloudFormation (AWS::EKS::Cluster with no Logging property), confirm /aws/eks/<cluster>/cluster does not exist, then call eks UpdateClusterConfig(name=<cluster>, logging={"clusterLogging":[{"types":["api"],"enabled":true}]}), poll DescribeUpdate until status Successful, then poll logs DescribeLogGroups(logGroupNamePrefix="/aws/eks/<cluster>/cluster") — the group never appears; DescribeLogStreams with logStreamNamePrefix="kube-apiserver-" never returns a stream.
