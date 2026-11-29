@@ -78,6 +78,7 @@ async fn comment_on(fixture: &Fixture, content: &str) -> String {
             "repositoryName": fixture.repository,
             "afterCommitId": fixture.after_commit,
             "content": content,
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;

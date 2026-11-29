@@ -849,24 +849,25 @@ pub fn commit_does_not_exist_message(specifier: &str) -> String {
     )
 }
 
-/// `CommitDoesNotExistException`'s message where a single-commit CONTENT read —
-/// one that resolves ONE specifier and then looks a path up in that commit's tree
-/// — found no commit to read.
+/// `CommitDoesNotExistException`'s message where the git lookup found no commit to
+/// work from: the fixed words `Could not find commit ` and then the commit the call
+/// named. Nothing else of the request reaches the text — not the repository, not the
+/// path, not the other side of a comparison.
 ///
-/// These reads answer the git lookup's own short sentence: the fixed words
-/// `Could not find commit ` and then the specifier the read resolved against, the
-/// request's `commitSpecifier` when it names one and [`DEFAULT_COMMIT_SPECIFIER`]
-/// when it names none. Nothing else of the request reaches the text — not the
-/// repository, not the path, not a commit id. It is the commit sibling of
-/// [`file_does_not_exist_message`], the same lookup's miss on the path: a content
-/// read states which thing it could not find and stops there, where a comparison
-/// or a merge adds the second sentence
-/// ([`commit_does_not_exist_message`]).
+/// Two kinds of call word the code this way: a single-commit CONTENT read — one that
+/// resolves ONE specifier and then looks a path up in that commit's tree, where the
+/// slot is the request's `commitSpecifier` when it names one and
+/// [`DEFAULT_COMMIT_SPECIFIER`] when it names none — and the COMMENT operations,
+/// whose sides of the comparison are members the model types as raw `CommitId`s, so
+/// the slot is the id that named no commit. It is the commit sibling of
+/// [`file_does_not_exist_message`], the same lookup's miss on the path: such a call
+/// states which thing it could not find and stops there, where a comparison read or
+/// a merge adds the second sentence ([`commit_does_not_exist_message`]).
 pub fn commit_not_found_message(specifier: &str) -> String {
     format!("Could not find commit {specifier}")
 }
 
-/// `CommitDoesNotExistException`'s message for a request that named a raw commit
+/// `CommitDoesNotExistException`'s message for a WRITE that named a raw commit
 /// OBJECT id — a member the model types `CommitId` — that the repository does not
 /// hold.
 ///
@@ -874,7 +875,9 @@ pub fn commit_not_found_message(specifier: &str) -> String {
 /// in the repository's object store, so the refusal is the git plumbing's own and
 /// carries exactly the id that named no object. Nothing else of the request
 /// reaches the text — in particular not the repository, and not the reference the
-/// caller was pointing at that object.
+/// caller was pointing at that object. The COMMENT operations' sides of a
+/// comparison are `CommitId`s too, and they answer the lookup's other short
+/// sentence ([`commit_not_found_message`]).
 pub fn commit_object_missing_message(commit_id: &str) -> String {
     format!("Object missing: {commit_id}")
 }
@@ -1268,6 +1271,18 @@ pub fn is_client_request_token(candidate: &str) -> bool {
     (1..=CLIENT_REQUEST_TOKEN_MAX_LENGTH).contains(&characters)
 }
 
+/// `CommentIdRequiredException`'s and `InvalidCommentIdException`'s messages: the
+/// FIXED sentences CodeCommit words each code with, naming nothing from the request
+/// — an absent id has nothing to name, and a malformed one is answered with the rule
+/// instead (an id is the FULL pair, not half of one). Worded here once for the
+/// request boundary (`crate::service`) and for every operation that takes a comment
+/// id.
+pub const COMMENT_ID_REQUIRED_MESSAGE: &str =
+    "The comment ID is missing or null. A comment ID is required.";
+pub const INVALID_COMMENT_ID_MESSAGE: &str =
+    "The comment ID is not in a valid format. Make sure that you have provided the full comment \
+     ID.";
+
 /// `ClientRequestTokenRequiredException`'s message: a FIXED sentence naming nothing
 /// from the request, for a request that carries no `clientRequestToken` AT ALL where
 /// the operation requires one. Worded here once for the request boundary
@@ -1281,6 +1296,50 @@ pub const CLIENT_REQUEST_TOKEN_REQUIRED_MESSAGE: &str = "A client request token 
 pub const INVALID_CLIENT_REQUEST_TOKEN_MESSAGE: &str =
     "The client request token is not valid. Client request tokens must be between 1 and 256 \
      alphanumeric characters.";
+
+/// Why the `clientRequestToken` of a request to an operation that REQUIRES one
+/// cannot be accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientRequestTokenProblem {
+    /// The member was left out of the request altogether:
+    /// `ClientRequestTokenRequiredException`.
+    Required,
+    /// A token is there but names no request ([`is_client_request_token`]):
+    /// `InvalidClientRequestTokenException`.
+    Invalid,
+}
+
+impl ClientRequestTokenProblem {
+    /// What the refusal says: the sentence this crate words that code with, so
+    /// every operation requiring the member answers the same text.
+    pub fn message(self) -> String {
+        match self {
+            Self::Required => CLIENT_REQUEST_TOKEN_REQUIRED_MESSAGE.to_string(),
+            Self::Invalid => INVALID_CLIENT_REQUEST_TOKEN_MESSAGE.to_string(),
+        }
+    }
+}
+
+/// The idempotency token a request names, for an operation that REQUIRES one on the
+/// wire, or why that request carries none this service accepts.
+///
+/// The model leaves every `clientRequestToken` optional — the SDKs fill the member
+/// in client-side from `@idempotencyToken` — yet the operations that mint a resource
+/// under it model `ClientRequestTokenRequiredException` for a body carrying none at
+/// all, and refuse that body before anything is written, so a caller signing its own
+/// request cannot create resources no token can deduplicate. A token that IS there
+/// but names no request (an empty one, one past the length bound) is MALFORMED
+/// rather than absent and takes the other code. Classified here once, so every such
+/// operation agrees about both.
+pub fn required_client_request_token(
+    token: Option<&str>,
+) -> Result<&str, ClientRequestTokenProblem> {
+    match token {
+        None => Err(ClientRequestTokenProblem::Required),
+        Some(token) if !is_client_request_token(token) => Err(ClientRequestTokenProblem::Invalid),
+        Some(token) => Ok(token),
+    }
+}
 
 /// Why a commit id named in a request addresses no commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2082,18 +2141,6 @@ pub fn location_key(location: Option<&Location>) -> (Option<&str>, Option<i64>, 
     }
 }
 
-/// How many lines a blob's bytes hold: the number of line separators, plus the
-/// trailing line when the content does not end in one. This is what bounds the
-/// `filePosition` a comment can name in that version of a file.
-pub fn line_count(content: &[u8]) -> i64 {
-    if content.is_empty() {
-        return 0;
-    }
-    let separators = content.iter().filter(|byte| **byte == b'\n').count();
-    let trailing = usize::from(!content.ends_with(b"\n"));
-    i64::try_from(separators + trailing).unwrap_or(i64::MAX)
-}
-
 /// Why the content a comment is posted with cannot be accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommentContentProblem {
@@ -2147,11 +2194,33 @@ pub const INVALID_FILE_POSITION_MESSAGE: &str =
      make sure you've included the positive value of the line number in the file for the comment, \
      and try again.";
 
+/// `InvalidRelativeFileVersionEnumException`'s message for a `relativeFileVersion`
+/// that is not one of the two values the model's `RelativeFileVersionEnum` declares
+/// ([`RELATIVE_FILE_VERSION_BEFORE`], [`RELATIVE_FILE_VERSION_AFTER`]): the FIXED
+/// sentences CodeCommit words that code with, which state the rule by naming both
+/// allowed values and name nothing from the request. Worded here once for the
+/// request boundary (`crate::service`) and for every operation that places a
+/// comment.
+pub const INVALID_RELATIVE_FILE_VERSION_ENUM_MESSAGE: &str =
+    "A specified value for relativeFileVersionEnum is not valid. The two allowed values are: \
+     BEFORE, AFTER. Verify that your specified values exactly match these two values, and then \
+     try again.";
+
+/// `InvalidFileLocationException`'s and `PathRequiredException`'s messages for a
+/// comment `location`: the sentence each exception states its own rule with
+/// (`smithy_query(query="shape",shape="InvalidFileLocationException")`,
+/// `smithy_query(query="shape",shape="PathRequiredException")`), naming nothing
+/// from the request. Worded here once for every operation that places a comment.
+pub const INVALID_FILE_LOCATION_MESSAGE: &str =
+    "The location of the file is not valid. Make sure that you include the file name and \
+     extension.";
+pub const PATH_REQUIRED_MESSAGE: &str = "The folderPath for a location cannot be null.";
+
 /// Why the `location` a comment names is not a place in a comparison.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommentLocationProblem {
-    /// The location names a position or a version but no file at all:
-    /// `InvalidFileLocationException`.
+    /// The location names a position or a portion of the comparison but no file at
+    /// all: `InvalidFileLocationException`.
     FileLocation,
     /// The location anchors to a LINE and carries only one half of that anchor —
     /// a position with no side of the comparison, or a side with no position:
@@ -2159,7 +2228,8 @@ pub enum CommentLocationProblem {
     /// not provided ([`LINE_ANCHOR_SIDE_MEMBER`],
     /// [`LINE_ANCHOR_POSITION_MEMBER`]).
     HalfAnchored(&'static str),
-    /// `PathRequiredException`.
+    /// The location carries a `filePath` that is empty once its leading separators
+    /// are removed, so it addresses no entry of a tree: `PathRequiredException`.
     PathRequired,
     /// `InvalidPathException`, carrying the path as the request spelled it.
     InvalidPath(String),
@@ -2172,20 +2242,21 @@ pub enum CommentLocationProblem {
 
 impl CommentLocationProblem {
     /// What the refusal says, worded here once for every operation that places a
-    /// comment.
+    /// comment. Each sentence is the one the exception the case raises states the
+    /// rule with, and names nothing from the request.
     pub fn message(&self) -> String {
         match self {
-            Self::FileLocation => {
-                "the location of the file is not valid: it names no file path".to_string()
-            }
+            Self::FileLocation => INVALID_FILE_LOCATION_MESSAGE.to_string(),
             // The member whose absence left the line anchor half-specified, then
             // the fixed text CodeCommit words that absence with.
             Self::HalfAnchored(member) => format!("{member} is not provided"),
-            Self::PathRequired => "a file path is required".to_string(),
+            Self::PathRequired => PATH_REQUIRED_MESSAGE.to_string(),
             Self::InvalidPath(file_path) => invalid_path_message(file_path),
-            Self::RelativeFileVersion(version) => format!(
-                "the relative file version {version} is not valid: expected {RELATIVE_FILE_VERSION_BEFORE} or {RELATIVE_FILE_VERSION_AFTER}"
-            ),
+            // Worded (naming the two accepted values, and nothing from the
+            // request) in the one place this crate words this code.
+            Self::RelativeFileVersion(_) => {
+                INVALID_RELATIVE_FILE_VERSION_ENUM_MESSAGE.to_string()
+            }
             Self::FilePosition => INVALID_FILE_POSITION_MESSAGE.to_string(),
         }
     }
@@ -2207,6 +2278,8 @@ pub fn normalized_comment_location(
     let Some(place) = location.as_mut() else {
         return Ok(None);
     };
+    // A location that names a position or a portion of the comparison but no file
+    // at all names no place in it.
     if place.file_path.is_none()
         && (place.file_position.is_some() || place.relative_file_version.is_some())
     {
@@ -2235,11 +2308,11 @@ pub fn normalized_comment_location(
         return Err(CommentLocationProblem::FilePosition);
     }
     // A comment anchors either to a whole FILE (a path alone) or to a LINE of one
-    // side of the comparison, and a line is named by BOTH halves: a position with
-    // no side names a line of neither version, and a side with no position names no
-    // line of the one it does name. Either half on its own is refused before
-    // anything is written, so no comment is stored at a place neither side of the
-    // comparison can render.
+    // portion of the comparison, and a line is named by BOTH halves: a position
+    // with no portion names a line of neither version, and a portion with no
+    // position names no line of the one it does name. Either half on its own is
+    // refused before anything is written, so no comment is stored at a place
+    // neither portion of the comparison can render.
     match (place.file_position, place.relative_file_version.as_deref()) {
         (Some(_), None) => {
             return Err(CommentLocationProblem::HalfAnchored(LINE_ANCHOR_SIDE_MEMBER))
@@ -2254,62 +2327,42 @@ pub fn normalized_comment_location(
     Ok(location)
 }
 
+/// Why a comment cannot be anchored in the comparison its request names: the
+/// portion of the comparison it names holds no such file.
+///
 /// Why a comment cannot be anchored in the comparison its request names.
+///
+/// A comment is placed on the file as ONE portion of the comparison holds it, so the
+/// fault is read off the portion the request named: a portion that does not hold a
+/// path the OTHER portion does (a file added or deleted between the two commits, and
+/// the before portion of a comparison that has no before commit) is a comment on the
+/// wrong portion, and the remedy a caller is given is the other one; a path NEITHER
+/// commit carries is a path the comparison does not know at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommentAnchorProblem {
-    /// The commented version of the comparison holds no such file:
+    /// `InvalidRelativeFileVersionEnumException`, naming the portion the request
+    /// asked for.
+    FileAbsentFromVersion { version: String },
     /// `PathDoesNotExistException`.
-    PathDoesNotExist { file_path: String, version: String },
-    /// The position names no line of the commented version of the file:
-    /// `InvalidFilePositionException`.
-    FilePosition {
-        file_path: String,
-        version: String,
-        position: i64,
-        lines: i64,
-    },
-    /// The side of the comparison the comment names holds no such file, while the
-    /// OTHER side does: the file exists in the comparison, but not in the portion
-    /// the caller asked to comment on, which is
-    /// `InvalidRelativeFileVersionEnumException` rather than a path that the
-    /// comparison does not know at all.
-    WrongSide { version: String },
-    /// The before version was asked for in a comparison that has no before
-    /// commit: `InvalidRelativeFileVersionEnumException`.
-    NoBeforeVersion,
+    PathDoesNotExist,
 }
 
 impl CommentAnchorProblem {
     /// What the refusal says, worded here once for every operation that anchors a
-    /// comment.
+    /// comment: for a comment on the wrong portion, the fixed text whose one
+    /// variable part is that portion's name as the request spelled it; for a path
+    /// the comparison does not know, the sentence that exception states its rule
+    /// with (`smithy_query(query="shape",shape="PathDoesNotExistException")`).
     pub fn message(&self) -> String {
         match self {
-            Self::PathDoesNotExist { file_path, version } => format!(
-                "the path {file_path} does not exist in the {version} version of the comparison"
-            ),
-            Self::FilePosition {
-                file_path,
-                version,
-                position,
-                lines,
-            } => format!(
-                "the position {position} is not valid: {file_path} has {lines} line(s) in the \
-                 {version} version of the comparison"
-            ),
-            // The fixed text CodeCommit answers a comment on a file that is absent
-            // from the named portion of the comparison with, whose one variable
-            // part is that portion's name as the request spelled it.
-            Self::WrongSide { version } => format!(
+            Self::FileAbsentFromVersion { version } => format!(
                 "You can only comment on existing files. You attempted to comment on a file that \
                  does not exist in this portion of the comparison between commits: {version}. \
                  Either the file has been deleted, or has not been added to the repository at the \
                  time of this commit. Try commenting on the file in the other commit portion of \
                  the comparison."
             ),
-            Self::NoBeforeVersion => format!(
-                "the relative file version {RELATIVE_FILE_VERSION_BEFORE} is not valid for a \
-                 comparison with no before commit"
-            ),
+            Self::PathDoesNotExist => "The specified path does not exist.".to_string(),
         }
     }
 }
@@ -2320,9 +2373,11 @@ impl CommentAnchorProblem {
 ///
 /// A comment that names no file is anchored to no blob, so both are absent. The
 /// version the comment is ON — `relativeFileVersion`, which defaults to the after
-/// side of the comparison — is the one whose stored blob has to hold the path, and
-/// whose own line count bounds the position the location may name ("Make sure that
-/// the line number exists in the version of the file you want to comment on").
+/// side of the comparison — is the one whose stored blob has to hold the path. The
+/// `filePosition` is NOT judged against that blob's content: a line number is only
+/// required to be a line number (see [`CommentLocationProblem::FilePosition`]), so a
+/// position past the file's last line anchors the comment just the same and is
+/// reported back unchanged.
 ///
 /// Both commits are assumed to be commits this repository holds: a caller checks
 /// that first, because the error it answers for a commit the repository never had
@@ -2349,42 +2404,24 @@ pub fn comment_anchor(
     let version = location
         .and_then(|location| location.relative_file_version.clone())
         .unwrap_or_else(|| RELATIVE_FILE_VERSION_AFTER.to_string());
+    // The path has to be one the COMMENTED portion of the comparison holds: a
+    // comment is placed on the file as that portion holds it, and a comparison with
+    // no before commit has no before portion to hold it at all. Which refusal it is
+    // depends on the other portion: a file the other portion does hold exists in the
+    // comparison and was added or deleted between the two commits, so the remedy is
+    // that other portion; a path neither commit carries is one the comparison does
+    // not know.
     let commented = if version == RELATIVE_FILE_VERSION_BEFORE {
-        if before_commit_id.is_none() {
-            // There is no before side to comment on.
-            return Err(CommentAnchorProblem::NoBeforeVersion);
-        }
-        before_entry.clone()
+        before_commit_id.and(before_entry.as_ref())
     } else {
-        after_entry.clone()
+        after_entry.as_ref()
     };
-    // A path the COMMENTED side does not hold is refused, and which refusal it is
-    // depends on the other side: a file the comparison holds on its other side
-    // exists, just not in the portion the caller named (it was added or deleted
-    // between the two commits), and a retry on the other portion is the remedy; a
-    // path neither side holds is a path the comparison does not know at all.
-    let commented = match commented {
-        Some(commented) => commented,
-        None if before_entry.is_some() || after_entry.is_some() => {
-            return Err(CommentAnchorProblem::WrongSide { version })
-        }
-        None => {
-            return Err(CommentAnchorProblem::PathDoesNotExist {
-                file_path: file_path.to_string(),
-                version,
-            })
-        }
-    };
-    if let Some(position) = location.and_then(|location| location.file_position) {
-        let lines = repository.blob(&commented.blob_id).map_or(0, line_count);
-        if position > lines {
-            return Err(CommentAnchorProblem::FilePosition {
-                file_path: file_path.to_string(),
-                version,
-                position,
-                lines,
-            });
-        }
+    if commented.is_none() {
+        return Err(if before_entry.is_some() || after_entry.is_some() {
+            CommentAnchorProblem::FileAbsentFromVersion { version }
+        } else {
+            CommentAnchorProblem::PathDoesNotExist
+        });
     }
     Ok((
         before_entry.map(|entry| entry.blob_id),
@@ -3812,6 +3849,19 @@ pub enum CommentIdProblem {
     Missing,
     /// The id is not the form a comment id takes: `InvalidCommentIdException`.
     Invalid,
+}
+
+impl CommentIdProblem {
+    /// What the refusal says. Each sentence is the one this crate words that code
+    /// with ([`COMMENT_ID_REQUIRED_MESSAGE`], [`INVALID_COMMENT_ID_MESSAGE`]), so
+    /// every operation taking a comment id answers the same text for the same
+    /// code.
+    pub fn message(self) -> String {
+        match self {
+            Self::Missing => COMMENT_ID_REQUIRED_MESSAGE.to_string(),
+            Self::Invalid => INVALID_COMMENT_ID_MESSAGE.to_string(),
+        }
+    }
 }
 
 /// The comment id a request names, with surrounding space removed, or why it

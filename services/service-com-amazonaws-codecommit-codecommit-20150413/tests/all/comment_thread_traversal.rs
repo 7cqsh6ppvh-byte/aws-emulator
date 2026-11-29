@@ -141,6 +141,7 @@ async fn a_thread_reports_each_comment_once_whatever_the_reply_edges() {
                     "beforeCommitId": before_commit,
                     "afterCommitId": after_commit,
                     "content": format!("comment {index}"),
+                    "clientRequestToken": crate::wire::fresh_client_request_token(),
                 }),
             )
             .await;

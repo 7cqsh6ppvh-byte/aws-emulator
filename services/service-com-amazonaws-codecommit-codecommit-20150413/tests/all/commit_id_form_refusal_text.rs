@@ -182,6 +182,7 @@ async fn invalid_commit_id_message_names_the_rejected_id() {
                     "repositoryName": repository,
                     "afterCommitId": rejected,
                     "content": "a comment",
+                    "clientRequestToken": crate::wire::fresh_client_request_token(),
                 }),
             ),
         ];
@@ -239,6 +240,7 @@ async fn an_empty_commit_id_is_the_required_class() {
                 "repositoryName": repository,
                 "afterCommitId": "",
                 "content": "a comment",
+                "clientRequestToken": crate::wire::fresh_client_request_token(),
             }),
         ),
         // The member left out altogether, which the request boundary refuses.

@@ -141,6 +141,7 @@ async fn repository_does_not_exist_message_is_the_name_then_the_account() {
                     "repositoryName": name,
                     "afterCommitId": FULL_OBJECT_ID,
                     "content": "a comment",
+                    "clientRequestToken": crate::wire::fresh_client_request_token(),
                 }),
             ),
             (
@@ -433,6 +434,7 @@ async fn one_code_is_worded_the_same_by_every_operation() {
                 "repositoryName": missing,
                 "afterCommitId": FULL_OBJECT_ID,
                 "content": "a comment",
+                "clientRequestToken": crate::wire::fresh_client_request_token(),
             }),
         ),
         (

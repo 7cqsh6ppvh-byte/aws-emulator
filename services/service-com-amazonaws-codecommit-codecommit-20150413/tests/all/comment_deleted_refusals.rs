@@ -136,6 +136,7 @@ async fn post(fixture: &Fixture, case: &Case) -> String {
         "afterCommitId": fixture.after_commit,
         "beforeCommitId": fixture.before_commit,
         "content": case.content,
+        "clientRequestToken": crate::wire::fresh_client_request_token(),
     });
     if let Some(location) = &case.location {
         input["location"] = location.clone();

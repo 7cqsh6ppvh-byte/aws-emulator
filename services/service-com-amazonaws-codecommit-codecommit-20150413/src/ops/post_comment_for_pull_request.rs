@@ -373,26 +373,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             })?;
 
-        // The idempotency token the request names. Which tokens are acceptable is
-        // `crate::state`'s rule, so every operation carrying the member agrees
-        // about it: leaving it out names no earlier request, while a present token
-        // that names none (an empty one, one past the length bound) is MALFORMED
-        // rather than absent and is refused before anything is written.
-        let client_request_token = match input.client_request_token.as_deref() {
-            Some(token) if !crate::state::is_client_request_token(token) => {
-                return Err(
-                    PostCommentForPullRequestErrorModeled::InvalidClientRequestTokenException(
-                        InvalidClientRequestTokenException {
-                            message: Some(
-                                crate::state::INVALID_CLIENT_REQUEST_TOKEN_MESSAGE.to_string(),
-                            ),
-                        },
+        // The idempotency token the request REQUIRES. Which tokens are acceptable,
+        // and that the member cannot be left out of a request that posts a comment,
+        // are both `crate::state`'s rule
+        // ([`crate::state::required_client_request_token`]), so every operation
+        // carrying the member agrees about them; either refusal happens before
+        // anything is written.
+        let client_request_token = crate::state::required_client_request_token(
+            input.client_request_token.as_deref(),
+        )
+        .map_err(|problem| {
+            let message = Some(problem.message());
+            match problem {
+                crate::state::ClientRequestTokenProblem::Required => {
+                    PostCommentForPullRequestErrorModeled::ClientRequestTokenRequiredException(
+                        ClientRequestTokenRequiredException { message },
                     )
-                    .into(),
-                );
+                }
+                crate::state::ClientRequestTokenProblem::Invalid => {
+                    PostCommentForPullRequestErrorModeled::InvalidClientRequestTokenException(
+                        InvalidClientRequestTokenException { message },
+                    )
+                }
             }
-            token => token,
-        };
+        })?;
 
         let now = std::time::SystemTime::now();
         let author_arn = crate::state::caller_identity_arn(&*self.engine, ctx);
@@ -476,8 +480,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     PostCommentForPullRequestErrorModeled::CommitDoesNotExistException(
                         CommitDoesNotExistException {
                             // Worded in the one place this crate words this code for
-                            // a member the model types as a raw object id.
-                            message: Some(crate::state::commit_object_missing_message(commit_id)),
+                            // a comment operation's side of a comparison.
+                            message: Some(crate::state::commit_not_found_message(commit_id)),
                         },
                     )
                     .into(),
@@ -488,8 +492,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The blobs of the commented file in each side of the comparison, read out
         // of the two commits' tree snapshots — the same anchoring every operation
         // that posts a comment uses. This operation requires both sides, so the
-        // before side is always named and the no-before-version outcome below
-        // cannot arise here; it is reachable for a caller that may omit it.
+        // before portion is always a portion the comparison has.
         let (before_blob_id, after_blob_id) = crate::state::comment_anchor(
             repository,
             Some(input.before_commit_id.as_str()),
@@ -499,20 +502,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(|problem| {
             let message = Some(problem.message());
             match problem {
-                crate::state::CommentAnchorProblem::PathDoesNotExist { .. } => {
-                    PostCommentForPullRequestErrorModeled::PathDoesNotExistException(
-                        PathDoesNotExistException { message },
-                    )
-                }
-                crate::state::CommentAnchorProblem::FilePosition { .. } => {
-                    PostCommentForPullRequestErrorModeled::InvalidFilePositionException(
-                        InvalidFilePositionException { message },
-                    )
-                }
-                crate::state::CommentAnchorProblem::WrongSide { .. }
-                | crate::state::CommentAnchorProblem::NoBeforeVersion => {
+                crate::state::CommentAnchorProblem::FileAbsentFromVersion { .. } => {
                     PostCommentForPullRequestErrorModeled::InvalidRelativeFileVersionEnumException(
                         InvalidRelativeFileVersionEnumException { message },
+                    )
+                }
+                crate::state::CommentAnchorProblem::PathDoesNotExist => {
+                    PostCommentForPullRequestErrorModeled::PathDoesNotExistException(
+                        PathDoesNotExistException { message },
                     )
                 }
             }
@@ -528,45 +525,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An idempotency token that was already used: the same request returns the
         // comment it first posted, and a changed one is refused rather than posting
         // a second comment under the same token.
-        if let Some(token) = client_request_token {
-            if let Some(existing) = repository
-                .comment_tokens
-                .get(token)
-                .and_then(|comment_id| repository.comments.get(comment_id))
-            {
-                // The token is judged against the request it was first accepted
-                // for, so a later edit of the comment does not turn a replay of
-                // that request into a mismatch.
-                let unchanged = existing.posted_content == input.content
-                    && existing.pull_request_id == Some(pull_request_id)
-                    && existing.comparison == comparison
-                    && crate::state::location_key(existing.location.as_ref())
-                        == crate::state::location_key(location.as_ref());
-                return if unchanged {
-                    // A replay of the request the token was first accepted for
-                    // posted no second comment, so it is no new activity on the
-                    // pull request either: it answers the first comment and
-                    // leaves `lastActivityDate` where that first post left it.
-                    Ok(posted(
-                        &input.repository_name,
-                        pull_request_id,
-                        &author_arn,
-                        existing,
-                    ))
-                } else {
-                    Err(
-                        PostCommentForPullRequestErrorModeled::IdempotencyParameterMismatchException(
-                            IdempotencyParameterMismatchException {
-                                // This refusal carries NO message: worded (as
-                                // nothing) in the one place this crate words that
-                                // code.
-                                message: crate::state::IDEMPOTENCY_PARAMETER_MISMATCH_MESSAGE,
-                            },
-                        )
-                        .into(),
+        if let Some(existing) = repository
+            .comment_tokens
+            .get(client_request_token)
+            .and_then(|comment_id| repository.comments.get(comment_id))
+        {
+            // The token is judged against the request it was first accepted
+            // for, so a later edit of the comment does not turn a replay of
+            // that request into a mismatch.
+            let unchanged = existing.posted_content == input.content
+                && existing.pull_request_id == Some(pull_request_id)
+                && existing.comparison == comparison
+                && crate::state::location_key(existing.location.as_ref())
+                    == crate::state::location_key(location.as_ref());
+            return if unchanged {
+                // A replay of the request the token was first accepted for
+                // posted no second comment, so it is no new activity on the
+                // pull request either: it answers the first comment and
+                // leaves `lastActivityDate` where that first post left it.
+                Ok(posted(
+                    &input.repository_name,
+                    pull_request_id,
+                    &author_arn,
+                    existing,
+                ))
+            } else {
+                Err(
+                    PostCommentForPullRequestErrorModeled::IdempotencyParameterMismatchException(
+                        IdempotencyParameterMismatchException {
+                            // This refusal carries NO message: worded (as
+                            // nothing) in the one place this crate words that
+                            // code.
+                            message: crate::state::IDEMPOTENCY_PARAMETER_MISMATCH_MESSAGE,
+                        },
                     )
-                };
-            }
+                    .into(),
+                )
+            };
         }
 
         if repository.comments.len() >= crate::state::MAX_COMMENTS_PER_REPOSITORY {
@@ -587,7 +582,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_modified_date: now,
             author_arn: author_arn.clone(),
             deleted: false,
-            client_request_token: client_request_token.map(str::to_string),
+            client_request_token: Some(client_request_token.to_string()),
             pull_request_id: Some(pull_request_id),
             comparison,
             location,
@@ -596,11 +591,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             reactions: std::collections::BTreeMap::new(),
             sequence,
         };
-        if let Some(token) = client_request_token {
-            repository
-                .comment_tokens
-                .insert(token.to_string(), record.comment_id.clone());
-        }
+        repository
+            .comment_tokens
+            .insert(client_request_token.to_string(), record.comment_id.clone());
         let response = posted(
             &input.repository_name,
             pull_request_id,

@@ -12,7 +12,8 @@
 //! error code AND the message text that came with it, the selector a repository with
 //! no key of its own is encrypted under together with the readings of the KEY that
 //! selector resolves to, and the wording CodeCommit
-//! refuses a `pullRequestId` or a `revisionId` naming nothing with. One definition
+//! refuses a `pullRequestId` or a `revisionId` naming nothing with, and the merge of
+//! a table row's overrides into an otherwise valid request body. One definition
 //! each, so two suites cannot disagree about what "the stored repository", "that
 //! instant", "that error's message", "that repository's key" or "that refusal's
 //! words" means.
@@ -145,6 +146,29 @@ pub(crate) fn invalid_pull_request_id(pull_request_id: &str) -> String {
         "The following pull request ID is not valid: {pull_request_id}. To view a list of valid \
          pull request IDs for this repository, use ListPullRequests."
     )
+}
+
+/// `body` with every member `overrides` names replaced, and every member it maps to
+/// `null` removed — how a row of a table states the ONE thing it changes about an
+/// otherwise valid request.
+///
+/// One definition, so two suites cannot disagree about what "the same request with
+/// this one member changed" means.
+pub(crate) fn with_members(mut body: Value, overrides: Value) -> Value {
+    let Value::Object(overrides) = overrides else {
+        return body;
+    };
+    let members = body
+        .as_object_mut()
+        .expect("a request body is a JSON object");
+    for (member, value) in overrides {
+        if value.is_null() {
+            members.remove(&member);
+        } else {
+            members.insert(member, value);
+        }
+    }
+    body
 }
 
 /// `InvalidPullRequestIdException`'s message for a pull request id that was carried

@@ -278,7 +278,7 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         ),
         ("filePath" | "folderPath", _) if missing => (
             "PathRequiredException",
-            "The folderPath for a location cannot be null.",
+            crate::state::PATH_REQUIRED_MESSAGE,
         ),
         ("filePath" | "folderPath", _) => {
             ("InvalidPathException", "The specified path is not valid.")
@@ -341,11 +341,11 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         // models these same codes for it.
         ("commentId" | "inReplyTo", _) if missing => (
             "CommentIdRequiredException",
-            "The comment ID is missing or null. A comment ID is required.",
+            crate::state::COMMENT_ID_REQUIRED_MESSAGE,
         ),
         ("commentId" | "inReplyTo", _) => (
             "InvalidCommentIdException",
-            "The comment ID is not in a valid format.",
+            crate::state::INVALID_COMMENT_ID_MESSAGE,
         ),
         ("reactionValue", _) if missing => (
             "ReactionValueRequiredException",
@@ -388,7 +388,7 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         // is the path's LEAF rather than its top-level member.
         (_, ViolationKind::EnumValue(_)) if leaf == "relativeFileVersion" => (
             "InvalidRelativeFileVersionEnumException",
-            "Either the enum is not in a valid format, or the specified file version enum is not valid in respect to the current file version.",
+            crate::state::INVALID_RELATIVE_FILE_VERSION_ENUM_MESSAGE,
         ),
         ("clientRequestToken", _) if missing => (
             "ClientRequestTokenRequiredException",
@@ -396,7 +396,7 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         ),
         ("clientRequestToken", _) => (
             "InvalidClientRequestTokenException",
-            "The client request token is not valid.",
+            crate::state::INVALID_CLIENT_REQUEST_TOKEN_MESSAGE,
         ),
         ("sortBy", ViolationKind::EnumValue(_)) => (
             "InvalidSortByException",

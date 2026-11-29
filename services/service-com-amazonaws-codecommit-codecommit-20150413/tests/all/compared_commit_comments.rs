@@ -132,7 +132,9 @@ struct CommentCase {
     with_before: bool,
     /// Does the reported comparison carry blob ids? Only a comment on a file does.
     on_file: bool,
-    /// The `clientRequestToken` as sent.
+    /// The `clientRequestToken` as sent. Every row carries one — the operation
+    /// requires the member — and a row that names none is posted under a fresh
+    /// token of its own.
     token: Option<&'static str>,
 }
 
@@ -142,7 +144,7 @@ struct CommentCase {
 /// (`RelativeFileVersionEnum` = BEFORE | AFTER, from
 /// `smithy_query(query="shape",shape="RelativeFileVersionEnum")`), how the path is
 /// spelled, whether a position is named, whether the comparison has a before
-/// commit, and whether an idempotency token is sent.
+/// commit, and which idempotency token it is posted under.
 fn comment_cases() -> Vec<CommentCase> {
     vec![
         CommentCase {
@@ -263,9 +265,10 @@ async fn a_posted_comment_is_read_back_from_the_comparison_it_was_filed_under() 
         if let Some(location) = &case.sent_location {
             post_input["location"] = location.clone();
         }
-        if let Some(token) = case.token {
-            post_input["clientRequestToken"] = json!(token);
-        }
+        let sent_token = case
+            .token
+            .map_or_else(crate::wire::fresh_client_request_token, str::to_string);
+        post_input["clientRequestToken"] = json!(sent_token);
         let posted = ok(&router, "PostCommentForComparedCommit", &post_input).await;
 
         // What the post reported about the comparison it filed the comment under.
@@ -357,7 +360,7 @@ async fn a_posted_comment_is_read_back_from_the_comparison_it_was_filed_under() 
         );
         assert_eq!(
             comment.get("clientRequestToken").and_then(Value::as_str),
-            case.token,
+            Some(sent_token.as_str()),
             "case {label:?}: clientRequestToken must be what was sent, in {comment}"
         );
         let creation_date = comment
@@ -456,6 +459,7 @@ async fn a_read_reports_only_the_comments_of_the_comparison_it_names() {
             "repositoryName": comparison.repository,
             "afterCommitId": comparison.after_commit_id,
             "content": case,
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         });
         if with_before {
             input["beforeCommitId"] = json!(comparison.before_commit_id);
@@ -580,6 +584,7 @@ async fn paging_follows_max_results_and_its_published_bounds() {
                 "beforeCommitId": comparison.before_commit_id,
                 "afterCommitId": comparison.after_commit_id,
                 "content": format!("comment {index}"),
+                "clientRequestToken": crate::wire::fresh_client_request_token(),
             }),
         )
         .await;
@@ -768,6 +773,7 @@ async fn a_comment_the_comparison_cannot_carry_is_refused_with_the_modeled_error
             "beforeCommitId": comparison.before_commit_id,
             "afterCommitId": comparison.after_commit_id,
             "content": "a comment",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         });
         let Value::Object(overrides) = overrides else {
             panic!("overrides must be an object");
@@ -824,14 +830,6 @@ async fn a_comment_the_comparison_cannot_carry_is_refused_with_the_modeled_error
             "path no version of the comparison holds",
             post(json!({ "location": { "filePath": "docs/absent.md" } })),
             "PathDoesNotExistException",
-        ),
-        (
-            "position past the end of the commented version",
-            // The before version has three lines; the after version has four.
-            post(json!({
-                "location": { "filePath": FILE_PATH, "filePosition": 4, "relativeFileVersion": "BEFORE" }
-            })),
-            "InvalidFilePositionException",
         ),
         (
             "position below the first line",

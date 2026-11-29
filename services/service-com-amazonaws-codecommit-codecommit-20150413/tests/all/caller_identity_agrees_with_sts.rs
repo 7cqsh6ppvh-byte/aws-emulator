@@ -319,6 +319,7 @@ async fn comment_by(
             "repositoryName": repository,
             "afterCommitId": commit_id,
             "content": format!("a comment by the caller of {case}"),
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;

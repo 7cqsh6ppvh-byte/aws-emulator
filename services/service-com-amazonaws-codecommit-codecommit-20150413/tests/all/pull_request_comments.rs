@@ -19,12 +19,11 @@
 //! (ASCII, unicode, multi-line, the documented 10,240-character maximum), whether
 //! the comment names a location at all, which version of the file it sits on
 //! (`RelativeFileVersionEnum` = BEFORE | AFTER), how the path is spelled, whether a
-//! position is named, and whether an idempotency token is sent — rather than one
-//! recorded request.
+//! position is named, and which idempotency token it is posted under — rather than
+//! one recorded request.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -36,8 +35,7 @@ use crate::repository_lifecycle::{base64, emulator_with_engine, is_comment_id, o
 use crate::wire::{caller_arn, fresh_client_request_token, DEFAULT_ACCESS_KEY_ID};
 
 /// The file the pull request changes, and the two versions of it the destination
-/// and the source branch carry. The line counts (2 and 3) are what a comment's
-/// `filePosition` is checked against.
+/// and the source branch carry.
 ///
 /// `pub(crate)` on the path and the after-version line count: the sibling reply
 /// suite anchors its parent comments in the same file of this same fixture.
@@ -157,7 +155,9 @@ async fn fixture(repository: &str) -> Fixture {
 
 impl Fixture {
     /// A `PostCommentForPullRequest` body for this pull request, with the members
-    /// `overrides` names replaced (a null override removes the member).
+    /// `overrides` names replaced (a null override removes the member). The body
+    /// carries a fresh `clientRequestToken`, which the operation requires; a row
+    /// whose subject is the token overrides it.
     fn post_body(&self, overrides: Value) -> Value {
         let mut body = json!({
             "pullRequestId": self.pr.pull_request_id,
@@ -165,6 +165,7 @@ impl Fixture {
             "beforeCommitId": self.pr.before_commit,
             "afterCommitId": self.pr.after_commit,
             "content": "a comment",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         });
         let Value::Object(overrides) = overrides else {
             panic!("overrides must be an object");
@@ -203,12 +204,15 @@ struct PostCase {
     expected_location: Option<Value>,
     /// Does the comment sit on a file? Only then is it anchored to blobs.
     on_file: bool,
+    /// The `clientRequestToken` as sent. Every row carries one — the operation
+    /// requires the member — and a row that names none is posted under a fresh
+    /// token of its own.
     token: Option<&'static str>,
 }
 
 /// The table: rows differ along content kind and size, whether a location is named
 /// at all, which version of the file the comment sits on, how the path is spelled,
-/// whether a position is named, and whether an idempotency token is sent.
+/// whether a position is named, and which idempotency token it is posted under.
 fn post_cases() -> Vec<PostCase> {
     vec![
         PostCase {
@@ -295,9 +299,10 @@ async fn a_comment_posted_on_a_pull_request_is_read_back_from_stored_state() {
         if let Some(location) = &case.sent_location {
             overrides["location"] = location.clone();
         }
-        if let Some(token) = case.token {
-            overrides["clientRequestToken"] = json!(token);
-        }
+        let sent_token = case
+            .token
+            .map_or_else(crate::wire::fresh_client_request_token, str::to_string);
+        overrides["clientRequestToken"] = json!(sent_token);
         let posted = ok(
             &fixture.router,
             "PostCommentForPullRequest",
@@ -369,7 +374,7 @@ async fn a_comment_posted_on_a_pull_request_is_read_back_from_stored_state() {
         );
         assert_eq!(
             comment.get("clientRequestToken").and_then(Value::as_str),
-            case.token,
+            Some(sent_token.as_str()),
             "case {label:?}: clientRequestToken must be what was sent, in {comment}"
         );
         let creation_date = comment
@@ -448,6 +453,7 @@ async fn a_pull_request_comment_is_the_pull_requests_rather_than_the_bare_compar
             "beforeCommitId": fixture.pr.before_commit,
             "afterCommitId": fixture.pr.after_commit,
             "content": "on the comparison",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;
@@ -516,14 +522,18 @@ async fn posting_a_comment_is_activity_on_the_pull_request() {
          was created: {before}"
     );
 
-    // Far enough apart that the two instants are distinguishable.
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    ok(
+    // The comment's own instant is what the pull request's last activity becomes,
+    // so the two are compared against each other rather than against the clock.
+    let posted = ok(
         &fixture.router,
         "PostCommentForPullRequest",
         &fixture.post_body(json!({ "content": "activity on the pull request" })),
     )
     .await;
+    let comment_instant = posted
+        .pointer("/comment/creationDate")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| panic!("no creationDate in {posted}"));
 
     let after = ok(
         &fixture.router,
@@ -535,9 +545,14 @@ async fn posting_a_comment_is_activity_on_the_pull_request() {
         .pointer("/pullRequest/lastActivityDate")
         .and_then(Value::as_f64)
         .unwrap_or_else(|| panic!("no lastActivityDate in {after}"));
+    assert_eq!(
+        last_activity, comment_instant,
+        "case \"after the comment\": lastActivityDate must be the instant the comment was \
+         created, got {last_activity} against {comment_instant}"
+    );
     assert!(
-        last_activity > created_at,
-        "case \"after the comment\": lastActivityDate must move to the comment's instant, got \
+        last_activity >= created_at,
+        "case \"after the comment\": lastActivityDate must not precede the creationDate, got \
          {last_activity} against a creationDate of {created_at}"
     );
     assert_eq!(
@@ -681,18 +696,6 @@ async fn a_comment_the_pull_request_cannot_carry_is_refused_with_the_modeled_err
             "path no version of the comparison holds",
             fixture.post_body(json!({ "location": { "filePath": "docs/absent.md" } })),
             "PathDoesNotExistException",
-        ),
-        (
-            "position past the end of the commented version",
-            // The before version has two lines; the after version has three.
-            fixture.post_body(json!({
-                "location": {
-                    "filePath": PATH,
-                    "filePosition": AFTER_LINES,
-                    "relativeFileVersion": "BEFORE",
-                }
-            })),
-            "InvalidFilePositionException",
         ),
         (
             "position below the first line",

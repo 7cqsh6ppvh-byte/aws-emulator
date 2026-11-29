@@ -21,8 +21,9 @@
 //!   specifiers adds the sentence that says the reference may exist and simply not
 //!   be pushed yet.
 //! * A member the model types `CommitId` is a raw object name looked up rather
-//!   than resolved, so the same code is worded as the git object lookup's own
-//!   miss, naming that id.
+//!   than resolved, so the same code is worded as the lookup's own miss naming
+//!   that id: a WRITE answers the git plumbing's `Object missing:` sentence, while
+//!   a COMMENT operation answers the shorter `Could not find commit` one.
 //! * `ParentCommitDoesNotExistException` names NOTHING: the parent commit id a
 //!   write was rejected for, and the repository it was looked for in, stay out of
 //!   the text. `BlobIdDoesNotExistException` — a well-formed object name that no
@@ -86,14 +87,15 @@ fn commit_specifier_not_found(specifier: &str) -> String {
     )
 }
 
-/// `CommitDoesNotExistException`'s text where a single-commit CONTENT read found
-/// no commit to read the path out of.
+/// `CommitDoesNotExistException`'s text where the git lookup found no commit to
+/// work from: a single-commit CONTENT read with no commit to read the path out of,
+/// and a COMMENT operation whose side of the comparison names no commit.
 fn commit_not_found(specifier: &str) -> String {
     format!("Could not find commit {specifier}")
 }
 
-/// `CommitDoesNotExistException`'s text for a raw commit object name the
-/// repository does not hold.
+/// `CommitDoesNotExistException`'s text for a raw commit object name a WRITE named
+/// and the repository does not hold.
 fn commit_object_missing(commit_id: &str) -> String {
     format!("Object missing: {commit_id}")
 }
@@ -628,8 +630,9 @@ async fn a_content_read_words_the_commit_miss_as_its_own_lookup() {
 }
 
 /// `CommitDoesNotExistException` raised on a member the model types `CommitId` is
-/// the git object lookup's own miss: the fixed prefix plus the id that named no
-/// object, whichever operation looked it up.
+/// the lookup's own miss, naming the id that named no object: the git plumbing's
+/// `Object missing:` sentence where a WRITE named the id, and the shorter `Could not
+/// find commit` one where a COMMENT operation named it as a side of its comparison.
 #[tokio::test]
 async fn a_raw_commit_id_the_repository_does_not_hold_is_an_object_miss() {
     let router = emulator();
@@ -649,7 +652,7 @@ async fn a_raw_commit_id_the_repository_does_not_hold_is_an_object_miss() {
             commit_id, tip,
             "case {label}: the row must name a commit the repository does not hold"
         );
-        let requests: Vec<(&str, Value)> = vec![
+        let requests: Vec<(&str, Value, String)> = vec![
             (
                 "CreateBranch",
                 json!({
@@ -657,10 +660,12 @@ async fn a_raw_commit_id_the_repository_does_not_hold_is_an_object_miss() {
                     "branchName": format!("from-{commit_id}"),
                     "commitId": commit_id,
                 }),
+                commit_object_missing(commit_id),
             ),
             (
                 "GetCommentsForComparedCommit",
                 json!({ "repositoryName": repository, "afterCommitId": commit_id }),
+                commit_not_found(commit_id),
             ),
             (
                 "GetCommentsForComparedCommit",
@@ -669,6 +674,7 @@ async fn a_raw_commit_id_the_repository_does_not_hold_is_an_object_miss() {
                     "beforeCommitId": commit_id,
                     "afterCommitId": tip,
                 }),
+                commit_not_found(commit_id),
             ),
             (
                 "PostCommentForComparedCommit",
@@ -676,10 +682,12 @@ async fn a_raw_commit_id_the_repository_does_not_hold_is_an_object_miss() {
                     "repositoryName": repository,
                     "afterCommitId": commit_id,
                     "content": "a comment",
+                    "clientRequestToken": crate::wire::fresh_client_request_token(),
                 }),
+                commit_not_found(commit_id),
             ),
         ];
-        for (operation, body) in requests {
+        for (operation, body, expected) in requests {
             let (code, message) =
                 error_with_message(&router, operation, &body, CLIENT_ERROR_STATUS).await;
             assert_eq!(
@@ -687,7 +695,6 @@ async fn a_raw_commit_id_the_repository_does_not_hold_is_an_object_miss() {
                 "case ({operation}, {label}): expected code CommitDoesNotExistException, got \
                  {code:?}"
             );
-            let expected = commit_object_missing(commit_id);
             assert_eq!(
                 message, expected,
                 "case ({operation}, {label}): expected message {expected:?}, got {message:?}"

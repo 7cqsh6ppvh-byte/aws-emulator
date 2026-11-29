@@ -90,6 +90,9 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs` from `tests/all/main.rs`, so a suite
+# needs no hand-written `mod` line.
+automod = { workspace = true }
 # Dials the announced clone URL in this process, exactly as a git client handed that
 # URL does: tokio's socket and byte-stream halves carry the HTTP exchange on it, and
 # `rustls`/`tokio-rustls` run the CLIENT side of the in-band TLS the announced

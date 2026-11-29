@@ -143,6 +143,7 @@ async fn post_thread(router: &MultiServiceRouter, pr: &PullRequest, case: &Threa
         "beforeCommitId": pr.before_commit,
         "afterCommitId": pr.after_commit,
         "content": case.content,
+        "clientRequestToken": crate::wire::fresh_client_request_token(),
     });
     if let Some(location) = &case.sent_location {
         body["location"] = location.clone();
@@ -154,7 +155,11 @@ async fn post_thread(router: &MultiServiceRouter, pr: &PullRequest, case: &Threa
         let answered = ok(
             router,
             "PostCommentReply",
-            &json!({ "inReplyTo": parent, "content": reply }),
+            &json!({
+                "inReplyTo": parent,
+                "content": reply,
+                "clientRequestToken": crate::wire::fresh_client_request_token(),
+            }),
         )
         .await;
         ids.push(string_at(&answered, "/comment/commentId"));
@@ -319,6 +324,7 @@ async fn a_read_reports_only_the_comments_of_the_pull_request_and_comparison_it_
             "beforeCommitId": pr.before_commit,
             "afterCommitId": pr.after_commit,
             "content": "on the pull request",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;
@@ -332,6 +338,7 @@ async fn a_read_reports_only_the_comments_of_the_pull_request_and_comparison_it_
             "beforeCommitId": pr.before_commit,
             "afterCommitId": pr.after_commit,
             "content": "on the comparison alone",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;
@@ -345,6 +352,7 @@ async fn a_read_reports_only_the_comments_of_the_pull_request_and_comparison_it_
             "beforeCommitId": elsewhere.before_commit,
             "afterCommitId": elsewhere.after_commit,
             "content": "on the other pull request",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;
@@ -436,6 +444,7 @@ async fn paging_follows_max_results_and_its_published_bounds() {
                 "beforeCommitId": pr.before_commit,
                 "afterCommitId": pr.after_commit,
                 "content": format!("comment {index}"),
+                "clientRequestToken": crate::wire::fresh_client_request_token(),
             }),
         )
         .await;
@@ -564,6 +573,7 @@ async fn a_read_reports_each_callers_own_reactions_on_the_thread() {
             "beforeCommitId": pr.before_commit,
             "afterCommitId": pr.after_commit,
             "content": "a comment two callers react to",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;

@@ -107,6 +107,7 @@ async fn emptied_comment(fixture: &Fixture, content: &str) -> String {
             "beforeCommitId": fixture.before_commit,
             "afterCommitId": fixture.after_commit,
             "content": content,
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;
@@ -236,6 +237,7 @@ async fn an_edit_is_accepted_until_the_content_is_deleted() {
                 "beforeCommitId": fixture.before_commit,
                 "afterCommitId": fixture.after_commit,
                 "content": "the comment the edit lands on",
+                "clientRequestToken": crate::wire::fresh_client_request_token(),
             }),
         )
         .await;

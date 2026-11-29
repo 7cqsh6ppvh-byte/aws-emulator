@@ -155,29 +155,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // asking decides whether this edit is allowed.
         let caller_arn = crate::state::caller_identity_arn(&*self.engine, ctx);
 
+        // The comment id this request names, classified and worded by
+        // `crate::state`'s rule, so every operation taking one agrees about which
+        // ids address a comment and about what each refusal says.
         let comment_id = match crate::state::normalize_comment_id(&input.comment_id) {
             Ok(comment_id) => comment_id.to_string(),
-            Err(crate::state::CommentIdProblem::Missing) => {
-                return Err(UpdateCommentErrorModeled::CommentIdRequiredException(
-                    CommentIdRequiredException {
-                        message: Some(
-                            "The comment ID is missing or null. A comment ID is required."
-                                .to_string(),
-                        ),
-                    },
-                )
-                .into())
-            }
-            Err(crate::state::CommentIdProblem::Invalid) => {
-                return Err(UpdateCommentErrorModeled::InvalidCommentIdException(
-                    InvalidCommentIdException {
-                        message: Some(format!(
-                            "the comment ID {} is not in a valid format",
-                            input.comment_id
-                        )),
-                    },
-                )
-                .into())
+            Err(problem) => {
+                let message = Some(problem.message());
+                return Err(match problem {
+                    crate::state::CommentIdProblem::Missing => {
+                        UpdateCommentErrorModeled::CommentIdRequiredException(
+                            CommentIdRequiredException { message },
+                        )
+                    }
+                    crate::state::CommentIdProblem::Invalid => {
+                        UpdateCommentErrorModeled::InvalidCommentIdException(
+                            InvalidCommentIdException { message },
+                        )
+                    }
+                }
+                .into());
             }
         };
 

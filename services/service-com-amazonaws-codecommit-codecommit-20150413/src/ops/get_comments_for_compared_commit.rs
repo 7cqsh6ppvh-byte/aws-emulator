@@ -268,7 +268,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     GetCommentsForComparedCommitErrorModeled::CommitDoesNotExistException(
                         CommitDoesNotExistException {
-                            message: Some(crate::state::commit_object_missing_message(commit_id)),
+                            message: Some(crate::state::commit_not_found_message(commit_id)),
                         },
                     )
                     .into(),

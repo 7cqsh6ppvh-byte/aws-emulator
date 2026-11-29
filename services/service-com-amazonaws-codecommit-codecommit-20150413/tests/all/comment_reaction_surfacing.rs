@@ -147,6 +147,7 @@ async fn comment_on(fixture: &Fixture, content: &str, location: Option<Value>) -
         "afterCommitId": fixture.after_commit,
         "beforeCommitId": fixture.before_commit,
         "content": content,
+        "clientRequestToken": crate::wire::fresh_client_request_token(),
     });
     if let Some(location) = location {
         body["location"] = location;
@@ -302,7 +303,11 @@ async fn a_comment_nobody_reacted_to_reports_an_empty_reaction_count_map() {
     let replied = ok(
         &fixture.router,
         "PostCommentReply",
-        &json!({ "inReplyTo": root, "content": "a reply nobody reacted to" }),
+        &json!({
+            "inReplyTo": root,
+            "content": "a reply nobody reacted to",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
+        }),
     )
     .await;
     let reply = string_at(&replied, "/comment/commentId");

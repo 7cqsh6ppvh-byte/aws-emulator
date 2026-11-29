@@ -157,33 +157,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // asking is part of the answer.
         let caller_arn = crate::state::caller_identity_arn(&*self.engine, ctx);
 
-        // The comment id this request names: "The comment ID is missing or null. A
-        // comment ID is required." when blank, and "The comment ID is not in a
-        // valid format. Make sure that you have provided the full comment ID."
-        // when it is not the form this service mints a comment id as.
+        // The comment id this request names, classified by `crate::state`'s rule,
+        // which also words each refusal: an absent id and one that is not the form
+        // this service mints a comment id as take their own codes.
         let comment_id = match crate::state::normalize_comment_id(&input.comment_id) {
             Ok(comment_id) => comment_id,
-            Err(crate::state::CommentIdProblem::Missing) => {
-                return Err(GetCommentErrorModeled::CommentIdRequiredException(
-                    CommentIdRequiredException {
-                        message: Some(
-                            "The comment ID is missing or null. A comment ID is required."
-                                .to_string(),
-                        ),
-                    },
-                )
-                .into())
-            }
-            Err(crate::state::CommentIdProblem::Invalid) => {
-                return Err(GetCommentErrorModeled::InvalidCommentIdException(
-                    InvalidCommentIdException {
-                        message: Some(format!(
-                            "the comment ID {} is not in a valid format",
-                            input.comment_id
-                        )),
-                    },
-                )
-                .into())
+            Err(problem) => {
+                let message = Some(problem.message());
+                return Err(match problem {
+                    crate::state::CommentIdProblem::Missing => {
+                        GetCommentErrorModeled::CommentIdRequiredException(
+                            CommentIdRequiredException { message },
+                        )
+                    }
+                    crate::state::CommentIdProblem::Invalid => {
+                        GetCommentErrorModeled::InvalidCommentIdException(
+                            InvalidCommentIdException { message },
+                        )
+                    }
+                }
+                .into());
             }
         };
 

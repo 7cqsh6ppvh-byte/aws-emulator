@@ -154,7 +154,10 @@ fn comment_id_operations() -> Vec<CommentIdOperation> {
         CommentIdOperation {
             operation: "PostCommentReply",
             member: "inReplyTo",
-            extra: json!({ "content": "a reply to nothing" }),
+            extra: json!({
+                "content": "a reply to nothing",
+                "clientRequestToken": crate::wire::fresh_client_request_token(),
+            }),
         },
     ]
 }
@@ -179,6 +182,7 @@ async fn comment_on(fixture: &Fixture, content: &str) -> String {
             "afterCommitId": fixture.after_commit,
             "beforeCommitId": fixture.before_commit,
             "content": content,
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;
@@ -296,14 +300,22 @@ async fn a_minted_comment_id_is_a_pair_of_uuids_and_only_the_full_id_addresses_i
     let posted_reply = ok(
         &fixture.router,
         "PostCommentReply",
-        &json!({ "inReplyTo": root, "content": "the first reply" }),
+        &json!({
+            "inReplyTo": root,
+            "content": "the first reply",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
+        }),
     )
     .await;
     let reply = string_at(&posted_reply, "/comment/commentId");
     let posted_nested = ok(
         &fixture.router,
         "PostCommentReply",
-        &json!({ "inReplyTo": reply, "content": "a reply to the reply" }),
+        &json!({
+            "inReplyTo": reply,
+            "content": "a reply to the reply",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
+        }),
     )
     .await;
     let nested = string_at(&posted_nested, "/comment/commentId");

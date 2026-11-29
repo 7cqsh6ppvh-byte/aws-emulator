@@ -18,11 +18,10 @@
 //! to (one on a bare comparison, one anchored to a line of a file in it, one on a
 //! pull request, and a reply — so the thread is three deep), the content's kind and
 //! size (ASCII, unicode and multi-line, the documented 10,240-character maximum),
-//! whether an idempotency token is sent, and which identity signs the reply.
+//! which idempotency token is sent, and which identity signs the reply.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -79,6 +78,7 @@ async fn thread_to_reply_into(
             "beforeCommitId": pr.before_commit,
             "afterCommitId": pr.after_commit,
             "content": "the comment being replied to",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         });
         if let Some(location) = location {
             body["location"] = location;
@@ -98,7 +98,11 @@ async fn thread_to_reply_into(
                 let first_reply = ok(
                     router,
                     "PostCommentReply",
-                    &json!({ "inReplyTo": root_id, "content": "the first reply" }),
+                    &json!({
+                        "inReplyTo": root_id,
+                        "content": "the first reply",
+                        "clientRequestToken": crate::wire::fresh_client_request_token(),
+                    }),
                 )
                 .await;
                 Thread {
@@ -142,6 +146,7 @@ async fn thread_to_reply_into(
                     "beforeCommitId": pr.before_commit,
                     "afterCommitId": pr.after_commit,
                     "content": "the pull request comment being replied to",
+                    "clientRequestToken": crate::wire::fresh_client_request_token(),
                 }),
             )
             .await;
@@ -196,6 +201,9 @@ struct Case {
     label: &'static str,
     parent: Parent,
     content: String,
+    /// The `clientRequestToken` as sent. Every row carries one — the operation
+    /// requires the member — and a row that names none replies under a fresh token
+    /// of its own.
     token: Option<&'static str>,
     /// The identity that signs the reply, which is its author.
     caller: &'static str,
@@ -249,9 +257,10 @@ async fn a_reply_is_stored_in_the_thread_of_the_comment_it_replies_to() {
             "inReplyTo": thread.parent,
             "content": case.content,
         });
-        if let Some(token) = case.token {
-            request["clientRequestToken"] = json!(token);
-        }
+        let sent_token = case
+            .token
+            .map_or_else(crate::wire::fresh_client_request_token, str::to_string);
+        request["clientRequestToken"] = json!(sent_token);
         let posted = ok_as(&router, case.caller, "PostCommentReply", &request).await;
 
         let comment = posted
@@ -290,7 +299,7 @@ async fn a_reply_is_stored_in_the_thread_of_the_comment_it_replies_to() {
         );
         assert_eq!(
             comment.get("clientRequestToken").and_then(Value::as_str),
-            case.token,
+            Some(sent_token.as_str()),
             "case {label:?}: clientRequestToken must be what was sent, in {comment}"
         );
         let creation_date = comment
@@ -442,7 +451,11 @@ async fn a_comment_whose_content_was_deleted_can_still_be_replied_to() {
     let posted = ok(
         &router,
         "PostCommentReply",
-        &json!({ "inReplyTo": thread.parent, "content": "a reply to an emptied comment" }),
+        &json!({
+            "inReplyTo": thread.parent,
+            "content": "a reply to an emptied comment",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
+        }),
     )
     .await;
     let reply_id = string_at(&posted, "/comment/commentId");
@@ -475,14 +488,22 @@ async fn replying_to_a_pull_request_comment_is_activity_on_the_pull_request() {
         .and_then(Value::as_f64)
         .unwrap_or_else(|| panic!("no lastActivityDate in {before}"));
 
-    // Far enough apart that the two instants are distinguishable.
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    ok(
+    // The reply's own instant is what the pull request's last activity becomes, so
+    // the two are compared against each other rather than against the clock.
+    let posted = ok(
         &router,
         "PostCommentReply",
-        &json!({ "inReplyTo": thread.parent, "content": "activity on the pull request" }),
+        &json!({
+            "inReplyTo": thread.parent,
+            "content": "activity on the pull request",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
+        }),
     )
     .await;
+    let reply_instant = posted
+        .pointer("/comment/creationDate")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| panic!("no creationDate in {posted}"));
 
     let after = ok(
         &router,
@@ -494,9 +515,14 @@ async fn replying_to_a_pull_request_comment_is_activity_on_the_pull_request() {
         .pointer("/pullRequest/lastActivityDate")
         .and_then(Value::as_f64)
         .unwrap_or_else(|| panic!("no lastActivityDate in {after}"));
+    assert_eq!(
+        activity_after, reply_instant,
+        "case \"after the reply\": lastActivityDate must be the instant the reply was created, \
+         got {activity_after} against {reply_instant}"
+    );
     assert!(
-        activity_after > activity_before,
-        "case \"after the reply\": lastActivityDate must move to the reply's instant, got \
+        activity_after >= activity_before,
+        "case \"after the reply\": lastActivityDate must not move backwards, got \
          {activity_after} against {activity_before}"
     );
     assert_eq!(
@@ -534,6 +560,7 @@ async fn a_repeated_client_request_token_posts_one_reply() {
             "beforeCommitId": pr.before_commit,
             "afterCommitId": pr.after_commit,
             "content": "another thread",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;
@@ -573,6 +600,7 @@ async fn a_reply_the_service_cannot_file_is_refused_with_the_modeled_error() {
         let mut body = json!({
             "inReplyTo": thread.parent,
             "content": "a reply",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         });
         let Value::Object(overrides) = overrides else {
             panic!("overrides must be an object");

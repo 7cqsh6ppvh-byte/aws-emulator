@@ -94,6 +94,7 @@ fn comment_requests_naming(repository: &str, pull_request_id: &str) -> Vec<(&'st
                 "beforeCommitId": BEFORE_COMMIT_ID,
                 "afterCommitId": AFTER_COMMIT_ID,
                 "content": "a comment",
+                "clientRequestToken": crate::wire::fresh_client_request_token(),
             }),
         ),
         (
@@ -268,6 +269,7 @@ async fn the_comment_refusal_does_not_depend_on_the_repository_member() {
                     "beforeCommitId": BEFORE_COMMIT_ID,
                     "afterCommitId": AFTER_COMMIT_ID,
                     "content": "a comment",
+                    "clientRequestToken": crate::wire::fresh_client_request_token(),
                 }),
             ),
             (
@@ -278,6 +280,7 @@ async fn the_comment_refusal_does_not_depend_on_the_repository_member() {
                     "beforeCommitId": pr.before_commit,
                     "afterCommitId": pr.after_commit,
                     "content": "a comment",
+                    "clientRequestToken": crate::wire::fresh_client_request_token(),
                 }),
             ),
         ];
@@ -322,6 +325,7 @@ async fn the_comment_refusal_does_not_depend_on_the_repository_member() {
             "beforeCommitId": pr.before_commit,
             "afterCommitId": pr.after_commit,
             "content": "a comment on the pull request that exists",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;

@@ -1043,6 +1043,7 @@ async fn unrecognized_reaction_value_message_names_the_value() {
             "beforeCommitId": f.before_commit,
             "afterCommitId": f.after_commit,
             "content": "a comment to react to",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;
@@ -1167,6 +1168,7 @@ async fn comment_deleted_message_separates_its_sentences_with_two_spaces() {
             "beforeCommitId": f.before_commit,
             "afterCommitId": f.after_commit,
             "content": "a comment whose content goes",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;
@@ -1249,6 +1251,7 @@ async fn comment_content_required_message_is_a_constant() {
             "beforeCommitId": f.before_commit,
             "afterCommitId": f.after_commit,
             "content": "the comment an edit will try to empty",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;
@@ -1426,24 +1429,13 @@ async fn invalid_repository_trigger_destination_arn_message_is_a_constant() {
 
 /// `body` with every member `overrides` names replaced, and every member it maps to
 /// `null` removed — how a row states the ONE thing it changes about a request.
-fn with(mut body: Value, overrides: Value) -> Value {
-    let Value::Object(overrides) = overrides else {
-        return body;
-    };
-    let members = body
-        .as_object_mut()
-        .expect("a request body is a JSON object");
-    for (member, value) in overrides {
-        if value.is_null() {
-            members.remove(&member);
-        } else {
-            members.insert(member, value);
-        }
-    }
-    body
+fn with(body: Value, overrides: Value) -> Value {
+    crate::harness::with_members(body, overrides)
 }
 
-/// A `PostCommentForComparedCommit` body on the fixture's comparison.
+/// A `PostCommentForComparedCommit` body on the fixture's comparison, under a fresh
+/// `clientRequestToken` (the operation requires the member; a row whose subject is
+/// the token overrides it).
 fn compared_comment(f: &Fixture, overrides: Value) -> Value {
     with(
         json!({
@@ -1451,12 +1443,14 @@ fn compared_comment(f: &Fixture, overrides: Value) -> Value {
             "beforeCommitId": f.before_commit,
             "afterCommitId": f.after_commit,
             "content": "a comment",
+            "clientRequestToken": fresh_client_request_token(),
         }),
         overrides,
     )
 }
 
-/// A `PostCommentForPullRequest` body on an open pull request's comparison.
+/// A `PostCommentForPullRequest` body on an open pull request's comparison, under a
+/// fresh `clientRequestToken` (as above).
 fn pull_request_comment(pr: &PullRequest, overrides: Value) -> Value {
     with(
         json!({
@@ -1465,6 +1459,7 @@ fn pull_request_comment(pr: &PullRequest, overrides: Value) -> Value {
             "beforeCommitId": pr.before_commit,
             "afterCommitId": pr.after_commit,
             "content": "a comment",
+            "clientRequestToken": fresh_client_request_token(),
         }),
         overrides,
     )
@@ -1520,7 +1515,11 @@ async fn an_idempotency_parameter_mismatch_carries_no_message() {
         (
             "a reply with changed content",
             "PostCommentReply",
-            json!({ "inReplyTo": parent, "content": "the first reply" }),
+            json!({
+                "inReplyTo": parent,
+                "content": "the first reply",
+                "clientRequestToken": fresh_client_request_token(),
+            }),
             json!({ "content": "a second reply" }),
         ),
         (
@@ -1786,15 +1785,15 @@ async fn a_half_specified_comment_location_is_refused_and_stores_nothing() {
 }
 
 /// A comment on a file the named PORTION of the comparison does not hold, while the
-/// other portion does, is refused with `InvalidRelativeFileVersionEnumException`:
-/// the file exists in the comparison, just not on the side the caller asked to
-/// comment on, so the remedy is the other side — which is what the message says, its
-/// one variable part being that side's name. A path NEITHER portion holds is
-/// `PathDoesNotExistException` instead.
+/// other portion does, is refused with `InvalidRelativeFileVersionEnumException`: a
+/// comment is placed on the file as that portion holds it, so the remedy is the other
+/// portion — which is what the message says, its one variable part being the named
+/// portion. A path NEITHER portion holds is `PathDoesNotExistException`, worded with
+/// the sentence that exception states its rule with.
 ///
 /// The rows differ along which side lacks the file and why (a file added between the
-/// two commits, and one deleted between them), and the control rows post the same
-/// locations on the side that does hold the file.
+/// two commits, one deleted between them, and a path neither commit holds), and the
+/// control rows post the same locations on the side that does hold the file.
 #[tokio::test]
 async fn a_comment_on_a_file_missing_from_the_named_side_is_refused_for_that_side() {
     let router = emulator();
@@ -1843,6 +1842,7 @@ async fn a_comment_on_a_file_missing_from_the_named_side_is_refused_for_that_sid
             "beforeCommitId": before,
             "afterCommitId": after,
             "content": "a comment",
+            "clientRequestToken": fresh_client_request_token(),
             "location": {
                 "filePath": file_path,
                 "filePosition": 1,
@@ -1880,8 +1880,7 @@ async fn a_comment_on_a_file_missing_from_the_named_side_is_refused_for_that_sid
             "docs/absent.md",
             "AFTER",
             "PathDoesNotExistException",
-            "the path docs/absent.md does not exist in the AFTER version of the comparison"
-                .to_string(),
+            "The specified path does not exist.".to_string(),
         ),
     ];
     for (case, file_path, side, expected_code, expected_message) in rows {
@@ -1970,7 +1969,11 @@ async fn the_comment_size_limit_message_states_the_limit() {
             ),
             (
                 "PostCommentReply",
-                json!({ "inReplyTo": comment_id, "content": content }),
+                json!({
+                    "inReplyTo": comment_id,
+                    "content": content,
+                    "clientRequestToken": fresh_client_request_token(),
+                }),
             ),
             (
                 "UpdateComment",

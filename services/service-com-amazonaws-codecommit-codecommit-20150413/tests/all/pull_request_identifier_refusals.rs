@@ -182,6 +182,7 @@ impl Fixture {
                 "beforeCommitId": self.pr.before_commit,
                 "afterCommitId": self.pr.after_commit,
                 "content": "a comment",
+                "clientRequestToken": crate::wire::fresh_client_request_token(),
             }),
             "DeletePullRequestApprovalRule" => {
                 json!({ "pullRequestId": id, "approvalRuleName": RULE })

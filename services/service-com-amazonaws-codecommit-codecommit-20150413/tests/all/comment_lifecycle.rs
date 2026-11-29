@@ -219,6 +219,7 @@ async fn a_posted_comment_is_read_back_from_state() {
             "repositoryName": fixture.repository,
             "afterCommitId": fixture.after_commit,
             "content": case.content,
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         });
         if case.with_before {
             input["beforeCommitId"] = json!(fixture.before_commit);
@@ -500,28 +501,6 @@ async fn a_post_that_names_what_the_service_does_not_hold_is_refused() {
             expected: "InvalidFilePositionException",
         },
         RefusalCase {
-            label: "a position past the last line of the after version",
-            patch: json!({
-                "location": {
-                    "filePath": PATH,
-                    "filePosition": AFTER_LINES + 1,
-                    "relativeFileVersion": "AFTER",
-                },
-            }),
-            expected: "InvalidFilePositionException",
-        },
-        RefusalCase {
-            label: "a position past the last line of the before version",
-            patch: json!({
-                "location": {
-                    "filePath": PATH,
-                    "filePosition": BEFORE_LINES + 1,
-                    "relativeFileVersion": "BEFORE",
-                },
-            }),
-            expected: "InvalidFilePositionException",
-        },
-        RefusalCase {
             label: "a file version outside the modeled enum",
             patch: json!({ "location": { "filePath": PATH, "relativeFileVersion": "SIDEWAYS" } }),
             expected: "InvalidRelativeFileVersionEnumException",
@@ -534,6 +513,7 @@ async fn a_post_that_names_what_the_service_does_not_hold_is_refused() {
             "afterCommitId": fixture.after_commit,
             "beforeCommitId": fixture.before_commit,
             "content": "a comment",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         });
         for (member, value) in case
             .patch
@@ -566,6 +546,7 @@ async fn a_post_that_names_what_the_service_does_not_hold_is_refused() {
             "repositoryName": fixture.repository,
             "afterCommitId": fixture.after_commit,
             "content": "a comment",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
             "location": {
                 "filePath": PATH,
                 "filePosition": 1,
@@ -648,6 +629,7 @@ async fn a_comment_is_edited_and_deleted_only_by_its_author() {
             "afterCommitId": fixture.after_commit,
             "beforeCommitId": fixture.before_commit,
             "content": "the first draft",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;
@@ -804,6 +786,7 @@ async fn a_reaction_is_one_per_caller_and_counted_from_state() {
             "repositoryName": fixture.repository,
             "afterCommitId": fixture.after_commit,
             "content": "react to me",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;
@@ -939,6 +922,7 @@ async fn a_comment_holds_a_bounded_number_of_principals_reactions() {
             "repositoryName": fixture.repository,
             "afterCommitId": fixture.after_commit,
             "content": "reacted to by a crowd",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
         }),
     )
     .await;

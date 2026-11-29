@@ -182,53 +182,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // Which ids address a comment is `crate::state`'s rule too, so every
-        // operation taking a comment id agrees about it.
+        // operation taking a comment id agrees about it — and about what each
+        // refusal says.
         let in_reply_to = match crate::state::normalize_comment_id(&input.in_reply_to) {
             Ok(comment_id) => comment_id.to_string(),
-            Err(crate::state::CommentIdProblem::Missing) => {
-                return Err(PostCommentReplyErrorModeled::CommentIdRequiredException(
-                    CommentIdRequiredException {
-                        message: Some(
-                            "The comment ID is missing or null. A comment ID is required."
-                                .to_string(),
-                        ),
-                    },
-                )
-                .into())
-            }
-            Err(crate::state::CommentIdProblem::Invalid) => {
-                return Err(PostCommentReplyErrorModeled::InvalidCommentIdException(
-                    InvalidCommentIdException {
-                        message: Some(format!(
-                            "the comment ID {} is not in a valid format",
-                            input.in_reply_to
-                        )),
-                    },
-                )
-                .into())
+            Err(problem) => {
+                let message = Some(problem.message());
+                return Err(match problem {
+                    crate::state::CommentIdProblem::Missing => {
+                        PostCommentReplyErrorModeled::CommentIdRequiredException(
+                            CommentIdRequiredException { message },
+                        )
+                    }
+                    crate::state::CommentIdProblem::Invalid => {
+                        PostCommentReplyErrorModeled::InvalidCommentIdException(
+                            InvalidCommentIdException { message },
+                        )
+                    }
+                }
+                .into());
             }
         };
 
-        // The idempotency token the request names. Which tokens are acceptable is
-        // `crate::state`'s rule, so every operation carrying the member agrees
-        // about it: leaving it out names no earlier request, while a present token
-        // that names none (an empty one, one past the length bound) is MALFORMED
-        // rather than absent and is refused before anything is written.
-        let client_request_token = match input.client_request_token.as_deref() {
-            Some(token) if !crate::state::is_client_request_token(token) => {
-                return Err(
-                    PostCommentReplyErrorModeled::InvalidClientRequestTokenException(
-                        InvalidClientRequestTokenException {
-                            message: Some(
-                                crate::state::INVALID_CLIENT_REQUEST_TOKEN_MESSAGE.to_string(),
-                            ),
-                        },
+        // The idempotency token the request REQUIRES. Which tokens are acceptable,
+        // and that the member cannot be left out of a request that posts a comment,
+        // are both `crate::state`'s rule
+        // ([`crate::state::required_client_request_token`]), so every operation
+        // carrying the member agrees about them; either refusal happens before
+        // anything is written.
+        let client_request_token = crate::state::required_client_request_token(
+            input.client_request_token.as_deref(),
+        )
+        .map_err(|problem| {
+            let message = Some(problem.message());
+            match problem {
+                crate::state::ClientRequestTokenProblem::Required => {
+                    PostCommentReplyErrorModeled::ClientRequestTokenRequiredException(
+                        ClientRequestTokenRequiredException { message },
                     )
-                    .into(),
-                );
+                }
+                crate::state::ClientRequestTokenProblem::Invalid => {
+                    PostCommentReplyErrorModeled::InvalidClientRequestTokenException(
+                        InvalidClientRequestTokenException { message },
+                    )
+                }
             }
-            token => token,
-        };
+        })?;
 
         let now = std::time::SystemTime::now();
         let author_arn = crate::state::caller_identity_arn(&*self.engine, ctx);
@@ -273,39 +272,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An idempotency token that was already used: the same request returns the
         // comment it first posted, and a changed one is refused rather than posting
         // a second comment under the same token.
-        if let Some(token) = client_request_token {
-            if let Some(existing) = repository
-                .comment_tokens
-                .get(token)
-                .and_then(|comment_id| repository.comments.get(comment_id))
-            {
-                // The token is judged against the request it was first accepted
-                // for, so a later edit of the comment does not turn a replay of
-                // that request into a mismatch.
-                let unchanged = existing.posted_content == input.content
-                    && existing.in_reply_to.as_deref() == Some(in_reply_to.as_str());
-                return if unchanged {
-                    // A replay of the request the token was first accepted for
-                    // posted no second comment, so it is no new activity on the
-                    // pull request either: it answers the first reply and leaves
-                    // `lastActivityDate` where that first post left it.
-                    Ok(PostCommentReplyOutput {
-                        comment: Some(existing.comment_as(&author_arn)),
-                    })
-                } else {
-                    Err(
-                        PostCommentReplyErrorModeled::IdempotencyParameterMismatchException(
-                            IdempotencyParameterMismatchException {
-                                // This refusal carries NO message: worded (as
-                                // nothing) in the one place this crate words that
-                                // code.
-                                message: crate::state::IDEMPOTENCY_PARAMETER_MISMATCH_MESSAGE,
-                            },
-                        )
-                        .into(),
+        if let Some(existing) = repository
+            .comment_tokens
+            .get(client_request_token)
+            .and_then(|comment_id| repository.comments.get(comment_id))
+        {
+            // The token is judged against the request it was first accepted
+            // for, so a later edit of the comment does not turn a replay of
+            // that request into a mismatch.
+            let unchanged = existing.posted_content == input.content
+                && existing.in_reply_to.as_deref() == Some(in_reply_to.as_str());
+            return if unchanged {
+                // A replay of the request the token was first accepted for
+                // posted no second comment, so it is no new activity on the
+                // pull request either: it answers the first reply and leaves
+                // `lastActivityDate` where that first post left it.
+                Ok(PostCommentReplyOutput {
+                    comment: Some(existing.comment_as(&author_arn)),
+                })
+            } else {
+                Err(
+                    PostCommentReplyErrorModeled::IdempotencyParameterMismatchException(
+                        IdempotencyParameterMismatchException {
+                            // This refusal carries NO message: worded (as
+                            // nothing) in the one place this crate words that
+                            // code.
+                            message: crate::state::IDEMPOTENCY_PARAMETER_MISMATCH_MESSAGE,
+                        },
                     )
-                };
-            }
+                    .into(),
+                )
+            };
         }
 
         if repository.comments.len() >= crate::state::MAX_COMMENTS_PER_REPOSITORY {
@@ -327,7 +324,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_modified_date: now,
             author_arn: author_arn.clone(),
             deleted: false,
-            client_request_token: client_request_token.map(str::to_string),
+            client_request_token: Some(client_request_token.to_string()),
             pull_request_id,
             comparison,
             location,
@@ -336,11 +333,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             reactions: std::collections::BTreeMap::new(),
             sequence,
         };
-        if let Some(token) = client_request_token {
-            repository
-                .comment_tokens
-                .insert(token.to_string(), record.comment_id.clone());
-        }
+        repository
+            .comment_tokens
+            .insert(client_request_token.to_string(), record.comment_id.clone());
         let response = PostCommentReplyOutput {
             comment: Some(record.comment_as(&author_arn)),
         };

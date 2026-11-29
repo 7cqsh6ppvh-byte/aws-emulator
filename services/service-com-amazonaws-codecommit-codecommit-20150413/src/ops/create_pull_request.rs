@@ -288,34 +288,31 @@ fn created(record: &crate::state::PullRequestRecord) -> CreatePullRequestOutput 
 /// request id is allocated — so a caller that signs its own request cannot create
 /// pull requests no token can deduplicate.
 ///
-/// Which tokens are acceptable is `crate::state`'s rule
-/// ([`crate::state::is_client_request_token`]), so every operation carrying the
-/// member agrees about it; a present token that names none (an empty one, one past
-/// the length bound) is MALFORMED rather than absent and takes the other code.
+/// Both outcomes are `crate::state`'s rule
+/// ([`crate::state::required_client_request_token`]), so every operation requiring
+/// the member agrees about them; this only maps each onto the error THIS operation
+/// models for it.
 fn client_request_token(
     input: &CreatePullRequestInput,
 ) -> Result<&str, CreatePullRequestError> {
-    match input.client_request_token.as_deref() {
-        None => Err(
-            CreatePullRequestErrorModeled::ClientRequestTokenRequiredException(
-                ClientRequestTokenRequiredException {
-                    message: Some(
-                        crate::state::CLIENT_REQUEST_TOKEN_REQUIRED_MESSAGE.to_string(),
-                    ),
-                },
-            )
-            .into(),
-        ),
-        Some(token) if !crate::state::is_client_request_token(token) => Err(
-            CreatePullRequestErrorModeled::InvalidClientRequestTokenException(
-                InvalidClientRequestTokenException {
-                    message: Some(crate::state::INVALID_CLIENT_REQUEST_TOKEN_MESSAGE.to_string()),
-                },
-            )
-            .into(),
-        ),
-        Some(token) => Ok(token),
-    }
+    crate::state::required_client_request_token(input.client_request_token.as_deref()).map_err(
+        |problem| {
+            let message = Some(problem.message());
+            match problem {
+                crate::state::ClientRequestTokenProblem::Required => {
+                    CreatePullRequestErrorModeled::ClientRequestTokenRequiredException(
+                        ClientRequestTokenRequiredException { message },
+                    )
+                }
+                crate::state::ClientRequestTokenProblem::Invalid => {
+                    CreatePullRequestErrorModeled::InvalidClientRequestTokenException(
+                        InvalidClientRequestTokenException { message },
+                    )
+                }
+            }
+            .into()
+        },
+    )
 }
 
 /// Is a repeated `clientRequestToken` carrying the request it was first accepted

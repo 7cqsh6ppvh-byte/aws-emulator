@@ -15,10 +15,9 @@
 //! of creating a second one.
 //!
 //! Whether the member may be left out AT ALL is the operation's own requirement, not
-//! this rule's: `CreatePullRequest` requires it on the wire (its refusal is pinned by
-//! `tests/all/modeled_refusal_messages.rs`), while the comment-posting operations
-//! take a request that carries none and simply have no earlier request to answer
-//! with — which is the last table below.
+//! this rule's: every operation below requires it on the wire — `CreatePullRequest`
+//! and the comment-posting operations alike — so a request carrying none is refused
+//! with `ClientRequestTokenRequiredException`, which is the last table below.
 //!
 //! The tables below span what that rule generalises over: the operation carrying the
 //! member (every implemented one), and the token's size and character kind — the
@@ -288,24 +287,24 @@ async fn a_present_token_inside_the_bound_is_accepted_and_deduplicates_a_repeat(
 }
 
 #[tokio::test]
-async fn a_request_leaving_the_token_out_creates_a_resource_of_its_own() {
+async fn a_request_leaving_the_token_out_is_refused_and_persists_nothing() {
     let fixture = fixture().await;
+    let before = fixture.stored();
 
-    // The comment-posting operations take a request that carries no token: leaving
-    // the member out names no earlier request, so two such calls are two comments —
-    // the behaviour an empty token must NOT be read as. `CreatePullRequest` is not
-    // among them: it REQUIRES the member, which is its own rule rather than this
-    // one, so it is left to the suite that pins that refusal.
-    for (operation, body, id_pointer) in fixture
-        .carriers()
-        .into_iter()
-        .filter(|(operation, _, _)| *operation != "CreatePullRequest")
-    {
-        let first = string_at(&ok(&fixture.router, operation, &body).await, id_pointer);
-        let second = string_at(&ok(&fixture.router, operation, &body).await, id_pointer);
-        assert_ne!(
-            first, second,
-            "case {operation:?}: two untokened calls must create two resources, got {first:?} twice"
+    // Every carrier REQUIRES the member on the wire: a body that carries none at
+    // all is refused with the code each models for exactly that, and nothing is
+    // written for it.
+    for (operation, body, _) in fixture.carriers() {
+        let code = error(&fixture.router, operation, &body, CLIENT_ERROR_STATUS).await;
+        assert_eq!(
+            code, "ClientRequestTokenRequiredException",
+            "case {operation:?}: expected ClientRequestTokenRequiredException, got {code:?}"
+        );
+        assert_eq!(
+            fixture.stored(),
+            before,
+            "case {operation:?}: a refused call must persist nothing, \
+             expected {before:?} stored (pull requests, comments)"
         );
     }
 }

@@ -100,6 +100,7 @@ async fn post(fixture: &Fixture, case: &DeleteCase) -> String {
         "repositoryName": fixture.repository,
         "afterCommitId": fixture.after_commit,
         "content": case.content,
+        "clientRequestToken": crate::wire::fresh_client_request_token(),
     });
     if case.with_before {
         input["beforeCommitId"] = json!(fixture.before_commit);
