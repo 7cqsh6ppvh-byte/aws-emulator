@@ -153,27 +153,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A reporting operation: it reads the stored bot and writes nothing.
         //
-        // An `AppInstanceBotArn` this service holds no bot for is REFUSED as a request
-        // this caller may not make — the permanent 403 `ForbiddenException` carrying the
-        // one forbidden-request sentence — and never answered with a report of what the
-        // store does or does not hold: a read of a bot this service cannot resolve says
-        // nothing about whether that bot exists, so the refusal is the same however the
-        // ARN came to be unresolvable (a bot never minted, one deleted, one cascaded away
-        // with its `AppInstance`, or an ARN naming another resource kind, account or
-        // region) and names no ARN back to the caller.
+        // An `AppInstanceBotArn` this service holds no bot for is answered with the
+        // absence class THIS operation's model declares for it. The model attaches the
+        // 404 `NotFoundException` — "One or more of the resources in the request does not
+        // exist in the system." — to this read, so a bot this service does not hold is
+        // reported as absent through that shape, instead of the
+        // `BadRequestException`/`NotFound` substitute the operations of this service that
+        // declare no 404 shape have to use.
         //
-        // The refusal therefore does NOT depend on
-        // [`crate::state::UnresolvedArn`](crate::state::UnresolvedArn): the arm for an
-        // ARN at or under a DELETED `AppInstance` and the arm for one that never named a
-        // bot mint the same answer, so neither is distinguished here.
+        // The one arm that is NOT an absence keeps the permanent refusal: an ARN at or
+        // under an `AppInstance` this service DELETED, whose requests this caller may no
+        // longer make ([`crate::state::UnresolvedArn`](crate::state::UnresolvedArn)).
         let Some(record) = state.bot(&input.app_instance_bot_arn) else {
-            return Err(
-                DescribeAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
-                    code: Some("Forbidden".to_string()),
-                    message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-                })
-                .into(),
-            );
+            return Err(match state.unresolved_arn(&input.app_instance_bot_arn) {
+                // The `AppInstance` this bot hung off has been deleted, taking the bot
+                // with it, so nothing is left to serve a read of that ARN: the answer is
+                // the modelled permanent refusal.
+                crate::state::UnresolvedArn::DeletedAppInstance => {
+                    DescribeAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
+                        code: Some("Forbidden".to_string()),
+                        message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
+                    })
+                    .into()
+                }
+                // No bot of a live `AppInstance` carries this ARN, which is exactly the
+                // absence the modelled 404 reports.
+                crate::state::UnresolvedArn::NeverExisted => {
+                    DescribeAppInstanceBotErrorModeled::NotFoundException(NotFoundException {
+                        code: Some("NotFound".to_string()),
+                        message: Some(format!(
+                            "AppInstanceBot {} does not exist",
+                            input.app_instance_bot_arn
+                        )),
+                    })
+                    .into()
+                }
+            });
         };
 
         Ok(DescribeAppInstanceBotOutput {

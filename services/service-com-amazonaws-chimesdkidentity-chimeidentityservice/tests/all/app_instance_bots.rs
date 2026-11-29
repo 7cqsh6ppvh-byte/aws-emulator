@@ -924,30 +924,41 @@ async fn deleting_a_bot_removes_it_from_the_listing() {
             "case {label:?}: expected the remaining bots {expected:?}, got {listed:?}"
         );
 
-        // The second delete of the same ARN has nothing to delete.
+        // The second delete of the same ARN has nothing to delete, so it reports the bot
+        // absent: this operation declares no 404 shape, so the absence is the modelled
+        // `BadRequestException` carrying the `NotFound` code.
         let (status, body) = delete_bot(&emulator, &doomed).await;
         assert_eq!(
-            status, 403,
-            "case {label:?}: expected a repeated delete to be refused, got {status} {body:?}"
+            status, 400,
+            "case {label:?}: expected a repeated delete to report the bot absent, got \
+             {status} {body:?}"
         );
         assert_eq!(
-            body["Code"].as_str(),
-            Some("Forbidden"),
-            "case {label:?}: expected the repeated delete to carry the Forbidden code, got \
+            (body["Code"].as_str(), body["Message"].as_str()),
+            (
+                Some("NotFound"),
+                Some(format!("AppInstanceBot {doomed} does not exist").as_str())
+            ),
+            "case {label:?}: expected the repeated delete to report the bot absent, got \
              {body:?}"
         );
     }
 
     // An ARN under the right parent that was never minted.
-    let (status, body) = delete_bot(&emulator, &format!("{instance}/bot/never-minted")).await;
+    let never_minted = format!("{instance}/bot/never-minted");
+    let (status, body) = delete_bot(&emulator, &never_minted).await;
     assert_eq!(
-        status, 403,
-        "expected deleting a bot ARN the service never minted to be refused, got {status} {body:?}"
+        status, 400,
+        "expected deleting a bot ARN the service never minted to report it absent, got \
+         {status} {body:?}"
     );
     assert_eq!(
-        body["Code"].as_str(),
-        Some("Forbidden"),
-        "expected the unknown-bot refusal to carry the Forbidden code, got {body:?}"
+        (body["Code"].as_str(), body["Message"].as_str()),
+        (
+            Some("NotFound"),
+            Some(format!("AppInstanceBot {never_minted} does not exist").as_str())
+        ),
+        "expected the unknown-bot answer to report it absent, got {body:?}"
     );
 
     // A deleted bot's idempotency token no longer replays it: the token that minted the
