@@ -25,7 +25,24 @@
 //!   versioning state of a bucket that exists;
 //! * `WebsiteConfiguration` is a `PutBucketWebsite`, or the `DeleteBucketWebsite` that leaves
 //!   a bucket whose declaration dropped the property with no website configuration at all
-//!   ([`put_website`]).
+//!   ([`put_website`]);
+//! * and so is every other SUB-RESOURCE configuration the create installs
+//!   ([`write_subresource`]): the whole `NotificationConfiguration` is a
+//!   `PutBucketNotificationConfiguration` (an EMPTY one being how Amazon S3 is asked to remove
+//!   the notifications a declaration dropped), `BucketEncryption` a `PutBucketEncryption` or
+//!   `DeleteBucketEncryption`, `LifecycleConfiguration` a `PutBucketLifecycleConfiguration` or
+//!   `DeleteBucketLifecycle`, `ReplicationConfiguration` a `PutBucketReplication` or
+//!   `DeleteBucketReplication`, `OwnershipControls` a `PutBucketOwnershipControls` or
+//!   `DeleteBucketOwnershipControls`, `PublicAccessBlockConfiguration` a
+//!   `PutPublicAccessBlock` or `DeletePublicAccessBlock`, and each entry of the four
+//!   id-keyed lists (`AnalyticsConfigurations`, `InventoryConfigurations`,
+//!   `IntelligentTieringConfigurations`, `MetricsConfigurations`) the one call that service
+//!   publishes for ONE configuration of that kind, with the ids the declaration no longer
+//!   names deleted under the call it publishes for removing one.
+//!
+//! What each of those properties MEANS is read by the SAME reader the create installs it
+//! through ([`crate::state::provisioner`]'s `declared_*` readings), so a declaration cannot
+//! come to mean one thing on the create and another on the update.
 //!
 //! Every other property is reported as NOT applied, exactly as a type with no update arm at
 //! all is ([`super::Owner::update`]): the change is the caller's and nothing here applied it,
@@ -49,7 +66,16 @@ use ::serde_json::Value;
 
 use super::{Created, Refusal};
 use crate::state::provisioner::{
-    declared_website_configuration, s3_client, tags_of, WEBSITE_CONFIGURATION,
+    declared_analytics_configurations, declared_bucket_encryption,
+    declared_intelligent_tiering_configurations, declared_inventory_configurations,
+    declared_lifecycle_configuration, declared_metrics_configurations,
+    declared_notification_configuration, declared_ownership_controls,
+    declared_public_access_block, declared_replication_configuration,
+    declared_website_configuration, s3_client, tags_of, ANALYTICS_CONFIGURATIONS,
+    BUCKET_ENCRYPTION, INTELLIGENT_TIERING_CONFIGURATIONS, INVENTORY_CONFIGURATIONS,
+    LIFECYCLE_CONFIGURATION, METRICS_CONFIGURATIONS, NOTIFICATION_CONFIGURATION,
+    OWNERSHIP_CONTROLS, PUBLIC_ACCESS_BLOCK_CONFIGURATION, REPLICATION_CONFIGURATION,
+    WEBSITE_CONFIGURATION,
 };
 use crate::state::StoredResource;
 
@@ -63,9 +89,24 @@ const VERSIONING_CONFIGURATION: &str = "VersioningConfiguration";
 const VERSIONING_STATUS: &str = "Status";
 
 /// The properties a changed declaration of a bucket that exists is APPLIED for: the ones
-/// above, each by the one Amazon S3 call that writes it on a live bucket. A declaration that
-/// changes anything else is reported as not applied.
-const APPLIED_PROPERTIES: &[&str] = &[TAGS, VERSIONING_CONFIGURATION, WEBSITE_CONFIGURATION];
+/// above and every sub-resource configuration the create installs, each by the one Amazon S3
+/// call that writes it on a live bucket ([`write_subresource`]). A declaration that changes
+/// anything else is reported as not applied.
+const APPLIED_PROPERTIES: &[&str] = &[
+    TAGS,
+    VERSIONING_CONFIGURATION,
+    WEBSITE_CONFIGURATION,
+    NOTIFICATION_CONFIGURATION,
+    BUCKET_ENCRYPTION,
+    LIFECYCLE_CONFIGURATION,
+    REPLICATION_CONFIGURATION,
+    OWNERSHIP_CONTROLS,
+    PUBLIC_ACCESS_BLOCK_CONFIGURATION,
+    ANALYTICS_CONFIGURATIONS,
+    INVENTORY_CONFIGURATIONS,
+    INTELLIGENT_TIERING_CONFIGURATIONS,
+    METRICS_CONFIGURATIONS,
+];
 
 /// The `HandlerErrorCode` class a name already in use falls in
 /// ([`super::HANDLER_ERROR_CLASSES`]), which is what this provider words its own sentence
@@ -78,6 +119,10 @@ const ALREADY_EXISTS: &str = "AlreadyExists";
 /// [`retag`] applies in the same deployment, immediately after this call
 /// ([`super::reconcile`]) — and `Ok(None)` where the declaration changed a property no call
 /// here writes, which the deployment reports as a change that was not applied.
+///
+/// Only the properties that CHANGED are written: a sub-resource configuration both revisions
+/// state identically is already in force on the bucket, so nothing is asked of Amazon S3
+/// about it.
 pub(super) async fn update(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -96,7 +141,288 @@ pub(super) async fn update(
     if changed.iter().any(|property| property == WEBSITE_CONFIGURATION) {
         put_website(ctx, region, &resource.physical_resource_id, declared).await?;
     }
+    // Every other sub-resource configuration, each through the call Amazon S3 publishes for
+    // it. BOXED, for the reason the create's own appliers are
+    // ([`crate::state::provisioner`]'s `configure_bucket`): a deployment already runs several
+    // in-process handlers deep, and a frame that polls a step holds that step's awaited
+    // future.
+    for property in &changed {
+        Box::pin(write_subresource(
+            ctx,
+            region,
+            &resource.physical_resource_id,
+            property,
+            &resource.properties,
+            declared,
+        ))
+        .await?;
+    }
     Ok(Some(Created::default()))
+}
+
+/// Write the SUB-RESOURCE configuration `property` now states onto the bucket that exists,
+/// through the one call Amazon S3 publishes for it — and, where the declaration no longer
+/// states it at all, through the one that REMOVES it, so a bucket never keeps a configuration
+/// the template dropped.
+///
+/// `deployed` is the document the resource was last deployed with and `declared` the one this
+/// deployment states; the pair is what the four id-keyed lists are reconciled over, since a
+/// configuration of those kinds is addressed by its own `Id` and the ids this declaration no
+/// longer names are the ones to remove.
+///
+/// A property this does not write is either applied beside it ([`put_versioning`],
+/// [`put_website`], [`retag`]) or not applied at all, which [`update`] decides before
+/// anything is sent.
+async fn write_subresource(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    bucket: &str,
+    property: &str,
+    deployed: &Value,
+    declared: &Value,
+) -> Result<(), Refusal> {
+    let client = s3_client(ctx, region);
+    match property {
+        // "If the notification configuration in the request is an empty element, Amazon S3
+        // removes all notifications" (`PutBucketNotificationConfiguration`), so the call that
+        // installs the declared destinations is also the call that takes off the ones a
+        // declaration dropped: the empty configuration is what is sent for a declaration that
+        // carries none.
+        NOTIFICATION_CONFIGURATION => {
+            let configuration = declared_notification_configuration(declared)?
+                .unwrap_or_else(|| ::aws_sdk_s3::types::NotificationConfiguration::builder().build());
+            client
+                .put_bucket_notification_configuration()
+                .bucket(bucket)
+                .notification_configuration(configuration)
+                .send()
+                .await
+                .map_err(|error| refusal_of(&error))?;
+        }
+        // "PutBucketEncryption — configures default encryption … for an existing bucket", and
+        // `DeleteBucketEncryption` "resets the default encryption for a bucket", which is
+        // what a declaration that dropped the property asks for.
+        BUCKET_ENCRYPTION => match declared_bucket_encryption(declared)? {
+            Some(configuration) => {
+                client
+                    .put_bucket_encryption()
+                    .bucket(bucket)
+                    .server_side_encryption_configuration(configuration)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+            None => {
+                client
+                    .delete_bucket_encryption()
+                    .bucket(bucket)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        },
+        // "PutBucketLifecycleConfiguration — creates a new lifecycle configuration for the
+        // bucket or replaces an existing one", and `DeleteBucketLifecycle` "deletes the
+        // lifecycle configuration from the specified bucket".
+        LIFECYCLE_CONFIGURATION => match declared_lifecycle_configuration(declared)? {
+            Some(lifecycle) => {
+                client
+                    .put_bucket_lifecycle_configuration()
+                    .bucket(bucket)
+                    .lifecycle_configuration(lifecycle.configuration)
+                    .set_transition_default_minimum_object_size(lifecycle.minimum_object_size)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+            None => {
+                client
+                    .delete_bucket_lifecycle()
+                    .bucket(bucket)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        },
+        // "PutBucketReplication — creates a replication configuration or replaces an existing
+        // one", and `DeleteBucketReplication` "deletes the replication configuration from the
+        // bucket".
+        REPLICATION_CONFIGURATION => match declared_replication_configuration(declared)? {
+            Some(configuration) => {
+                client
+                    .put_bucket_replication()
+                    .bucket(bucket)
+                    .replication_configuration(configuration)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+            None => {
+                client
+                    .delete_bucket_replication()
+                    .bucket(bucket)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        },
+        // "PutBucketOwnershipControls — creates or modifies OwnershipControls for an Amazon S3
+        // bucket", and `DeleteBucketOwnershipControls` "removes OwnershipControls for an
+        // Amazon S3 bucket" — which is the Object Ownership a bucket is left on when the
+        // declaration drops the property.
+        OWNERSHIP_CONTROLS => match declared_ownership_controls(declared)? {
+            Some(controls) => {
+                client
+                    .put_bucket_ownership_controls()
+                    .bucket(bucket)
+                    .ownership_controls(controls)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+            None => {
+                client
+                    .delete_bucket_ownership_controls()
+                    .bucket(bucket)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        },
+        // "PutPublicAccessBlock — creates or modifies the PublicAccessBlock configuration for
+        // an Amazon S3 bucket", and `DeletePublicAccessBlock` "removes the PublicAccessBlock
+        // configuration for an Amazon S3 bucket".
+        PUBLIC_ACCESS_BLOCK_CONFIGURATION => match declared_public_access_block(declared)? {
+            Some(configuration) => {
+                client
+                    .put_public_access_block()
+                    .bucket(bucket)
+                    .public_access_block_configuration(configuration)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+            None => {
+                client
+                    .delete_public_access_block()
+                    .bucket(bucket)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        },
+        // The four lists a bucket's declaration keys BY `Id`: Amazon S3 takes one
+        // configuration of each kind per call, so the declared entries are installed one call
+        // each and the ids this declaration no longer names are removed one call each.
+        ANALYTICS_CONFIGURATIONS => {
+            let configurations = declared_analytics_configurations(declared)?;
+            let dropped = dropped_ids(declared_analytics_configurations(deployed)?, &configurations);
+            for (id, configuration) in configurations {
+                client
+                    .put_bucket_analytics_configuration()
+                    .bucket(bucket)
+                    .id(id)
+                    .analytics_configuration(configuration)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+            for id in dropped {
+                client
+                    .delete_bucket_analytics_configuration()
+                    .bucket(bucket)
+                    .id(id)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        }
+        INVENTORY_CONFIGURATIONS => {
+            let configurations = declared_inventory_configurations(declared)?;
+            let dropped = dropped_ids(declared_inventory_configurations(deployed)?, &configurations);
+            for (id, configuration) in configurations {
+                client
+                    .put_bucket_inventory_configuration()
+                    .bucket(bucket)
+                    .id(id)
+                    .inventory_configuration(configuration)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+            for id in dropped {
+                client
+                    .delete_bucket_inventory_configuration()
+                    .bucket(bucket)
+                    .id(id)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        }
+        INTELLIGENT_TIERING_CONFIGURATIONS => {
+            let configurations = declared_intelligent_tiering_configurations(declared)?;
+            let dropped = dropped_ids(
+                declared_intelligent_tiering_configurations(deployed)?,
+                &configurations,
+            );
+            for (id, configuration) in configurations {
+                client
+                    .put_bucket_intelligent_tiering_configuration()
+                    .bucket(bucket)
+                    .id(id)
+                    .intelligent_tiering_configuration(configuration)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+            for id in dropped {
+                client
+                    .delete_bucket_intelligent_tiering_configuration()
+                    .bucket(bucket)
+                    .id(id)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        }
+        METRICS_CONFIGURATIONS => {
+            let configurations = declared_metrics_configurations(declared)?;
+            let dropped = dropped_ids(declared_metrics_configurations(deployed)?, &configurations);
+            for (id, configuration) in configurations {
+                client
+                    .put_bucket_metrics_configuration()
+                    .bucket(bucket)
+                    .id(id)
+                    .metrics_configuration(configuration)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+            for id in dropped {
+                client
+                    .delete_bucket_metrics_configuration()
+                    .bucket(bucket)
+                    .id(id)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        }
+        // Applied beside this, by the call that writes that one property.
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The ids of an id-keyed list the DEPLOYED document carried and this declaration no longer
+/// names: the configurations of that kind to remove from the bucket.
+fn dropped_ids<T>(deployed: Vec<(String, T)>, declared: &[(String, T)]) -> Vec<String> {
+    deployed
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| !declared.iter().any(|(named, _)| named == id))
+        .collect()
 }
 
 /// "PutBucketWebsite — sets the configuration of the website that is specified in the website

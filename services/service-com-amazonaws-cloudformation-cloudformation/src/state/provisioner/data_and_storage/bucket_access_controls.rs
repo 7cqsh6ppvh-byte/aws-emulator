@@ -35,10 +35,11 @@
 use super::*;
 
 /// The property an `AWS::S3::Bucket` declares its Object Ownership under.
-pub(super) const OWNERSHIP_CONTROLS: &str = "OwnershipControls";
+pub(in crate::state) const OWNERSHIP_CONTROLS: &str = "OwnershipControls";
 
 /// The property an `AWS::S3::Bucket` declares its Block Public Access settings under.
-pub(super) const PUBLIC_ACCESS_BLOCK_CONFIGURATION: &str = "PublicAccessBlockConfiguration";
+pub(in crate::state) const PUBLIC_ACCESS_BLOCK_CONFIGURATION: &str =
+    "PublicAccessBlockConfiguration";
 
 /// The four settings a `PublicAccessBlockConfiguration` carries, spelled the same in the
 /// template and in the API (`smithy_query(query="shape",
@@ -64,14 +65,14 @@ const PUBLIC_ACCESS_BLOCK_FLAGS: [&str; 4] = [
 pub(super) async fn apply_access_controls(
     client: &::aws_sdk_s3::Client,
     bucket: &str,
-    resource: &StoredResource,
+    properties: &Value,
 ) -> Result<(), Refusal> {
     // "OwnershipControls — configuration that defines how Amazon S3 handles Object Ownership
     // rules" (this type's own property): the whole container is ONE
     // `PutBucketOwnershipControls`, so a bucket a template declares `ObjectWriter` or
     // `BucketOwnerPreferred` for really has ACLs ENABLED afterwards — which is what every
     // later ACL call on it is judged by.
-    if let Some(controls) = declared_ownership_controls(resource)? {
+    if let Some(controls) = declared_ownership_controls(properties)? {
         client
             .put_bucket_ownership_controls()
             .bucket(bucket)
@@ -84,7 +85,7 @@ pub(super) async fn apply_access_controls(
     // public access" (this type's own property): the whole configuration is ONE
     // `PutPublicAccessBlock`, so the guardrails a template declares are the ones in force on
     // the bucket — including for the public ACL and the public policy they refuse.
-    if let Some(configuration) = declared_public_access_block(resource)? {
+    if let Some(configuration) = declared_public_access_block(properties)? {
         client
             .put_public_access_block()
             .bucket(bucket)
@@ -104,12 +105,12 @@ pub(super) async fn apply_access_controls(
 /// `OwnershipControls$Rules` and `OwnershipControlsRule$ObjectOwnership` are both REQUIRED by
 /// the API, so a declaration stating the container with no rule, or a rule naming no
 /// ownership, is refused rather than sent incomplete.
-pub(super) fn declared_ownership_controls(
-    resource: &StoredResource,
+pub(in crate::state) fn declared_ownership_controls(
+    properties: &Value,
 ) -> Result<Option<::aws_sdk_s3::types::OwnershipControls>, Refusal> {
     use ::aws_sdk_s3::types::{ObjectOwnership, OwnershipControls, OwnershipControlsRule};
 
-    let Some(declared) = resource.properties.get(OWNERSHIP_CONTROLS) else {
+    let Some(declared) = properties.get(OWNERSHIP_CONTROLS) else {
         return Ok(None);
     };
     let listed = declared
@@ -150,12 +151,12 @@ pub(super) fn declared_ownership_controls(
 /// bucket … the most restrictive combination" is what applies, and a setting the template
 /// leaves out is one the deployment does not state. Nothing here is refused for a missing
 /// member, because there is no member of it Amazon S3 requires.
-pub(super) fn declared_public_access_block(
-    resource: &StoredResource,
+pub(in crate::state) fn declared_public_access_block(
+    properties: &Value,
 ) -> Result<Option<::aws_sdk_s3::types::PublicAccessBlockConfiguration>, Refusal> {
     use ::aws_sdk_s3::types::PublicAccessBlockConfiguration;
 
-    let Some(declared) = resource.properties.get(PUBLIC_ACCESS_BLOCK_CONFIGURATION) else {
+    let Some(declared) = properties.get(PUBLIC_ACCESS_BLOCK_CONFIGURATION) else {
         return Ok(None);
     };
     // A declaration that is no container at all states no setting this arm can read; Amazon

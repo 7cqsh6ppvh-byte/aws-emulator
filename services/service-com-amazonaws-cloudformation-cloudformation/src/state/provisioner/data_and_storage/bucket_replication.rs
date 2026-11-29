@@ -29,17 +29,17 @@
 use super::*;
 
 /// The property an `AWS::S3::Bucket` declares its replication under.
-pub(super) const REPLICATION_CONFIGURATION: &str = "ReplicationConfiguration";
+pub(in crate::state) const REPLICATION_CONFIGURATION: &str = "ReplicationConfiguration";
 
 /// The whole `ReplicationConfiguration` a bucket's declaration states, as the
 /// `PutBucketReplication` request Amazon S3 takes — `None` for a declaration that carries no
 /// such property, which replicates nothing.
-pub(super) fn declared_replication_configuration(
-    resource: &StoredResource,
+pub(in crate::state) fn declared_replication_configuration(
+    properties: &Value,
 ) -> Result<Option<::aws_sdk_s3::types::ReplicationConfiguration>, Refusal> {
     use ::aws_sdk_s3::types::ReplicationConfiguration;
 
-    let Some(declared) = resource.properties.get(REPLICATION_CONFIGURATION) else {
+    let Some(declared) = properties.get(REPLICATION_CONFIGURATION) else {
         return Ok(None);
     };
     let role = declared_text(declared, "Role").ok_or_else(|| missing("Role", "the"))?;

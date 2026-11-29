@@ -38,14 +38,14 @@ use crate::crawler_runs::{already_past, given_database, set_due_instant, stage, 
 use crate::wire::{call, ok, REGION};
 
 /// The crawler every row here starts.
-const CRAWLER: &str = "event-mode-crawler";
+pub(crate) const CRAWLER: &str = "event-mode-crawler";
 
 /// The include path every crawler here is given, relative to its bucket: the folder whose CHILD
 /// prefixes are the datasets.
-const INCLUDE_PATH: &str = "data/";
+pub(crate) const INCLUDE_PATH: &str = "data/";
 
 /// The data under the first child prefix: delimited text with a header.
-const TABLE_A_DATA: &str = "id,name\n1,ann\n";
+pub(crate) const TABLE_A_DATA: &str = "id,name\n1,ann\n";
 
 /// The data under the second child prefix. Its schema SHARES no field with
 /// [`TABLE_A_DATA`], so the two child prefixes are two tables rather than partitions of one —
@@ -57,7 +57,7 @@ const TABLE_B_DATA: &str = "sku,price,qty\nx-1,1.5,2\n";
 const TABLE_C_DATA: &str = "ts,level,note\n1,info,hello\n";
 
 /// The partition every row's first (full) crawl finds under each child prefix.
-const FIRST_PARTITION: &str = "2024-01-01";
+pub(crate) const FIRST_PARTITION: &str = "2024-01-01";
 
 /// An emulator with this service, Amazon S3 and Amazon SQS on ONE shared engine, plus the engine
 /// itself so a test can move the due instant a crawl's finish falls at.
@@ -65,7 +65,7 @@ const FIRST_PARTITION: &str = "2024-01-01";
 /// Each is mounted because the crawl really reaches it: it reads the objects under its target
 /// through the object store's own data plane and consumes its event queue through that service's
 /// own API, both over the emulator's in-process callback.
-fn emulator_with_s3_and_sqs() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator_with_s3_and_sqs() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = crate::wire::emulator_on(Arc::clone(&engine));
     router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
@@ -79,7 +79,7 @@ fn emulator_with_s3_and_sqs() -> (MultiServiceRouter, Arc<engine::InMemoryEngine
 
 /// The Amazon SQS client this suite stages notifications and reads queue attributes with, over
 /// the emulator's own in-process callback — the transport the crawl consumes the queue through.
-fn sqs_client(router: &MultiServiceRouter) -> aws_sdk_sqs::Client {
+pub(crate) fn sqs_client(router: &MultiServiceRouter) -> aws_sdk_sqs::Client {
     let callback = smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
     let config = aws_sdk_sqs::Config::builder()
         .behavior_version(aws_sdk_sqs::config::BehaviorVersion::latest())
@@ -98,7 +98,7 @@ fn sqs_client(router: &MultiServiceRouter) -> aws_sdk_sqs::Client {
 /// Create the event queue every row crawls from, and answer its URL beside the ARN the service
 /// minted for it — the value the crawler's target carries, read back from the queue itself so the
 /// target names the queue this emulator really holds.
-async fn given_queue(router: &MultiServiceRouter, name: &str) -> (String, String) {
+pub(crate) async fn given_queue(router: &MultiServiceRouter, name: &str) -> (String, String) {
     let client = sqs_client(router);
     let created = client
         .create_queue()
@@ -137,7 +137,10 @@ async fn attributes_of(
 
 /// How many messages the queue at `url` reports waiting, and how many it reports in flight — the
 /// two figures a client checks a consumed queue by.
-async fn pending_messages(client: &aws_sdk_sqs::Client, url: &str) -> (String, String) {
+pub(crate) async fn pending_messages(
+    client: &aws_sdk_sqs::Client,
+    url: &str,
+) -> (String, String) {
     let reported = attributes_of(
         client,
         url,
@@ -160,7 +163,7 @@ async fn pending_messages(client: &aws_sdk_sqs::Client, url: &str) -> (String, S
 }
 
 /// Put further objects into a bucket that already holds some.
-async fn put(router: &MultiServiceRouter, bucket: &str, objects: &[(String, &str)]) {
+pub(crate) async fn put(router: &MultiServiceRouter, bucket: &str, objects: &[(String, &str)]) {
     let client = crate::wire::s3_client(router);
     for (key, body) in objects {
         client
@@ -209,7 +212,7 @@ async fn given_crawler(
 
 /// The policies a crawler crawled from its event queue carries: the event-mode recrawl
 /// behaviour, and the schema-change policy the recorded flow states.
-fn event_mode_policies() -> Value {
+pub(crate) fn event_mode_policies() -> Value {
     json!({
         "RecrawlPolicy": { "RecrawlBehavior": "CRAWL_EVENT_MODE" },
         "SchemaChangePolicy": {
@@ -221,7 +224,7 @@ fn event_mode_policies() -> Value {
 
 /// Start the crawl of [`CRAWLER`], make the finish the clock owes it due, and answer the
 /// `Crawler` a read reports once it has come to rest.
-async fn crawl(
+pub(crate) async fn crawl(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,
@@ -243,7 +246,7 @@ async fn crawl(
 
 /// Assert the crawler came to rest having carried its crawl out: back in the state with no run
 /// in it, with the crawl it just finished reported as succeeded.
-fn assert_settled_succeeded(case: &str, crawler: &Value) {
+pub(crate) fn assert_settled_succeeded(case: &str, crawler: &Value) {
     assert_eq!(
         crawler.get("State").and_then(Value::as_str),
         Some("READY"),
@@ -294,7 +297,7 @@ async fn partitions_of(router: &MultiServiceRouter, table: &str) -> Option<Vec<V
 
 /// Assert `table` holds exactly the partitions `expected` addresses, each a single partition-key
 /// value.
-async fn assert_partitions(
+pub(crate) async fn assert_partitions(
     router: &MultiServiceRouter,
     case: &str,
     table: &str,
@@ -314,7 +317,7 @@ async fn assert_partitions(
 
 /// How a row's notification is worded on the event queue.
 #[derive(Debug, Clone, Copy)]
-enum Envelope {
+pub(crate) enum Envelope {
     /// The Amazon S3 event message structure: a `Records` envelope whose record carries
     /// `s3.bucket.name` and `s3.object.key`, with the key URL encoded — the message this
     /// emulator's own object store delivers to a queue (its `state::notifications`, following
@@ -329,7 +332,7 @@ enum Envelope {
 
 /// The body one notification is queued as: `key` is the object's key AS THE ENVELOPE SPELLS IT,
 /// which for the records form is the URL-encoded spelling.
-fn notification(bucket: &str, key: &str, envelope: Envelope) -> String {
+pub(crate) fn notification(bucket: &str, key: &str, envelope: Envelope) -> String {
     match envelope {
         Envelope::Records => json!({
             "Records": [{

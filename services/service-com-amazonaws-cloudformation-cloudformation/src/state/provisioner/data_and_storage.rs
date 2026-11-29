@@ -37,7 +37,17 @@ mod ecr_signing_configurations;
 pub(in crate::state) use ecr_signing_configurations::*;
 
 use bucket_access_controls::apply_access_controls;
-use bucket_replication::declared_replication_configuration;
+// The readings of a bucket's access-control settings and of its replication: the SAME ones the
+// create installs a declared configuration through, so the deployment that applies a CHANGED
+// declaration to a bucket that exists ([`crate::state::provisioning::s3_bucket`]) reads each
+// property exactly as the create read it.
+pub(in crate::state) use bucket_access_controls::{
+    declared_ownership_controls, declared_public_access_block, OWNERSHIP_CONTROLS,
+    PUBLIC_ACCESS_BLOCK_CONFIGURATION,
+};
+pub(in crate::state) use bucket_replication::{
+    declared_replication_configuration, REPLICATION_CONFIGURATION,
+};
 pub(in crate::state) use bucket_website::{declared_website_configuration, WEBSITE_CONFIGURATION};
 
 /// Amazon Data Firehose's signing name and `X-Amz-Target` prefix, from its model
@@ -2404,7 +2414,7 @@ async fn configure_bucket(
     // notifications" (this type's own property): the declared destination configurations are
     // applied to the created bucket through `PutBucketNotificationConfiguration`, the one
     // call Amazon S3 publishes for them.
-    if let Some(configuration) = declared_notification_configuration(resource)? {
+    if let Some(configuration) = declared_notification_configuration(&resource.properties)? {
         Box::pin(
             client
                 .put_bucket_notification_configuration()
@@ -2420,7 +2430,7 @@ async fn configure_bucket(
     // LIST keyed by `Id` and `PutBucketAnalyticsConfiguration` sets the configuration "for
     // the bucket (specified by the analytics configuration ID)", so each declared entry is
     // installed by its own call under the id it names.
-    for (id, configuration) in declared_analytics_configurations(resource)? {
+    for (id, configuration) in declared_analytics_configurations(&resource.properties)? {
         Box::pin(
             client
                 .put_bucket_analytics_configuration()
@@ -2437,7 +2447,7 @@ async fn configure_bucket(
     // `PutBucketInventoryConfiguration` "adds an S3 Inventory configuration (identified by
     // the inventory ID) to the bucket", so each declared entry is installed by its own call
     // under the id it names.
-    for (id, configuration) in declared_inventory_configurations(resource)? {
+    for (id, configuration) in declared_inventory_configurations(&resource.properties)? {
         Box::pin(
             client
                 .put_bucket_inventory_configuration()
@@ -2454,7 +2464,7 @@ async fn configure_bucket(
     // `PutBucketIntelligentTieringConfiguration` "puts a S3 Intelligent-Tiering
     // configuration to the specified bucket" one id at a time, so each declared entry is
     // installed by its own call under the id it names.
-    for (id, configuration) in declared_intelligent_tiering_configurations(resource)? {
+    for (id, configuration) in declared_intelligent_tiering_configurations(&resource.properties)? {
         Box::pin(
             client
                 .put_bucket_intelligent_tiering_configuration()
@@ -2471,7 +2481,7 @@ async fn configure_bucket(
     // a LIST keyed by `Id` and `PutBucketMetricsConfiguration` sets the configuration
     // "specified by the metrics configuration ID", so each declared entry is installed by its
     // own call under the id it names.
-    for (id, configuration) in declared_metrics_configurations(resource)? {
+    for (id, configuration) in declared_metrics_configurations(&resource.properties)? {
         Box::pin(
             client
                 .put_bucket_metrics_configuration()
@@ -2487,7 +2497,7 @@ async fn configure_bucket(
     // Amazon S3 bucket" (this type's own property): the whole configuration is ONE
     // `PutBucketLifecycleConfiguration`, the call Amazon S3 publishes for it, since the API
     // takes the rule set as a single container.
-    if let Some(lifecycle) = declared_lifecycle_configuration(resource)? {
+    if let Some(lifecycle) = declared_lifecycle_configuration(&resource.properties)? {
         Box::pin(
             client
                 .put_bucket_lifecycle_configuration()
@@ -2504,7 +2514,7 @@ async fn configure_bucket(
     // configuration is ONE `PutBucketEncryption`, the call Amazon S3 publishes for it, so a
     // bucket a template declares an SSE-KMS or SSE-S3 default for behaves exactly like one
     // configured through that call — including for the writes that inherit it.
-    if let Some(configuration) = declared_bucket_encryption(resource)? {
+    if let Some(configuration) = declared_bucket_encryption(&resource.properties)? {
         Box::pin(
             client
                 .put_bucket_encryption()
@@ -2520,7 +2530,7 @@ async fn configure_bucket(
     // call Amazon S3 publishes for it, so a bucket a template declares replication for really
     // replicates the writes it takes — under the role the configuration names, which S3
     // assumes to make each copy.
-    if let Some(configuration) = declared_replication_configuration(resource)? {
+    if let Some(configuration) = declared_replication_configuration(&resource.properties)? {
         Box::pin(
             client
                 .put_bucket_replication()
@@ -2550,7 +2560,7 @@ async fn configure_bucket(
     // The bucket's ACCESS CONTROL — its Object Ownership and its Block Public Access
     // settings — each through the one call Amazon S3 publishes for it. Behind a box, for the
     // reason [`apply_access_controls`] states.
-    Box::pin(apply_access_controls(client, bucket, resource)).await?;
+    Box::pin(apply_access_controls(client, bucket, &resource.properties)).await?;
     // The bucket's whole tag set, in the one call Amazon S3 takes it through.
     let tags = tags_of(&resource.properties, propagated);
     if !tags.is_empty() {
@@ -2582,7 +2592,7 @@ async fn configure_bucket(
 }
 
 /// The property an `AWS::S3::Bucket` declares its event notifications under.
-pub(super) const NOTIFICATION_CONFIGURATION: &str = "NotificationConfiguration";
+pub(in crate::state) const NOTIFICATION_CONFIGURATION: &str = "NotificationConfiguration";
 
 /// One declared destination configuration, translated out of the template's spelling.
 ///
@@ -2713,15 +2723,15 @@ pub(super) fn notification_filter(
 /// template states `EventBridgeEnabled`, while the API's shape has no members and its
 /// PRESENCE is what "enables delivery of events to Amazon EventBridge" — so it is sent for a
 /// declaration that enables it and left out otherwise.
-pub(super) fn declared_notification_configuration(
-    resource: &StoredResource,
+pub(in crate::state) fn declared_notification_configuration(
+    properties: &Value,
 ) -> Result<Option<::aws_sdk_s3::types::NotificationConfiguration>, Refusal> {
     use ::aws_sdk_s3::types::{
         EventBridgeConfiguration, LambdaFunctionConfiguration, NotificationConfiguration,
         QueueConfiguration, TopicConfiguration,
     };
 
-    let Some(declared) = resource.properties.get(NOTIFICATION_CONFIGURATION) else {
+    let Some(declared) = properties.get(NOTIFICATION_CONFIGURATION) else {
         return Ok(None);
     };
     let incomplete = |member: &str, error: &dyn ::std::fmt::Display| Refusal {
@@ -2797,7 +2807,7 @@ pub(super) fn declared_notification_configuration(
 }
 
 /// The property an `AWS::S3::Bucket` declares its storage class analyses under.
-pub(super) const ANALYTICS_CONFIGURATIONS: &str = "AnalyticsConfigurations";
+pub(in crate::state) const ANALYTICS_CONFIGURATIONS: &str = "AnalyticsConfigurations";
 
 /// Every analytics configuration a bucket's declaration states, each paired with the `Id`
 /// that identifies it — the `(Id, AnalyticsConfiguration)` pair one
@@ -2812,13 +2822,12 @@ pub(super) const ANALYTICS_CONFIGURATIONS: &str = "AnalyticsConfigurations";
 /// spelled `Bucket` ([`declared_storage_class_analysis`]). An entry declaring no `Id` is
 /// refused rather than installed under an id of this module's invention: the stack must not
 /// complete with an analysis a client cannot address.
-pub(super) fn declared_analytics_configurations(
-    resource: &StoredResource,
+pub(in crate::state) fn declared_analytics_configurations(
+    properties: &Value,
 ) -> Result<Vec<(String, ::aws_sdk_s3::types::AnalyticsConfiguration)>, Refusal> {
     use ::aws_sdk_s3::types::AnalyticsConfiguration;
 
-    let listed = resource
-        .properties
+    let listed = properties
         .get(ANALYTICS_CONFIGURATIONS)
         .and_then(Value::as_array)
         .map(Vec::as_slice)
@@ -3023,7 +3032,7 @@ pub(super) fn declared_storage_class_analysis(
 }
 
 /// The property an `AWS::S3::Bucket` declares its S3 Inventory reports under.
-pub(super) const INVENTORY_CONFIGURATIONS: &str = "InventoryConfigurations";
+pub(in crate::state) const INVENTORY_CONFIGURATIONS: &str = "InventoryConfigurations";
 
 /// Every inventory configuration a bucket's declaration states, each paired with the `Id`
 /// that identifies it — the `(Id, InventoryConfiguration)` pair one
@@ -3044,16 +3053,15 @@ pub(super) const INVENTORY_CONFIGURATIONS: &str = "InventoryConfigurations";
 /// flag, the schedule or the object versions — is refused rather than installed under a value
 /// of this module's invention: the stack must not complete with an inventory report a client
 /// cannot address or one the service never agreed to.
-pub(super) fn declared_inventory_configurations(
-    resource: &StoredResource,
+pub(in crate::state) fn declared_inventory_configurations(
+    properties: &Value,
 ) -> Result<Vec<(String, ::aws_sdk_s3::types::InventoryConfiguration)>, Refusal> {
     use ::aws_sdk_s3::types::{
         InventoryConfiguration, InventoryFilter, InventoryFrequency,
         InventoryIncludedObjectVersions, InventoryOptionalField, InventorySchedule,
     };
 
-    let listed = resource
-        .properties
+    let listed = properties
         .get(INVENTORY_CONFIGURATIONS)
         .and_then(Value::as_array)
         .map(Vec::as_slice)
@@ -3184,7 +3192,8 @@ pub(super) fn declared_inventory_destination(
 
 /// The property an `AWS::S3::Bucket` declares its S3 Intelligent-Tiering configurations
 /// under.
-pub(super) const INTELLIGENT_TIERING_CONFIGURATIONS: &str = "IntelligentTieringConfigurations";
+pub(in crate::state) const INTELLIGENT_TIERING_CONFIGURATIONS: &str =
+    "IntelligentTieringConfigurations";
 
 /// Every S3 Intelligent-Tiering configuration a bucket's declaration states, each paired with
 /// the `Id` that identifies it — the `(Id, IntelligentTieringConfiguration)` pair one
@@ -3204,16 +3213,15 @@ pub(super) const INTELLIGENT_TIERING_CONFIGURATIONS: &str = "IntelligentTieringC
 /// the `Tierings` the configuration transitions by, or either half of one tiering — is
 /// refused rather than installed under a value of this module's invention: the stack must not
 /// complete with a tiering policy a client cannot address or one the service never agreed to.
-pub(super) fn declared_intelligent_tiering_configurations(
-    resource: &StoredResource,
+pub(in crate::state) fn declared_intelligent_tiering_configurations(
+    properties: &Value,
 ) -> Result<Vec<(String, ::aws_sdk_s3::types::IntelligentTieringConfiguration)>, Refusal> {
     use ::aws_sdk_s3::types::{
         IntelligentTieringAccessTier, IntelligentTieringConfiguration, IntelligentTieringStatus,
         Tiering,
     };
 
-    let listed = resource
-        .properties
+    let listed = properties
         .get(INTELLIGENT_TIERING_CONFIGURATIONS)
         .and_then(Value::as_array)
         .map(Vec::as_slice)
@@ -3320,7 +3328,7 @@ pub(super) fn intelligent_tiering_filter(
 }
 
 /// The property an `AWS::S3::Bucket` declares its CloudWatch request metrics under.
-pub(super) const METRICS_CONFIGURATIONS: &str = "MetricsConfigurations";
+pub(in crate::state) const METRICS_CONFIGURATIONS: &str = "MetricsConfigurations";
 
 /// Every metrics configuration a bucket's declaration states, each paired with the `Id` that
 /// identifies it — the `(Id, MetricsConfiguration)` pair one `PutBucketMetricsConfiguration`
@@ -3331,13 +3339,12 @@ pub(super) const METRICS_CONFIGURATIONS: &str = "MetricsConfigurations";
 /// ([`metrics_filter`]). An entry declaring no `Id` is refused rather than installed under an
 /// id of this module's invention: the stack must not complete with a metrics configuration a
 /// client cannot address.
-pub(super) fn declared_metrics_configurations(
-    resource: &StoredResource,
+pub(in crate::state) fn declared_metrics_configurations(
+    properties: &Value,
 ) -> Result<Vec<(String, ::aws_sdk_s3::types::MetricsConfiguration)>, Refusal> {
     use ::aws_sdk_s3::types::MetricsConfiguration;
 
-    let listed = resource
-        .properties
+    let listed = properties
         .get(METRICS_CONFIGURATIONS)
         .and_then(Value::as_array)
         .map(Vec::as_slice)
@@ -3400,14 +3407,15 @@ pub(super) fn metrics_filter(
 }
 
 /// The property an `AWS::S3::Bucket` declares its object lifecycle under.
-pub(super) const LIFECYCLE_CONFIGURATION: &str = "LifecycleConfiguration";
+pub(in crate::state) const LIFECYCLE_CONFIGURATION: &str = "LifecycleConfiguration";
 
 /// The lifecycle configuration one `PutBucketLifecycleConfiguration` carries: the rule set
 /// and the default minimum object size the transitions are measured against, which is a
 /// member of the REQUEST rather than of the container.
-pub(super) struct DeclaredLifecycle {
-    pub(super) configuration: ::aws_sdk_s3::types::BucketLifecycleConfiguration,
-    pub(super) minimum_object_size: Option<::aws_sdk_s3::types::TransitionDefaultMinimumObjectSize>,
+pub(in crate::state) struct DeclaredLifecycle {
+    pub(in crate::state) configuration: ::aws_sdk_s3::types::BucketLifecycleConfiguration,
+    pub(in crate::state) minimum_object_size:
+        Option<::aws_sdk_s3::types::TransitionDefaultMinimumObjectSize>,
 }
 
 /// The lifecycle configuration a bucket's declaration states, as the one
@@ -3429,12 +3437,12 @@ pub(super) struct DeclaredLifecycle {
 /// A rule missing the `Status` the API REQUIRES, or naming a date that is no instant, is
 /// refused rather than sent incomplete: the stack must not complete with a lifecycle the
 /// bucket never carried.
-pub(super) fn declared_lifecycle_configuration(
-    resource: &StoredResource,
+pub(in crate::state) fn declared_lifecycle_configuration(
+    properties: &Value,
 ) -> Result<Option<DeclaredLifecycle>, Refusal> {
     use ::aws_sdk_s3::types::{BucketLifecycleConfiguration, TransitionDefaultMinimumObjectSize};
 
-    let Some(declared) = resource.properties.get(LIFECYCLE_CONFIGURATION) else {
+    let Some(declared) = properties.get(LIFECYCLE_CONFIGURATION) else {
         return Ok(None);
     };
     let listed = declared
@@ -3762,7 +3770,7 @@ pub(super) fn declared_text(declared: &Value, property: &str) -> Option<String> 
 }
 
 /// The property an `AWS::S3::Bucket` declares its DEFAULT encryption under.
-pub(super) const BUCKET_ENCRYPTION: &str = "BucketEncryption";
+pub(in crate::state) const BUCKET_ENCRYPTION: &str = "BucketEncryption";
 
 /// The whole `BucketEncryption` a bucket's declaration states, as the
 /// `PutBucketEncryption` request Amazon S3 takes — `None` for a declaration that states no
@@ -3776,15 +3784,15 @@ pub(super) const BUCKET_ENCRYPTION: &str = "BucketEncryption";
 /// `BucketKeyEnabled`. `SSEAlgorithm` is REQUIRED inside that container, so an entry stating
 /// the container without it is refused rather than sent incomplete: the stack must not
 /// complete reporting a default encryption Amazon S3 was never asked for.
-pub(super) fn declared_bucket_encryption(
-    resource: &StoredResource,
+pub(in crate::state) fn declared_bucket_encryption(
+    properties: &Value,
 ) -> Result<Option<::aws_sdk_s3::types::ServerSideEncryptionConfiguration>, Refusal> {
     use ::aws_sdk_s3::types::{
         ServerSideEncryption, ServerSideEncryptionByDefault, ServerSideEncryptionConfiguration,
         ServerSideEncryptionRule,
     };
 
-    let Some(declared) = resource.properties.get(BUCKET_ENCRYPTION) else {
+    let Some(declared) = properties.get(BUCKET_ENCRYPTION) else {
         return Ok(None);
     };
     let listed = declared

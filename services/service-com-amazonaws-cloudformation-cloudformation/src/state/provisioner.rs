@@ -3947,6 +3947,21 @@ use lake_formation_permissions::*;
 use lake_formation_data_cells_filters::*;
 use iam_identities::*;
 use data_and_storage::*;
+// The readings of an `AWS::S3::Bucket`'s sub-resource configurations, re-exported for the
+// provider half that applies a CHANGED declaration to a bucket that already exists
+// ([`crate::state::provisioning::s3_bucket`]): that module writes each changed property through
+// the call Amazon S3 publishes for it, and it reads the property with the SAME reader the create
+// installs it through — so one declaration cannot mean two things.
+pub(in crate::state) use data_and_storage::{
+    declared_analytics_configurations, declared_bucket_encryption,
+    declared_intelligent_tiering_configurations, declared_inventory_configurations,
+    declared_lifecycle_configuration, declared_metrics_configurations,
+    declared_notification_configuration, declared_ownership_controls,
+    declared_public_access_block, declared_replication_configuration, ANALYTICS_CONFIGURATIONS,
+    BUCKET_ENCRYPTION, INTELLIGENT_TIERING_CONFIGURATIONS, INVENTORY_CONFIGURATIONS,
+    LIFECYCLE_CONFIGURATION, METRICS_CONFIGURATIONS, NOTIFICATION_CONFIGURATION,
+    OWNERSHIP_CONTROLS, PUBLIC_ACCESS_BLOCK_CONFIGURATION, REPLICATION_CONFIGURATION,
+};
 use firehose_delivery_streams::*;
 use emr_resources::*;
 
