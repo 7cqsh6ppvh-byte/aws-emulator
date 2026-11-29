@@ -43,6 +43,8 @@
 //!   here and nowhere else ([`IdempotencyKey`] admits no other constructor).
 //! * [`audit`] — the structured access record every operation emits, so a call to this
 //!   service (above all a state-changing one) leaves an attributable trail.
+//! * [`audited_call`] — serving one call so that it leaves exactly one such record
+//!   whatever layer answered it, including a request refused before any handler ran.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::SystemTime;
@@ -769,7 +771,10 @@ pub fn mint_client_token() -> String {
 ///
 /// Every operation calls this on every branch it can return from, so a reader of the
 /// emulator's log can attribute each call — above all the two state-changing ones,
-/// whose effect on the singleton is otherwise invisible after the fact. The record
+/// whose effect on the singleton is otherwise invisible after the fact. A call answered
+/// without any branch of an operation running is recorded by the layer that SERVES it
+/// ([`audited_call`]), so which layer answered a call cannot decide whether that call is
+/// attributable. The record
 /// carries the operation, the identity the request PRESENTED (the SigV4 access key id,
 /// which is an identifier and not a secret), the request target it named, and the
 /// outcome; the subscriber supplies the timestamp.
@@ -801,6 +806,73 @@ pub fn audit(
         outcome = outcome.as_str(),
         "ssm-guiconnect api call"
     );
+    // This call has now left its record, so the layer that SERVES it does not record a
+    // second one for the same call ([`audited_call`]). Called from outside that layer's
+    // scope — a unit test, say — there is nothing to mark.
+    let _ = RECORDED.try_with(|recorded| recorded.set(true));
+}
+
+::tokio::task_local! {
+    /// Whether the call being served has left its audit record yet.
+    ///
+    /// Scoped by [`audited_call`] for the whole of serving ONE call and set by [`audit`],
+    /// so the layer serving a call can tell a call some branch recorded from a call
+    /// answered with no branch running. A task-local rather than a thread-local because a
+    /// call is served as a future the runtime may poll on any thread.
+    static RECORDED: ::std::cell::Cell<bool>;
+}
+
+/// Serve one call of this service and leave EXACTLY ONE audit record for it.
+///
+/// Leaving the record is a property of SERVING a call rather than of a handler branch: a
+/// request the framework refuses against the model's own constraints before any handler
+/// runs — a member outside a declared bound or pattern, an absent `@required` member, a
+/// body that does not deserialize — is answered without any of the branches that call
+/// [`audit`], and a refusal nothing recorded is a call nobody can attribute. `answer` is
+/// the whole of serving the call; when it returns having left no record, the one record
+/// for the call is emitted here, carrying the outcome the status the caller was answered
+/// with names ([`answered_outcome`]).
+///
+/// Nothing about the response changes: the status, the error code, the message and the
+/// body are whatever served the call answered with.
+pub async fn audited_call<F>(
+    operation: &str,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    answer: F,
+) -> ::aws_smithy_runtime_api::http::Response
+where
+    F: ::std::future::Future<Output = ::aws_smithy_runtime_api::http::Response>,
+{
+    RECORDED
+        .scope(::std::cell::Cell::new(false), async move {
+            let answered = answer.await;
+            if !RECORDED.with(::std::cell::Cell::get) {
+                audit(operation, ctx, answered_outcome(answered.status().as_u16()));
+            }
+            answered
+        })
+        .await
+}
+
+/// The outcome recorded for a call no branch of an operation recorded, from the status the
+/// caller was answered with.
+///
+/// Each outcome of the closed set [`AuditOutcome`] declares the status it is the outcome
+/// of, so the status is what maps such a response back onto that set: a request refused as
+/// invalid — which is the 400 the framework renders every refusal of a request against the
+/// model's own constraints as — and the three refusals this service answers with a status
+/// of their own. Every other status is one no layer above a handler answers a routed call
+/// of this service with, so a response carrying one is this service having failed to serve
+/// the call rather than a refusal of the request, and is recorded as the fault it is
+/// instead of being labelled with a refusal that did not happen.
+fn answered_outcome(status: u16) -> AuditOutcome {
+    match status {
+        400 => AuditOutcome::ValidationRefused,
+        402 => AuditOutcome::QuotaExceeded,
+        403 => AuditOutcome::AccessDenied,
+        404 => AuditOutcome::NotFound,
+        _ => AuditOutcome::StoreUnavailable,
+    }
 }
 
 /// Longest request-derived value one audit field carries.
@@ -843,7 +915,9 @@ pub enum AuditOutcome {
     AccessDenied,
     /// There was no configured singleton to report or remove (404).
     NotFound,
-    /// The service's own store was unreachable (500).
+    /// The service could not serve the call (500): its own store was unreachable, or the
+    /// call was answered by no branch of an operation and with no status one of the
+    /// refusals above carries.
     StoreUnavailable,
 }
 

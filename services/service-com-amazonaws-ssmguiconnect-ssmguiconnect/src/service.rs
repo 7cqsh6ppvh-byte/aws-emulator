@@ -56,9 +56,10 @@
 //! two layers every response of this service passes through:
 //!
 //! * [`RequestIdReportedOperation`] carrying that report, the wrapper
-//!   [`Service::override_operation`] hands the router in place of each modelled operation,
-//!   covers everything an operation answers — a success, a modelled error, and a constraint
-//!   refusal raised while that operation was being served;
+//!   [`Service::override_operation`] hands the router in place of each modelled operation
+//!   (inside [`AuditedCall`], see below), covers everything an operation answers — a
+//!   success, a modelled error, and a constraint refusal raised while that operation was
+//!   being served;
 //! * [`RequestIdEnvelopeDefinition::header_and_error_member`], the definition wrapper
 //!   [`Service::definition`] hands back, covers a response NO operation produced: a
 //!   routing failure, a transport failure detected up front, and a pre-dispatch
@@ -66,13 +67,24 @@
 //!
 //! Nothing else about a response changes: the status, the error code, the `message`, the
 //! other headers and the modelled body of a success stay as the renderer wrote them.
+//!
+//! ## The access record a call leaves
+//!
+//! Every call of a modelled operation leaves exactly one structured access record, so a
+//! reader of the emulator's log can attribute it ([`crate::state::audit`]). An operation
+//! records the outcome of the branch it returns from; a call answered with none of those
+//! branches running — a request the framework refused against the model's own constraints
+//! before any handler ran — is recorded by the layer that SERVED it, [`AuditedCall`], the
+//! wrapper [`Service::override_operation`] hands the router around the report above. So
+//! which LAYER answered a call cannot decide whether that call is attributable.
 
 use service_common::query_error_envelope::{
     with_request_id_header_and_error_member, RequestIdEnvelopeDefinition,
     RequestIdReportedOperation,
 };
 use smithy_server_runtime::{
-    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
+    http, BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext, Refusal, Refused,
+    Service,
 };
 use std::sync::Arc;
 
@@ -85,9 +97,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with its framework-level error renderers wrapped so a
     /// response no operation produced still names the request it answers.
     entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
-    /// Serves every modelled operation, so each response names the request it answers.
-    /// Held, not built per request: `override_operation` returns a reference to it.
-    request_id: RequestIdReportedOperation,
+    /// Serves every modelled operation AUDITED, and inside that so each response names
+    /// the request it answers. Held, not built per request: `override_operation` returns a
+    /// reference to it.
+    served: AuditedCall<RequestIdReportedOperation>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -99,7 +112,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             entry: RequestIdEnvelopeDefinition::header_and_error_member(
                 crate::ServiceDefinition::new(engine),
             ),
-            request_id: RequestIdReportedOperation::new(with_request_id_header_and_error_member),
+            served: AuditedCall::new(RequestIdReportedOperation::new(
+                with_request_id_header_and_error_member,
+            )),
         }
     }
 }
@@ -144,7 +159,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // unchanged.
         self.entry
             .routes(req)
-            .then_some(&self.request_id as &dyn ErasedOperation)
+            .then_some(&self.served as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -160,6 +175,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // keeps the default wording). The code travels with it: `ValidationException`
         // is both this service's modeled 400 and what the framework picks on
         // restJson1, so a client branching on the code is unaffected.
+        //
+        // The call this refuses still leaves its access record: it reached no handler
+        // branch, so the record for it is the one [`AuditedCall`] leaves for the call it
+        // served (see the module docs).
         match refusal {
             Refusal::Invalid(violations) => {
                 crate::state::constraint_message(violations).map(|message| Refused {
@@ -200,4 +219,74 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let _ = error;
         None
     }
+}
+
+/// Serves a modelled operation of this service AUDITED: the call leaves exactly one
+/// structured access record whatever layer answered it.
+///
+/// The record is a property of SERVING a call rather than of a handler branch. Every
+/// branch an operation returns from records its own outcome (`crate::state::audit`), but a
+/// request the framework refuses against the model's own constraints BEFORE any handler
+/// runs — a member outside a declared bound or pattern, an absent `@required` member, a
+/// body that does not deserialize — is answered with none of those branches running, and a
+/// refusal nothing recorded is a call nobody can attribute. So the record is wired at the
+/// one layer every response of a modelled operation passes through: this wrapper, which
+/// serves the call through `crate::state::audited_call` and leaves the record for it when
+/// no branch did.
+///
+/// It stores no operation of its own and makes no routing decision: the call is served by
+/// the operation it wraps, so the framework still owns the whole deserialize -> validate
+/// -> handle -> serialize sequence and every status, code, message and body it answers
+/// with.
+struct AuditedCall<O> {
+    /// The operation this wrapper serves the call through — for this service the shared
+    /// wrapper that names the request each response answers, which in turn delegates to
+    /// the operation the generated routing table names for the request.
+    inner: O,
+}
+
+impl<O: ErasedOperation> AuditedCall<O> {
+    /// Serve `inner` audited.
+    fn new(inner: O) -> Self {
+        Self { inner }
+    }
+}
+
+impl<O: ErasedOperation> ErasedOperation for AuditedCall<O> {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r aws_smithy_runtime_api::http::Request,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
+        Box::pin(async move {
+            let served = self.inner.run(svc, req, ctx);
+            match operation_named(svc, req) {
+                Some(operation) => crate::state::audited_call(operation, ctx, served).await,
+                // No modelled operation to attribute a record to, which is a request this
+                // service's routing table does not answer: served exactly as it would have
+                // been without this wrapper, leaving that routing failure where it was.
+                None => served.await,
+            }
+        })
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // The wrapped operation's own schemes: wrapping a call to audit it must not change
+        // which schemes sign it.
+        self.inner.auth_schemes()
+    }
+}
+
+/// The modelled operation this service's own routing table names for `req`, by the name
+/// the model gives it — the name an audit record attributes the call to, which is the name
+/// a handler of that operation records its own outcome under (`Operation::NAME`).
+///
+/// Read from the service's own generated routing key, so no operation name is restated
+/// here and a request the table does not answer resolves to `None`.
+fn operation_named<'r>(
+    svc: &'r dyn Service,
+    req: &'r aws_smithy_runtime_api::http::Request,
+) -> Option<&'r str> {
+    svc.definition().protocol().routing_key(req).ok()
 }

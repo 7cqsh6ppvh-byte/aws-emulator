@@ -1557,9 +1557,20 @@ fn the_bucket_name_rule_matches_the_modeled_pattern() {
 struct CapturedRecords(Arc<std::sync::Mutex<Vec<String>>>);
 
 impl CapturedRecords {
-    /// Every record captured since the last drain, clearing the buffer.
-    fn drain(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.lock().expect("the audit capture lock"))
+    /// The records captured for `akid` since the last take, removing exactly those and
+    /// leaving every other case's where they are.
+    ///
+    /// Scoped to one presented access key id rather than draining the whole buffer,
+    /// because the capture is this binary's ONE global subscriber: two cases reading it in
+    /// parallel would otherwise each take the other's records, and neither could assert
+    /// how many its own calls left.
+    fn take_presenting(&self, akid: &str) -> Vec<String> {
+        let mut held = self.0.lock().expect("the audit capture lock");
+        let (mine, others): (Vec<String>, Vec<String>) = std::mem::take(&mut *held)
+            .into_iter()
+            .partition(|record| record.contains(&format!("access_key_id={akid}")));
+        *held = others;
+        mine
     }
 }
 
@@ -1642,7 +1653,7 @@ async fn every_call_emits_a_structured_audit_record() {
     // Harness self-test, so a failure below can never be mistaken for a missing audit
     // record: the capture must receive an event emitted right here.
     tracing::info!(target: "emulator::audit", access_key_id = AUDIT_AKID, "probe");
-    let probe = audit_records(&captured.drain());
+    let probe = audit_records_of(captured, AUDIT_AKID);
     assert_eq!(
         probe.len(),
         1,
@@ -1706,9 +1717,9 @@ async fn every_call_emits_a_structured_audit_record() {
     ];
 
     for (case, operation, body, outcome) in cases {
-        let _ = captured.drain();
+        let _ = captured.take_presenting(AUDIT_AKID);
         let (status, response) = call_as(&router, operation, body, AUDIT_AKID).await;
-        let records = audit_records(&captured.drain());
+        let records = audit_records_of(captured, AUDIT_AKID);
 
         // One call, one record: a second would mean a branch audited twice.
         assert_eq!(
@@ -1750,7 +1761,7 @@ async fn every_call_emits_a_structured_audit_record() {
     // account that is not enrolled in just-in-time node access, whose Update the gate
     // refuses.
     enroll(&router, false).await;
-    let _ = captured.drain();
+    let _ = captured.take_presenting(AUDIT_AKID);
     let (status, response) = call_as(
         &router,
         "UpdateConnectionRecordingPreferences",
@@ -1758,7 +1769,7 @@ async fn every_call_emits_a_structured_audit_record() {
         AUDIT_AKID,
     )
     .await;
-    let records = audit_records(&captured.drain());
+    let records = audit_records_of(captured, AUDIT_AKID);
     assert_eq!(
         records.len(),
         1,
@@ -1773,19 +1784,246 @@ async fn every_call_emits_a_structured_audit_record() {
     );
 }
 
-/// The captured records that are THIS case's: on the `emulator::audit` target and
-/// presenting [`AUDIT_AKID`]. A sibling test running in parallel writes to the same
-/// global capture, so selecting by the presented identity is what keeps the assertions
-/// about this case's own calls.
-fn audit_records(captured: &[String]) -> Vec<String> {
+/// The captured records that are the case signing with `akid`: taken out of the capture
+/// (so a later read reports only what the calls after it left) and on the `emulator::audit`
+/// target. A sibling case running in parallel writes to the same global capture, so
+/// selecting by the presented identity is what keeps the assertions about one case's own
+/// calls.
+fn audit_records_of(captured: &CapturedRecords, akid: &str) -> Vec<String> {
     captured
-        .iter()
-        .filter(|record| {
-            record.starts_with("emulator::audit ")
-                && record.contains(&format!("access_key_id={AUDIT_AKID}"))
-        })
-        .cloned()
+        .take_presenting(akid)
+        .into_iter()
+        .filter(|record| record.starts_with("emulator::audit "))
         .collect()
+}
+
+/// The access key id the pre-handler-refusal case signs with, so it reads its own records
+/// out of the process-wide capture rather than a sibling case's.
+const BOUNDARY_AUDIT_AKID: &str = "AKIDBOUNDARYCASE";
+
+/// Every call this service answers leaves exactly ONE structured access record, whatever
+/// LAYER answered it — a request refused against the model's own constraints before any
+/// handler ran included, which no handler branch is reached to record.
+///
+/// The rows are the modeled constraints that pre-handler walk enforces on this service's
+/// inputs (`smithy_query(query="closure",
+/// operation="UpdateConnectionRecordingPreferences,DeleteConnectionRecordingPreferences")`:
+/// `S3Bucket$BucketOwner`'s `^[0-9]{12}$`, `ConnectionRecordingPreferences$KMSKeyArn`'s
+/// `@length(1, 2048)`, `RecordingDestinations$S3Buckets`' `@length(1, 1)`, the `@required`
+/// `ConnectionRecordingPreferences`, and `ClientToken`'s `@length(1, 64)`), so they differ
+/// along what the rule generalises over: which member failed, which constraint class it
+/// broke, which side of the bound it fell outside, and which operation was called. The
+/// last two rows are the contrast, the OTHER layers that answer a call: the same refusal
+/// class raised inside a handler, and a write the handler serves — each still exactly one
+/// record, so serving a call can neither leave none nor record it twice.
+#[tokio::test]
+async fn a_call_refused_before_any_handler_leaves_one_audit_record() {
+    let captured = audit_capture();
+
+    // Harness self-test, so a missing record below can never be the capture's own silence:
+    // the capture must receive an event emitted right here.
+    tracing::info!(target: "emulator::audit", access_key_id = BOUNDARY_AUDIT_AKID, "probe");
+    let probe = audit_records_of(captured, BOUNDARY_AUDIT_AKID);
+    assert_eq!(
+        probe.len(),
+        1,
+        "case \"subscriber self-test\": the capture must receive events, got {probe:?}"
+    );
+
+    let router = enrolled_router().await;
+    let long_key = "k".repeat(2049);
+    let long_token = "t".repeat(65);
+    let two_buckets = serde_json::json!({
+        "RecordingDestinations": {
+            "S3Buckets": [
+                { "BucketOwner": "123456789012", "BucketName": "one-bucket" },
+                { "BucketOwner": "123456789012", "BucketName": "two-bucket" },
+            ]
+        },
+        "KMSKeyArn": KEY_ARN,
+    });
+    let no_buckets = serde_json::json!({
+        "RecordingDestinations": { "S3Buckets": [] },
+        "KMSKeyArn": KEY_ARN,
+    });
+
+    // (case, operation, body, the status the call is answered with, the outcome recorded)
+    let rows: Vec<(&str, &str, serde_json::Value, u16, &str)> = vec![
+        (
+            "BucketOwner outside its @pattern",
+            "UpdateConnectionRecordingPreferences",
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("abcdefghijkl", "rdp-recordings", KEY_ARN),
+                "ClientToken": "boundary-token",
+            }),
+            400,
+            "validation-refused",
+        ),
+        (
+            "KMSKeyArn below its @length",
+            "UpdateConnectionRecordingPreferences",
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("123456789012", "rdp-recordings", ""),
+                "ClientToken": "boundary-token",
+            }),
+            400,
+            "validation-refused",
+        ),
+        (
+            "KMSKeyArn above its @length",
+            "UpdateConnectionRecordingPreferences",
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("123456789012", "rdp-recordings", &long_key),
+                "ClientToken": "boundary-token",
+            }),
+            400,
+            "validation-refused",
+        ),
+        (
+            "S3Buckets below its @length",
+            "UpdateConnectionRecordingPreferences",
+            serde_json::json!({
+                "ConnectionRecordingPreferences": no_buckets,
+                "ClientToken": "boundary-token",
+            }),
+            400,
+            "validation-refused",
+        ),
+        (
+            "S3Buckets above its @length",
+            "UpdateConnectionRecordingPreferences",
+            serde_json::json!({
+                "ConnectionRecordingPreferences": two_buckets,
+                "ClientToken": "boundary-token",
+            }),
+            400,
+            "validation-refused",
+        ),
+        (
+            "the @required ConnectionRecordingPreferences absent",
+            "UpdateConnectionRecordingPreferences",
+            serde_json::json!({ "ClientToken": "boundary-token" }),
+            400,
+            "validation-refused",
+        ),
+        (
+            "ClientToken above its @length on the update",
+            "UpdateConnectionRecordingPreferences",
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("123456789012", "rdp-recordings", KEY_ARN),
+                "ClientToken": long_token.as_str(),
+            }),
+            400,
+            "validation-refused",
+        ),
+        (
+            "ClientToken below its @length on the update",
+            "UpdateConnectionRecordingPreferences",
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("123456789012", "rdp-recordings", KEY_ARN),
+                "ClientToken": "",
+            }),
+            400,
+            "validation-refused",
+        ),
+        (
+            "ClientToken above its @length on the delete",
+            "DeleteConnectionRecordingPreferences",
+            serde_json::json!({ "ClientToken": long_token.as_str() }),
+            400,
+            "validation-refused",
+        ),
+        (
+            "ClientToken below its @length on the delete",
+            "DeleteConnectionRecordingPreferences",
+            serde_json::json!({ "ClientToken": "" }),
+            400,
+            "validation-refused",
+        ),
+        (
+            "the contrast: the same refusal raised inside the handler",
+            "UpdateConnectionRecordingPreferences",
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("123456789012", "Not-A-Bucket", KEY_ARN),
+                "ClientToken": "boundary-token",
+            }),
+            400,
+            "validation-refused",
+        ),
+        (
+            "the contrast: a write the handler serves",
+            "UpdateConnectionRecordingPreferences",
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("123456789012", "rdp-recordings", KEY_ARN),
+                "ClientToken": "boundary-token",
+            }),
+            200,
+            "preferences-written",
+        ),
+    ];
+
+    for (case, operation, body, expected_status, outcome) in rows {
+        let (status, response) = call_as(&router, operation, body, BOUNDARY_AUDIT_AKID).await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with {response:?}"
+        );
+        if expected_status == 400 {
+            assert_eq!(
+                error_code(&response),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {response:?}"
+            );
+        }
+
+        // One call, one record: none would leave the refusal unattributable, and a second
+        // would mean the call was recorded twice.
+        let records = audit_records_of(captured, BOUNDARY_AUDIT_AKID);
+        assert_eq!(
+            records.len(),
+            1,
+            "case {case:?} (HTTP {status}, body {response:?}): expected exactly one audit \
+             record, got {records:?}"
+        );
+        let record = &records[0];
+
+        for (field, value) in [
+            ("service", "ssm-guiconnect"),
+            ("operation", operation),
+            ("access_key_id", BOUNDARY_AUDIT_AKID),
+            ("request_target", &format!("POST /{operation}")[..]),
+            ("outcome", outcome),
+        ] {
+            // Asserted as the `field=value` pair, not as a bare substring, so a value
+            // cannot satisfy the check from the wrong field.
+            let pair = format!("{field}={value}");
+            assert!(
+                record.contains(&pair),
+                "case {case:?}: the audit record must carry {pair:?}, got {record:?}"
+            );
+        }
+        // Metadata only, whichever layer wrote the record: the caller's own configuration
+        // never reaches the log.
+        for withheld in [
+            "boundary-token",
+            KEY_ARN,
+            long_key.as_str(),
+            long_token.as_str(),
+        ] {
+            assert!(
+                !record.contains(withheld),
+                "case {case:?}: the audit record must stay metadata-only, but it carries \
+                 {withheld:?}: {record:?}"
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
