@@ -123,7 +123,7 @@ impl Repository {
         put("repositoryId", &self.repository_id);
         put("repositoryName", &self.name);
         event_bus::PublishedEvent {
-            repository_arn: self.arn.clone(),
+            resources: ::std::vec![self.arn.clone()],
             region: self.region.clone(),
             at: to_date_time(at).to_millis().unwrap_or_default(),
             detail_type: REPOSITORY_STATE_CHANGE_DETAIL_TYPE,

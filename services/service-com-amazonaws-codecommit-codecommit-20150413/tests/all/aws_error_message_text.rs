@@ -227,7 +227,6 @@ fn invalid_documents() -> Vec<(&'static str, String)> {
         ),
         ("a JSON array, not an object", "[]".to_string()),
         ("a bare JSON string", "\"not a document\"".to_string()),
-        ("an object with no Version", "{}".to_string()),
         (
             "a Version the schema does not define",
             serde_json::to_string(&json!({
@@ -350,6 +349,167 @@ async fn invalid_approval_rule_template_content_message_is_a_constant() {
 
     // The template the update path addressed still holds the content it was created
     // with: a refused document is not stored.
+    let read_back = ok(
+        &router,
+        "GetApprovalRuleTemplate",
+        &json!({"approvalRuleTemplateName": existing}),
+    )
+    .await;
+    assert_eq!(
+        string_at(&read_back, "/approvalRuleTemplate/approvalRuleTemplateContent"),
+        document(1),
+        "a refused content update must leave the stored document alone, got {read_back}"
+    );
+}
+
+/// Documents that ARE well-formed JSON and provide no version, each providing none in
+/// a different way: no `Version` member at all (with and without other members, and
+/// with statements that are otherwise complete), and a `Version` carrying nothing —
+/// `null`, the empty string, and whitespace.
+///
+/// Their defect is not the JSON, so they are refused for the VERSION rather than told
+/// to review syntax that is already correct.
+fn version_missing_documents() -> Vec<(&'static str, String)> {
+    vec![
+        ("an empty object", "{}".to_string()),
+        (
+            "statements that are not a list, and no Version",
+            serde_json::to_string(&json!({"Statements": "one approver please"}))
+                .expect("the document serializes"),
+        ),
+        (
+            "complete statements, and no Version",
+            serde_json::to_string(&json!({
+                "Statements": [{"Type": "Approvers", "NumberOfApprovalsNeeded": 2}],
+            }))
+            .expect("the document serializes"),
+        ),
+        (
+            "a destination reference, and no Version",
+            serde_json::to_string(&json!({
+                "DestinationReferences": ["refs/heads/release"],
+                "Statements": [{"Type": "Approvers", "NumberOfApprovalsNeeded": 1}],
+            }))
+            .expect("the document serializes"),
+        ),
+        (
+            "a null Version",
+            serde_json::to_string(&json!({
+                "Version": Value::Null,
+                "Statements": [{"Type": "Approvers", "NumberOfApprovalsNeeded": 1}],
+            }))
+            .expect("the document serializes"),
+        ),
+        (
+            "an empty Version",
+            serde_json::to_string(&json!({
+                "Version": "",
+                "Statements": [{"Type": "Approvers", "NumberOfApprovalsNeeded": 1}],
+            }))
+            .expect("the document serializes"),
+        ),
+        (
+            "a Version of nothing but whitespace",
+            serde_json::to_string(&json!({
+                "Version": "   ",
+                "Statements": [{"Type": "Approvers", "NumberOfApprovalsNeeded": 1}],
+            }))
+            .expect("the document serializes"),
+        ),
+    ]
+}
+
+/// A refusal of an approval rule document names the DEFECT the document carries: a
+/// well-formed document that provides no version is refused for the VERSION, in the
+/// sentence worded for the thing the caller submitted — a template's content or a pull
+/// request's own rule content — while a document that is not parseable JSON at all keeps
+/// the "review the JSON" sentence the sibling tests above pin.
+///
+/// The code and the status do not change with the defect: both defects are the one
+/// modelled content exception of the thing submitted, so a client catching it sees both
+/// and the SENTENCE is what tells them apart.
+#[tokio::test]
+async fn a_document_providing_no_version_is_refused_for_the_version() {
+    let router = emulator();
+    const TEMPLATE_EXPECTED: &str =
+        "A version for the approval rule template is required, but no version was provided.";
+    const RULE_EXPECTED: &str =
+        "A version for the approval rule is required, but no version was provided.";
+
+    // A template the update path can address, and a pull request the rule path can, so
+    // every refusal below is the content rule's rather than a lookup's.
+    let existing = "template-for-version-refusals";
+    ok(
+        &router,
+        "CreateApprovalRuleTemplate",
+        &json!({
+            "approvalRuleTemplateName": existing,
+            "approvalRuleTemplateContent": document(1),
+        }),
+    )
+    .await;
+    let pr = pull_request_on(&router, "version-refusals").await;
+
+    for (label, content) in version_missing_documents() {
+        let requests: Vec<(&str, &str, &str, Value)> = vec![
+            (
+                "CreateApprovalRuleTemplate",
+                "InvalidApprovalRuleTemplateContentException",
+                TEMPLATE_EXPECTED,
+                json!({
+                    "approvalRuleTemplateName": format!("no-version-{}", content.len()),
+                    "approvalRuleTemplateContent": content,
+                }),
+            ),
+            (
+                "UpdateApprovalRuleTemplateContent",
+                "InvalidApprovalRuleTemplateContentException",
+                TEMPLATE_EXPECTED,
+                json!({
+                    "approvalRuleTemplateName": existing,
+                    "newRuleContent": content,
+                }),
+            ),
+            (
+                "CreatePullRequestApprovalRule",
+                "InvalidApprovalRuleContentException",
+                RULE_EXPECTED,
+                json!({
+                    "pullRequestId": pr.pull_request_id,
+                    "approvalRuleName": format!("no-version-{}", content.len()),
+                    "approvalRuleContent": content,
+                }),
+            ),
+        ];
+        for (operation, expected_code, expected_message, body) in requests {
+            let (code, message) =
+                error_with_message(&router, operation, &body, CLIENT_ERROR_STATUS).await;
+            assert_eq!(
+                code, expected_code,
+                "case ({operation}, {label}): expected code {expected_code}, got {code:?} \
+                 saying {message:?}"
+            );
+            assert_eq!(
+                message, expected_message,
+                "case ({operation}, {label}): expected message {expected_message:?}, got \
+                 {message:?}"
+            );
+        }
+    }
+
+    // Nothing a refused document named was created, and the template the update path
+    // addressed still holds the content it was created with.
+    let (code, _) = error_with_message(
+        &router,
+        "GetApprovalRuleTemplate",
+        &json!({"approvalRuleTemplateName": "no-version-2"}),
+        CLIENT_ERROR_STATUS,
+    )
+    .await;
+    assert_eq!(
+        code, "ApprovalRuleTemplateDoesNotExistException",
+        "a refused create must store no template, got {code:?}"
+    );
     let read_back = ok(
         &router,
         "GetApprovalRuleTemplate",

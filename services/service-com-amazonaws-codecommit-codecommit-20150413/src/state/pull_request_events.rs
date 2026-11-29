@@ -225,7 +225,7 @@ impl PullRequestStateChange {
     #[must_use = "a recorded pull-request change is published onto the default event bus"]
     pub fn into_event(self) -> event_bus::PublishedEvent {
         event_bus::PublishedEvent {
-            repository_arn: self.repository_arn,
+            resources: ::std::vec![self.repository_arn],
             region: self.region,
             at: self.at,
             detail_type: PULL_REQUEST_STATE_CHANGE_DETAIL_TYPE,

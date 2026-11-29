@@ -139,10 +139,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Nothing about the deletion depends on WHO asked: the operation reports an
-        // id it stored, and records no `lastModifiedUser` because the template the
-        // call removes is gone.
-        let _ = ctx;
+        // The deletion reports an id it stored and records no `lastModifiedUser`,
+        // because the template the call removes is gone — but WHO asked is still
+        // published with the change (`detail.callerUserArn`), so an auditor of the bus
+        // sees which identity removed the template.
 
         // `approvalRuleTemplateName` is `@required` and `@length` 1..100, so a
         // missing, empty or over-long name is already refused at the request
@@ -203,6 +203,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let removed = store
             .approval_rule_templates
             .remove(&input.approval_rule_template_name);
+
+        // A template this call really REMOVED is published onto the account's default
+        // event bus, from the record that was dropped: a delete is refused while any
+        // repository holds the template, so the change reached no repository. A name no
+        // template was stored under removed nothing, so it publishes nothing.
+        let published = removed.as_ref().map(|template| {
+            crate::state::approval_rule_template_events::ApprovalRuleTemplateChange::of(
+                template,
+                crate::state::approval_rule_template_events::EVENT_APPROVAL_RULE_TEMPLATE_DELETED,
+                &crate::state::caller_identity_arn(&*self.engine, ctx),
+                &crate::state::region_of(ctx.parts()),
+                &[],
+                std::time::SystemTime::now(),
+            )
+        });
+        drop(store);
+        if let Some(published) = published {
+            published.publish_detached(ctx.callback());
+        }
 
         Ok(DeleteApprovalRuleTemplateOutput {
             approval_rule_template_id: removed

@@ -240,15 +240,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An approval rule's content is an approval rule JSON document — the same
         // document an approval rule template carries — so one document grammar
-        // decides both. The refusal says only that the document is not valid: no
-        // deserializer diagnostic and no offset reaches the caller.
-        if !crate::state::is_approval_rule_template_content(&input.approval_rule_content) {
+        // decides both, and the refusal names the DEFECT it carries in the wording for
+        // a RULE: no deserializer diagnostic and no offset reaches the caller.
+        if let Some(problem) =
+            crate::state::approval_rule_document_problem(&input.approval_rule_content)
+        {
             return Err(
                 CreatePullRequestApprovalRuleErrorModeled::InvalidApprovalRuleContentException(
                     InvalidApprovalRuleContentException {
-                        message: Some(
-                            crate::state::INVALID_APPROVAL_RULE_CONTENT_MESSAGE.to_string(),
-                        ),
+                        message: Some(problem.rule_message().to_string()),
                     },
                 )
                 .into(),

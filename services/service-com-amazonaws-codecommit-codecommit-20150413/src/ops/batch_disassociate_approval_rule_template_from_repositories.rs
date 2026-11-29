@@ -191,10 +191,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Nothing about releasing an association depends on WHO asked: the
-        // association is a membership of the repository's set, and neither side
-        // records a last-modified user for it.
-        let _ = ctx;
+        // Neither side of an association records a last-modified user for it, but WHO
+        // asked is published with the change (`detail.callerUserArn`), so an auditor of
+        // the bus sees which identity released it.
 
         // Each name's length and pattern are modeled on `RepositoryNameList`'s
         // member, so the boundary validator already refused anything outside them.
@@ -300,6 +299,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .associated_templates
                 .remove(&input.approval_rule_template_name);
             disassociated_repository_names.push(name.clone());
+        }
+
+        // The repositories the call RELEASED are published onto the account's default
+        // event bus as one change to the template, naming the API call that made it. A
+        // call that released none — every name failing its own entry — changed nothing,
+        // so it publishes nothing.
+        let reached =
+            store.reached_repositories(disassociated_repository_names.iter().map(String::as_str));
+        let published = (!reached.is_empty())
+            .then(|| {
+                store.approval_rule_template_change(
+                    &input.approval_rule_template_name,
+                    crate::state::approval_rule_template_events::EVENT_BATCH_DISASSOCIATE_APPROVAL_RULE_TEMPLATE_FROM_REPOSITORIES,
+                    &crate::state::caller_identity_arn(&*self.engine, ctx),
+                    &crate::state::region_of(ctx.parts()),
+                    &reached,
+                    std::time::SystemTime::now(),
+                )
+            })
+            .flatten();
+        drop(store);
+        if let Some(published) = published {
+            published.publish_detached(ctx.callback());
         }
 
         Ok(BatchDisassociateApprovalRuleTemplateFromRepositoriesOutput {

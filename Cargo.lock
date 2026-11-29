@@ -13127,6 +13127,7 @@ dependencies = [
  "aws-smithy-types",
  "base64 0.22.1",
  "bytes",
+ "chrono",
  "diffy",
  "flate2",
  "hex",

@@ -19,6 +19,10 @@
 //! commit objects: each carries the flattened tree snapshot at that commit, so
 //! reading a file at a commit specifier is a lookup rather than a tree walk.
 
+/// What an approval rule DOCUMENT has to say, and which defect a refusal of one names.
+pub mod approval_rule_content;
+/// The EventBridge envelope a change to an approval rule template is published as.
+pub mod approval_rule_template_events;
 pub mod conflict_report;
 /// Which KMS key a repository is encrypted under: the selector forms this service
 /// accepts, and the resolution of one to the key it names.
@@ -45,6 +49,7 @@ mod triggers;
 /// crate sends it.
 pub mod trigger_notifications;
 
+pub use approval_rule_content::*;
 pub use encryption_key::*;
 pub use triggers::*;
 
@@ -726,30 +731,6 @@ pub fn is_approval_rule_template_name(name: &str) -> bool {
 pub fn invalid_approval_rule_template_name_message(name: &str) -> String {
     format!("the approval rule template name {name} is not valid")
 }
-
-/// `InvalidApprovalRuleTemplateContentException`'s message: the sentence pair
-/// CodeCommit answers that class with, carrying nothing from the request and no
-/// diagnostic from whichever JSON reader rejected the document.
-///
-/// A parser's own complaint ("key must be a string at line 1 column 3") is an
-/// implementation detail of the deserializer this emulator links, so it is never
-/// what the caller is told: [`is_approval_rule_template_content`] answers whether
-/// the document is one, and this constant is what the refusal says.
-///
-/// `InvalidApprovalRuleContentException` — the code for a document submitted as a
-/// pull request's OWN approval rule rather than as a template — is worded for the
-/// rule, in [`INVALID_APPROVAL_RULE_CONTENT_MESSAGE`]: each sentence names the thing
-/// the caller submitted.
-pub const INVALID_APPROVAL_RULE_TEMPLATE_CONTENT_MESSAGE: &str =
-    "The JSON in the approval rule template is not valid. Review the JSON and make sure it is \
-     valid, and then try again.";
-
-/// `InvalidApprovalRuleContentException`'s message: the same sentence pair as
-/// [`INVALID_APPROVAL_RULE_TEMPLATE_CONTENT_MESSAGE`] worded for an approval rule,
-/// which is what the caller submitted when this code is raised.
-pub const INVALID_APPROVAL_RULE_CONTENT_MESSAGE: &str =
-    "The JSON in the approval rule is not valid. Review the JSON and make sure it is valid, and \
-     then try again.";
 
 /// `InvalidApprovalRuleContentException`'s message for content that carries NO
 /// document at all — a member that is absent, empty, or nothing but whitespace.
@@ -4630,86 +4611,6 @@ fn page_offset(scope: &str, token: &str) -> Option<usize> {
     text.strip_prefix(&format!("{PAGE_TOKEN_MARKER}{scope}:"))?
         .parse::<usize>()
         .ok()
-}
-
-/// The approval-rule-template content schema version CodeCommit publishes for the
-/// `approvalRuleTemplateContent` document (the `Version` member of every template
-/// body in the CodeCommit User Guide's approval rule template examples).
-pub const APPROVAL_RULE_TEMPLATE_VERSION: &str = "2018-11-08";
-
-/// The only `Statements[].Type` CodeCommit's approval rule template schema defines.
-pub const APPROVAL_RULE_STATEMENT_TYPE: &str = "Approvers";
-
-/// Is this `approvalRuleTemplateContent` a valid approval rule document?
-///
-/// CodeCommit's template content is a JSON document, not free text: an object with
-/// a `Version` string, a non-empty `Statements` array whose every entry is an
-/// `Approvers` statement carrying a positive `NumberOfApprovalsNeeded` and, where
-/// present, an `ApprovalPoolMembers` array of strings, plus an optional
-/// `DestinationReferences` array of strings (the structure the CodeCommit User
-/// Guide documents for an approval rule template).
-///
-/// The answer is a BOOLEAN, not a reason: the operations that report a rejected
-/// document answer the fixed sentence for the thing the caller submitted
-/// ([`INVALID_APPROVAL_RULE_CONTENT_MESSAGE`] or
-/// [`INVALID_APPROVAL_RULE_TEMPLATE_CONTENT_MESSAGE`]), and the one diagnostic
-/// a caller must never be handed is the JSON reader's own ("key must be a string at
-/// line 1 column 3"), whose offsets belong to whichever deserializer this emulator
-/// links. Returning nothing to interpolate is what keeps it out of the wire.
-pub fn is_approval_rule_template_content(content: &str) -> bool {
-    let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(content) else {
-        return false;
-    };
-    let Some(object) = document.as_object() else {
-        return false;
-    };
-
-    if object.get("Version").and_then(::serde_json::Value::as_str)
-        != Some(APPROVAL_RULE_TEMPLATE_VERSION)
-    {
-        return false;
-    }
-
-    let Some(statements) = object
-        .get("Statements")
-        .and_then(::serde_json::Value::as_array)
-    else {
-        return false;
-    };
-    if statements.is_empty() {
-        return false;
-    }
-    for statement in statements {
-        let Some(statement) = statement.as_object() else {
-            return false;
-        };
-        if statement.get("Type").and_then(::serde_json::Value::as_str)
-            != Some(APPROVAL_RULE_STATEMENT_TYPE)
-        {
-            return false;
-        }
-        match statement
-            .get("NumberOfApprovalsNeeded")
-            .and_then(::serde_json::Value::as_i64)
-        {
-            Some(needed) if needed >= 1 => {}
-            _ => return false,
-        }
-        if let Some(members) = statement.get("ApprovalPoolMembers") {
-            match members.as_array() {
-                Some(members) if members.iter().all(::serde_json::Value::is_string) => {}
-                _ => return false,
-            }
-        }
-    }
-
-    if let Some(references) = object.get("DestinationReferences") {
-        match references.as_array() {
-            Some(references) if references.iter().all(::serde_json::Value::is_string) => {}
-            _ => return false,
-        }
-    }
-    true
 }
 
 /// The canonical form of a `folderPath`: leading and trailing separators removed,

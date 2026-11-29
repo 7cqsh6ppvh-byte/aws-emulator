@@ -80,6 +80,11 @@ flate2 = "1"
 # ancestor and two sides merged the way git merges them (see
 # `src/state/merge.rs`).
 diffy = "0.4"
+# The calendar fields behind the date layout an approval-rule-template event spells its
+# `creationDate` and `lastModifiedDate` in (see
+# `src/state/approval_rule_template_events.rs`), rather than counting weekdays and months
+# out by hand.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

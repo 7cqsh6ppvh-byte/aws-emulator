@@ -204,14 +204,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // leaves the template with none at all, which the store normalizes in the
         // one place every description write goes through
         // (`crate::state::normalized_template_description`).
+        let modified = std::time::SystemTime::now();
+        let caller = crate::state::caller_identity_arn(&*self.engine, ctx);
         template.set_description(
             Some(input.approval_rule_template_description.clone()),
-            crate::state::caller_identity_arn(&*self.engine, ctx),
-            std::time::SystemTime::now(),
+            caller.clone(),
+            modified,
         );
 
-        Ok(UpdateApprovalRuleTemplateDescriptionOutput {
+        let output = UpdateApprovalRuleTemplateDescriptionOutput {
             approval_rule_template: template.to_modeled(),
-        })
+        };
+
+        // The updated template is PUBLISHED onto the account's default event bus, and
+        // the change reached every repository that holds it.
+        let reached = store.repositories_holding_template(&input.approval_rule_template_name);
+        let published = store.approval_rule_template_change(
+            &input.approval_rule_template_name,
+            crate::state::approval_rule_template_events::EVENT_APPROVAL_RULE_TEMPLATE_UPDATED,
+            &caller,
+            &crate::state::region_of(ctx.parts()),
+            &reached,
+            modified,
+        );
+        drop(store);
+        if let Some(published) = published {
+            published.publish_detached(ctx.callback());
+        }
+
+        Ok(output)
     }
 }

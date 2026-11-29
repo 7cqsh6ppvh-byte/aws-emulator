@@ -188,8 +188,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
-
         // Each name's length and pattern are modeled on `RepositoryNameList`'s
         // member, so the boundary validator already refused anything outside them.
         // The limit on the NUMBER of names is not modeled, and the service answers
@@ -294,6 +292,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .associated_templates
                 .insert(input.approval_rule_template_name.clone());
             associated_repository_names.push(name.clone());
+        }
+
+        // The repositories that GAINED the template are published onto the account's
+        // default event bus as one change to the template, naming the API call that
+        // made it: `detail.repositories` maps each of them to its `repositoryId` and
+        // `resources` carries their ARNs. A call that associated none — every name
+        // failing its own entry — changed nothing, so it publishes nothing.
+        let reached =
+            store.reached_repositories(associated_repository_names.iter().map(String::as_str));
+        let published = (!reached.is_empty())
+            .then(|| {
+                store.approval_rule_template_change(
+                    &input.approval_rule_template_name,
+                    crate::state::approval_rule_template_events::EVENT_BATCH_ASSOCIATE_APPROVAL_RULE_TEMPLATE_WITH_REPOSITORIES,
+                    &crate::state::caller_identity_arn(&*self.engine, ctx),
+                    &crate::state::region_of(ctx.parts()),
+                    &reached,
+                    std::time::SystemTime::now(),
+                )
+            })
+            .flatten();
+        drop(store);
+        if let Some(published) = published {
+            published.publish_detached(ctx.callback());
         }
 
         Ok(BatchAssociateApprovalRuleTemplateWithRepositoriesOutput {

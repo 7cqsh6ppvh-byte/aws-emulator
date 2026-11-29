@@ -6,16 +6,18 @@
 //! notification configuration to switch on and no trigger to register — a change this
 //! service accepts is published onto the account's DEFAULT bus, under the `source` this
 //! service owns ([`EVENT_SOURCE`]) and the `detail-type` of the thing that changed. Each
-//! envelope names the REPOSITORY's ARN as the single entry of `resources`, so a rule
-//! whose pattern pins `resources` to one repository's ARN is delivered that repository's
-//! events and no other repository's.
+//! envelope names the RESOURCES the change is about as `resources` — a repository's ARN
+//! for a change to that repository — so a rule whose pattern pins `resources` to one
+//! repository's ARN is delivered that repository's events and no other repository's, and
+//! a change about no repository at all carries none.
 //!
-//! Both kinds of change this service publishes — a repository's references
-//! ([`super::repository_state_events`]) and a pull request's lifecycle
-//! ([`super::pull_request_events`]) — are rendered into the one [`PublishedEvent`] here
-//! and published by the one routine below, so the two cannot drift apart in how they
-//! reach the bus, how many publications one caller can have in flight, or what happens
-//! when the bus does not answer.
+//! Every kind of change this service publishes — a repository's references
+//! ([`super::repository_state_events`]), a pull request's lifecycle
+//! ([`super::pull_request_events`]) and an approval rule template's
+//! ([`super::approval_rule_template_events`]) — is rendered into the one
+//! [`PublishedEvent`] here and published by the one routine below, so they cannot drift
+//! apart in how they reach the bus, how many publications one caller can have in flight,
+//! or what happens when the bus does not answer.
 //!
 //! Publication happens only AFTER the write that made the change was accepted: a refused
 //! call changes nothing, so it publishes nothing. It is handed to a task of its own
@@ -50,10 +52,12 @@ pub const DEFAULT_EVENT_BUS: &str = "default";
 #[derive(Debug, Clone)]
 #[must_use = "a change this service accepted is published onto the default event bus"]
 pub struct PublishedEvent {
-    /// The repository's ARN, which the envelope carries as the ONE entry of `resources`:
-    /// the event names the resource it is about, which is what a rule filtering on
-    /// `resources` reads.
-    pub repository_arn: String,
+    /// The ARNs of the resources this event is ABOUT, which the envelope carries as
+    /// `resources`: what a rule filtering on `resources` reads. A change about one
+    /// repository names that repository's ARN alone; a change about no repository (a
+    /// template that no repository holds) names none, and the envelope carries an empty
+    /// list rather than an invented entry.
+    pub resources: Vec<String>,
     /// The Region the event is published in: the Region the repository lives in.
     pub region: String,
     /// WHEN the change happened, in epoch milliseconds — the instant the write recorded,
@@ -84,13 +88,13 @@ impl PublishedEvent {
             .time(::aws_sdk_eventbridge::primitives::DateTime::from_millis(
                 self.at,
             ))
-            .resources(&self.repository_arn)
+            .set_resources(Some(self.resources.clone()))
             .detail(self.detail.to_string())
             .build();
         match client.put_events().entries(entry).send().await {
             Ok(answer) if answer.failed_entry_count() > 0 => {
                 ::tracing::warn!(
-                    repository = %self.repository_arn,
+                    resources = ?self.resources,
                     detail_type = %self.detail_type,
                     "a CodeCommit event was not accepted by the default event bus"
                 );
@@ -98,7 +102,7 @@ impl PublishedEvent {
             Ok(_) => {}
             Err(error) => {
                 ::tracing::warn!(
-                    repository = %self.repository_arn,
+                    resources = ?self.resources,
                     detail_type = %self.detail_type,
                     error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                     "a CodeCommit event could not be published"

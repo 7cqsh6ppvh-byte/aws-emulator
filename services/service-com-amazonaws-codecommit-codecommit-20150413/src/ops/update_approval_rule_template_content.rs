@@ -225,14 +225,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "content statements must be complete": the replacement stands on its own.
         // The refusal carries the class's fixed text, not the JSON reader's
         // complaint.
-        if !crate::state::is_approval_rule_template_content(&input.new_rule_content) {
+        if let Some(problem) =
+            crate::state::approval_rule_document_problem(&input.new_rule_content)
+        {
             return Err(
                 UpdateApprovalRuleTemplateContentErrorModeled::InvalidApprovalRuleTemplateContentException(
                     InvalidApprovalRuleTemplateContentException {
-                        message: Some(
-                            crate::state::INVALID_APPROVAL_RULE_TEMPLATE_CONTENT_MESSAGE
-                                .to_string(),
-                        ),
+                        message: Some(problem.template_message().to_string()),
                     },
                 )
                 .into(),
@@ -288,14 +287,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // template's content is; every other field of the template — its id, name,
         // description and creation date — is untouched, and the change is attributed
         // to this caller at this instant.
-        template.replace_content(
-            input.new_rule_content.clone(),
-            crate::state::caller_identity_arn(&*self.engine, ctx),
-            std::time::SystemTime::now(),
-        );
-
-        Ok(UpdateApprovalRuleTemplateContentOutput {
+        let modified = std::time::SystemTime::now();
+        let caller = crate::state::caller_identity_arn(&*self.engine, ctx);
+        template.replace_content(input.new_rule_content.clone(), caller.clone(), modified);
+        let output = UpdateApprovalRuleTemplateContentOutput {
             approval_rule_template: template.to_modeled(),
-        })
+        };
+
+        // The updated template is PUBLISHED onto the account's default event bus, and
+        // the change reached every repository that holds the template: the approval
+        // rules created from it there are the rules this content now decides.
+        let reached = store.repositories_holding_template(&input.approval_rule_template_name);
+        let published = store.approval_rule_template_change(
+            &input.approval_rule_template_name,
+            crate::state::approval_rule_template_events::EVENT_APPROVAL_RULE_TEMPLATE_UPDATED,
+            &caller,
+            &crate::state::region_of(ctx.parts()),
+            &reached,
+            modified,
+        );
+        drop(store);
+        if let Some(published) = published {
+            published.publish_detached(ctx.callback());
+        }
+
+        Ok(output)
     }
 }

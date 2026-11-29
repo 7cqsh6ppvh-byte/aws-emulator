@@ -185,7 +185,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         // The modelled length of `approvalRuleTemplateName` is already refused before
         // this handler runs (`crate::service::refusal_for`). What is left is the part
         // of "template names must be between 1 and 100 valid characters in length"
@@ -257,6 +256,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         repository
             .associated_templates
             .remove(&input.approval_rule_template_name);
+
+        // The release is PUBLISHED onto the account's default event bus as a change to
+        // the TEMPLATE, naming the API call that made it and the one repository it
+        // reached — the repository that no longer holds the template.
+        let reached = store.reached_repositories([input.repository_name.as_str()]);
+        let published = store.approval_rule_template_change(
+            &input.approval_rule_template_name,
+            crate::state::approval_rule_template_events::EVENT_DISASSOCIATE_APPROVAL_RULE_TEMPLATE_FROM_REPOSITORY,
+            &crate::state::caller_identity_arn(&*self.engine, ctx),
+            &crate::state::region_of(ctx.parts()),
+            &reached,
+            std::time::SystemTime::now(),
+        );
+        drop(store);
+        if let Some(published) = published {
+            published.publish_detached(ctx.callback());
+        }
 
         Ok(DisassociateApprovalRuleTemplateFromRepositoryOutput)
     }

@@ -238,12 +238,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // repository associations with it, and the change is attributed to this
         // caller at this instant. Everything else about the template carries over.
         let modified_by = crate::state::caller_identity_arn(&*self.engine, ctx);
+        let modified = std::time::SystemTime::now();
         let renamed = store
             .rename_approval_rule_template(
                 &input.old_approval_rule_template_name,
                 &input.new_approval_rule_template_name,
-                modified_by,
-                std::time::SystemTime::now(),
+                modified_by.clone(),
+                modified,
             )
             .ok_or_else(|| {
                 // The template was found under this same guard just above, so it is
@@ -260,8 +261,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        Ok(UpdateApprovalRuleTemplateNameOutput {
+        let output = UpdateApprovalRuleTemplateNameOutput {
             approval_rule_template: renamed.to_modeled(),
-        })
+        };
+
+        // The updated template is PUBLISHED onto the account's default event bus under
+        // the name it now holds, and the change reached every repository that holds it:
+        // the rename moved those associations with the template.
+        let reached = store.repositories_holding_template(&input.new_approval_rule_template_name);
+        let published = store.approval_rule_template_change(
+            &input.new_approval_rule_template_name,
+            crate::state::approval_rule_template_events::EVENT_APPROVAL_RULE_TEMPLATE_UPDATED,
+            &modified_by,
+            &crate::state::region_of(ctx.parts()),
+            &reached,
+            modified,
+        );
+        drop(store);
+        if let Some(published) = published {
+            published.publish_detached(ctx.callback());
+        }
+
+        Ok(output)
     }
 }

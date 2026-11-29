@@ -5,9 +5,15 @@
 //! Creates an approval rule template in this account's Region and persists it, so
 //! `GetApprovalRuleTemplate` and `ListApprovalRuleTemplates` report it afterwards.
 //! The content is a JSON approval rule document (see
-//! [`crate::state::is_approval_rule_template_content`]), and content that is
+//! [`crate::state::approval_rule_document_problem`]), and content that is
 //! not one is refused with the modelled
-//! `InvalidApprovalRuleTemplateContentException` — no template is created.
+//! `InvalidApprovalRuleTemplateContentException`, worded for the DEFECT the document
+//! carries — no template is created.
+//!
+//! The created template is published onto the account's default event bus as a
+//! `CodeCommit Approval Rule Template Change` event
+//! ([`crate::state::approval_rule_template_events`]), so a consumer of the bus observes
+//! the new template without polling for it.
 //!
 //! The accepted document is stored CANONICALIZED, not as the caller formatted it
 //! (see [`crate::state::canonical_json_document`]): minified, with member order and
@@ -223,16 +229,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The content is an approval rule JSON document, not free text. The refusal
-        // says only that the document is not valid JSON for a template: no
-        // deserializer diagnostic and no offset reaches the caller.
-        if !crate::state::is_approval_rule_template_content(&input.approval_rule_template_content) {
+        // names the DEFECT the document carries — JSON that does not parse, or a
+        // well-formed document that provides no version — decided for every operation
+        // that stores such a document in
+        // `crate::state::approval_rule_document_problem`; no deserializer diagnostic
+        // and no offset reaches the caller.
+        if let Some(problem) = crate::state::approval_rule_document_problem(
+            &input.approval_rule_template_content,
+        ) {
             return Err(
                 CreateApprovalRuleTemplateErrorModeled::InvalidApprovalRuleTemplateContentException(
                     InvalidApprovalRuleTemplateContentException {
-                        message: Some(
-                            crate::state::INVALID_APPROVAL_RULE_TEMPLATE_CONTENT_MESSAGE
-                                .to_string(),
-                        ),
+                        message: Some(problem.template_message().to_string()),
                     },
                 )
                 .into(),
@@ -287,17 +295,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The record canonicalizes the document as it takes it: nothing downstream
         // sees the submitted formatting.
+        let created = std::time::SystemTime::now();
+        let caller = crate::state::caller_identity_arn(&*self.engine, ctx);
         let template = crate::state::ApprovalRuleTemplateRecord::new(
             &input.approval_rule_template_name,
             input.approval_rule_template_content.clone(),
             input.approval_rule_template_description.clone(),
-            crate::state::caller_identity_arn(&*self.engine, ctx),
-            std::time::SystemTime::now(),
+            caller.clone(),
+            created,
         );
         let modeled = template.to_modeled();
         store
             .approval_rule_templates
             .insert(input.approval_rule_template_name.clone(), template);
+
+        // The template that was minted is PUBLISHED onto the account's default event
+        // bus: a change to an approval rule template reaches a consumer of the bus
+        // without the consumer polling for it. A created template is held by no
+        // repository yet, so the change reached none.
+        let published = store.approval_rule_template_change(
+            &input.approval_rule_template_name,
+            crate::state::approval_rule_template_events::EVENT_APPROVAL_RULE_TEMPLATE_CREATED,
+            &caller,
+            &crate::state::region_of(ctx.parts()),
+            &[],
+            created,
+        );
+        drop(store);
+        if let Some(published) = published {
+            published.publish_detached(ctx.callback());
+        }
 
         Ok(CreateApprovalRuleTemplateOutput {
             approval_rule_template: modeled,
