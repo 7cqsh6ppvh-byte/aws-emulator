@@ -1,15 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateAuditSuppression
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateAuditSuppression`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateAuditSuppression::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Updates a Device Defender audit suppression: the record that filters out the findings one
+//! audit check makes about one resource.
+//!
+//! The PAIR `checkName` + `resourceIdentifier` is a suppression's identity
+//! ([`crate::state::AuditSuppressionKey`]), so it ADDRESSES the record this call writes
+//! rather than being something the call can change; a pair the account holds no suppression
+//! for is the modelled `ResourceNotFoundException` (HTTP 404) in this family's own sentence
+//! ([`crate::state::missing_audit_suppression_message`]), never a 200 that wrote nothing.
+//!
+//! Each member the request states replaces what the record carries and a member it does not
+//! state leaves that part as it was ([`crate::state::RegisteredAuditSuppression::apply_update`]),
+//! the operation being documented "updates a Device Defender audit suppression"; the recorded
+//! behaviour this follows is an update that supplies a description alone, after which the read
+//! reports the NEW description and still the indefinite flag the create stated. The two
+//! expiration members are ONE definition stated in two alternatives
+//! ([`crate::state::AuditSuppressionExpiration`]), read the same way the create reads it and
+//! before the pair is looked up, so no write leaves a record stating both or neither.
+//!
+//! What is written is the record `DescribeAuditSuppression` reports, so an applied update is
+//! what every later read of the pair hands back.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +159,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateAuditSuppression` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateAuditSuppressionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateAuditSuppression"))
+        // A write to this service's own store; `ctx` carries request metadata only.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                UpdateAuditSuppressionErrorModeled::InternalFailureException(
+                    InternalFailureException {
+                        message: Some("the IoT emulator has no state store attached".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Read BEFORE the record is reached, so a refused update writes none of the members
+        // it carried: an update that states either expiration member states the whole
+        // definition, and the two alternatives are the same rule the create reads. An update
+        // that states NEITHER redefines nothing and leaves the stored definition as it was.
+        let expiration = crate::state::audit_suppression_expiration_change(
+            input.expiration_date,
+            input.suppress_indefinitely,
+        )
+        .map_err(|refusal| {
+            UpdateAuditSuppressionErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(refusal.message()),
+            })
+        })?;
+
+        // The pair addresses the record, read through the one reading of this family's
+        // identity every operation of it makes, so an update is refused the same request the
+        // create would be.
+        let key = crate::state::audit_suppression_key(&input.check_name, &input.resource_identifier)
+            .map_err(|refusal| {
+                UpdateAuditSuppressionErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(refusal.message()),
+                    },
+                )
+            })?;
+
+        let mut store = state.lock();
+
+        // A pair the account holds no suppression for is a not-found rather than a create:
+        // this operation updates a suppression, so there has to be one to update.
+        let suppression = store.audit_suppressions.get_mut(&key).ok_or_else(|| {
+            UpdateAuditSuppressionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::missing_audit_suppression_message(
+                        &key.check_name,
+                    )),
+                },
+            )
+        })?;
+
+        // The write over the record the pair addresses. Every modelled constraint has
+        // already been checked before this handler runs, so what the request states is what
+        // the record now holds — and what the next `DescribeAuditSuppression` reports.
+        suppression.apply_update(expiration, input.description);
+
+        // The response models no member at all, so what this call reports is the 200 itself.
+        Ok(UpdateAuditSuppressionOutput {})
     }
 }

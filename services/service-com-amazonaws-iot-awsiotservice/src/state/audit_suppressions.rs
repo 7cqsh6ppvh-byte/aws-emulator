@@ -42,6 +42,17 @@
 //! seconds at which this suppression expires" — and no reader of this store treats a date
 //! that has passed as a record that is gone: the model documents no such removal, and the
 //! stored suppression is what every later call reports.
+//!
+//! HOW LONG A SUPPRESSION LASTS is ONE definition stated in two alternative members
+//! ([`AuditSuppressionExpiration`]): an `expirationDate` the suppression expires at, or the
+//! `suppressIndefinitely` flag set, never both and never neither. It is a property of the
+//! request alone, so it is read BEFORE the pair a request addresses, and a writer that
+//! states either member states the whole definition — which is why an update replaces both
+//! members together ([`RegisteredAuditSuppression::apply_update`]).
+//!
+//! A suppression's identity is also what a refusal about it REPORTS, and only one half of
+//! the pair is a name: the other is a structure, which a message states as the JSON object
+//! of the members it names ([`resource_identifier_json`]).
 
 use crate::ops::types::{
     DescribeAuditSuppressionOutput, IssuerCertificateIdentifier, PolicyVersionIdentifier,
@@ -65,6 +76,165 @@ pub const AUDIT_SUPPRESSION_CHECK_NAME_MEMBER: &str = "checkName";
 /// The input member every operation of this family carries the suppressed resource at:
 /// `resourceIdentifier`, `@required`, the other half of a suppression's identity.
 pub const AUDIT_SUPPRESSION_RESOURCE_MEMBER: &str = "resourceIdentifier";
+
+/// A `ResourceIdentifier` as a message states it: the JSON object of the members it names.
+///
+/// One half of a suppression's identity is a structure rather than a name, so a sentence
+/// about the pair reports it the way the wire carries it — the members the request named, in
+/// the order the model declares them
+/// (`smithy_query(query="shape",shape="ResourceIdentifier")`), with the two nested
+/// identifiers as nested objects and nothing the request left out.
+pub fn resource_identifier_json(resource_identifier: &ResourceIdentifier) -> String {
+    let mut members = Vec::new();
+    json_member(
+        &mut members,
+        "deviceCertificateId",
+        resource_identifier.device_certificate_id.as_deref(),
+    );
+    json_member(
+        &mut members,
+        "caCertificateId",
+        resource_identifier.ca_certificate_id.as_deref(),
+    );
+    json_member(
+        &mut members,
+        "cognitoIdentityPoolId",
+        resource_identifier.cognito_identity_pool_id.as_deref(),
+    );
+    json_member(
+        &mut members,
+        "clientId",
+        resource_identifier.client_id.as_deref(),
+    );
+    if let Some(policy_version) = &resource_identifier.policy_version_identifier {
+        let mut nested = Vec::new();
+        json_member(&mut nested, "policyName", policy_version.policy_name.as_deref());
+        json_member(
+            &mut nested,
+            "policyVersionId",
+            policy_version.policy_version_id.as_deref(),
+        );
+        members.push(format!(
+            "{}:{}",
+            json_text("policyVersionIdentifier"),
+            json_object(&nested)
+        ));
+    }
+    json_member(&mut members, "account", resource_identifier.account.as_deref());
+    json_member(
+        &mut members,
+        "iamRoleArn",
+        resource_identifier.iam_role_arn.as_deref(),
+    );
+    json_member(
+        &mut members,
+        "roleAliasArn",
+        resource_identifier.role_alias_arn.as_deref(),
+    );
+    if let Some(issuer) = &resource_identifier.issuer_certificate_identifier {
+        let mut nested = Vec::new();
+        json_member(
+            &mut nested,
+            "issuerCertificateSubject",
+            issuer.issuer_certificate_subject.as_deref(),
+        );
+        json_member(&mut nested, "issuerId", issuer.issuer_id.as_deref());
+        json_member(
+            &mut nested,
+            "issuerCertificateSerialNumber",
+            issuer.issuer_certificate_serial_number.as_deref(),
+        );
+        members.push(format!(
+            "{}:{}",
+            json_text("issuerCertificateIdentifier"),
+            json_object(&nested)
+        ));
+    }
+    json_member(
+        &mut members,
+        "deviceCertificateArn",
+        resource_identifier.device_certificate_arn.as_deref(),
+    );
+    json_object(&members)
+}
+
+/// One string as JSON: quoted and escaped, so a value carrying a quote or a backslash is
+/// still the JSON text of that value.
+fn json_text(value: &str) -> String {
+    ::serde_json::Value::String(value.to_string()).to_string()
+}
+
+/// Append `name`: `value` to an object's members when the request named it, and nothing when
+/// it did not — a member left out is not part of what identifies the resource.
+fn json_member(members: &mut Vec<String>, name: &str, value: Option<&str>) {
+    if let Some(value) = value {
+        members.push(format!("{}:{}", json_text(name), json_text(value)));
+    }
+}
+
+/// The members collected into one JSON object, in the order they were appended.
+fn json_object(members: &[String]) -> String {
+    format!("{{{}}}", members.join(","))
+}
+
+/// HOW LONG a suppression lasts: the instant it expires at, or the indefinite flag.
+///
+/// The two are ALTERNATIVES — "the epoch timestamp in seconds at which this suppression
+/// expires" against "indicates whether a suppression should exist indefinitely or not" — so
+/// a request that states both, or states neither, defines no expiration at all and is
+/// refused ([`audit_suppression_expiration`]); the flag left `false` is no definition
+/// either, since only setting it says the suppression never expires.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AuditSuppressionExpiration {
+    /// "The epoch timestamp in seconds at which this suppression expires", when the writer
+    /// stated one.
+    pub expiration_date: Option<::aws_smithy_types::DateTime>,
+    /// "Indicates whether a suppression should exist indefinitely or not", as the writer
+    /// stated it.
+    pub suppress_indefinitely: Option<bool>,
+}
+
+impl AuditSuppressionExpiration {
+    /// Is exactly ONE of the two alternatives stated — a date to expire at, or the flag set?
+    fn defines_an_expiration(&self) -> bool {
+        self.expiration_date.is_some() != (self.suppress_indefinitely == Some(true))
+    }
+}
+
+/// The expiration definition a request states, or why it states none.
+///
+/// Read before the pair a request addresses, because WHAT the request asks for is a property
+/// of the request alone: whichever check or resource it names, a request whose expiration
+/// definition is neither alternative is refused for that definition.
+pub fn audit_suppression_expiration(
+    expiration_date: Option<::aws_smithy_types::DateTime>,
+    suppress_indefinitely: Option<bool>,
+) -> Result<AuditSuppressionExpiration, AuditSuppressionRefusal> {
+    let expiration = AuditSuppressionExpiration {
+        expiration_date,
+        suppress_indefinitely,
+    };
+    if !expiration.defines_an_expiration() {
+        return Err(AuditSuppressionRefusal::UndefinedExpiration);
+    }
+    Ok(expiration)
+}
+
+/// The expiration definition an UPDATE redefines a suppression's expiration to, `None` when
+/// it names neither member and so redefines nothing.
+///
+/// An update "updates" a suppression rather than replacing it, so a definition it does not
+/// state leaves the stored one as it was; one it DOES state is read by the same rule a
+/// create's is, so no write can leave a record stating both alternatives or neither.
+pub fn audit_suppression_expiration_change(
+    expiration_date: Option<::aws_smithy_types::DateTime>,
+    suppress_indefinitely: Option<bool>,
+) -> Result<Option<AuditSuppressionExpiration>, AuditSuppressionRefusal> {
+    if expiration_date.is_none() && suppress_indefinitely.is_none() {
+        return Ok(None);
+    }
+    audit_suppression_expiration(expiration_date, suppress_indefinitely).map(Some)
+}
 
 /// The identity of ONE audit suppression: the audit check it filters a finding of, and the
 /// resource that finding is about.
@@ -211,6 +381,10 @@ pub enum AuditSuppressionRefusal {
     UnknownCheck(String),
     /// A `resourceIdentifier` that identifies no resource at all — no member of it is set.
     UnidentifiedResource,
+    /// An expiration definition that is neither alternative: both an `expirationDate` and a
+    /// set `suppressIndefinitely` flag, or neither of them
+    /// ([`AuditSuppressionExpiration`]).
+    UndefinedExpiration,
 }
 
 impl AuditSuppressionRefusal {
@@ -227,6 +401,13 @@ impl AuditSuppressionRefusal {
             Self::UnidentifiedResource => {
                 format!("{AUDIT_SUPPRESSION_RESOURCE_MEMBER} must identify a resource")
             }
+            // Wholly fixed text: the rule is about the SHAPE of the definition rather than
+            // about any value the request carried, so the sentence names the alternatives
+            // and nothing of the request.
+            Self::UndefinedExpiration => "Definition for suppression's expiration in request \
+                 is invalid. Either set isSuppressIndefinitely flag to true or provide a \
+                 valid expiration date but not both."
+                .to_string(),
         }
     }
 }
@@ -304,6 +485,29 @@ impl RegisteredAuditSuppression {
             suppress_indefinitely,
             description,
             client_request_token,
+        }
+    }
+
+    /// Apply an update to this record: each member the request states replaces what the
+    /// record carries, and a member it does not state leaves that part of the suppression as
+    /// it was — the call being documented "updates a Device Defender audit suppression"
+    /// rather than one that replaces the whole record.
+    ///
+    /// The two expiration members are ONE definition rather than two independent members, so
+    /// an update that states either replaces both: a suppression that now expires at an
+    /// instant is no longer indefinite, and one that is now indefinite expires at no instant.
+    /// The identity — the pair — is what addressed this record, so no update changes it.
+    pub fn apply_update(
+        &mut self,
+        expiration: Option<AuditSuppressionExpiration>,
+        description: Option<String>,
+    ) {
+        if let Some(expiration) = expiration {
+            self.expiration_date = expiration.expiration_date;
+            self.suppress_indefinitely = expiration.suppress_indefinitely;
+        }
+        if let Some(description) = description {
+            self.description = Some(description);
         }
     }
 
@@ -433,6 +637,175 @@ mod tests {
             assert!(
                 key.is_ok(),
                 "case {check_name}: expected a key, got {key:?}"
+            );
+        }
+    }
+
+    /// An instant a suppression can expire at.
+    fn an_instant() -> ::aws_smithy_types::DateTime {
+        ::aws_smithy_types::DateTime::from_secs(2_000_000_000)
+    }
+
+    /// An expiration definition is exactly ONE of the two alternatives: a definition that
+    /// states both, or neither, is no definition at all.
+    #[test]
+    fn an_expiration_definition_states_one_alternative() {
+        let cases: Vec<(&str, Option<::aws_smithy_types::DateTime>, Option<bool>, bool)> = vec![
+            ("date alone", Some(an_instant()), None, true),
+            ("date with the flag unset", Some(an_instant()), Some(false), true),
+            ("the flag set", None, Some(true), true),
+            ("both", Some(an_instant()), Some(true), false),
+            ("neither", None, None, false),
+            ("the flag unset alone", None, Some(false), false),
+        ];
+        for (case, expiration_date, suppress_indefinitely, defined) in cases {
+            let read = audit_suppression_expiration(expiration_date, suppress_indefinitely);
+            assert_eq!(
+                read.is_ok(),
+                defined,
+                "case {case}: expected defined={defined}, got {read:?}"
+            );
+            if let Err(refusal) = read {
+                assert_eq!(
+                    refusal,
+                    AuditSuppressionRefusal::UndefinedExpiration,
+                    "case {case}: expected the expiration refusal, got {refusal:?}"
+                );
+            }
+        }
+    }
+
+    /// An update that names NEITHER expiration member redefines nothing, while one that
+    /// names either is read by the create's rule.
+    #[test]
+    fn an_update_redefines_the_expiration_only_when_it_states_one() {
+        let unchanged = audit_suppression_expiration_change(None, None);
+        assert!(
+            matches!(unchanged, Ok(None)),
+            "case neither member: expected no redefinition, got {unchanged:?}"
+        );
+        let indefinite = audit_suppression_expiration_change(None, Some(true));
+        assert!(
+            matches!(indefinite, Ok(Some(_))),
+            "case the flag set: expected a redefinition, got {indefinite:?}"
+        );
+        let both = audit_suppression_expiration_change(Some(an_instant()), Some(true));
+        assert_eq!(
+            both.err(),
+            Some(AuditSuppressionRefusal::UndefinedExpiration),
+            "case both members: expected the expiration refusal"
+        );
+    }
+
+    /// An update writes the members it states and leaves the rest of the record \u2014 and the two
+    /// expiration members move together, since they are one definition.
+    #[test]
+    fn an_update_writes_the_members_it_states() {
+        let key = AuditSuppressionKey::of(a_check(), &by_certificate("abc"));
+        let mut suppression = RegisteredAuditSuppression::new(
+            key,
+            None,
+            Some(true),
+            Some("as created".to_string()),
+            "a-token".to_string(),
+        );
+
+        // A description alone: the expiration definition the record holds stands.
+        suppression.apply_update(None, Some("renamed".to_string()));
+        assert_eq!(
+            (
+                suppression.description.as_deref(),
+                suppression.suppress_indefinitely,
+                suppression.expiration_date
+            ),
+            (Some("renamed"), Some(true), None),
+            "case description alone: got {suppression:?}"
+        );
+
+        // An expiration alone: the description stands, and the indefinite flag the record
+        // held gives way to the date, the two being one definition.
+        let expiration = audit_suppression_expiration(Some(an_instant()), None)
+            .expect("case expiration alone: a date alone defines an expiration");
+        suppression.apply_update(Some(expiration), None);
+        assert_eq!(
+            (
+                suppression.description.as_deref(),
+                suppression.suppress_indefinitely,
+                suppression.expiration_date
+            ),
+            (Some("renamed"), None, Some(an_instant())),
+            "case expiration alone: got {suppression:?}"
+        );
+
+        // The token a suppression was created under is not a member any update states.
+        assert_eq!(
+            suppression.client_request_token, "a-token",
+            "case the token: expected the create's token, got {suppression:?}"
+        );
+    }
+
+    /// A `resourceIdentifier` is stated as the JSON object of the members the request named,
+    /// in the order the model declares them, with the nested identifiers nested.
+    #[test]
+    fn an_identifier_is_stated_as_its_json_object() {
+        let cases: Vec<(&str, ResourceIdentifier, &str)> = vec![
+            (
+                "one member",
+                by_certificate("0123abcd"),
+                r#"{"deviceCertificateId":"0123abcd"}"#,
+            ),
+            (
+                "several members, in model order",
+                ResourceIdentifier {
+                    client_id: Some("gateway-1".to_string()),
+                    ca_certificate_id: Some("abcdef".to_string()),
+                    account: Some("000000000000".to_string()),
+                    ..by_certificate("0123abcd")
+                },
+                r#"{"deviceCertificateId":"0123abcd","caCertificateId":"abcdef","clientId":"gateway-1","account":"000000000000"}"#,
+            ),
+            (
+                "a nested identifier",
+                ResourceIdentifier {
+                    policy_version_identifier: Some(PolicyVersionIdentifier {
+                        policy_name: Some("a-policy".to_string()),
+                        policy_version_id: Some("2".to_string()),
+                    }),
+                    ..ResourceIdentifier::default()
+                },
+                r#"{"policyVersionIdentifier":{"policyName":"a-policy","policyVersionId":"2"}}"#,
+            ),
+            (
+                "the other nested identifier, partly named",
+                ResourceIdentifier {
+                    issuer_certificate_identifier: Some(IssuerCertificateIdentifier {
+                        issuer_id: Some("0a1b".to_string()),
+                        ..IssuerCertificateIdentifier::default()
+                    }),
+                    ..ResourceIdentifier::default()
+                },
+                r#"{"issuerCertificateIdentifier":{"issuerId":"0a1b"}}"#,
+            ),
+            (
+                "a value needing escaping",
+                ResourceIdentifier {
+                    client_id: Some("a \"quoted\" id".to_string()),
+                    ..ResourceIdentifier::default()
+                },
+                r#"{"clientId":"a \"quoted\" id"}"#,
+            ),
+            ("no member", ResourceIdentifier::default(), "{}"),
+        ];
+
+        for (case, identifier, expected) in cases {
+            let rendered = resource_identifier_json(&identifier);
+            assert_eq!(
+                rendered, expected,
+                "case {case}: expected {expected}, got {rendered}"
+            );
+            assert!(
+                ::serde_json::from_str::<::serde_json::Value>(&rendered).is_ok(),
+                "case {case}: expected JSON, got {rendered}"
             );
         }
     }

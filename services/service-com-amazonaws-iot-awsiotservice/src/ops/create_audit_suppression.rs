@@ -7,11 +7,17 @@
 //!
 //! A suppression has no name, id or ARN of its own — the PAIR `checkName` +
 //! `resourceIdentifier` is its identity ([`crate::state::AuditSuppressionKey`]) — so a pair
-//! the account already holds a suppression for is a conflict
-//! ([`crate::state::existing_audit_suppression_message`]) and so is a repeat of a
+//! the account already holds a suppression for is a conflict, stated with both halves of
+//! that pair ([`crate::state::existing_audit_suppression_message`]), and so is a repeat of a
 //! `clientRequestToken` the account already holds one under, which the model documents as
 //! unique across them. Both halves of the pair are read before anything is written, so a
 //! refused request records no suppression.
+//!
+//! WHAT the request asks for is read before WHICH record it is about: how long the
+//! suppression lasts is one definition stated in two alternative members
+//! ([`crate::state::AuditSuppressionExpiration`]), a property of the request alone, so a
+//! request that defines no expiration is refused for that whatever check or resource it
+//! names.
 //!
 //! What is persisted is the record `DescribeAuditSuppression` reports
 //! ([`crate::state::RegisteredAuditSuppression`]), so the create and the read cannot drift.
@@ -195,8 +201,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // WHAT THE SUPPRESSION IS ABOUT is its identity, so the pair is read first: it is a
-        // property of the request alone, whatever the account holds. The check must name an
+        // HOW LONG THE SUPPRESSION LASTS is read FIRST: `expirationDate` and
+        // `suppressIndefinitely` are alternatives, so a request that states both or neither
+        // defines no expiration at all. That is a property of the request alone — it holds
+        // whichever check or resource the request names — so it is settled before the pair
+        // is looked up, and a caller is told what its request fails on rather than what the
+        // store does not hold.
+        let expiration = crate::state::audit_suppression_expiration(
+            input.expiration_date,
+            input.suppress_indefinitely,
+        )
+        .map_err(|refusal| invalid_request(refusal.message()))?;
+
+        // WHAT THE SUPPRESSION IS ABOUT is its identity, so the pair is read next: it too is
+        // a property of the request alone, whatever the account holds. The check must name an
         // audit check and the identifier must identify a resource, both read through the one
         // reading of this family's identity every operation of it makes.
         let key = crate::state::audit_suppression_key(&input.check_name, &input.resource_identifier)
@@ -206,10 +224,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The pair is the identity, so a pair already suppressed is a conflict:
         // `ResourceAlreadyExistsException` (HTTP 409), worded with this family's own
-        // already-exists sentence rather than one phrased here.
+        // already-exists sentence rather than one phrased here — which states both halves of
+        // the pair the request carried, since either half can be the one that collided.
         if store.audit_suppressions.contains_key(&key) {
             return Err(already_exists(
-                crate::state::existing_audit_suppression_message(&key.check_name),
+                crate::state::existing_audit_suppression_message(
+                    &input.check_name,
+                    &input.resource_identifier,
+                ),
             ));
         }
 
@@ -246,8 +268,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             key.clone(),
             crate::state::RegisteredAuditSuppression::new(
                 key,
-                input.expiration_date,
-                input.suppress_indefinitely,
+                expiration.expiration_date,
+                expiration.suppress_indefinitely,
                 input.description,
                 input.client_request_token,
             ),

@@ -36,10 +36,13 @@
 //!
 //! The table spans what those rules generalise over — every member of the modelled
 //! `ResourceIdentifier` including both nested identifiers and a nested one only partly
-//! named, which audit check is suppressed, whether the suppression carries an
-//! `expirationDate`, a `suppressIndefinitely` flag, both or neither, whether it carries a
-//! description, and the form and length of the `clientRequestToken` within its modelled
-//! 1..64 — rather than one recorded request.
+//! named, which audit check is suppressed, which of the two alternative expiration members
+//! the suppression is defined by, whether it carries a description, and the form and length
+//! of the `clientRequestToken` within its modelled 1..64 — rather than one recorded request.
+//!
+//! How an expiration definition itself is read — one alternative or the other, never both and
+//! never neither — and what an UPDATE of a suppression writes are the sibling suite
+//! `audit_suppression_updates`.
 
 use std::sync::Arc;
 
@@ -51,24 +54,12 @@ use service_com_amazonaws_iot_awsiotservice::state::{
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
+// What identifies a suppression, and the sentence a collision over one is stated in, live in
+// the sibling module both suppression suites read them from.
+use crate::audit_suppression_identity::{already_exists_message, RESOURCE_IDENTIFIER_MEMBERS};
+
 /// The region this suite signs for.
 const REGION: &str = "eu-west-2";
-
-/// Every member of the modelled `ResourceIdentifier`, read off
-/// `smithy_query(query="shape",shape="ResourceIdentifier")`: the identifier members a
-/// suppression can be about, which the table below covers in full.
-const RESOURCE_IDENTIFIER_MEMBERS: &[&str] = &[
-    "deviceCertificateId",
-    "caCertificateId",
-    "cognitoIdentityPoolId",
-    "clientId",
-    "policyVersionIdentifier",
-    "account",
-    "iamRoleArn",
-    "roleAliasArn",
-    "issuerCertificateIdentifier",
-    "deviceCertificateArn",
-];
 
 /// A certificate id of the modelled form: `CertificateId` is `length 64..64`,
 /// `pattern ^(0x)?[a-fA-F0-9]+$`.
@@ -108,9 +99,10 @@ struct Row {
 /// The rows differ along what the rules generalise over: which member of the modelled
 /// `ResourceIdentifier` names the resource (every one of them, including both nested
 /// identifiers, a nested identifier only partly named, and an identifier naming several
-/// members at once), which audit check is suppressed, which of `expirationDate` and
-/// `suppressIndefinitely` the suppression carries, whether it carries a description, and the
-/// form and length of the token within `ClientRequestToken`'s modelled 1..64.
+/// members at once), which audit check is suppressed, which of the alternatives
+/// `expirationDate` and `suppressIndefinitely` defines how long the suppression lasts,
+/// whether it carries a description, and the form and length of the token within
+/// `ClientRequestToken`'s modelled 1..64.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -153,7 +145,7 @@ fn rows() -> Vec<Row> {
             identifier: json!({ "clientId": "shop-floor-sensor-7" }),
             expected_identifier: json!({ "clientId": "shop-floor-sensor-7" }),
             expiration_date: None,
-            suppress_indefinitely: None,
+            suppress_indefinitely: Some(true),
             description: None,
             token: "CLIENT-ID-TOKEN",
         },
@@ -228,7 +220,7 @@ fn rows() -> Vec<Row> {
                 "roleAliasArn": "arn:aws:iot:eu-west-2:000000000000:rolealias/credential-alias",
             }),
             expiration_date: None,
-            suppress_indefinitely: None,
+            suppress_indefinitely: Some(true),
             description: Some("alias scoped by a session policy"),
             token: "role_alias-arn",
         },
@@ -268,7 +260,7 @@ fn rows() -> Vec<Row> {
                 ),
             }),
             expiration_date: None,
-            suppress_indefinitely: None,
+            suppress_indefinitely: Some(true),
             description: Some("shared certificate retired next quarter"),
             token: "device-certificate-arn",
         },
@@ -286,7 +278,7 @@ fn rows() -> Vec<Row> {
                 "clientId": "gateway-1",
             }),
             expiration_date: Some(1_920_000_000),
-            suppress_indefinitely: Some(true),
+            suppress_indefinitely: Some(false),
             description: Some("key quality waived for the pilot gateway"),
             // The longest token the model allows: `ClientRequestToken` is length 1..64.
             token: "0123456789012345678901234567890123456789012345678901234567890123",
@@ -351,11 +343,6 @@ impl Row {
 /// request carried the check at.
 fn not_found_message(check_name: &str) -> String {
     format!("Resource checkName={check_name} was not found")
-}
-
-/// How this service states that the account already holds a suppression for a pair.
-fn already_exists_message(check_name: &str) -> String {
-    format!("Audit suppression for checkName={check_name} already exists for this account")
 }
 
 /// How this service states that the account already holds a suppression under a token.
@@ -776,7 +763,7 @@ async fn a_second_create_for_one_pair_is_refused_and_changes_nothing() {
         );
         assert_eq!(
             reply.error_message(),
-            already_exists_message(row.check_name),
+            already_exists_message(row.check_name, &row.identifier),
             "case {}: expected this family's already-exists sentence, got {:?}",
             row.case,
             reply.error_message()

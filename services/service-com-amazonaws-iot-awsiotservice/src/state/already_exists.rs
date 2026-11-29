@@ -38,9 +38,11 @@
 //!   a duplicate REQUEST, as a conditional-check failure
 //!   ([`existing_package_message`]).
 //! * The AUDIT SUPPRESSION family has no name, id or ARN to report: its identity is the
-//!   PAIR of an audit check and a resource identifier, so it names the member of the
-//!   request that carried the taken value and scopes the collision to the account
-//!   ([`existing_audit_suppression_message`], [`existing_audit_suppression_token_message`]).
+//!   PAIR of an audit check and a resource identifier, so its sentence states BOTH halves
+//!   of the pair the request carried — the check by name and the identifier as its JSON
+//!   object — while a repeat of a `clientRequestToken` is stated by the member that carried
+//!   it ([`existing_audit_suppression_message`],
+//!   [`existing_audit_suppression_token_message`]).
 //! * The AUTHORIZER family's sentence lives beside that family's other rules
 //!   ([`super::existing_authorizer_message`]).
 //!
@@ -55,6 +57,8 @@
 //! Every operation that creates a resource of a family refuses a taken name with that
 //! family's sentence, so two creates of one family cannot word one collision two ways —
 //! which is why these sentences live here rather than in each handler.
+
+use crate::ops::types::ResourceIdentifier;
 
 /// The sentence a family that refuses a create BY NAME states a taken name with: the
 /// family noun, the fixed clause, and the name the request asked for in `name=<...>`.
@@ -224,17 +228,18 @@ pub fn existing_scheduled_audit_message(scheduled_audit_arn: &str) -> String {
 /// an audit suppression for.
 ///
 /// A suppression has no name, id or ARN of its own: its identity is the PAIR of the audit
-/// check and the resource identifier ([`super::AuditSuppressionKey`]), so the sentence
-/// names the member of that pair which IS a name — the check — and scopes the collision to
-/// the account, in the clause the role-alias family states one in
-/// ([`existing_role_alias_message`]). The member is named the way the Device Defender
-/// configuration families name the member a request carried a value at
-/// ([`super::unresolved_resource_message`]), so a caller is told which part of the request
-/// is already taken.
-pub fn existing_audit_suppression_message(check_name: &str) -> String {
+/// check and the resource identifier ([`super::AuditSuppressionKey`]), so BOTH halves of the
+/// pair the request carried are the sentence's variable parts — a caller that suppresses one
+/// check over many resources is told WHICH resource collided. The check is a name, stated as
+/// it arrived; the identifier is a structure, stated as the JSON object of the members the
+/// request named ([`super::resource_identifier_json`]), which is how the wire carries it.
+pub fn existing_audit_suppression_message(
+    check_name: &str,
+    resource_identifier: &ResourceIdentifier,
+) -> String {
     format!(
-        "Audit suppression for {}={check_name} already exists for this account",
-        super::AUDIT_SUPPRESSION_CHECK_NAME_MEMBER
+        "Audit Suppression with checkName={check_name} and ResourceIdentifier={} already exists",
+        super::resource_identifier_json(resource_identifier)
     )
 }
 
