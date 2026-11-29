@@ -54,6 +54,16 @@
 //! * A service whose protocol this seam does not bind, and an operation name that is not
 //!   one, are REFUSED: the call is reported as not made rather than answered with a
 //!   made-up success.
+//! * A client built with an endpoint of its OWN EXECUTION ENVIRONMENT — a loopback address, at
+//!   a port a server of this run is listening on ([`super::node::core_modules`]'s `http`) — has
+//!   its calls carried to THAT server, inside the sandbox: an endpoint the client was built
+//!   with is where every AWS SDK sends such a client's calls, and nothing of a request
+//!   addressed at the environment's own loopback leaves it, so no service's endpoint is put
+//!   over the one the handler chose and nothing authenticates it. The request is still the one
+//!   the called service's protocol binds and the answer is still read the way that protocol
+//!   states one ([`super::aws_api::AwsAccess::sandbox_request`]), so a handler that serves
+//!   itself a canned answer reads it through the very deserializer a dispatched call's answer
+//!   is read through.
 //! * A `Date` a handler puts on a timestamp member travels as the seconds since the epoch
 //!   an AWS JSON protocol carries a timestamp as, which is the form a v3 client sends one
 //!   in — not the ISO text a `Date` reports itself as. An answer's own timestamp members come
@@ -604,13 +614,15 @@ function materialiseBytes(document, path) {
 // Every value an answer carries an INSTANT in is handed over as the `Date` a v3 client gives a
 // caller for a member its service's model types as a timestamp: an AWS JSON protocol carries one
 // as the SECONDS since the epoch — whole or fractional — which is that many thousand
-// milliseconds, and a member whose own trait states the ISO text instead carries that text. A
-// value in neither form is left exactly as it arrived rather than handed over as an invalid
-// date.
+// milliseconds, rounded to the millisecond a `Date` holds. A number WRITTEN AS TEXT is read the
+// same way, because that is how an SDK reads a number off a value that is one. A member whose
+// own trait states the ISO text instead carries that text. A value in neither form is left
+// exactly as it arrived rather than handed over as an invalid date.
 function materialiseInstant(document, path) {
     materialise(document, path, function (held) {
-        if (typeof held === 'number') {
-            return Number.isFinite(held) ? new Date(held * 1000) : undefined;
+        var seconds = epochSeconds(held);
+        if (seconds !== null) {
+            return Number.isFinite(seconds) ? new Date(Math.round(seconds * 1000)) : undefined;
         }
         if (typeof held !== 'string') {
             return undefined;
@@ -618,6 +630,19 @@ function materialiseInstant(document, path) {
         var parsed = new Date(held);
         return Number.isNaN(parsed.getTime()) ? undefined : parsed;
     });
+}
+
+// The SECONDS since the epoch a value states, or `null` for a value that states no number at
+// all: a number states its own, and so does text that is a number and nothing else.
+function epochSeconds(held) {
+    if (typeof held === 'number') {
+        return held;
+    }
+    if (typeof held !== 'string') {
+        return null;
+    }
+    var text = held.trim();
+    return /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?$/.test(text) ? Number(text) : null;
 }
 
 // A call this runtime did not make at all is raised INSIDE the client, before any request is
@@ -784,6 +809,175 @@ function addressedAt(endpoint) {
     return '';
 }
 
+// The hosts that name THIS EXECUTION ENVIRONMENT, as the `http` core module reads them: a
+// request addressed at one of them is answered by a server of this run listening on the port it
+// names, the way a loopback connection is answered by the process that bound the port.
+var LOOPBACK = ['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'];
+
+// The port each scheme is spoken on when an address states none, as the schemes define them.
+var SCHEME_PORT = { 'http:': '80', 'https:': '443' };
+
+// WHETHER the endpoint a client was built with is one THIS EXECUTION ENVIRONMENT serves
+// ITSELF — a loopback address, at a port a server of this run is listening on under that
+// scheme — answered as where to carry the request, and `null` for every other endpoint.
+//
+// Such an address is the sandbox's own: on a managed runtime nothing outside the execution
+// environment reaches it, and nothing of the request leaves the environment, so the request is
+// carried to that server and to nothing else. The port space it is read from is the ONE space
+// the `http` and `https` modules hold between them, so this reads a server exactly where a
+// request those modules send would find one.
+function sandboxServer(endpoint) {
+    var at = /^(https?):\/\/([^\/?#]*)(?:[\/?#]|$)/i.exec(String(endpoint).trim());
+    if (at === null) {
+        return null;
+    }
+    var protocol = at[1].toLowerCase() + ':';
+    var authority = at[2];
+    var colon = authority.lastIndexOf(':');
+    var named = colon > 0 && authority.indexOf(']') < colon
+        ? authority.slice(0, colon)
+        : authority;
+    var port = colon > 0 && authority.indexOf(']') < colon
+        ? authority.slice(colon + 1)
+        : SCHEME_PORT[protocol];
+    if (LOOPBACK.indexOf(named.toLowerCase()) < 0) {
+        return null;
+    }
+    var held = require('http').__ports[port];
+    // A server speaks the scheme of the module it was created with, and a request under the
+    // other scheme is no request that server answers.
+    if (held === undefined || held._protocol !== protocol) {
+        return null;
+    }
+    return { protocol: protocol, hostname: named, port: port };
+}
+
+// ONE call made through a client built with an endpoint of this execution environment: the
+// request the called service's own protocol binds is carried to the server of this run that
+// holds the port, and what that server wrote is what the answer is read from. Nothing of it is
+// addressed anywhere else, and no answer is synthesised — a request the server never answered
+// is reported as the failure a sender reads off one.
+function sendInSandbox(served, sent, resolve, reject) {
+    var built;
+    try {
+        built = JSON.parse(host().awsSandboxRequest(
+            SERVICE,
+            sent.operation,
+            sent.region,
+            sent.input,
+            sent.credentials,
+            sent.endpoint
+        ));
+    } catch (error) {
+        reject(error);
+        return;
+    }
+    if (built.outcome !== 'built') {
+        reject(notMade(built));
+        return;
+    }
+    var headers = {};
+    built.headers.forEach(function (pair) { headers[pair[0]] = pair[1]; });
+    var sending = require(served.protocol === 'https:' ? 'https' : 'http').request({
+        protocol: served.protocol,
+        hostname: served.hostname,
+        port: served.port,
+        path: built.target,
+        method: built.method,
+        headers: headers
+    }, function (answer) {
+        var chunks = [];
+        answer.on('data', function (chunk) { chunks.push(chunk); });
+        answer.on('end', function () {
+            var read;
+            try {
+                read = JSON.parse(host().awsSandboxAnswer(
+                    SERVICE,
+                    sent.operation,
+                    answer.statusCode,
+                    JSON.stringify(headerPairs(answer.rawHeaders)),
+                    globalThis.Buffer.concat(chunks).toString('base64')
+                ));
+            } catch (error) {
+                reject(error);
+                return;
+            }
+            delivered(read, resolve, reject);
+        });
+    });
+    sending.on('error', function (error) { reject(error); });
+    sending.end(globalThis.Buffer.from(built.body, 'base64'));
+}
+
+// The headers one answer carried, as the name/value pairs the host reads them from: a node
+// program reads them off an incoming message as the flat list of every name and value in the
+// order they arrived (`rawHeaders`), which is what a repeated header is carried as.
+function headerPairs(raw) {
+    var pairs = [];
+    var carried = Array.isArray(raw) ? raw : [];
+    for (var at = 0; at + 1 < carried.length; at += 2) {
+        pairs.push([String(carried[at]), String(carried[at + 1])]);
+    }
+    return pairs;
+}
+
+// WHAT one call resolves or rejects with, read off the answer the host reported: the refusal of
+// a call that was not made, the error class the service's own model names for a refusal it
+// answered, and otherwise the output document — with every value the called operation's model
+// types as bytes or as an instant handed over the way a v3 client hands one over.
+//
+// ONE reading for every call of this client, whichever side served it: a call dispatched into
+// this emulator and one carried to a server of this run both answer the document this reads.
+function delivered(answered, resolve, reject) {
+    if (answered.outcome !== 'answered') {
+        reject(notMade(answered));
+        return;
+    }
+    if (answered.status >= 400) {
+        reject(serviceError(answered));
+        return;
+    }
+    var document = {};
+    try {
+        document = answered.body === '' ? {} : JSON.parse(answered.body);
+    } catch (error) {
+        document = {};
+    }
+    var streams = answered.streams === undefined || answered.streams === null
+        ? []
+        : answered.streams;
+    streams.forEach(function (member) {
+        if (typeof document[member] === 'string') {
+            document[member] = streamedBody(document[member]);
+        }
+    });
+    var blobs = answered.blobs === undefined || answered.blobs === null
+        ? []
+        : answered.blobs;
+    blobs.forEach(function (path) {
+        materialiseBytes(document, path);
+    });
+    var collected = answered.payloadBlobs === undefined || answered.payloadBlobs === null
+        ? []
+        : answered.payloadBlobs;
+    collected.forEach(function (member) {
+        if (typeof document[member] === 'string') {
+            document[member] = collectedBody(document[member]);
+        }
+    });
+    var instants = answered.instants === undefined || answered.instants === null
+        ? []
+        : answered.instants;
+    instants.forEach(function (path) {
+        materialiseInstant(document, path);
+    });
+    document.$metadata = {
+        httpStatusCode: answered.status,
+        requestId: answered.requestId === undefined ? undefined : answered.requestId
+    };
+    resolve(document);
+}
+
 Client.prototype.send = function (command) {
     var self = this;
     return new Promise(function (resolve, reject) {
@@ -793,67 +987,43 @@ Client.prototype.send = function (command) {
             return;
         }
         var region = typeof self.inRegion === 'string' ? self.inRegion : '';
+        var sent;
+        try {
+            sent = {
+                operation: operation,
+                region: region,
+                input: JSON.stringify(sentInput(command.input === undefined ? {} : command.input)),
+                credentials: signedWith(self.builtWith),
+                endpoint: addressedAt(self.config.endpoint)
+            };
+        } catch (error) {
+            reject(error);
+            return;
+        }
+        // An endpoint the client was built with is where the SDK sends its calls, and an
+        // endpoint of THIS EXECUTION ENVIRONMENT is served inside it: such a call is carried to
+        // the server of this run that holds the port, with no endpoint of any service put over
+        // the one the handler chose.
+        var served = sandboxServer(sent.endpoint);
+        if (served !== null) {
+            sendInSandbox(served, sent, resolve, reject);
+            return;
+        }
         var answered;
         try {
             answered = JSON.parse(host().awsCall(
                 SERVICE,
                 operation,
                 region,
-                JSON.stringify(sentInput(command.input === undefined ? {} : command.input)),
-                signedWith(self.builtWith),
-                addressedAt(self.config.endpoint)
+                sent.input,
+                sent.credentials,
+                sent.endpoint
             ));
         } catch (error) {
             reject(error);
             return;
         }
-        if (answered.outcome !== 'answered') {
-            reject(notMade(answered));
-            return;
-        }
-        if (answered.status >= 400) {
-            reject(serviceError(answered));
-            return;
-        }
-        var document = {};
-        try {
-            document = answered.body === '' ? {} : JSON.parse(answered.body);
-        } catch (error) {
-            document = {};
-        }
-        var streams = answered.streams === undefined || answered.streams === null
-            ? []
-            : answered.streams;
-        streams.forEach(function (member) {
-            if (typeof document[member] === 'string') {
-                document[member] = streamedBody(document[member]);
-            }
-        });
-        var blobs = answered.blobs === undefined || answered.blobs === null
-            ? []
-            : answered.blobs;
-        blobs.forEach(function (path) {
-            materialiseBytes(document, path);
-        });
-        var collected = answered.payloadBlobs === undefined || answered.payloadBlobs === null
-            ? []
-            : answered.payloadBlobs;
-        collected.forEach(function (member) {
-            if (typeof document[member] === 'string') {
-                document[member] = collectedBody(document[member]);
-            }
-        });
-        var instants = answered.instants === undefined || answered.instants === null
-            ? []
-            : answered.instants;
-        instants.forEach(function (path) {
-            materialiseInstant(document, path);
-        });
-        document.$metadata = {
-            httpStatusCode: answered.status,
-            requestId: answered.requestId === undefined ? undefined : answered.requestId
-        };
-        resolve(document);
+        delivered(answered, resolve, reject);
     });
 };
 

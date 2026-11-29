@@ -73,6 +73,8 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var hostResolve = globalThis.__hostResolve;
     var hostRandomHex = globalThis.__hostRandomHex;
     var hostAwsCall = globalThis.__hostAwsCall;
+    var hostAwsSandboxRequest = globalThis.__hostAwsSandboxRequest;
+    var hostAwsSandboxAnswer = globalThis.__hostAwsSandboxAnswer;
     var hostHttpSend = globalThis.__hostHttpSend;
     var hostCompileScript = globalThis.__hostCompileScript;
     var hostZoneOffsetMs = globalThis.__hostZoneOffsetMs;
@@ -104,6 +106,8 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     delete globalThis.__hostResolve;
     delete globalThis.__hostRandomHex;
     delete globalThis.__hostAwsCall;
+    delete globalThis.__hostAwsSandboxRequest;
+    delete globalThis.__hostAwsSandboxAnswer;
     delete globalThis.__hostHttpSend;
     delete globalThis.__hostCompileScript;
     delete globalThis.__hostZoneOffsetMs;
@@ -3132,6 +3136,25 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
                 typeof credentials === 'string' ? credentials : '',
                 typeof endpoint === 'string' ? endpoint : ''
             );
+        },
+        // The two halves of ONE call made through a client the handler built with an endpoint
+        // of THIS EXECUTION ENVIRONMENT, at a port a server of this run is listening on: the
+        // host binds the request the called service's protocol states and reads the answer
+        // back, and the runtime carries the request to that server itself — nothing of such a
+        // call is addressed anywhere outside the sandbox. The credentials and the endpoint the
+        // CLIENT was built with travel for the reason they travel on a dispatched call.
+        awsSandboxRequest: function (service, operation, region, body, credentials, endpoint) {
+            return hostAwsSandboxRequest(
+                service,
+                operation,
+                region,
+                body,
+                typeof credentials === 'string' ? credentials : '',
+                typeof endpoint === 'string' ? endpoint : ''
+            );
+        },
+        awsSandboxAnswer: function (service, operation, status, headers, body) {
+            return hostAwsSandboxAnswer(service, operation, status, headers, body);
         },
         // The ONE request the `http` and `https` core modules send: the host decides which
         // addresses are reachable, signs the request and dispatches it.

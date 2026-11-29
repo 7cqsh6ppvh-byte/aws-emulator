@@ -38,7 +38,12 @@
 //!   sends the calls of such a client — and for an API whose resource is named ONLY by its
 //!   endpoint, the address is part of the request. The destination is still this emulator's
 //!   own router; what the endpoint decides is the `Host` and the path the serving service
-//!   reads the addressing off.
+//!   reads the addressing off. An endpoint of the EXECUTION ENVIRONMENT's own loopback
+//!   interface is the one exception, and it is not dispatched at all: the request that
+//!   endpoint's protocol binds is handed back to the runtime
+//!   ([`AwsAccess::sandbox_request`]) for the server the RUN ITSELF is listening with to
+//!   answer, because that is where such an address leads inside a sandbox and nothing of
+//!   that request ever leaves it.
 //! * Only the services in [`APIS`] are reachable, and only the operations their own models
 //!   bind. A token that is not in that table is REFUSED rather than guessed at: the guest
 //!   is told the service is unknown, and nothing is sent.
@@ -2502,24 +2507,7 @@ impl AwsAccess {
         body: &str,
         within: Duration,
     ) -> Result<Answer, Refusal> {
-        let Some(api) = api_for(service) else {
-            return Err(Refusal::UnknownService);
-        };
-        if !well_formed_operation(operation) {
-            return Err(Refusal::UnknownOperation);
-        }
-        // WHICH operation of that service the name names, under the spelling its own model
-        // gives it ([`super::sdk_model::operation_named`]): the name arrives from an SDK
-        // CLIENT, which derived it from the method the handler called, so a name whose
-        // operation carries an acronym arrives cased as that SDK's naming rule cased it and
-        // not as the service spells it. The model's spelling is what the request carries, and
-        // a name that service's model declares no operation of is one it does not have.
-        let named = super::sdk_model::operation_named(api.sdk_token, operation);
-        let operation = match &named {
-            super::sdk_model::Named::Operation(modelled) => modelled.as_str(),
-            super::sdk_model::Named::Unbound => return Err(Refusal::UnknownOperation),
-            super::sdk_model::Named::Unheld => operation,
-        };
+        let (api, operation) = addressed(service, operation)?;
         if body.len() > MAX_REQUEST_BYTES {
             return Err(Refusal::RequestTooLarge);
         }
@@ -2534,23 +2522,16 @@ impl AwsAccess {
         // answered the refusal the called service answers it with. The decision is the one
         // reading of such a document this workspace holds, handed what the request itself says.
         if let Some(refused) = self.egress.as_ref().and_then(|egress| {
-            egress.refusal(api.signing_name, operation, region, body)
+            egress.refusal(api.signing_name, &operation, region, body)
         }) {
             return Ok(refusal_answered(&refused));
         }
-        // Every AWS SDK client generates a value for an input member the service's model marks
-        // as an idempotency token when the caller left it out, and sends it with the request
-        // (`super::idempotency_token`) — so this seam, which is the lower half of every SDK
-        // this runtime supplies, fills one here, before the request is built and signed.
-        let filled = super::idempotency_token::filled(api.sdk_token, operation, body);
-        let body = filled.as_deref().unwrap_or(body);
-        // And every client puts a TIMESTAMP a caller handed it in the form the called
-        // protocol carries one in, whatever form the caller had it in
-        // (`super::sdk_timestamps`) — the other half of what the client, rather than the
-        // service, does to an input document.
-        let in_form = super::sdk_timestamps::in_protocol_form(api.sdk_token, operation, body);
-        let body = in_form.as_deref().unwrap_or(body);
-        match ::tokio::time::timeout(within, self.dispatched(api, region, operation, body)).await
+        let body = as_the_client_sends(api, &operation, body);
+        match ::tokio::time::timeout(
+            within,
+            self.dispatched(api, region, &operation, &body),
+        )
+        .await
         {
             // WHERE the answer carries an INSTANT: a JSON protocol carries a timestamp as the
             // seconds since the epoch, and the SDK the guest calls hands the caller its own
@@ -2560,13 +2541,108 @@ impl AwsAccess {
             // the output members its own client reported ([`super::sdk_call`]) states its
             // instants in the same form a JSON body carries them in.
             Ok(Ok(answer)) => Ok(Answer {
-                instants: answer_instants(api, operation, &answer).await,
+                instants: answer_instants(api, &operation, &answer).await,
                 ..answer
             }),
             Ok(refused) => refused,
             Err(_elapsed) => Err(Refusal::TimedOut),
         }
     }
+
+    /// The REQUEST one call travels as, for a call the handler addressed AT THE EXECUTION
+    /// ENVIRONMENT ITSELF: the SDK client was built with an endpoint of the sandbox's own
+    /// loopback interface, where a server the run started holds the port, so the request is
+    /// carried to that server inside the sandbox rather than dispatched anywhere.
+    ///
+    /// Nothing is sent here and nothing is addressed anywhere else: what comes back is the
+    /// request the called service's own protocol binds — its method, its target, its headers
+    /// and its bytes — for the runtime to hand to the server the run itself is listening with
+    /// ([`Self::sandbox_answer`] reads what that server wrote). The client-side work every SDK
+    /// does to an input document is done first, exactly as it is for a dispatched call, so the
+    /// server reads the request the SDK would have sent it.
+    ///
+    /// It is signed as the identity the call is made with — the credentials the client was
+    /// built with, or the session the invocation was given — and left UNSIGNED for a run that
+    /// has no identity of its own: nothing authenticates a request that never leaves the
+    /// execution environment, and this emulator's own credential is never put where guest code
+    /// reads it.
+    pub fn sandbox_request(
+        &self,
+        service: &str,
+        operation: &str,
+        region: &str,
+        body: &str,
+    ) -> Result<SandboxRequest, Refusal> {
+        let (api, operation) = addressed(service, operation)?;
+        if body.len() > MAX_REQUEST_BYTES {
+            return Err(Refusal::RequestTooLarge);
+        }
+        let region = if well_formed_region(region) {
+            region
+        } else {
+            &self.region
+        };
+        let body = as_the_client_sends(api, &operation, body);
+        let built = self.runtime.block_on(built(
+            &self.callback,
+            api,
+            region,
+            &operation,
+            &body,
+            Caller {
+                identity: self.identity.as_ref(),
+                trace_header: self.trace_header.as_deref(),
+                addressed_at: self.client_endpoint.as_ref(),
+                wire: self.sdk.wire(api),
+                unidentified: Unidentified::Unsigned,
+            },
+        ));
+        match built {
+            Ok(request) => Ok(SandboxRequest::of(&request)),
+            Err(Sent::TooLarge) => Err(Refusal::ResponseTooLarge),
+            Err(Sent::NotMade(detail)) => Err(Refusal::NotMade(detail)),
+        }
+    }
+
+    /// The ANSWER one such call reads back: what the server the RUN itself is listening with
+    /// wrote, read the way the called service's own protocol states an answer.
+    ///
+    /// The status, the headers and the bytes are that server's own — nothing of them is
+    /// synthesised here — and what this adds is the reading every answer of this seam gets:
+    /// where the protocol bound each output member, which of the answer's values carry bytes
+    /// or an instant, and which error shape a refusal named.
+    pub fn sandbox_answer(
+        &self,
+        service: &str,
+        operation: &str,
+        status: u16,
+        headers: Vec<(String, String)>,
+        payload: &[u8],
+    ) -> Result<Answer, Refusal> {
+        let (api, operation) = addressed(service, operation)?;
+        let carried = Carried::of(headers);
+        let read = self.runtime.block_on(async {
+            let answer = read(
+                api,
+                &operation,
+                self.sdk.wire(api),
+                status,
+                &carried,
+                payload,
+            )
+            .await?;
+            Ok(Answer {
+                instants: answer_instants(api, &operation, &answer).await,
+                ..answer
+            })
+        });
+        match read {
+            Ok(answer) => Ok(answer),
+            Err(Sent::TooLarge) => Err(Refusal::ResponseTooLarge),
+            Err(Sent::NotMade(detail)) => Err(Refusal::NotMade(detail)),
+        }
+    }
+
     /// Mint the AUTHENTICATION TOKEN a handler presents to a database endpoint that serves
     /// IAM database authentication, for `user` on `host`:`port`.
     ///
@@ -2626,6 +2702,7 @@ impl AwsAccess {
                         trace_header: self.trace_header.as_deref(),
                         addressed_at: self.client_endpoint.as_ref(),
                         wire: self.sdk.wire(api),
+                        unidentified: Unidentified::HostCredential,
                     },
                 )
                 .await
@@ -2966,6 +3043,86 @@ fn refusal_answered(refused: &::service_common::vpc_endpoint_calls::RefusedCall)
     }
 }
 
+/// WHICH reachable service and operation one call addresses, under the spelling the called
+/// service's own model gives the operation ([`super::sdk_model::operation_named`]).
+///
+/// The name arrives from an SDK CLIENT, which derived it from the method the handler called, so
+/// a name whose operation carries an acronym arrives cased as that SDK's naming rule cased it
+/// and not as the service spells it. The model's spelling is what the request carries, and a
+/// name that service's model declares no operation of is one it does not have.
+fn addressed(service: &str, operation: &str) -> Result<(&'static Api, String), Refusal> {
+    let Some(api) = api_for(service) else {
+        return Err(Refusal::UnknownService);
+    };
+    if !well_formed_operation(operation) {
+        return Err(Refusal::UnknownOperation);
+    }
+    match super::sdk_model::operation_named(api.sdk_token, operation) {
+        super::sdk_model::Named::Operation(modelled) => Ok((api, modelled)),
+        super::sdk_model::Named::Unbound => Err(Refusal::UnknownOperation),
+        super::sdk_model::Named::Unheld => Ok((api, operation.to_string())),
+    }
+}
+
+/// The input document as the SDK CLIENT sends it, which is not always the document the caller
+/// handed it.
+///
+/// Every AWS SDK client generates a value for an input member the service's model marks as an
+/// idempotency token when the caller left it out, and sends it with the request
+/// (`super::idempotency_token`) — so this seam, which is the lower half of every SDK this
+/// runtime supplies, fills one here, before the request is built and signed. And every client
+/// puts a TIMESTAMP a caller handed it in the form the called protocol carries one in, whatever
+/// form the caller had it in (`super::sdk_timestamps`) — the other half of what the client,
+/// rather than the service, does to an input document.
+fn as_the_client_sends(api: &Api, operation: &str, body: &str) -> String {
+    let filled = super::idempotency_token::filled(api.sdk_token, operation, body);
+    let body = filled.as_deref().unwrap_or(body);
+    let in_form = super::sdk_timestamps::in_protocol_form(api.sdk_token, operation, body);
+    in_form.unwrap_or_else(|| body.to_string())
+}
+
+/// ONE request a call addressed at the execution environment ITSELF travels as
+/// ([`AwsAccess::sandbox_request`]): what the runtime hands to the server the run is listening
+/// with, as that server reads a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxRequest {
+    /// The method the called operation is bound to.
+    pub method: String,
+    /// The request target: the path the operation's binding names under the base path the
+    /// client's endpoint carries, with the query where the binding puts one there.
+    pub target: String,
+    /// The headers the request carries, in the order they were put on it.
+    pub headers: Vec<(String, String)>,
+    /// The bytes of its body.
+    pub body: Vec<u8>,
+}
+
+impl SandboxRequest {
+    /// What `request` travels as. The authority it was addressed at travels in its `host`
+    /// header, as it does on the wire, so nothing of the address is lost by carrying the
+    /// target alone.
+    fn of(request: &::http::Request<Vec<u8>>) -> Self {
+        Self {
+            method: request.method().as_str().to_string(),
+            target: request
+                .uri()
+                .path_and_query()
+                .map_or_else(|| "/".to_string(), ToString::to_string),
+            headers: request
+                .headers()
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.as_str().to_string(),
+                        String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                    )
+                })
+                .collect(),
+            body: request.body().clone(),
+        }
+    }
+}
+
 /// What the CALLER of one dispatch brings to it, beside the operation and the input document:
 /// the credential the request is signed with, the tracing context it carries, and the endpoint
 /// the SDK client it was made through was configured with.
@@ -2984,6 +3141,24 @@ struct Caller<'a> {
     /// The WIRE the request travels on, which the SDK generation the run's runtime bundles
     /// decides ([`BundledSdk::wire`]).
     wire: Wire,
+    /// What the request is signed with where the run was given NO identity of its own.
+    unidentified: Unidentified,
+}
+
+/// What a request is signed with where the run was given no identity of its own — no session
+/// of the function's execution role was minted, so there is no credential of the CALLER's to
+/// sign as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unidentified {
+    /// The credential the framework hands this emulator's handlers, which is what every
+    /// in-process dispatch presents: the request is carried to this emulator's own router and
+    /// nothing outside this process reads it.
+    HostCredential,
+    /// Nothing — the request travels unsigned. A request carried to a server the RUN ITSELF
+    /// holds is read by guest code, which this emulator's own credential is never put in front
+    /// of; nothing authenticates such a request either, because it never leaves the execution
+    /// environment.
+    Unsigned,
 }
 
 /// Build, sign and dispatch one request, and read the answer back.
@@ -3011,7 +3186,8 @@ enum Sent {
     NotMade(String),
 }
 
-/// The dispatch itself.
+/// The dispatch itself: the request the called service's own protocol binds, carried to this
+/// emulator's router, and the answer read back off what it served.
 async fn sent(
     callback: &EmbeddedEmulator,
     api: &Api,
@@ -3020,11 +3196,51 @@ async fn sent(
     body: &str,
     caller: Caller<'_>,
 ) -> Result<Answer, Sent> {
+    let wire = caller.wire;
+    let request = built(callback, api, region, operation, body, caller).await?;
+    let (parts, body) = request.into_parts();
+    let request = ::http::Request::from_parts(
+        parts,
+        ::aws_smithy_types::body::SdkBody::from(::bytes::Bytes::from(body)),
+    );
+    let request = ::aws_smithy_runtime_api::http::Request::try_from(request)
+        .map_err(|error| Sent::NotMade(error.to_string()))?;
+    let response = ::aws_smithy_runtime_api::client::http::HttpConnector::call(
+        &callback.http_connector(),
+        request,
+    )
+    .await
+    .map_err(|error| Sent::NotMade(error.to_string()))?;
+    let status = response.status().as_u16();
+    let carried = Carried::of(
+        response
+            .headers()
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string())),
+    );
+    let payload = response.body().bytes().ok_or_else(|| {
+        Sent::NotMade("the in-process answer carried a streaming body".to_string())
+    })?;
+    read(api, operation, wire, status, &carried, payload).await
+}
+
+/// The REQUEST one call travels as: bound the way the called service's own protocol binds it,
+/// addressed where the SDK client it was made through addresses it, and signed as the identity
+/// the call is made with.
+async fn built(
+    callback: &EmbeddedEmulator,
+    api: &Api,
+    region: &str,
+    operation: &str,
+    body: &str,
+    caller: Caller<'_>,
+) -> Result<::http::Request<Vec<u8>>, Sent> {
     let Caller {
         identity,
         trace_header,
         addressed_at,
         wire,
+        unidentified,
     } = caller;
     // WHERE the request is addressed: the endpoint the SDK client was configured with, where
     // it was built with one, and otherwise the called service's own regional endpoint
@@ -3122,24 +3338,28 @@ async fn sent(
     let mut request = builder
         .body(sent_body)
         .map_err(|error| Sent::NotMade(error.to_string()))?;
-    signed(&mut request, api.signing_name, region, callback, identity)
-        .await
-        .map_err(Sent::NotMade)?;
-    let (parts, body) = request.into_parts();
-    let request = ::http::Request::from_parts(
-        parts,
-        ::aws_smithy_types::body::SdkBody::from(::bytes::Bytes::from(body)),
-    );
-    let request = ::aws_smithy_runtime_api::http::Request::try_from(request)
-        .map_err(|error| Sent::NotMade(error.to_string()))?;
-    let response = ::aws_smithy_runtime_api::client::http::HttpConnector::call(
-        &callback.http_connector(),
-        request,
-    )
-    .await
-    .map_err(|error| Sent::NotMade(error.to_string()))?;
-    let status = response.status().as_u16();
-    let header = |name: &str| response.headers().get(name).map(|value| value.to_string());
+    // SIGNED as the identity the call is made with. A request the run was given no identity for
+    // is signed with the credential the framework hands this emulator's handlers only where
+    // nothing of the request is read by guest code ([`Unidentified`]).
+    if identity.is_some() || matches!(unidentified, Unidentified::HostCredential) {
+        signed(&mut request, api.signing_name, region, callback, identity)
+            .await
+            .map_err(Sent::NotMade)?;
+    }
+    Ok(request)
+}
+
+/// The ANSWER one call reads back: the status, the headers and the bytes whatever served the
+/// request answered with, read the way the called service's own protocol states an answer.
+async fn read(
+    api: &Api,
+    operation: &str,
+    wire: Wire,
+    status: u16,
+    carried_headers: &Carried,
+    payload: &[u8],
+) -> Result<Answer, Sent> {
+    let header = |name: &str| carried_headers.header(name);
     let error_type = header(ERROR_TYPE_HEADER);
     // `<code>;<fault>`: the code is the part a client reports, and the fault is the one the
     // status already says, so only the code is read back.
@@ -3148,9 +3368,6 @@ async fn sent(
         (!code.is_empty()).then(|| code.to_string())
     });
     let request_id = header(REQUEST_ID_HEADER);
-    let payload = response.body().bytes().ok_or_else(|| {
-        Sent::NotMade("the in-process answer carried a streaming body".to_string())
-    })?;
     if payload.len() > MAX_RESPONSE_BYTES {
         return Err(Sent::TooLarge);
     }
@@ -3200,7 +3417,7 @@ async fn sent(
             rest,
             operation,
             status,
-            &Answered(response.headers()),
+            carried_headers,
             &answered,
         ),
         _ => answered,
@@ -3398,17 +3615,40 @@ pub(super) async fn signed(
     .await
 }
 
-/// The headers of one answer, as the REST reading above reads them.
-struct Answered<'a>(&'a ::aws_smithy_runtime_api::http::Headers);
+/// The headers of one answer, as the readings above read them.
+///
+/// The name/value pairs the answer carried, in the order they arrived. A header name is
+/// compared the way HTTP compares one — case-insensitively — because an answer read off a
+/// server reaches this with the case that server wrote, while one read off an in-process
+/// dispatch arrives lower-cased.
+#[derive(Debug, Default)]
+pub struct Carried(Vec<(String, String)>);
 
-impl super::rest_json::HeaderSource for Answered<'_> {
+impl Carried {
+    /// The headers `pairs` carries.
+    fn of(pairs: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self(pairs.into_iter().collect())
+    }
+
+    /// The value the header `name` carried, or `None` for a header the answer did not carry.
+    /// A header carried more than once is read as the first of them, which is what a reader of
+    /// one value reads.
     fn header(&self, name: &str) -> Option<String> {
-        self.0.get(name).map(str::to_string)
+        self.0
+            .iter()
+            .find(|(carried, _)| carried.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    }
+}
+
+impl super::rest_json::HeaderSource for Carried {
+    fn header(&self, name: &str) -> Option<String> {
+        Self::header(self, name)
     }
 
     fn headers_with(&self, prefix: &str) -> Vec<(String, String)> {
-        // A header name arrives lower-cased whatever case the model's prefix is written in,
-        // so the prefix is matched the way HTTP compares a header name.
+        // A header name is compared the way HTTP compares one, whatever case the model's prefix
+        // is written in and whatever case the answer carried.
         let prefix = prefix.to_ascii_lowercase();
         self.0
             .iter()

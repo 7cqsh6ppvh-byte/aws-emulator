@@ -1215,6 +1215,114 @@ fn install_host(
             ),
         )
         .map_err(|error| format!("the AWS SDK seam could not be installed: {error}"))?;
+    // The two halves of ONE call the handler addressed AT ITS OWN EXECUTION ENVIRONMENT: an
+    // SDK client the handler built with an endpoint of the sandbox's own loopback interface,
+    // where a server the run itself started holds the port. Such a request is carried to THAT
+    // server, inside the sandbox, so the host builds the request the called service's protocol
+    // binds and reads the answer that server wrote; nothing of it is addressed anywhere else
+    // and nothing of it is dispatched. The bounds are the same ONE call's: a request built here
+    // is counted and bounded exactly as a dispatched call is.
+    let building = Arc::clone(session);
+    globals
+        .set(
+            "__hostAwsSandboxRequest",
+            Func::from(
+                move |service: String,
+                      operation: String,
+                      region: String,
+                      body: String,
+                      credentials: String,
+                      endpoint: String| {
+                    let Some(call_bounds) = building.bounds() else {
+                        return refusal_answer(
+                            "not_made",
+                            "no invocation is running, so no call was made",
+                        );
+                    };
+                    if call_bounds.stopped().is_some() {
+                        return refusal_answer("not_made", "the run's budget is spent");
+                    }
+                    if building.claim_call() >= MAX_CALLS_PER_RUN as u64 {
+                        return refusal_answer(
+                            "not_made",
+                            &format!(
+                                "one invocation may make at most {MAX_CALLS_PER_RUN} AWS SDK \
+                                 calls"
+                            ),
+                        );
+                    }
+                    let Some(access) = building.access() else {
+                        return refusal_answer(
+                            "not_made",
+                            "this invocation was given no AWS SDK seam, so no call was made",
+                        );
+                    };
+                    let signing = match CallerIdentity::supplied(&credentials) {
+                        Ok(supplied) => supplied,
+                        Err(detail) => return refusal_answer("not_made", &detail),
+                    };
+                    let access = match signing {
+                        Some(identity) => access.signing_as(Some(identity)),
+                        None => access,
+                    };
+                    let access = access.addressed_by_client(
+                        super::aws_api::ClientEndpoint::configured(&endpoint),
+                    );
+                    sandbox_request_answer(
+                        &access.sandbox_request(&service, &operation, &region, &body),
+                    )
+                },
+            ),
+        )
+        .map_err(|error| {
+            format!("the in-sandbox request seam could not be installed: {error}")
+        })?;
+    let reading = Arc::clone(session);
+    globals
+        .set(
+            "__hostAwsSandboxAnswer",
+            Func::from(
+                move |service: String,
+                      operation: String,
+                      status: f64,
+                      headers: String,
+                      body: String| {
+                    use ::base64::Engine as _;
+
+                    let Some(access) = reading.access() else {
+                        return refusal_answer(
+                            "not_made",
+                            "this invocation was given no AWS SDK seam, so no answer was read",
+                        );
+                    };
+                    let Some(status) = served_status(status) else {
+                        return refusal_answer(
+                            "not_made",
+                            "the server of this execution environment answered no HTTP status",
+                        );
+                    };
+                    let Ok(headers) = ::serde_json::from_str::<Vec<(String, String)>>(&headers)
+                    else {
+                        return refusal_answer(
+                            "not_made",
+                            "the answer's headers are not a list of name and value pairs",
+                        );
+                    };
+                    let Ok(payload) = ::base64::engine::general_purpose::STANDARD.decode(&body)
+                    else {
+                        return refusal_answer("not_made", "the answer's body is not base64");
+                    };
+                    call_answer(&access.sandbox_answer(
+                        &service,
+                        &operation,
+                        status,
+                        headers,
+                        &payload,
+                    ))
+                },
+            ),
+        )
+        .map_err(|error| format!("the in-sandbox answer seam could not be installed: {error}"))?;
     // The ONE request a handler SENDS ITSELF, which is what the `http` and `https` core
     // modules are served by: a handler answering a callback URL or reaching a resource's own
     // endpoint builds the request with them. The addresses a URL may name, the signature and
@@ -1293,34 +1401,7 @@ fn handle_of(handle: f64) -> usize {
 fn call_answer(answered: &Result<Answer, Refusal>) -> String {
     let answer = match answered {
         Ok(answer) => answer,
-        Err(Refusal::UnknownService) => {
-            return refusal_answer(
-                "unknown_service",
-                &super::aws_api::reachable_services().join(", "),
-            )
-        }
-        Err(Refusal::UnknownOperation) => return refusal_answer("unknown_operation", ""),
-        Err(Refusal::TimedOut) => return refusal_answer("timed_out", ""),
-        Err(Refusal::RequestTooLarge) => {
-            return refusal_answer(
-                "not_made",
-                &format!(
-                    "the request document is larger than the {} bytes one AWS SDK call may \
-                     carry",
-                    super::aws_api::MAX_REQUEST_BYTES
-                ),
-            )
-        }
-        Err(Refusal::ResponseTooLarge) => {
-            return refusal_answer(
-                "not_made",
-                &format!(
-                    "the answer is larger than the {} bytes one AWS SDK call may read back",
-                    super::aws_api::MAX_RESPONSE_BYTES
-                ),
-            )
-        }
-        Err(Refusal::NotMade(detail)) => return refusal_answer("not_made", detail),
+        Err(refused) => return refusal_document(refused),
     };
     ::serde_json::json!({
         "outcome": "answered",
@@ -1344,6 +1425,70 @@ fn call_answer(answered: &Result<Answer, Refusal>) -> String {
 /// The document a call that was NOT made is reported to the guest with.
 fn refusal_answer(outcome: &str, detail: &str) -> String {
     ::serde_json::json!({ "outcome": outcome, "detail": detail }).to_string()
+}
+
+/// The document ONE refusal of the AWS SDK seam is reported with, whichever half of a call it
+/// was refused by.
+fn refusal_document(refused: &Refusal) -> String {
+    match refused {
+        Refusal::UnknownService => refusal_answer(
+            "unknown_service",
+            &super::aws_api::reachable_services().join(", "),
+        ),
+        Refusal::UnknownOperation => refusal_answer("unknown_operation", ""),
+        Refusal::TimedOut => refusal_answer("timed_out", ""),
+        Refusal::RequestTooLarge => refusal_answer(
+            "not_made",
+            &format!(
+                "the request document is larger than the {} bytes one AWS SDK call may carry",
+                super::aws_api::MAX_REQUEST_BYTES
+            ),
+        ),
+        Refusal::ResponseTooLarge => refusal_answer(
+            "not_made",
+            &format!(
+                "the answer is larger than the {} bytes one AWS SDK call may read back",
+                super::aws_api::MAX_RESPONSE_BYTES
+            ),
+        ),
+        Refusal::NotMade(detail) => refusal_answer("not_made", detail),
+    }
+}
+
+/// What the guest reads back from the request half of a call it addressed at its OWN execution
+/// environment: the request the called service's protocol binds, for the runtime to hand to the
+/// server the run is listening with — or the reason no such request was built.
+fn sandbox_request_answer(built: &Result<super::aws_api::SandboxRequest, Refusal>) -> String {
+    use ::base64::Engine as _;
+
+    let request = match built {
+        Ok(request) => request,
+        Err(refused) => return refusal_document(refused),
+    };
+    ::serde_json::json!({
+        "outcome": "built",
+        "method": request.method,
+        "target": request.target,
+        "headers": request.headers,
+        // The bytes as base64, because the runtime's own protocol is text in and text out and
+        // a body is bytes: a JSON document's own bytes decode as text, and a body carrying a
+        // blob member's bytes does not.
+        "body": ::base64::engine::general_purpose::STANDARD.encode(&request.body),
+    })
+    .to_string()
+}
+
+/// The HTTP STATUS the guest reports its own server answered with, or `None` for a value that
+/// is no status at all — the guest states it, so it is read here rather than taken as given.
+fn served_status(status: f64) -> Option<u16> {
+    if !status.is_finite() || status.fract() != 0.0 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let held = status as i64;
+    u16::try_from(held)
+        .ok()
+        .filter(|status| (100..=599).contains(status))
 }
 
 /// The offset of the IANA time zone `zone` at `epoch_ms`, in milliseconds, or `None` when
