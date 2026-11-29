@@ -668,24 +668,49 @@ fn equal_values(left: &str, right: &str) -> bool {
 }
 
 /// The refusal an ordering comparison earns when the value it would compare against
-/// names no number: naming the clause, the operator and the value, plus the
-/// `filterValues` parameter the value came from when it came from one.
-fn unorderable(
-    dataset: &str,
-    column: &str,
-    op: Comparison,
-    value: &str,
-    parameter: Option<&str>,
-) -> String {
-    let source = match parameter {
-        Some(name) => format!("filterValues binds the filter expression parameter ${name} to "),
-        None => "filter expression compares ".to_string(),
-    };
+/// names no number: `source` says WHICH value the clause cannot apply, and this names
+/// the clause and the operator that cannot apply it.
+fn unorderable(dataset: &str, column: &str, op: Comparison, source: &str) -> String {
     format!(
-        "{source}the non-numeric value '{value}', which the {dataset}.{column} {} comparison \
-         cannot apply: {} compares numbers only",
+        "{source}, which the {dataset}.{column} {} comparison cannot apply: {} compares \
+         numbers only",
         op.spelling(),
         op.spelling()
+    )
+}
+
+/// How [`unorderable`] names a value a REQUEST bound to `parameter` through its
+/// `filterValues`: the parameter that carried the value, and not the value.
+///
+/// A refusal of this service states no byte of the member it refuses — it names the
+/// member path and what the value had to satisfy (`crate::service`) — and the
+/// `filterValues` map value is a member the model marks `@sensitive`, so quoting it
+/// would put the caller's own secret in the response body and in every log of that
+/// response. Nothing is lost: the member, the parameter and the clause are what the
+/// caller has to change.
+fn unorderable_binding(dataset: &str, column: &str, op: Comparison, parameter: &str) -> String {
+    unorderable(
+        dataset,
+        column,
+        op,
+        &format!(
+            "filterValues binds the filter expression parameter ${parameter} to a non-numeric \
+             value"
+        ),
+    )
+}
+
+/// How [`unorderable`] names a literal written into the filter's OWN expression, which
+/// is quoted as the expression wrote it.
+///
+/// That text is no request member of this plane: it is part of the stored filter
+/// resource, so the refusal it earns identifies the clause by the text it carries ([`orderable`]).
+fn unorderable_literal(dataset: &str, column: &str, op: Comparison, literal: &str) -> String {
+    unorderable(
+        dataset,
+        column,
+        op,
+        &format!("filter expression compares the non-numeric value '{literal}'"),
     )
 }
 
@@ -701,7 +726,7 @@ fn orderable(dataset: &str, column: &str, predicate: &Predicate) -> Result<(), S
             op,
             operand: Operand::Literal(literal),
         } if op.orders() && numeric(literal).is_none() => {
-            Err(unorderable(dataset, column, *op, literal, None))
+            Err(unorderable_literal(dataset, column, *op, literal))
         }
         _ => Ok(()),
     }
@@ -988,16 +1013,14 @@ fn bound_comparison(
     }
     match numeric(&value) {
         Some(number) => Ok(BoundPredicate::Order { op, value: number }),
-        None => Err(unorderable(
-            dataset,
-            column,
-            op,
-            &value,
-            match operand {
-                Operand::Parameter(name) => Some(name.as_str()),
-                Operand::Literal(_) => None,
-            },
-        )),
+        // The two operands have two different sources, and only one of them is a value
+        // the caller sent: a parameter's value came from the request's `filterValues`, so
+        // the refusal withholds it ([`unorderable_binding`]), while a literal is the
+        // stored expression's own text.
+        None => Err(match operand {
+            Operand::Parameter(name) => unorderable_binding(dataset, column, op, name),
+            Operand::Literal(literal) => unorderable_literal(dataset, column, op, literal),
+        }),
     }
 }
 
