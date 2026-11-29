@@ -1480,6 +1480,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // set its resources carry, which is a change to every one of them
                     // ([`crate::state::provisioning::StackProvenance::tags_changed`]).
                     tags_changed: !crate::state::same_tags(&previous.tags, &stack.tags),
+                    // ...and the set its resources carry until this update puts its own in
+                    // force, which is what says which keys CloudFormation may take away from
+                    // one of them ([`crate::state::provisioning::StackProvenance::tags_in_force`]).
+                    tags_in_force: Some(
+                        previous
+                            .tags
+                            .iter()
+                            .map(|tag| (tag.key.clone(), tag.value.clone()))
+                            .collect(),
+                    ),
                     ..stack.provenance()
                 },
                 refused_deployment,

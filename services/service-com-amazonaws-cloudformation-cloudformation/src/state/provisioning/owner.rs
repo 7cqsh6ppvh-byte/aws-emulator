@@ -9,6 +9,8 @@
 //! It is a file of its own so that adding a type's arms does not grow the algorithm's file
 //! past the length a change to this repository may touch.
 
+use std::collections::BTreeSet;
+
 use super::*;
 
 impl Owner {
@@ -1268,6 +1270,11 @@ impl Owner {
 
     /// Bring a carried-forward resource's tags back into step — see
     /// [`Provisioner::retag`](super::provisioner::Provisioner::retag).
+    ///
+    /// `applied_before` is the set of keys CloudFormation itself gave the resource before this
+    /// deployment ([`super::tag_keys_applied_before`]), which is what an arm that reconciles a
+    /// tag set may take a key away from: the keys outside it belong to whoever tagged the
+    /// resource through the owning service's own API, and no deployment removes one of those.
     pub(super) async fn retag(
         self,
         ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -1275,6 +1282,7 @@ impl Owner {
         resource: &StoredResource,
         declared: &Value,
         propagated: &[(String, String)],
+        applied_before: &BTreeSet<String>,
     ) -> Result<(), Refusal> {
         match self {
             // A bucket's tags are Amazon S3's own `PutBucketTagging`/`DeleteBucketTagging`,
@@ -1289,7 +1297,8 @@ impl Owner {
                 Box::pin(provisioner.retag(ctx, region, resource, declared, propagated)).await
             }
             Self::LambdaFunction => {
-                lambda_function::retag(ctx, region, resource, declared, propagated).await
+                lambda_function::retag(ctx, region, resource, declared, propagated, applied_before)
+                    .await
             }
             // A table's tags are DynamoDB's own `TagResource`/`UntagResource`:
             // `CreateTable`'s `Tags` member applies to the table that call creates and to no

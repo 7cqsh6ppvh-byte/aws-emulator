@@ -71,7 +71,11 @@ async fn lambda(router: &MultiServiceRouter, method: &str, uri: &str) -> (u16, V
 
 /// The tags AWS Lambda holds for the function `arn`, through its own `ListTags`, with the
 /// status it answered.
-async fn function_tags(
+///
+/// `pub(crate)` with the two helpers below because more than one suite of this target reads
+/// the tag set of a function a stack provisioned: `out_of_band_function_tags_survive_an_update`
+/// asks the same question of a function an update has just changed in place.
+pub(crate) async fn function_tags(
     router: &MultiServiceRouter,
     arn: &str,
 ) -> (u16, BTreeMap<String, String>) {
@@ -95,7 +99,7 @@ async fn function_tags(
 
 /// An ARN as a non-greedy `@httpLabel` is sent: every character outside the unreserved set
 /// is percent-encoded, which for an ARN is its colons.
-fn percent_encoded(label: &str) -> String {
+pub(crate) fn percent_encoded(label: &str) -> String {
     label
         .bytes()
         .map(|byte| match byte {
@@ -108,7 +112,7 @@ fn percent_encoded(label: &str) -> String {
 }
 
 /// The `Tags.member.N.Key`/`Value` request members a stack-level tag list is.
-fn tag_members(tags: &[(&str, &str)]) -> Vec<(String, String)> {
+pub(crate) fn tag_members(tags: &[(&str, &str)]) -> Vec<(String, String)> {
     let mut members = Vec::new();
     for (index, (key, value)) in tags.iter().enumerate() {
         let position = index + 1;

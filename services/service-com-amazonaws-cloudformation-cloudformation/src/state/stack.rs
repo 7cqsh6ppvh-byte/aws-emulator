@@ -3752,8 +3752,10 @@ impl StoredStack {
             declarations_resolve_again: false,
             // ...and the tags above are the ones the stack's resources already carry unless
             // the operation DEPLOYING a client's tag set says they are a change to them
-            // ([`provisioning::StackProvenance::tags_changed`]).
+            // ([`provisioning::StackProvenance::tags_changed`]), which is also what carries
+            // the set in force until now ([`provisioning::StackProvenance::tags_in_force`]).
             tags_changed: false,
+            tags_in_force: None,
             // ...and a deployment adopts nothing unless the call that executes a plan which
             // does says so ([`provisioning::StackProvenance::adopted`]).
             adopted: ::std::collections::BTreeSet::new(),

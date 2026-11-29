@@ -36,7 +36,7 @@
 //! another service that delivers to the function the moment it does, find a function AWS
 //! Lambda takes calls on rather than one it refuses every call on.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::time::Duration;
 
@@ -363,6 +363,15 @@ pub(super) async fn update(
 /// the function that call creates and to no function that already exists, so this is where
 /// the set a function is to end up carrying is reconciled.
 ///
+/// What is reconciled is the set CLOUDFORMATION is the source of: the keys the declaration and
+/// the stack state are put in force, and the keys CloudFormation gave the function before this
+/// deployment and no longer states are dropped (`applied_before`, which
+/// [`super::tag_keys_applied_before`] computes). Every OTHER key on the function was set
+/// through Lambda's own `TagResource` on its ARN — "ListTags" answers "the function's tags",
+/// whoever applied them — so a deployment that updates the function IN PLACE leaves those
+/// exactly where they are: the function keeps its identity, and so does everything attached to
+/// it that the template does not manage.
+///
 /// Idempotent: a function whose tags already agree with the set has nothing called about it.
 pub(super) async fn retag(
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -370,6 +379,7 @@ pub(super) async fn retag(
     resource: &StoredResource,
     declared: &Value,
     propagated: &[(String, String)],
+    applied_before: &BTreeSet<String>,
 ) -> Result<(), Refusal> {
     // The ARN Lambda's tagging calls address a function by: the one the record carries, or
     // the one that service reports for the function right now — never a value this builds,
@@ -413,6 +423,7 @@ pub(super) async fn retag(
 
     let removed: Vec<String> = held
         .keys()
+        .filter(|key| applied_before.contains(key.as_str()))
         .filter(|key| !wanted.iter().any(|(wanted, _)| wanted == *key))
         .cloned()
         .collect();

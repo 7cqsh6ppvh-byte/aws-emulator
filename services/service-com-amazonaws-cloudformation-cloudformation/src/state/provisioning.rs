@@ -596,6 +596,33 @@ pub(super) fn storable_tags(
         .collect()
 }
 
+/// The tag KEYS CloudFormation itself gave the resource `logical_id` names BEFORE this
+/// deployment: the ones the declaration in force until now asked for, and the ones the stack
+/// propagated then ([`StackProvenance::tags_applied_before`]).
+///
+/// It is the set a re-tagging arm may REMOVE a key from. CloudFormation reconciles the tags it
+/// is the SOURCE of: it puts the set it now states in force and takes away the keys it gave the
+/// resource and no longer states. A key outside that set was put on the resource through the
+/// owning service's own tagging call — `lambda:TagResource` on a function's ARN, say — and is
+/// none of CloudFormation's to take away, so an in-place update leaves it exactly where it is.
+///
+/// `declared_before` is the resource's declaration as the deployment in force until now left
+/// it; a resource this deployment ADOPTS was tagged by no deployment at all, so nothing on it
+/// is CloudFormation's and the set is empty.
+pub(super) fn tag_keys_applied_before(
+    stack: &StackProvenance,
+    logical_id: &str,
+    declared_before: &Value,
+) -> BTreeSet<String> {
+    if stack.adopted.contains(logical_id) {
+        return BTreeSet::new();
+    }
+    storable_tags(declared_before, &stack.tags_applied_before(logical_id))
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+}
+
 /// One tag set as the `[{Key, Value}]` LIST most AWS models spell a `Tag` with — Amazon
 /// DynamoDB's `CreateTable$Tags` and AWS Secrets Manager's `CreateSecret$Tags` among them.
 ///
@@ -748,6 +775,20 @@ pub struct StackProvenance {
     pub stack_id: String,
     /// The stack-level `Tags` in force, in the order the stack records them.
     pub tags: Vec<(String, String)>,
+    /// The stack-level `Tags` the resources of this stack CARRY as this deployment starts —
+    /// the set a previous deployment propagated to them — where this deployment puts a
+    /// different one in force.
+    ///
+    /// It is what says which keys are CLOUDFORMATION's to take away: a reconciliation removes
+    /// the keys it applied and no longer states ([`tag_keys_applied_before`]), so a tag set on
+    /// the resource through the owning service's own tagging call stays where it is while one
+    /// the stack no longer states is dropped.
+    ///
+    /// Set by the operations that deploy a client's tag set (`UpdateStack`,
+    /// `ExecuteChangeSet`). `None` everywhere else, and then the set in force is [`Self::tags`]
+    /// itself: a create has propagated nothing yet, and a rollback, a resumption and a revert
+    /// put back a tag set the stack's resources already carry.
+    pub tags_in_force: Option<Vec<(String, String)>>,
     /// The `Capabilities` in force on the stack — what the operation deploying it
     /// ACKNOWLEDGED. Carried because a resource that is itself a STACK is created under the
     /// parent operation's acknowledgement ("if you have IAM resources in nested stacks, you
@@ -930,6 +971,28 @@ impl StackProvenance {
     /// its first position with the later value, so what reaches an owning service is a
     /// well-formed tag set however the stack itself was tagged.
     pub fn tags_for(&self, logical_id: &str) -> Vec<(String, String)> {
+        self.resource_tags(&self.tags, logical_id)
+    }
+
+    /// The tags CloudFormation had applied to that resource BEFORE this deployment: the
+    /// stack-level set in force until now ([`Self::tags_in_force`]) and the same three
+    /// records, which every deployment of the stack applies.
+    ///
+    /// This is the set a re-tagging arm may take a key AWAY from
+    /// ([`tag_keys_applied_before`]), which is why the set before the deployment is kept
+    /// beside the one it puts in force.
+    pub fn tags_applied_before(&self, logical_id: &str) -> Vec<(String, String)> {
+        let in_force = self.tags_in_force.as_deref().unwrap_or(&self.tags);
+        self.resource_tags(in_force, logical_id)
+    }
+
+    /// [`Self::tags_for`] over a stated stack-level tag set, so the set this deployment puts
+    /// in force and the one in force before it are built by the one rule.
+    fn resource_tags(
+        &self,
+        stack_tags: &[(String, String)],
+        logical_id: &str,
+    ) -> Vec<(String, String)> {
         let mut tags: Vec<(String, String)> = Vec::new();
         let mut put = |key: &str, value: &str| {
             if key.is_empty() {
@@ -943,7 +1006,7 @@ impl StackProvenance {
                 None => tags.push((key.to_string(), value.to_string())),
             }
         };
-        for (key, value) in &self.tags {
+        for (key, value) in stack_tags {
             put(key, value);
         }
         put(STACK_NAME_TAG, &self.stack_name);
@@ -3255,10 +3318,27 @@ pub async fn reconcile(
             let retagged = match owner_for(&resource.resource_type) {
                 Some(provisioner) => {
                     let tags = stack.tags_for(&resource.logical_id);
+                    // ...and which keys that reconciliation may take AWAY: the ones
+                    // CloudFormation itself gave this resource before this deployment
+                    // ([`tag_keys_applied_before`]), so a key something else put on the
+                    // resource is left where it is while one the stack no longer states is
+                    // dropped.
+                    let applied_before = tag_keys_applied_before(
+                        stack,
+                        &resource.logical_id,
+                        &existing.properties,
+                    );
                     // Boxed for the reason the configuration change's own call is.
                     Box::pin(super::service_role::on_resource(
                         super::service_role::target_of(&resource),
-                        provisioner.retag(ctx, region, &resource, &deployed_properties, &tags),
+                        provisioner.retag(
+                            ctx,
+                            region,
+                            &resource,
+                            &deployed_properties,
+                            &tags,
+                            &applied_before,
+                        ),
                     ))
                     .await
                 }
