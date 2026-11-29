@@ -524,8 +524,9 @@ async fn a_batched_publish_reaches_the_subscribed_queue_once_per_entry() {
         }
     }
 
-    // A batch holding an entry a single `Publish` would be refused for is refused WHOLE,
-    // so not one of its siblings reaches the queue.
+    // A batch holding an entry a single `Publish` would be refused for fails THAT entry:
+    // the call is served, the bad entry is reported in `Failed` and reaches no queue, and
+    // its sibling is delivered.
     let (status, body) = sns_call(
         &emulator,
         "PublishBatch",
@@ -539,13 +540,28 @@ async fn a_batched_publish_reaches_the_subscribed_queue_once_per_entry() {
     )
     .await;
     assert_eq!(
-        status, 400,
-        "a batch with an entry carrying no message must be refused, got {status} / {body}"
+        status, 200,
+        "a batch with an entry carrying no message must still be served, got {status} / \
+         {body}"
+    );
+    assert_eq!(
+        element(&body, "Code"),
+        "InvalidParameter",
+        "the entry carrying no message must be reported as failed, got {body}"
     );
     let delivered = drain(&emulator, &url).await;
-    assert!(
-        delivered.is_empty(),
-        "a refused batch must deliver nothing, got {delivered:?}"
+    let published: Vec<String> = delivered
+        .iter()
+        .map(|(payload, _)| {
+            let envelope: Value = serde_json::from_str(payload)
+                .unwrap_or_else(|error| panic!("body is not the SNS envelope ({error}): {payload}"));
+            envelope["Message"].as_str().unwrap_or_default().to_string()
+        })
+        .collect();
+    assert_eq!(
+        published,
+        vec!["kept".to_string()],
+        "only the entry SNS accepted must be delivered, got {published:?}"
     );
 }
 

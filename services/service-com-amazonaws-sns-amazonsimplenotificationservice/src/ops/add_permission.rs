@@ -294,6 +294,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         policy.statement.push(statement);
+        // The grant is a write of the topic's access policy, so the document it leaves is
+        // held to the SAME statement quota a written `Policy` value is: a topic whose
+        // policy is at the quota takes no further grant, and keeps the policy it has.
+        if policy.statement.len() > state::topic_attributes::MAX_POLICY_STATEMENTS {
+            return Err(invalid_parameter(
+                // This call carries no attribute map: the condition's own sentence stands
+                // ([`state::AttributeMember`]).
+                state::topic_attributes::too_many_statements_refusal(
+                    state::AttributeMember::Named,
+                ),
+            ));
+        }
         let document = policy.to_json();
         if let Some(refusal) = state::attribute_write_refusal(
             state::TOPIC_RECORD,

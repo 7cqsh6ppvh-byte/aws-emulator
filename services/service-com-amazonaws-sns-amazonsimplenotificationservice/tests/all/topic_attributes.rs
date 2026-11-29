@@ -8,11 +8,17 @@
 //! Every call goes over the wire through the router the emulator serves in production,
 //! so nothing but persisted state carries information between calls.
 
+use service_com_amazonaws_sns_amazonsimplenotificationservice::state::topic_attributes::MAX_POLICY_STATEMENTS;
 use service_com_amazonaws_sns_amazonsimplenotificationservice::state::{
-    ACTION_NAMES, RECEIVE_ACTION,
+    ACTION_NAMES, MAX_MAXIMUM_MESSAGE_SIZE, MIN_MAXIMUM_MESSAGE_SIZE, RECEIVE_ACTION,
 };
 
 use super::topics_subscriptions_publish::{attribute_entries, attribute_map, Answer, Sns};
+
+/// The condition SNS states for a policy past the statement quota, and the whole sentence
+/// it states to a call that was given the attribute BY NAME.
+const STATEMENT_QUOTA_SENTENCE: &str = "Policy contains too many statements!";
+const TOO_MANY_STATEMENTS: &str = "Invalid parameter: Policy contains too many statements!";
 
 /// The account id an ARN this emulator minted carries: the fifth field of
 /// `arn:aws:sns:<region>:<account>:<name>`.
@@ -1396,5 +1402,266 @@ async fn a_grant_names_an_action_of_this_services_policy_scope() {
         policy_of(&sns, "after the refusals", &arn).await,
         policy,
         "a refused grant must leave the policy exactly as it was"
+    );
+}
+
+/// A `MaximumMessageSize` outside the range the attribute documents is refused with the
+/// range in the sentence, under the MEMBER the write arrived in: the `Attributes` map of
+/// `CreateTopic` is named in the sentence, and `SetTopicAttributes`, which was given the
+/// attribute by name, needs no such frame. A value inside the range is stored.
+///
+/// The rows differ along what the rule generalises over: each published bound, the value
+/// one past it on either side, the documented default, and the forms that are no byte
+/// count at all. The range comes from the attribute's own catalog entry ("Valid values
+/// are 1024 to 1048576 (1 MiB). The default is 262144 (256 KiB)",
+/// `SetTopicAttributesInput$AttributeName` doc).
+#[tokio::test]
+async fn a_maximum_message_size_outside_its_range_is_refused_under_the_member_that_carried_it() {
+    let sns = Sns::new();
+    let floor = MIN_MAXIMUM_MESSAGE_SIZE.to_string();
+    let ceiling = MAX_MAXIMUM_MESSAGE_SIZE.to_string();
+    let below_floor = (MIN_MAXIMUM_MESSAGE_SIZE - 1).to_string();
+    let above_ceiling = (MAX_MAXIMUM_MESSAGE_SIZE + 1).to_string();
+    let far_above = (MAX_MAXIMUM_MESSAGE_SIZE * 10).to_string();
+    // (case, the value the write carries, whether the attribute takes it)
+    let rows: &[(&str, &str, bool)] = &[
+        ("the published floor", floor.as_str(), true),
+        ("the documented default", "262144", true),
+        ("the published ceiling", ceiling.as_str(), true),
+        ("one byte below the floor", below_floor.as_str(), false),
+        ("one byte above the ceiling", above_ceiling.as_str(), false),
+        ("ten times the ceiling", far_above.as_str(), false),
+        ("zero", "0", false),
+        ("a negative count", "-1", false),
+        ("a count with a fraction", "2048.5", false),
+        ("no number at all", "plenty", false),
+    ];
+
+    /// The sentence SNS states for a value outside the range, framed by the member it
+    /// arrived in: the `Attributes` map names itself, a named attribute does not.
+    fn refusal(value: &str, in_a_map: bool) -> String {
+        let frame = if in_a_map { "Attributes Reason: " } else { "" };
+        format!(
+            "Invalid parameter: {frame}MaximumMessageSize: {value} is not an integer \
+             between {MIN_MAXIMUM_MESSAGE_SIZE} and {MAX_MAXIMUM_MESSAGE_SIZE} bytes"
+        )
+    }
+
+    let named = sns.topic("maximum-message-size-named").await;
+    for (index, (case, value, accepted)) in rows.iter().enumerate() {
+        // The create carries the value in its `Attributes` MAP, on a topic of its own: a
+        // create reusing a name is judged for idempotence instead.
+        let name = format!("maximum-message-size-{index:02}");
+        let created = sns
+            .call(
+                "CreateTopic",
+                &[
+                    ("Name", &name),
+                    ("Attributes.entry.1.key", "MaximumMessageSize"),
+                    ("Attributes.entry.1.value", value),
+                ],
+            )
+            .await;
+        // The same value given BY NAME to the other write path.
+        let written = sns
+            .call(
+                "SetTopicAttributes",
+                &[
+                    ("TopicArn", &named),
+                    ("AttributeName", "MaximumMessageSize"),
+                    ("AttributeValue", value),
+                ],
+            )
+            .await;
+        for (member, answer, in_a_map) in [
+            ("the Attributes map of CreateTopic", &created, true),
+            ("the named attribute of SetTopicAttributes", &written, false),
+        ] {
+            if *accepted {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case:?} through {member}: expected 200, got {} / {}",
+                    answer.status, answer.body
+                );
+                continue;
+            }
+            assert_eq!(
+                answer.status, 400,
+                "case {case:?} through {member}: expected 400, got {} / {}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.code(),
+                "InvalidParameter",
+                "case {case:?} through {member}: expected the InvalidParameter code, got {}",
+                answer.body
+            );
+            assert_eq!(
+                answer.element("Message").as_deref(),
+                Some(refusal(value, in_a_map).as_str()),
+                "case {case:?} through {member}: unexpected sentence, got {}",
+                answer.body
+            );
+        }
+    }
+
+    // The accepted values are the ones the topic ends up holding, and the refused ones
+    // left it alone: the last accepted row is what the named topic reports.
+    let held = attribute_map(&read(&sns, "after the writes", &named).await);
+    assert_eq!(
+        held.get("MaximumMessageSize").map(String::as_str),
+        Some(ceiling.as_str()),
+        "the topic must hold the last value the attribute took, got {held:?}"
+    );
+}
+
+/// A topic access policy holds at most as many statements as the service's quota allows:
+/// a document AT the quota is stored, one past it is refused with SNS's own sentence, and
+/// the policy the topic already held survives the refusal — whichever call writes the
+/// document, and including the grant that appends ONE statement to it.
+///
+/// The rows differ along what the rule generalises over: how far past the quota the
+/// document stands, and the call that carried it.
+#[tokio::test]
+async fn a_topic_policy_is_refused_above_the_statement_quota() {
+    let sns = Sns::new();
+    let arn = sns.topic("policy-statement-quota").await;
+    let account = account_of(&arn);
+
+    /// A policy document carrying `statements` distinct `Allow` statements, in the form
+    /// SNS writes one.
+    fn policy_of_size(arn: &str, account: &str, statements: usize) -> String {
+        let rows: Vec<String> = (0..statements)
+            .map(|at| {
+                format!(
+                    r#"{{"Sid":"quota-{at}","Effect":"Allow","Principal":{{"AWS":"{account}"}},"Action":"SNS:Publish","Resource":"{arn}"}}"#
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"Version":"2008-10-17","Id":"quota-policy","Statement":[{}]}}"#,
+            rows.join(",")
+        )
+    }
+
+    // The quota itself is stored, and so is a document well inside it.
+    for statements in [1, MAX_POLICY_STATEMENTS / 2, MAX_POLICY_STATEMENTS] {
+        let case = format!("{statements} statements");
+        let document = policy_of_size(&arn, &account, statements);
+        set(&sns, &case, &arn, "Policy", &document).await;
+        let held = attribute_map(&read(&sns, &case, &arn).await);
+        assert_eq!(
+            held.get("Policy").map(String::as_str),
+            Some(document.as_str()),
+            "case {case:?}: a policy at or inside the quota must be stored"
+        );
+    }
+    let at_the_quota = policy_of_size(&arn, &account, MAX_POLICY_STATEMENTS);
+
+    // (case, how many statements the refused document carries)
+    let past: &[(&str, usize)] = &[
+        ("one statement past the quota", MAX_POLICY_STATEMENTS + 1),
+        ("half again as many as the quota", MAX_POLICY_STATEMENTS * 3 / 2),
+    ];
+    for (case, statements) in past {
+        let document = policy_of_size(&arn, &account, *statements);
+        let answer = sns
+            .call(
+                "SetTopicAttributes",
+                &[
+                    ("TopicArn", &arn),
+                    ("AttributeName", "Policy"),
+                    ("AttributeValue", &document),
+                ],
+            )
+            .await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: expected 400, got {} / {}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.code(),
+            "InvalidParameter",
+            "case {case:?}: expected the InvalidParameter code, got {}",
+            answer.body
+        );
+        assert_eq!(
+            answer.element("Message").as_deref(),
+            Some(TOO_MANY_STATEMENTS),
+            "case {case:?}: unexpected sentence, got {}",
+            answer.body
+        );
+        let held = attribute_map(&read(&sns, case, &arn).await);
+        assert_eq!(
+            held.get("Policy").map(String::as_str),
+            Some(at_the_quota.as_str()),
+            "case {case:?}: a refused write must leave the stored policy in place"
+        );
+    }
+
+    // The grant path writes the same document one statement at a time, so a topic whose
+    // policy stands at the quota takes no further grant either, and keeps what it holds.
+    let granted = grant(&sns, &arn, "one-too-many", &[account.as_str()], &["Publish"]).await;
+    assert_eq!(
+        granted.status, 400,
+        "a grant past the quota expected 400, got {} / {}",
+        granted.status, granted.body
+    );
+    assert_eq!(
+        granted.element("Message").as_deref(),
+        Some(TOO_MANY_STATEMENTS),
+        "a grant past the quota: unexpected sentence, got {}",
+        granted.body
+    );
+    let held = attribute_map(&read(&sns, "after the grant", &arn).await);
+    assert_eq!(
+        held.get("Policy").map(String::as_str),
+        Some(at_the_quota.as_str()),
+        "a refused grant must leave the stored policy in place"
+    );
+
+    // And a CREATE carrying a document past the quota is refused the same way, so the
+    // quota does not depend on which call filled the policy.
+    let created = sns
+        .call(
+            "CreateTopic",
+            &[
+                ("Name", "policy-statement-quota-create"),
+                ("Attributes.entry.1.key", "Policy"),
+                (
+                    "Attributes.entry.1.value",
+                    &policy_of_size(
+                        "arn:aws:sns:us-east-1:000000000000:policy-statement-quota-create",
+                        &account,
+                        MAX_POLICY_STATEMENTS + 1,
+                    ),
+                ),
+            ],
+        )
+        .await;
+    assert_eq!(
+        created.status, 400,
+        "a create carrying a policy past the quota expected 400, got {} / {}",
+        created.status, created.body
+    );
+    assert_eq!(
+        created.code(),
+        "InvalidParameter",
+        "a create carrying a policy past the quota: expected the InvalidParameter code, \
+         got {}",
+        created.body
+    );
+    let message = created.element("Message").unwrap_or_default();
+    assert!(
+        message.ends_with(STATEMENT_QUOTA_SENTENCE),
+        "a create carrying a policy past the quota must state the quota condition, got \
+         {message:?}"
+    );
+    let listed = sns.call("ListTopics", &[]).await;
+    assert!(
+        !listed.body.contains("policy-statement-quota-create"),
+        "a refused create must leave no topic behind, got {}",
+        listed.body
     );
 }

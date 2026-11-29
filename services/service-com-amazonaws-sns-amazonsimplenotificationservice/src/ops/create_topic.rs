@@ -385,10 +385,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applied over what the topic already carries.
         if let Some(existing) = store.topics.get(&arn) {
             if attributes.iter().any(|(name, requested)| {
-                existing
-                    .attributes
-                    .get(name)
-                    .is_some_and(|held| held != requested)
+                // What the topic HOLDS for the attribute is what it reports for it: an
+                // attribute SNS answers a documented default for holds that default
+                // whether or not anyone wrote it, so asking for another value of it is
+                // asking for a topic this one is not
+                // ([`state::topic_attributes::reported_topic_attribute`]).
+                state::topic_attributes::reported_topic_attribute(existing, name)
+                    .is_some_and(|held| &held != requested)
             }) {
                 return Err(invalid_parameter(TOPIC_ALREADY_EXISTS_REFUSAL.to_string()));
             }

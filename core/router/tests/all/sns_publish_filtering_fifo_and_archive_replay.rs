@@ -446,7 +446,10 @@ fn invalid_type_sentence(attribute: &str) -> String {
 
 /// RULE: a message attribute's type is one of the prefixes the service defines, and a publish
 /// naming another is refused with the one sentence SNS states for that condition — whichever
-/// publishing operation carried it.
+/// publishing operation carried it: a single `Publish` as the call's own refusal, a
+/// `PublishBatch` as the failed row of the entry whose attribute named the type, since
+/// "the result of publishing each message is reported individually in the response" (the
+/// `PublishBatch` doc).
 ///
 /// The rows differ along what the rule generalises over: the operation the attribute arrived
 /// in, the attribute's name (the sentence's only variable part), and the shape of the type
@@ -494,10 +497,13 @@ async fn an_unsupported_message_attribute_type_is_refused_in_one_sentence() {
         ] {
             let case = format!("{case} through {action}");
             let (status, body) = sns_call(&router, action, &members).await;
+            // The batched call reports the refusal against the ENTRY, so it is served and
+            // the entry's row carries the code and the sentence.
+            let expected_status = if action == "PublishBatch" { 200 } else { 400 };
             assert_eq!(
-                status, 400,
-                "case {case:?}: an undefined attribute type must be refused, got {status} \
-                 with {body}"
+                status, expected_status,
+                "case {case:?}: expected {expected_status} for an undefined attribute type, \
+                 got {status} with {body}"
             );
             let (code, sentence) = refusal(&body);
             assert_eq!(
@@ -509,6 +515,10 @@ async fn an_unsupported_message_attribute_type_is_refused_in_one_sentence() {
                 sentence.as_deref(),
                 Some(invalid_type_sentence(attribute).as_str()),
                 "case {case:?}: expected the service's own sentence, got {sentence:?}"
+            );
+            assert!(
+                opt_element(&body, "MessageId").is_none(),
+                "case {case:?}: an entry the service refused mints no message id, got {body}"
             );
         }
     }

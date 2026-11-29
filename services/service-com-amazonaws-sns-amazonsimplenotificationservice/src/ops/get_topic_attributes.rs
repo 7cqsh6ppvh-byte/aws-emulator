@@ -206,10 +206,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `TopicAttributeName`, so the entries serialize in the order SNS reports them
         // whatever order they are written here.
         let (confirmed, pending) = store.subscription_counts(&topic.arn);
+        // The value the topic reports for an attribute SNS answers whether or not its
+        // owner set one, taken through the ONE reading of what a topic holds
+        // ([`state::topic_attributes::reported_topic_attribute`]), which is also what a
+        // re-create's idempotence is judged against.
+        let reported = |name: &str| {
+            state::topic_attributes::reported_topic_attribute(topic, name).unwrap_or_default()
+        };
         let mut attributes: BTreeMap<TopicAttributeName, String> = BTreeMap::new();
         attributes.insert(
             state::POLICY_ATTRIBUTE.into(),
-            topic.policy_attribute(),
+            reported(state::POLICY_ATTRIBUTE),
         );
         attributes.insert(state::OWNER_ATTRIBUTE.into(), topic.owner.clone());
         attributes.insert(
@@ -233,11 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // value for a topic whose owner has set none.
         attributes.insert(
             state::DISPLAY_NAME_ATTRIBUTE.into(),
-            topic
-                .attributes
-                .get(state::DISPLAY_NAME_ATTRIBUTE)
-                .cloned()
-                .unwrap_or_default(),
+            reported(state::DISPLAY_NAME_ATTRIBUTE),
         );
         // Every other attribute the topic holds — the KMS key id of an encrypted
         // topic, a delivery policy, a FIFO topic's deduplication settings — reported
@@ -257,7 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if topic.is_fifo {
             attributes
                 .entry(state::CONTENT_BASED_DEDUPLICATION_ATTRIBUTE.into())
-                .or_insert_with(|| state::attribute_flag(false));
+                .or_insert_with(|| reported(state::CONTENT_BASED_DEDUPLICATION_ATTRIBUTE));
         }
         // A topic whose owner has configured a message archive also reports where the
         // replayable window starts: "BeginningArchiveTime – The earliest starting point

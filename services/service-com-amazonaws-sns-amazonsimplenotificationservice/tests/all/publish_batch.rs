@@ -7,21 +7,26 @@
 //! The rule under test: `PublishBatch` publishes each entry of the batch to the topic
 //! its `TopicArn` names, in request order, reporting EVERY entry's own result
 //! individually — a `Successful` member carrying that entry's `Id`, a freshly minted
-//! `MessageId` and (for a FIFO topic only) an increasing `SequenceNumber` — and refusing
-//! the request AS A WHOLE both on the batch-level conditions the model names (no entries,
+//! `MessageId` and (for a FIFO topic only) an increasing `SequenceNumber`, or a `Failed`
+//! member carrying that entry's `Id`, the code and the message a single `Publish` of it
+//! would be refused with and `SenderFault` true — and refusing the request AS A WHOLE
+//! only on the batch-level conditions the model names (no entries,
 //! `EmptyBatchRequestException`; more than ten,
 //! `TooManyEntriesInBatchRequestException`; an `Id` outside its documented form,
 //! `InvalidBatchEntryIdException`; two entries sharing an `Id`,
 //! `BatchEntryIdsNotDistinctException`; a combined size over the topic's ceiling,
-//! `BatchRequestTooLongException`; a topic that is not stored, `NotFoundException`) and
-//! when ANY ONE entry breaks a per-message rule a single `Publish` of it would be refused
-//! for (`InvalidParameterException`) — in which case no entry of the batch is published.
+//! `BatchRequestTooLongException`; a topic that is not stored, `NotFoundException`).
 //!
 //! The rows differ in entry count, body size and form, which members an entry carries,
 //! topic type and which entry of one batch is unacceptable — what the rule generalises
 //! over. The recorded `PublishBatch` call is one row of the first table.
 
 use std::collections::{HashMap, HashSet};
+
+use service_com_amazonaws_sns_amazonsimplenotificationservice::state::{
+    ordering_id_refusal, DEDUPLICATION_ID_WRONG_TOPIC_TYPE_REFUSAL, EMPTY_MESSAGE_REFUSAL,
+    INVALID_SUBJECT_REFUSAL, JSON_MESSAGE_PARSE_REFUSAL, NO_DEFAULT_ENTRY_REFUSAL,
+};
 
 use super::topics_subscriptions_publish::{xml_unescape, Answer, Sns};
 
@@ -474,11 +479,12 @@ async fn publish_batch_refuses_the_batch_level_failures_the_model_names() {
     );
 }
 
-/// An entry SNS would refuse a single `Publish` for refuses the WHOLE request: the
-/// per-message rules are judged for every entry before any of them is published, the call
-/// answers 400 `InvalidParameter`, and not one sibling of the refused entry is published.
+/// An entry SNS would refuse a single `Publish` for fails THAT ENTRY ALONE: the call is
+/// answered 200, the entry comes back in `Failed` under its own `Id` with the code, the
+/// message and the `SenderFault` flag of the refusal a single `Publish` of it would
+/// answer, and every sibling entry is published and delivered.
 #[tokio::test]
-async fn publish_batch_refuses_the_whole_request_for_an_entry_publish_would_refuse() {
+async fn publish_batch_fails_only_the_entry_publish_would_refuse() {
     let sns = Sns::new();
     let topic = sns.topic("batch-mixed-topic").await;
     let subscription = sns
@@ -496,77 +502,120 @@ async fn publish_batch_refuses_the_whole_request_for_an_entry_publish_would_refu
 
     let long_subject = "s".repeat(101);
     let long_ordering_id = "d".repeat(129);
-    // (entry, whether the batch publishes it)
-    let cases: Vec<(&str, Entry, bool)> = vec![
-        ("a plain entry", Entry::new("ok-first", "first body"), true),
-        ("an empty body", Entry::new("empty", ""), false),
+    let ordering_id_refusal = ordering_id_refusal("MessageGroupId");
+    // The two entries every row below is batched with, so the refused entry is never the
+    // whole batch: what the rows show is that a sibling is published anyway.
+    let siblings: Vec<Entry> = vec![
+        Entry::new("ok-first", "first body"),
+        Entry::new("ok-last", "last body"),
+    ];
+    // (case, the entry the batch cannot publish, the sentence its row carries) — the rows
+    // differ along the per-message rule the entry breaks: the body, the declared
+    // structure, the subject, and each ordering id a standard topic does not take.
+    let cases: Vec<(&str, Entry, &str)> = vec![
+        ("an empty body", Entry::new("empty", ""), EMPTY_MESSAGE_REFUSAL),
         (
             "a json structure whose body is not JSON",
             Entry::new("structure", "not json").structure("json"),
-        false),
+            JSON_MESSAGE_PARSE_REFUSAL,
+        ),
         (
             "a json body with no default member",
             Entry::new("no-default", r#"{"http":"h"}"#).structure("json"),
-            false,
+            NO_DEFAULT_ENTRY_REFUSAL,
         ),
         (
             "a subject one character past the bound",
             Entry::new("subject", "body").subject(&long_subject),
-            false,
+            INVALID_SUBJECT_REFUSAL,
         ),
         (
             "a deduplication id on a standard topic",
             Entry::new("dedup", "body").deduplication("d1"),
-            false,
+            DEDUPLICATION_ID_WRONG_TOPIC_TYPE_REFUSAL,
         ),
         (
             "an ordering id one past the 128 character bound",
             Entry::new("ordering", "body").group(&long_ordering_id),
-            false,
+            ordering_id_refusal.as_str(),
         ),
-        ("another plain entry", Entry::new("ok-last", "last body"), true),
     ];
 
-    let entries: Vec<Entry> = cases
-        .iter()
-        .filter(|(_, _, publishes)| *publishes)
-        .map(|(_, entry, _)| entry.clone())
-        .collect();
-    // One batch per refused entry, each paired with the two publishable ones, so the
-    // refused entry is never the whole batch: what the rows show is that a sibling AWS
-    // would never have accepted the batch for is not published either.
-    for (case, entry, publishes) in &cases {
-        if *publishes {
-            continue;
-        }
-        let mut batch = entries.clone();
+    let mut delivered_bodies = 0usize;
+    for (case, entry, expected) in &cases {
+        let mut batch = siblings.clone();
         batch.insert(1, entry.clone());
         let answer = publish_batch(&sns, &topic, &batch).await;
         assert_eq!(
-            answer.status, 400,
-            "case {case:?}: one unpublishable entry must refuse the whole request, got {} / {}",
+            answer.status, 200,
+            "case {case:?}: one unpublishable entry must not refuse the request, got {} / {}",
             answer.status, answer.body
         );
+        let failed = result_entries(&answer, "Failed");
         assert_eq!(
-            answer.code(),
-            "InvalidParameter",
-            "case {case:?}: expected the single-publish error code, got {}",
+            failed.len(),
+            1,
+            "case {case:?}: exactly the unpublishable entry must fail, got {}",
             answer.body
         );
-        assert!(
-            ids(&answer, "Successful").is_empty() && ids(&answer, "Failed").is_empty(),
-            "case {case:?}: a refused request reports no per-entry result, got {}",
+        let row = &failed[0];
+        assert_eq!(
+            row.get("Id").map(String::as_str),
+            Some(entry.id.as_str()),
+            "case {case:?}: the failure must be reported under the entry's own id, got {row:?}"
+        );
+        assert_eq!(
+            row.get("Code").map(String::as_str),
+            Some("InvalidParameter"),
+            "case {case:?}: expected the code a single publish answers, got {row:?}"
+        );
+        assert_eq!(
+            row.get("Message").map(String::as_str),
+            Some(*expected),
+            "case {case:?}: expected the sentence a single publish answers, got {row:?}"
+        );
+        assert_eq!(
+            row.get("SenderFault").map(String::as_str),
+            Some("true"),
+            "case {case:?}: the entry's own parameters are the caller's fault, got {row:?}"
+        );
+        assert_eq!(
+            ids(&answer, "Successful"),
+            siblings
+                .iter()
+                .map(|sibling| sibling.id.clone())
+                .collect::<Vec<_>>(),
+            "case {case:?}: every sibling entry must be published, got {}",
             answer.body
         );
+        delivered_bodies += siblings.len();
     }
 
-    // The batch of the publishable entries ALONE is published, so each row above was
-    // refused for the entry it added and not for the siblings it shares with this one.
-    let answer = publish_batch(&sns, &topic, &entries).await;
+    // Every entry unpublishable: `Successful` is empty and `Failed` holds one row per
+    // entry, since the rules are judged entry by entry whether or not any entry succeeds.
+    let all_bad: Vec<Entry> = cases
+        .iter()
+        .map(|(_, entry, _)| entry.clone())
+        .collect();
+    let answer = publish_batch(&sns, &topic, &all_bad).await;
     assert_eq!(
         answer.status, 200,
-        "the publishable entries alone must be accepted, got {} / {}",
+        "a batch of none but unpublishable entries must still be served, got {} / {}",
         answer.status, answer.body
+    );
+    assert!(
+        ids(&answer, "Successful").is_empty(),
+        "no entry of that batch is published, got {}",
+        answer.body
+    );
+    assert_eq!(
+        ids(&answer, "Failed"),
+        all_bad
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect::<Vec<_>>(),
+        "every entry must be reported failed, in request order, got {}",
+        answer.body
     );
 
     let stored = sns.state();
@@ -578,21 +627,21 @@ async fn publish_batch_refuses_the_whole_request_for_an_entry_publish_would_refu
         .unwrap_or_default();
     assert_eq!(
         delivered.len(),
-        entries.len(),
-        "only the one accepted batch must have been delivered, got {}",
+        delivered_bodies,
+        "only the publishable entries must have been delivered, got {}",
         delivered.len()
     );
     assert!(
         delivered
             .iter()
             .all(|message| ["first body", "last body"].contains(&&*message.message)),
-        "a refused request must deliver nothing"
+        "an entry reported as failed must be delivered nowhere"
     );
 }
 
-/// A FIFO topic needs each entry's ordering parameters, and sequences the entries it
-/// accepts in request order — "multiple messages within a single batch are published in
-/// the order they are sent" (the `PublishBatch` doc).
+/// A FIFO topic holds each entry to its ordering parameters — failing the entry that
+/// breaks them and sequencing the rest in request order, "multiple messages within a
+/// single batch are published in the order they are sent" (the `PublishBatch` doc).
 #[tokio::test]
 async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() {
     let sns = Sns::new();
@@ -634,9 +683,9 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
         );
     }
 
-    // (case, topic, entries, the ids the batch publishes — none when the whole request
-    // is refused for an entry of it)
-    type FifoCase<'a> = (&'a str, &'a str, Vec<Entry>, Option<Vec<&'a str>>);
+    // (case, topic, entries, the ids the batch publishes, the ids it reports failed —
+    // an entry whose ordering parameters the topic refuses fails on its own)
+    type FifoCase<'a> = (&'a str, &'a str, Vec<Entry>, Vec<&'a str>, Vec<&'a str>);
     let cases: Vec<FifoCase<'_>> = vec![
         (
             "explicit ordering ids",
@@ -646,26 +695,28 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
                 Entry::new("two", "m2").group("g1").deduplication("d2"),
                 Entry::new("three", "m3").group("g2").deduplication("d3"),
             ],
-            Some(vec!["one", "two", "three"]),
+            vec!["one", "two", "three"],
+            Vec::new(),
         ),
         (
-            "an entry with no group id refuses the whole request",
+            "an entry with no group id fails alone",
             &plain_fifo,
             vec![
                 Entry::new("grouped", "m1").group("g1").deduplication("d4"),
                 Entry::new("ungrouped", "m2").deduplication("d5"),
             ],
-            None,
+            vec!["grouped"],
+            vec!["ungrouped"],
         ),
         (
-            "an entry with no deduplication id refuses the request on a topic that \
-             derives none",
+            "an entry with no deduplication id fails alone on a topic that derives none",
             &plain_fifo,
             vec![
                 Entry::new("explicit", "m1").group("g1").deduplication("d6"),
                 Entry::new("derived", "m2").group("g1"),
             ],
-            None,
+            vec!["explicit"],
+            vec!["derived"],
         ),
         (
             "a content based topic derives the deduplication ids",
@@ -674,7 +725,8 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
                 Entry::new("hashed-one", "m1").group("g1"),
                 Entry::new("hashed-two", "m2").group("g1"),
             ],
-            Some(vec!["hashed-one", "hashed-two"]),
+            vec!["hashed-one", "hashed-two"],
+            Vec::new(),
         ),
         (
             "a content based topic still needs each entry's group id",
@@ -683,26 +735,14 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
                 Entry::new("hashed-three", "m3").group("g1"),
                 Entry::new("ungrouped", "m4"),
             ],
-            None,
+            vec!["hashed-three"],
+            vec!["ungrouped"],
         ),
     ];
 
     let mut sequence_numbers: Vec<String> = Vec::new();
-    for (case, topic, entries, expected_ok) in &cases {
+    for (case, topic, entries, expected_ok, expected_failed) in &cases {
         let answer = publish_batch(&sns, topic, entries).await;
-        let Some(expected_ok) = expected_ok else {
-            assert_eq!(
-                answer.status, 400,
-                "case {case:?}: expected the whole request to be refused, got {} / {}",
-                answer.status, answer.body
-            );
-            assert!(
-                ids(&answer, "Successful").is_empty(),
-                "case {case:?}: a refused request publishes no entry, got {}",
-                answer.body
-            );
-            continue;
-        };
         assert_eq!(
             answer.status, 200,
             "case {case:?}: expected 200, got {} / {}",
@@ -717,9 +757,13 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
             "case {case:?}: unexpected successful entries, got {}",
             answer.body
         );
-        assert!(
-            ids(&answer, "Failed").is_empty(),
-            "case {case:?}: no entry of an accepted request fails, got {}",
+        assert_eq!(
+            ids(&answer, "Failed"),
+            expected_failed
+                .iter()
+                .map(|id| (*id).to_string())
+                .collect::<Vec<_>>(),
+            "case {case:?}: unexpected failed entries, got {}",
             answer.body
         );
         for fields in result_entries(&answer, "Successful") {

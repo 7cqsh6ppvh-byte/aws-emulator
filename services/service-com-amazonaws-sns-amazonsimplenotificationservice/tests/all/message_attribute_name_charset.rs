@@ -12,8 +12,8 @@
 //!
 //! The rule is an ARGUMENT rule — it judges the attribute map alone, with no record read —
 //! so it is the SAME rule for every call that publishes a message: an attribute map
-//! `Publish` refuses cannot be one `PublishBatch` takes, and a batch is judged whole, so one
-//! entry naming an attribute outside the set publishes none of them.
+//! `Publish` refuses cannot be one `PublishBatch` takes. A batch reports it against the
+//! ENTRY whose attributes broke it — that entry's `Failed` row — and publishes its siblings.
 //!
 //! The rows differ along what the rule generalises over: which character outside the set the
 //! name carries (a space, a control character, punctuation on either side of the digits and
@@ -191,9 +191,14 @@ async fn a_name_outside_the_character_set_is_refused_by_every_publishing_call() 
         let batched = one_batch(&topic, &[name]);
         for (call, params) in [("Publish", &single), ("PublishBatch", &batched)] {
             let answer = sns.call(call, &borrowed(params)).await;
+            // A single publish has ONE message to report on, so the refusal is the
+            // call's; a batch reports "the result of publishing each message …
+            // individually" (the `PublishBatch` doc), so the same refusal comes back as
+            // that entry's row under HTTP 200.
+            let expected_status = if call == "PublishBatch" { 200 } else { 400 };
             assert_eq!(
-                answer.status, 400,
-                "case {case:?} through {call}: expected HTTP 400, got {} / {}",
+                answer.status, expected_status,
+                "case {case:?} through {call}: expected HTTP {expected_status}, got {} / {}",
                 answer.status, answer.body
             );
             assert_eq!(
@@ -211,7 +216,7 @@ async fn a_name_outside_the_character_set_is_refused_by_every_publishing_call() 
             );
             assert!(
                 answer.element("MessageId").is_none(),
-                "case {case:?} through {call}: a refused publish mints no message id, got {}",
+                "case {case:?} through {call}: a refused message mints no message id, got {}",
                 answer.body
             );
         }
@@ -347,19 +352,21 @@ async fn names_inside_the_character_set_are_published_and_delivered_by_a_batch()
     }
 }
 
-/// The attribute rules are judged for every entry BEFORE any entry is published, so a batch
-/// holding one name outside the set publishes nothing: it is refused with that name's own
-/// sentence and no entry of it reaches a subscribed queue, whichever position the refused
-/// entry stands in.
+/// The attribute rules are judged ENTRY BY ENTRY, so a batch holding one name outside the
+/// set fails that entry alone: the call is answered 200, the entry comes back with that
+/// name's own sentence and reaches no queue, and every sibling entry is delivered —
+/// whichever position the refused entry stands in.
 #[tokio::test]
-async fn a_batch_holding_one_name_outside_the_character_set_delivers_nothing() {
-    // (case, the entries' attribute names, the reference the refusal names)
-    let rows: &[(&str, &[&str], &str)] = &[
-        ("the refused entry first", &["a+b", "kept"], "2B"),
-        ("the refused entry last", &["kept", "a,b"], "2C"),
+async fn a_batch_holding_one_name_outside_the_character_set_fails_that_entry_alone() {
+    // (case, the entries' attribute names, the name outside the set, the reference the
+    // refusal names)
+    let rows: &[(&str, &[&str], &str, &str)] = &[
+        ("the refused entry first", &["a+b", "kept"], "a+b", "2B"),
+        ("the refused entry last", &["kept", "a,b"], "a,b", "2C"),
         (
             "the refused entry between accepted ones",
             &["kept", "a{b", "also-kept"],
+            "a{b",
             "7B",
         ),
     ];
@@ -387,12 +394,12 @@ async fn a_batch_holding_one_name_outside_the_character_set_delivers_nothing() {
     )
     .await;
 
-    for (case, names, reference) in rows {
+    for (case, names, refused, reference) in rows {
         let params = one_batch(&topic, names);
         let (status, body) = sns_call(&emulator, "PublishBatch", &borrowed(&params)).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400, got {status} / {body}"
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} / {body}"
         );
         assert_eq!(
             xml_unescape(&element(&body, "Code")),
@@ -404,10 +411,28 @@ async fn a_batch_holding_one_name_outside_the_character_set_delivers_nothing() {
             refusal(reference),
             "case {case:?}: expected the service's own sentence, got {body}"
         );
+        // Each entry publishes its own attribute name as its message, so what the queue
+        // holds says exactly which entries were published.
         let delivered = drain(&emulator, &url).await;
-        assert!(
-            delivered.is_empty(),
-            "case {case:?}: a refused batch delivers none of its entries, got {delivered:?}"
+        let mut published: Vec<String> = delivered
+            .iter()
+            .map(|(payload, _)| {
+                let envelope: serde_json::Value = serde_json::from_str(payload)
+                    .unwrap_or_else(|error| panic!("case {case:?}: {error} for {payload}"));
+                envelope["Message"].as_str().unwrap_or_default().to_string()
+            })
+            .collect();
+        published.sort();
+        let mut expected: Vec<String> = names
+            .iter()
+            .filter(|name| *name != refused)
+            .map(|name| (*name).to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(
+            published, expected,
+            "case {case:?}: every entry but the refused one must be delivered, got \
+             {published:?}"
         );
     }
 }

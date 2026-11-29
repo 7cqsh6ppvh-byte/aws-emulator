@@ -436,6 +436,122 @@ async fn create_topic_refuses_a_re_create_that_conflicts_with_the_stored_topic()
     );
 }
 
+/// A re-create asking for another value of an attribute the topic REPORTS — one SNS
+/// answers whether or not its owner ever wrote it — is refused as a conflict, and the
+/// topic keeps what it reported; asking for the value it reports is idempotent.
+///
+/// The rows differ along what the rule generalises over: which attribute the request
+/// names, and whether its reported value is the documented default or the one SNS
+/// computed for the topic.
+#[tokio::test]
+async fn create_topic_refuses_a_re_create_that_conflicts_with_a_reported_default() {
+    let sns = Sns::new();
+    let standard = sns.topic("reported-default-standard").await;
+    let fifo = sns.topic("reported-default.fifo").await;
+
+    // The values the two topics report before any re-create: the defaults SNS answers for
+    // an owner that has set none.
+    let standard_held = attribute_map(
+        &sns.call("GetTopicAttributes", &[("TopicArn", &standard)])
+            .await,
+    );
+    let fifo_held = attribute_map(
+        &sns.call("GetTopicAttributes", &[("TopicArn", &fifo)])
+            .await,
+    );
+    let reported_policy = standard_held
+        .get("Policy")
+        .cloned()
+        .expect("a topic reports its access policy");
+
+    // (case, the topic's name, the attribute, the value the topic reports for it, a
+    // different value a re-create may ask for)
+    let rows: &[(&str, &str, &str, &str, &str)] = &[
+        (
+            "the display name of a topic with none",
+            "reported-default-standard",
+            "DisplayName",
+            standard_held
+                .get("DisplayName")
+                .map(String::as_str)
+                .unwrap_or_default(),
+            "set-by-create",
+        ),
+        (
+            "the access policy SNS generated for the topic",
+            "reported-default-standard",
+            "Policy",
+            reported_policy.as_str(),
+            r#"{"Version":"2008-10-17","Statement":[]}"#,
+        ),
+        (
+            "the deduplication setting a FIFO topic reports by default",
+            "reported-default.fifo",
+            "ContentBasedDeduplication",
+            fifo_held
+                .get("ContentBasedDeduplication")
+                .map(String::as_str)
+                .unwrap_or_default(),
+            "true",
+        ),
+    ];
+
+    for (case, name, attribute, reported, other) in rows {
+        // The FIFO topic's re-create has to ask for the kind the name belongs to as well.
+        let mut idempotent: Vec<(&str, &str)> = vec![("Name", name)];
+        let mut conflicting: Vec<(&str, &str)> = vec![("Name", name)];
+        if name.ends_with(".fifo") {
+            for params in [&mut idempotent, &mut conflicting] {
+                params.push(("Attributes.entry.2.key", "FifoTopic"));
+                params.push(("Attributes.entry.2.value", "true"));
+            }
+        }
+        idempotent.push(("Attributes.entry.1.key", attribute));
+        idempotent.push(("Attributes.entry.1.value", reported));
+        conflicting.push(("Attributes.entry.1.key", attribute));
+        conflicting.push(("Attributes.entry.1.value", other));
+
+        let same = sns.call("CreateTopic", &idempotent).await;
+        assert_eq!(
+            same.status, 200,
+            "case {case:?}: a re-create asking for the reported value must be idempotent, \
+             got {} / {}",
+            same.status, same.body
+        );
+        let refused = sns.call("CreateTopic", &conflicting).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: a re-create asking for another value must be refused, got {} / {}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            refused.code(),
+            "InvalidParameter",
+            "case {case:?}: expected the InvalidParameter code, got {}",
+            refused.body
+        );
+        assert_eq!(
+            refused.element("Message").as_deref(),
+            Some("Invalid parameter: Attributes Reason: Topic already exists with different attributes"),
+            "case {case:?}: unexpected sentence, got {}",
+            refused.body
+        );
+    }
+
+    // Neither refusal changed what the topics report.
+    for (case, topic, before) in [
+        ("the standard topic", &standard, &standard_held),
+        ("the FIFO topic", &fifo, &fifo_held),
+    ] {
+        let after = attribute_map(&sns.call("GetTopicAttributes", &[("TopicArn", topic)]).await);
+        assert_eq!(
+            after,
+            (*before).clone(),
+            "case {case:?}: a refused re-create must leave every reported attribute"
+        );
+    }
+}
+
 /// CreateTopic persists the attributes and tags it was given, and GetTopicAttributes
 /// reads the stored ones back beside the ones SNS computes.
 #[tokio::test]
@@ -2043,20 +2159,36 @@ async fn the_attribute_maps_are_a_closed_set_and_bounded_in_bytes() {
     let over = "v".repeat(MAX_ATTRIBUTE_BYTES_PER_RECORD + 1);
     let long_policy = "p".repeat(MAX_DATA_PROTECTION_POLICY_LEN + 1);
 
-    // (case, attribute name, value, accepted)
-    let topic_cases: &[(&str, &str, &str, bool)] = &[
-        ("a documented name", "DisplayName", under.as_str(), true),
-        ("another documented name", "TracingConfig", "PassThrough", true),
-        ("a name SNS does not define", "NotAnAttribute", "x", false),
-        ("a name with the wrong case", "displayname", "x", false),
-        ("a value past the per-record ceiling", "Policy", over.as_str(), false),
+    // (case, the topic this row creates, attribute name, value, accepted) — each row
+    // creates a topic of its OWN: a create reusing a name is judged for idempotence
+    // against what that topic already holds, which is another rule
+    // (`create_topic_refuses_a_re_create_that_conflicts_with_the_stored_topic`), and what
+    // these rows are about is the name set and the byte ceiling of a create.
+    let topic_cases: &[(&str, &str, &str, &str, bool)] = &[
+        ("a documented name", "bounded-display", "DisplayName", under.as_str(), true),
+        (
+            "another documented name",
+            "bounded-tracing",
+            "TracingConfig",
+            "PassThrough",
+            true,
+        ),
+        ("a name SNS does not define", "bounded-unknown", "NotAnAttribute", "x", false),
+        ("a name with the wrong case", "bounded-case", "displayname", "x", false),
+        (
+            "a value past the per-record ceiling",
+            "bounded-policy",
+            "Policy",
+            over.as_str(),
+            false,
+        ),
     ];
-    for (case, name, value, accepted) in topic_cases {
+    for (case, name_of_topic, name, value, accepted) in topic_cases {
         let answer = sns
             .call(
                 "CreateTopic",
                 &[
-                    ("Name", "bounded-attributes"),
+                    ("Name", name_of_topic),
                     ("Attributes.entry.1.key", name),
                     ("Attributes.entry.1.value", value),
                 ],

@@ -324,3 +324,113 @@ async fn a_replay_policy_needs_a_topic_that_archives_its_messages() {
         );
     }
 }
+
+/// A topic whose message archive is ACTIVE cannot be deleted: the delete is refused with
+/// `InvalidState`, the topic keeps its archive policy, and the same delete succeeds once
+/// the policy no longer sets a retention period.
+///
+/// The rows differ along what the rule generalises over: the retention period the policy
+/// states, which call configured the archive, and how the owner releases the topic — the
+/// empty policy document, or clearing the attribute.
+#[tokio::test]
+async fn a_topic_whose_archive_is_active_cannot_be_deleted_until_the_policy_is_released() {
+    let sns = Sns::new();
+    // (case, the retention the archive policy states, whether CreateTopic carried it, the
+    // value that releases the topic)
+    let cases: &[(&str, &str, bool, &str)] = &[
+        ("created archiving, released by the empty document", "2", true, "{}"),
+        ("created archiving, released by clearing the attribute", "1", true, ""),
+        ("set to archive afterwards, released by the empty document", "365", false, "{}"),
+    ];
+
+    for (index, (case, days, at_create, release)) in cases.iter().enumerate() {
+        let name = format!("archive-delete-{index:02}.fifo");
+        let policy = archive_policy(days);
+        let mut params: Vec<(&str, &str)> = vec![
+            ("Name", &name),
+            ("Attributes.entry.1.key", "FifoTopic"),
+            ("Attributes.entry.1.value", "true"),
+        ];
+        if *at_create {
+            params.push(("Attributes.entry.2.key", "ArchivePolicy"));
+            params.push(("Attributes.entry.2.value", &policy));
+        }
+        let created = sns.call("CreateTopic", &params).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreateTopic expected 200, got {} / {}",
+            created.status, created.body
+        );
+        let topic = created
+            .element("TopicArn")
+            .unwrap_or_else(|| panic!("case {case:?}: no TopicArn in {}", created.body));
+        if !*at_create {
+            let (status, body) = set_topic_attribute(&sns, &topic, "ArchivePolicy", &policy).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: SetTopicAttributes ArchivePolicy expected 200, got {status} / \
+                 {body}"
+            );
+        }
+
+        let refused = sns.call("DeleteTopic", &[("TopicArn", &topic)]).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: deleting an archiving topic expected 400, got {} / {}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            refused.code(),
+            "InvalidState",
+            "case {case:?}: expected the InvalidState code, got {}",
+            refused.body
+        );
+        // The refused delete left the topic and its archive policy exactly as they were.
+        let held = attributes(&sns, &topic).await;
+        assert_eq!(
+            held.get("ArchivePolicy").map(String::as_str),
+            Some(policy.as_str()),
+            "case {case:?}: the refused delete must leave the archive policy, got {held:?}"
+        );
+        assert!(
+            held.contains_key(BEGINNING),
+            "case {case:?}: the topic still archives, so it still reports a window, got \
+             {held:?}"
+        );
+
+        // Releasing the topic: a policy that sets no retention period archives nothing.
+        let (status, body) = set_topic_attribute(&sns, &topic, "ArchivePolicy", release).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: releasing the archive policy expected 200, got {status} / {body}"
+        );
+        let deleted = sns.call("DeleteTopic", &[("TopicArn", &topic)]).await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case:?}: deleting the released topic expected 200, got {} / {}",
+            deleted.status, deleted.body
+        );
+        let gone = sns.call("GetTopicAttributes", &[("TopicArn", &topic)]).await;
+        assert_eq!(
+            gone.status, 404,
+            "case {case:?}: the deleted topic must be gone, got {} / {}",
+            gone.status, gone.body
+        );
+        assert_eq!(
+            gone.code(),
+            "NotFound",
+            "case {case:?}: expected the NotFound code, got {}",
+            gone.body
+        );
+    }
+
+    // The rule is about the ARCHIVE, not about the topic kind: a FIFO topic that archives
+    // nothing is deleted straight away.
+    let plain = sns.topic("archive-delete-none.fifo").await;
+    let deleted = sns.call("DeleteTopic", &[("TopicArn", &plain)]).await;
+    assert_eq!(
+        deleted.status, 200,
+        "a topic with no archive policy must delete, got {} / {}",
+        deleted.status, deleted.body
+    );
+}

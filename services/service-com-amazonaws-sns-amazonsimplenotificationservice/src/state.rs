@@ -928,6 +928,19 @@ impl TopicRecord {
         self.attributes.contains_key(ARCHIVE_POLICY_ATTRIBUTE)
     }
 
+    /// Whether this topic's message archive is ACTIVE: the archive policy it holds sets a
+    /// retention period for the messages in that archive.
+    ///
+    /// "ArchivePolicy – The policy that sets the retention period for messages stored in
+    /// the message archive of an Amazon SNS FIFO topic"
+    /// (`GetTopicAttributesResponse$Attributes` doc), so a policy that sets NO retention
+    /// period — the empty document a caller writes to stop archiving — keeps no message
+    /// and leaves the archive inactive, while one stating a period is in force until the
+    /// policy is cleared.
+    pub fn archive_is_active(&self) -> bool {
+        self.archive_retention().is_some()
+    }
+
     /// Bring [`TopicRecord::archive_enabled_at`] in step with the attribute map, after a
     /// write that may have added or removed the archive policy.
     ///
@@ -4315,6 +4328,13 @@ pub fn new_request_id() -> String {
 /// back at it. Recorded evidence: `GetTopicAttributes` on a deleted topic answers
 /// `404 NotFound` with exactly `Topic does not exist`.
 pub const TOPIC_DOES_NOT_EXIST: &str = "Topic does not exist";
+
+/// The sentence SNS states for a topic whose message archive is still active, which is
+/// the state `DeleteTopic` refuses the delete in: the archive policy holds the topic's
+/// retained messages inside their retention window, so the policy has to be cleared
+/// before the topic can go. Fixed text, with nothing of the request in it.
+pub const ARCHIVE_POLICY_IN_FORCE_REFUSAL: &str =
+    "Topic cannot be deleted as it has an active archive policy.";
 
 /// The sentence SNS states for a subscription this emulator holds no record of — the
 /// subscription counterpart of [`TOPIC_DOES_NOT_EXIST`], worded the same way: the

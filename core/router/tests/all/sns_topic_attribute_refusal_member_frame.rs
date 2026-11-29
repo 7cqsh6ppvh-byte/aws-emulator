@@ -3,15 +3,16 @@
 //! Which INPUT MEMBER a refused topic-attribute value is reported against — on Amazon SNS's
 //! own wire, and in the stack event CloudFormation forwards it on.
 //!
-//! RULE under test: **a condition Amazon SNS states as a sentence of its own — one that names
-//! no attribute — is framed by the member the refused value arrived in: a write carried in
-//! `CreateTopic`'s `Attributes` MAP is refused with `Invalid parameter: Attributes Reason: `
-//! and that sentence, naming the member of the request the caller has to fix, while the same
-//! value given to `SetTopicAttributes` through its `AttributeName`/`AttributeValue` pair is
-//! refused with `Invalid parameter: ` and the sentence alone. A sentence that NAMES the
-//! attribute already says which input is at fault, so it stands exactly as SNS words it
-//! whichever call carried the write.** Either way the refusal is `400 InvalidParameter` and
-//! the records are left as they were — the create makes no topic at all.
+//! RULE under test: **the member a refused topic-attribute value arrived in FRAMES the
+//! refusal: a write carried in `CreateTopic`'s `Attributes` MAP is refused with `Invalid
+//! parameter: Attributes Reason: ` and the condition's sentence, naming the member of the
+//! request the caller has to fix, while the same value given to `SetTopicAttributes` through
+//! its `AttributeName`/`AttributeValue` pair is refused with `Invalid parameter: ` and the
+//! sentence alone. Which conditions carry that frame is recorded per attribute: SNS frames the
+//! ones it states as a sentence of its own, and the `MaximumMessageSize` range too, while a
+//! few sentences that name the attribute stand exactly as SNS words them whichever call
+//! carried the write.** Either way the refusal is `400 InvalidParameter` and the records are
+//! left as they were — the create makes no topic at all.
 //!
 //! It is the same rule this emulator already holds a SUBSCRIPTION attribute's refusal to
 //! (`Subscribe`'s `Attributes` map against `SetSubscriptionAttributes`' named pair), read here
@@ -47,9 +48,8 @@ const WAIT: Duration = Duration::from_secs(60);
 const LOOK: Duration = Duration::from_millis(25);
 
 /// One row: the case, the topic kind the attribute belongs to, the attribute, a value outside
-/// its domain, the sentence SNS states for that condition, and whether that sentence is one of
-/// its OWN (so the member the value arrived in frames it) or one that names the attribute (so
-/// it stands as it is).
+/// its domain, the sentence SNS states for that condition, and whether that refusal carries the
+/// frame of the member the value arrived in.
 struct Row {
     case: &'static str,
     /// Whether the attribute belongs to a FIFO topic, which decides the topic each half of the
@@ -60,7 +60,7 @@ struct Row {
     /// The sentence, without the `Invalid parameter: ` opening every refusal of this class
     /// carries.
     sentence: &'static str,
-    /// Whether the sentence names no attribute, and is therefore framed by the member.
+    /// Whether the refusal carries the frame of the member the value arrived in.
     framed_by_the_member: bool,
 }
 
@@ -97,22 +97,25 @@ const ROWS: &[Row] = &[
         sentence: "Invalid FifoThroughputScope: Partition",
         framed_by_the_member: true,
     },
-    // ...and the conditions whose sentence NAMES the attribute, which say which input is at
-    // fault themselves: a closed value set, a numeric range and a document grammar.
-    Row {
-        case: "a signature version SNS does not publish",
-        fifo: false,
-        attribute: "SignatureVersion",
-        value: "3",
-        sentence: "SignatureVersion: Invalid value '[3]'. Must be 1 or 2.",
-        framed_by_the_member: false,
-    },
+    // ...and the conditions whose sentence NAMES the attribute: the message size, whose range
+    // refusal SNS frames by the member even so (recorded evidence: a `MaximumMessageSize` of
+    // `1023` through `CreateTopic` answers `Invalid parameter: Attributes Reason:
+    // MaximumMessageSize: 1023 is not an integer between 1024 and 1048576 bytes`), and the
+    // closed value set and the document grammar, which stand as SNS words them.
     Row {
         case: "a message size below the documented floor",
         fifo: false,
         attribute: "MaximumMessageSize",
         value: "1023",
         sentence: "MaximumMessageSize: 1023 is not an integer between 1024 and 1048576 bytes",
+        framed_by_the_member: true,
+    },
+    Row {
+        case: "a signature version SNS does not publish",
+        fifo: false,
+        attribute: "SignatureVersion",
+        value: "3",
+        sentence: "SignatureVersion: Invalid value '[3]'. Must be 1 or 2.",
         framed_by_the_member: false,
     },
     Row {

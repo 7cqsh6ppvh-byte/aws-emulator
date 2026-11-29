@@ -9,7 +9,8 @@
 //! (`smithy_query(query="operation",operation="Publish")`) — with the sentence
 //! `Could not cast message attribute '<name>' value to number.`, whose only variable part
 //! is the attribute's NAME, taken from the request. Nothing of the value is echoed back,
-//! and nothing is published. A value that IS a number inside the type's documented
+//! and nothing is published — a batch reports the refusal in the row of the entry whose
+//! attribute carried the value. A value that IS a number inside the type's documented
 //! precision and scale is published as before.
 //!
 //! The rows differ along what the rule generalises over: the shape of the value SNS
@@ -28,6 +29,11 @@ use super::topics_subscriptions_publish::{Answer, Sns};
 /// `ParameterValueInvalid`).
 const REFUSAL_STATUS: u16 = 400;
 const REFUSAL_CODE: &str = "ParameterValueInvalid";
+
+/// What a BATCH answers the same refusal with: "the result of publishing each message is
+/// reported individually in the response" (the `PublishBatch` doc), so the call is served
+/// and the entry carries the code and the sentence in its `Failed` row.
+const BATCH_STATUS: u16 = 200;
 
 /// The sentence SNS refuses an uncastable `Number` attribute `name` with.
 fn cast_refusal(name: &str) -> String {
@@ -113,9 +119,14 @@ async fn an_uncastable_number_attribute_is_refused_for_the_cast_it_could_not_mak
                 publish_batch(&sns, &topic, name, data_type, value).await,
             ),
         ] {
+            let expected_status = if call == "PublishBatch" {
+                BATCH_STATUS
+            } else {
+                REFUSAL_STATUS
+            };
             assert_eq!(
-                answer.status, REFUSAL_STATUS,
-                "case {case:?} through {call}: expected HTTP {REFUSAL_STATUS}, got {} / {}",
+                answer.status, expected_status,
+                "case {case:?} through {call}: expected HTTP {expected_status}, got {} / {}",
                 answer.status, answer.body
             );
             assert_eq!(

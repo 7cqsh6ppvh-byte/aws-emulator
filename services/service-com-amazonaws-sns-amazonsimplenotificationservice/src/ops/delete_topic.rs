@@ -208,6 +208,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = store.lock();
 
+        // A topic whose message archive is ACTIVE is not one SNS deletes: the archive
+        // policy keeps the messages published to the topic for the retention period it
+        // states, so the delete is refused while that policy is in force and the topic,
+        // its attributes and its archive are left exactly as they were. Clearing the
+        // policy is what releases the topic.
+        if store
+            .topics
+            .get(&input.topic_arn)
+            .is_some_and(crate::state::TopicRecord::archive_is_active)
+        {
+            return Err(DeleteTopicErrorModeled::InvalidStateException(
+                InvalidStateException {
+                    message: Some(crate::state::ARCHIVE_POLICY_IN_FORCE_REFUSAL.to_string()),
+                },
+            )
+            .into());
+        }
+
         // "This action is idempotent, so deleting a topic that does not exist does not
         // result in an error" (DeleteTopic doc) — so an absent topic is a success.
         if store.topics.remove(&input.topic_arn).is_some() {

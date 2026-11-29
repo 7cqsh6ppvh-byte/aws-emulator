@@ -28,6 +28,26 @@ use super::{
 /// characters, and a longer one is refused rather than truncated.
 pub const MAX_DISPLAY_NAME_CHARS: usize = 100;
 
+/// How many statements a topic's access policy may hold: the published quota for an
+/// Amazon SNS topic policy ("Policy statements per topic: 100", Amazon SNS service
+/// quotas), so a document at the quota is stored and one past it is refused with the
+/// previously stored policy left in place.
+pub const MAX_POLICY_STATEMENTS: usize = 100;
+
+/// The sentence SNS refuses a topic policy holding more than [`MAX_POLICY_STATEMENTS`]
+/// statements with: the condition alone, with neither the count sent nor the quota in it.
+const TOO_MANY_STATEMENTS_REFUSAL: &str = "Policy contains too many statements!";
+
+/// The refusal a write that would leave the topic's access policy holding more than
+/// [`MAX_POLICY_STATEMENTS`] statements answers, under the member that write arrived in.
+///
+/// Shared by every call that writes the document — the two that carry a whole `Policy`
+/// value, and the grant that appends ONE statement to it — so the quota a policy is held
+/// to does not depend on which call filled it.
+pub fn too_many_statements_refusal(member: AttributeMember) -> String {
+    member.whole_sentence_refusal(TOO_MANY_STATEMENTS_REFUSAL)
+}
+
 /// The tracing modes SNS defines: "By default TracingConfig is set to PassThrough …
 /// If set to Active" (`SetTopicAttributesInput$AttributeName` doc).
 pub const TRACING_CONFIG_ATTRIBUTE: &str = "TracingConfig";
@@ -106,6 +126,32 @@ pub const FIFO_ONLY_ATTRIBUTES: &[&str] = &[
 /// The attributes SNS documents for a STANDARD topic alone: tracing, which "is only
 /// supported on standard topics" (`SetTopicAttributesInput$AttributeName` doc).
 pub const STANDARD_ONLY_ATTRIBUTES: &[&str] = &[TRACING_CONFIG_ATTRIBUTE];
+
+/// The value `topic` REPORTS for the attribute `name`, or `None` for an attribute it
+/// reports no value for at all.
+///
+/// Not every value a topic holds was written by its owner: SNS answers an attribute it
+/// documents a DEFAULT for whether or not anyone set it — a topic with no display name
+/// reports an empty one, a topic whose owner set no access policy reports the document
+/// SNS generates for it, and "By default, ContentBasedDeduplication is set to false" for
+/// a FIFO topic (`GetTopicAttributesResponse$Attributes` doc). That default IS the value
+/// the topic holds for the attribute, which is why the read reports it and why a
+/// `CreateTopic` asking for a different value of it conflicts with the topic exactly as
+/// one asking for a different value of a written attribute does.
+pub fn reported_topic_attribute(topic: &TopicRecord, name: &str) -> Option<String> {
+    if let Some(held) = topic.attributes.get(name) {
+        return Some(held.clone());
+    }
+    match name {
+        DISPLAY_NAME_ATTRIBUTE => Some(String::new()),
+        POLICY_ATTRIBUTE => Some(topic.policy_attribute()),
+        // It applies to FIFO topics alone, so only they report it.
+        CONTENT_BASED_DEDUPLICATION_ATTRIBUTE if topic.is_fifo => {
+            Some(super::attribute_flag(false))
+        }
+        _ => None,
+    }
+}
 
 /// The topic a write is judged against: what the attribute map the write would leave
 /// has to be consistent WITH, as against the value's own domain.
@@ -233,10 +279,14 @@ fn value_refusal(
 ) -> Option<String> {
     match name {
         // SNS reports a `Policy` it cannot read as a policy document by naming the
-        // attribute and the parse that failed, not the document the caller sent.
-        POLICY_ATTRIBUTE => serde_json::from_str::<TopicPolicyDocument>(value)
-            .err()
-            .map(|_| format!("Invalid parameter: {name} Error: null")),
+        // attribute and the parse that failed, not the document the caller sent; one it
+        // reads is then held to the number of statements a topic's access policy may
+        // carry, a condition the service states as a sentence of its own.
+        POLICY_ATTRIBUTE => match serde_json::from_str::<TopicPolicyDocument>(value) {
+            Err(_) => Some(format!("Invalid parameter: {name} Error: null")),
+            Ok(document) => (document.statement.len() > MAX_POLICY_STATEMENTS)
+                .then(|| too_many_statements_refusal(member)),
+        },
         DELIVERY_POLICY_ATTRIBUTE => {
             // A delivery policy is a JSON DOCUMENT whose members the effective policy
             // is computed from, so the value is refused unless THAT read can honour it:
@@ -263,7 +313,10 @@ fn value_refusal(
                  an archive policy document: a JSON object"
             )
         }),
-        MAXIMUM_MESSAGE_SIZE_ATTRIBUTE => maximum_message_size_refusal(name, value, subject),
+        MAXIMUM_MESSAGE_SIZE_ATTRIBUTE => {
+            maximum_message_size_refusal(name, value, subject, member)
+        }
+
         DISPLAY_NAME_ATTRIBUTE => (value.chars().count() > MAX_DISPLAY_NAME_CHARS)
             .then(|| format!("Invalid parameter: {name}")),
         TRACING_CONFIG_ATTRIBUTE => (!TRACING_CONFIG_VALUES.contains(&value)).then(|| {
@@ -322,18 +375,27 @@ fn kind_refusal(name: &str, is_fifo: bool) -> Option<String> {
 /// The message a `MaximumMessageSize` is refused with, or `None` when the topic may take
 /// it: the documented range, and — above the default ceiling — the subscriptions the
 /// topic has to hold for a message that large to be deliverable at all.
+///
+/// Each sentence is reported under the member the write arrived in
+/// ([`AttributeMember::whole_sentence_refusal`]): SNS states these conditions as
+/// sentences of its own, so a write carried in the `Attributes` MAP is told which member
+/// of the request holds the value at fault. Recorded evidence: a `MaximumMessageSize` of
+/// `1023` through `CreateTopic` answers `400 InvalidParameter` with `Invalid parameter:
+/// Attributes Reason: MaximumMessageSize: 1023 is not an integer between 1024 and 1048576
+/// bytes`.
 fn maximum_message_size_refusal(
     name: &str,
     value: &str,
     subject: TopicSubject<'_>,
+    member: AttributeMember,
 ) -> Option<String> {
     let size = match value.parse::<u64>() {
         Ok(size) if (MIN_MAXIMUM_MESSAGE_SIZE..=MAX_MAXIMUM_MESSAGE_SIZE).contains(&size) => size,
         _ => {
-            return Some(format!(
-                "Invalid parameter: {name}: {value} is not an integer between \
+            return Some(member.whole_sentence_refusal(&format!(
+                "{name}: {value} is not an integer between \
                  {MIN_MAXIMUM_MESSAGE_SIZE} and {MAX_MAXIMUM_MESSAGE_SIZE} bytes"
-            ))
+            )))
         }
     };
     if size <= DEFAULT_MAXIMUM_MESSAGE_SIZE as u64 {
@@ -347,11 +409,11 @@ fn maximum_message_size_refusal(
     // large, which is what the owner has to unsubscribe.
     let held = subject.subscription_protocols.len();
     if held > MAX_LARGE_PAYLOAD_SUBSCRIPTIONS {
-        return Some(format!(
-            "Invalid parameter: {name} greater than {DEFAULT_MAXIMUM_MESSAGE_SIZE} bytes \
+        return Some(member.whole_sentence_refusal(&format!(
+            "{name} greater than {DEFAULT_MAXIMUM_MESSAGE_SIZE} bytes \
              is not supported for a topic with more than \
              {MAX_LARGE_PAYLOAD_SUBSCRIPTIONS} subscriptions"
-        ));
+        )));
     }
     let mut ineligible: Vec<&str> = subject
         .subscription_protocols
@@ -362,11 +424,11 @@ fn maximum_message_size_refusal(
     ineligible.sort_unstable();
     ineligible.dedup();
     (!ineligible.is_empty()).then(|| {
-        format!(
-            "Invalid parameter: {name} greater than {DEFAULT_MAXIMUM_MESSAGE_SIZE} bytes \
+        member.whole_sentence_refusal(&format!(
+            "{name} greater than {DEFAULT_MAXIMUM_MESSAGE_SIZE} bytes \
              is not supported for the following protocol: [{}]",
             ineligible.join(", ")
-        )
+        ))
     })
 }
 

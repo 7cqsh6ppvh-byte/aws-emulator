@@ -476,7 +476,9 @@ async fn an_accepted_subject_is_published_exactly_as_it_was_sent() {
     }
 
     // The same rule holds for a BATCH entry's Subject, which is the same member of the
-    // same message: the padded one is published, the blank one refuses the batch.
+    // same message: the padded one is published, and the blank one fails that ENTRY —
+    // "the result of publishing each message is reported individually in the response"
+    // (the `PublishBatch` doc).
     let batch = sns
         .call(
             "PublishBatch",
@@ -509,12 +511,15 @@ async fn an_accepted_subject_is_published_exactly_as_it_was_sent() {
                 ("PublishBatchRequestEntries.member.1.Id", "blank"),
                 ("PublishBatchRequestEntries.member.1.Message", "m"),
                 ("PublishBatchRequestEntries.member.1.Subject", "   "),
+                ("PublishBatchRequestEntries.member.2.Id", "kept"),
+                ("PublishBatchRequestEntries.member.2.Message", "m"),
+                ("PublishBatchRequestEntries.member.2.Subject", padded),
             ],
         )
         .await;
     assert_eq!(
-        blank_batch.status, 400,
-        "a batched blank subject: expected 400, got {} / {}",
+        blank_batch.status, 200,
+        "a batched blank subject: expected 200, got {} / {}",
         blank_batch.status, blank_batch.body
     );
     assert_eq!(
@@ -522,5 +527,25 @@ async fn an_accepted_subject_is_published_exactly_as_it_was_sent() {
         "Invalid parameter: Subject",
         "a batched blank subject: expected the Subject sentence, got {}",
         blank_batch.body
+    );
+    assert_eq!(
+        text_of(&blank_batch.body, "Code"),
+        "InvalidParameter",
+        "a batched blank subject: expected the InvalidParameter code, got {}",
+        blank_batch.body
+    );
+    // The entry carrying the blank subject is the only one withheld: its sibling keeps
+    // the padded subject it was published with.
+    let after_blank = delivered_subjects(&sns, &subscription);
+    assert_eq!(
+        after_blank.len(),
+        batched.len() + 1,
+        "only the entry with the blank subject must be withheld, got {after_blank:?}"
+    );
+    assert_eq!(
+        after_blank.last().and_then(Option::as_deref),
+        Some(padded),
+        "the published sibling must keep its subject, got {:?}",
+        after_blank.last()
     );
 }

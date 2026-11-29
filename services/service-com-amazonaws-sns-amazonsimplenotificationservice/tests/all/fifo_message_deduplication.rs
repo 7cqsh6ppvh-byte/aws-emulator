@@ -483,12 +483,16 @@ const NO_DEDUPLICATION_TOKEN_REFUSAL: &str =
      MessageDeduplicationId provided explicitly";
 
 /// One refused publishing call: the case, the attributes its FIFO topic is created with
-/// beside the FIFO flag, the action, and the form parameters it carries beside the topic.
+/// beside the FIFO flag, the action, the form parameters it carries beside the topic, and
+/// how many messages the call still publishes — none for a single publish, and one per
+/// entry a batch carries the id for, since a batch reports the refusal against the ENTRY
+/// it is about.
 type RefusedCase<'a> = (
     &'a str,
     &'a [(&'a str, &'a str)],
     &'a str,
     &'a [(&'a str, &'a str)],
+    usize,
 );
 
 /// Call `action` with `params` beside `topic`.
@@ -499,8 +503,9 @@ async fn publishing(sns: &Sns, topic: &str, action: &str, params: &[(&str, &str)
 }
 
 /// A FIFO publish that leaves the topic with no deduplication token at all is refused with
-/// the service's own sentence for that condition, whichever operation carried it — and a
-/// batch holding one such entry is refused WHOLE, so nothing of it is published.
+/// the service's own sentence for that condition, whichever operation carried it — a single
+/// publish as a call-level `InvalidParameter`, a batch as the failed row of the entry it is
+/// about, whose siblings are published.
 #[tokio::test]
 async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services_sentence() {
     let sns = Sns::new();
@@ -515,6 +520,7 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
             &[],
             "Publish",
             &[("Message", "a body"), ("MessageGroupId", "g1")],
+            0,
         ),
         (
             "a publish to a topic whose setting is written as the default",
@@ -524,12 +530,14 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
                 ("Message", "another body entirely"),
                 ("MessageGroupId", "another-group"),
             ],
+            0,
         ),
         (
             "a publish to a topic deduplicating within each message group",
             &[("FifoThroughputScope", "MessageGroup")],
             "Publish",
             &[("Message", "a third body"), ("MessageGroupId", "g9")],
+            0,
         ),
         (
             "a batch of one entry carrying no id",
@@ -540,6 +548,7 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
                 ("PublishBatchRequestEntries.member.1.Message", "a body"),
                 ("PublishBatchRequestEntries.member.1.MessageGroupId", "g1"),
             ],
+            0,
         ),
         (
             "a batch whose LAST entry carries no id",
@@ -557,6 +566,7 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
                 ("PublishBatchRequestEntries.member.2.Message", "second body"),
                 ("PublishBatchRequestEntries.member.2.MessageGroupId", "g1"),
             ],
+            1,
         ),
         (
             "a batch whose FIRST entry carries no id",
@@ -574,6 +584,7 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
                     "d2",
                 ),
             ],
+            1,
         ),
         (
             "a batch whose MIDDLE entry carries no id",
@@ -598,17 +609,23 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
                     "d3",
                 ),
             ],
+            2,
         ),
     ];
 
-    for (index, (case, attributes, action, params)) in rows.iter().enumerate() {
+    for (index, (case, attributes, action, params, published)) in rows.iter().enumerate() {
         let topic = fifo_topic(&sns, &format!("no-token-{index:02}"), attributes).await;
         let subscription = subscribe(&sns, &topic, &format!("no-token-queue-{index:02}")).await;
 
+        let batched = *action == "PublishBatch";
         let answer = publishing(&sns, &topic, action, params).await;
+        // A batch answers 200 and partitions its entries into `Successful` and `Failed`
+        // (the `PublishBatch` doc); a single publish has one message to report on, so the
+        // refusal is the call's.
+        let expected_status = if batched { 200 } else { 400 };
         assert_eq!(
-            answer.status, 400,
-            "case {case:?}: expected 400, got {} / {}",
+            answer.status, expected_status,
+            "case {case:?}: expected {expected_status}, got {} / {}",
             answer.status, answer.body
         );
         assert_eq!(
@@ -624,18 +641,31 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
             "case {case:?}: expected the message {NO_DEDUPLICATION_TOKEN_REFUSAL:?}, got \
              {message:?}"
         );
-        // Nothing of the request was published: a batch holding one entry the rules refuse
-        // is refused whole, so no entry is reported and no endpoint is delivered to.
+        if batched {
+            // "Specifies whether the error happened due to the caller of the batch API
+            // action" (`BatchResultErrorEntry$SenderFault` doc): the entry's own id is
+            // what the caller has to repair.
+            let sender_fault = answer.element("SenderFault");
+            assert_eq!(
+                sender_fault.as_deref(),
+                Some("true"),
+                "case {case:?}: the failed entry must be reported as the sender's fault, \
+                 got {sender_fault:?}"
+            );
+        }
+        // Only the entries that carry a token are published: an entry the rule refuses is
+        // reported as failed and delivered nowhere.
         let ids = answer.elements("MessageId");
-        assert!(
-            ids.is_empty(),
-            "case {case:?}: a refused publishing call reports no message, got {ids:?}"
+        assert_eq!(
+            ids.len(),
+            *published,
+            "case {case:?}: expected {published} published message(s), got {ids:?}"
         );
         let delivered_count = delivered(&sns, &subscription);
         assert_eq!(
-            delivered_count, 0,
-            "case {case:?}: a refused publishing call delivers nothing, got \
-             {delivered_count} deliveries"
+            delivered_count, *published,
+            "case {case:?}: expected {published} delivery/deliveries, got \
+             {delivered_count}"
         );
     }
 }
