@@ -229,6 +229,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same rule `CreateConfigurationProfile` reads a `LAMBDA` validator's `Content`
+        // under, applied to the list this update would leave behind: supplying `Validators`
+        // replaces the whole list, so each entry of the new list is what the profile would
+        // carry. Checked BEFORE anything is written, so a refused update changes nothing.
+        if let Some(reason) = input
+            .validators
+            .as_deref()
+            .and_then(crate::state::validators::first_content_rejection)
+        {
+            return Err(UpdateConfigurationProfileErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(reason),
+                    reason: None,
+                    details: None,
+                },
+            )
+            .into());
+        }
+
         // An update carries only the members the caller means to change, so a member the
         // request omits keeps the value the profile already holds. `LocationUri` and
         // `Type` are not members of this request at all — where a configuration lives

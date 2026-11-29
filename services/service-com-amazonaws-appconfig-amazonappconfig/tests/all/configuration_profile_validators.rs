@@ -553,7 +553,7 @@ async fn every_validator_in_the_list_is_run_and_the_first_rejection_decides() {
 /// emulator cannot MAKE is no verdict at all, so it vetoes nothing.
 ///
 /// The rows differ along what the validator's `Content` names: a function this emulator does
-/// not hold, a `Content` that names no function at all, and a function it holds and cannot
+/// not hold, an ARN that names no function at all, and a function it holds and cannot
 /// run. The last is the second kind: running a deployment package is not implemented
 /// (`service-com-amazonaws-lambda-awsgirapiservice/src/ops/invoke.rs`, filed as
 /// `20261022T213144Z-lambda-invoke-refuses-every-real-invocation-with-notimplemented.md`),
@@ -572,9 +572,15 @@ async fn a_lambda_validator_rejects_only_on_a_verdict_the_invocation_produced() 
             missing_function("nobody-created-me"),
             true,
         ),
+        // An ARN carrying an account id, so the profile that holds it can be created
+        // (`lambda_validator_content_names_an_account`), whose resource field names
+        // something that is not a function.
         (
-            "a Content naming no function at all",
-            "not a function reference".to_string(),
+            "an ARN naming no function at all",
+            format!(
+                "arn:aws:lambda:{REGION}:{}:not-a-function",
+                engine::emulator_account_id()
+            ),
             true,
         ),
         ("a function this emulator cannot run", active, false),

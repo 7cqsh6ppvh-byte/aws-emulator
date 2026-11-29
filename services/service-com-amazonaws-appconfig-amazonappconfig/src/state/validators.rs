@@ -61,6 +61,11 @@
 //!   message — the same way a `LAMBDA` invocation that does not answer inside its budget
 //!   does — rather than letting an unchecked configuration through.
 //!
+//! A `LAMBDA` entry's `Content` is read as an ARN BEFORE the profile that would carry it is
+//! written, which is a rule about the request rather than a verdict about a configuration:
+//! see [`first_content_rejection`]. A profile AppConfig refused to create carries no
+//! validator at all, so nothing here ever runs for it.
+//!
 //! A validator that yields NO verdict — a `LAMBDA` validator whose invocation does not
 //! happen at all as opposed to happening and answering an error, or a `JSON_SCHEMA`
 //! validator whose `Content` is no JSON Schema this evaluator can compile — does not refuse
@@ -82,6 +87,57 @@ use super::extension_actions::{encoded, invoke_function, Failure, LAMBDA_ARN_NAM
 pub const JSON_SCHEMA: &str = "JSON_SCHEMA";
 /// See [`JSON_SCHEMA`].
 pub const LAMBDA: &str = "LAMBDA";
+
+/// Where an account id sits among the colon-separated fields an ARN is written with
+/// (`service_common::arn::ARN_FIELDS`): the account is the second to last of them, the
+/// resource being the last.
+const ACCOUNT_FIELD_INDEX: usize = ::service_common::arn::ARN_FIELDS - 2;
+
+/// The refusal a request's `Validators` earn before the configuration profile that would
+/// carry them is written, or `None` when every entry names what its `Type` says it does.
+///
+/// A `LAMBDA` validator's `Content` is "the Amazon Resource Name (ARN) of an Lambda
+/// function" (`smithy_query(query="doc",shape="Validator",member="Content")`), so AppConfig
+/// reads it as an ARN when the profile is WRITTEN and not only when the validator runs: an
+/// entry whose account field is no Amazon Web Services account id — twelve digits, as
+/// `service_common::arn::is_account_id` states it — names no function, and the call that
+/// carried it is refused with `BadRequestException` (HTTP 400) having stored nothing.
+///
+/// The account field is read by POSITION rather than through the whole-ARN parse
+/// (`service_common::arn::parse`), because the account id is the one thing AppConfig states
+/// about this member: a `Content` that is no ARN at all — JSON Schema text pasted into a
+/// `LAMBDA` entry, whose first field is not `arn` — is refused for the account id it does
+/// not carry and for nothing else, so the field is what the rule is about and a value is
+/// never refused here for failing a test whose reason AppConfig does not give. The ARN's
+/// other fields are deliberately NOT read either: which function the ARN names is resolved
+/// where the validator RUNS ([`lambda_rejection`]), and a refusal naming a field AppConfig
+/// reports nothing about would be wording this service invented.
+///
+/// A `JSON_SCHEMA` entry's `Content` is a schema document rather than an ARN, so this rule
+/// does not touch it: whether it compiles is the verdict its own check gives
+/// ([`json_schema_rejection`]).
+pub fn first_content_rejection(validators: &[Validator]) -> Option<String> {
+    validators
+        .iter()
+        .filter(|validator| validator.r#type == LAMBDA)
+        .find(|validator| !names_an_account(&validator.content))
+        .map(|validator| not_an_account_arn(&validator.content))
+}
+
+/// Whether `content` carries an account id in the ARN field an account id sits in.
+fn names_an_account(content: &str) -> bool {
+    content
+        .split(':')
+        .nth(ACCOUNT_FIELD_INDEX)
+        .is_some_and(::service_common::arn::is_account_id)
+}
+
+/// How AppConfig refuses a `LAMBDA` validator whose `Content` carries no account id: the
+/// value the request submitted, echoed back to the caller that submitted it, and the field
+/// an ARN naming a function cannot be without.
+fn not_an_account_arn(content: &str) -> String {
+    format!("ARN {content} is invalid due to not containing a twelve digit account ID.")
+}
 
 /// How long one `LAMBDA` check may wait for the function's answer.
 ///

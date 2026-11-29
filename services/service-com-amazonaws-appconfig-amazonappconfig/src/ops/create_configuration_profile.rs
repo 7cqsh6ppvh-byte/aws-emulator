@@ -263,6 +263,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A `LAMBDA` validator names a function by ARN, so its `Content` is read as one
+        // before this profile is written: see
+        // `crate::state::validators::first_content_rejection`. Checked here, with the other
+        // member rules, so a request carrying one mints no id and stores no profile.
+        if let Some(reason) = input
+            .validators
+            .as_deref()
+            .and_then(crate::state::validators::first_content_rejection)
+        {
+            return Err(CreateConfigurationProfileErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(reason),
+                    reason: None,
+                    details: None,
+                },
+            )
+            .into());
+        }
+
         // Where a configuration lives decides whether AppConfig needs a role to read
         // it: the model's own `RetrievalRoleArn` documentation says "A retrieval role
         // ARN is not required for configurations stored in CodePipeline or the AppConfig
