@@ -198,6 +198,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this call looks for it: the removal was owed at this instant whether or
         // not anybody called.
         store.expire_deleted_gateways_and_targets(now);
+        // A rule whose own earlier deletion has come due is gone with it, so the
+        // priority it held is free again and the gateway's rule count no longer
+        // counts it: the removal was owed at this instant too.
+        store.expire_deleted_gateway_rules(now);
 
         // A replayed request carrying the same `clientToken` answers with the rule
         // that token first created, rather than adding a second one: "If this token

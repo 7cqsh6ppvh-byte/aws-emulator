@@ -266,12 +266,12 @@ async fn requests_on_its_own_routes_reach_this_service() {
             "ResourceNotFoundException",
         ),
         (
-            "DeleteGatewayRule, still scaffolded",
+            "DeleteGatewayRule on a gateway that does not exist, implemented",
             "DELETE",
             "/gateways/my-gateway-abcdefghij/rules/0123abcd-4567-89ef-0123-456789abcdef",
             Value::Null,
-            501,
-            "NotImplemented",
+            404,
+            "ResourceNotFoundException",
         ),
         (
             "GetGatewayTarget on a gateway that does not exist, implemented",

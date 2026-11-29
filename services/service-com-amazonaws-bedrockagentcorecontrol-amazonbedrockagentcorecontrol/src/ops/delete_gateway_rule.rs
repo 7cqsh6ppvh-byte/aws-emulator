@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteGatewayRule
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteGatewayRule`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteGatewayRule::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ACCEPTS one gateway rule's deletion and records it in [`crate::state`]: the rule reports
+//! `DELETING` at once and its record is removed from the gateway that evaluated it when the
+//! span the clock owes it passes, after which `GetGatewayRule` resolves to the modelled
+//! `ResourceNotFoundException` and `ListGatewayRules` no longer reports it. That is how a
+//! client that deletes a rule and polls for it to disappear finishes. The deletion is
+//! `@idempotent`, so a repeat while the removal is still owed reports that same rule rather
+//! than re-arming the clock.
 //!
 //! ## Shape of an operation
 //!
@@ -160,16 +159,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteGatewayRule` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteGatewayRuleErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteGatewayRule"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteGatewayRuleErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the gateway store is unavailable".to_string()),
+            })
+        })?;
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A gateway whose deletion the clock has already made due is gone before
+        // this call looks for it, the rules it evaluated with it, and so is a rule
+        // whose own earlier deletion has come due: each removal was owed at this
+        // instant whether or not anybody called.
+        store.expire_deleted_gateways_and_targets(now);
+        store.expire_deleted_gateway_rules(now);
+
+        // A rule is addressed only through its gateway, so an identifier naming no
+        // stored gateway is the modelled 404 before the rule is looked at.
+        let gateway = store
+            .gateways
+            .get_mut(&input.gateway_identifier)
+            .ok_or_else(|| {
+                DeleteGatewayRuleErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(crate::state::RESOURCE_GATEWAY),
+                )
+            })?;
+        // A delete removes a rule the gateway ALREADY holds, so a `ruleId` naming
+        // no rule of this gateway is the modelled 404 for the rule — named by the
+        // id the path carried, in the one sentence every operation that resolves a
+        // rule reports a missing one with. That is also what a delete answers once
+        // the removal of an already-deleted rule has come due. The child the path
+        // names is resolved before the gateway's own lifecycle status is judged,
+        // the way this service's other writes of a gateway's rules resolve it.
+        if !gateway.rules.contains_key(&input.rule_id) {
+            return Err(DeleteGatewayRuleErrorModeled::ResourceNotFoundException(
+                crate::state::gateway_rule_not_found(&input.rule_id),
+            )
+            .into());
+        }
+        // A rule decides how the gateway ROUTES the requests it fronts, so the
+        // gateway has to be routable before its rules are written: the one
+        // precondition `crate::state` puts on every write of a gateway's rules, so
+        // the create, the change and this removal cannot disagree about which
+        // gateway takes one.
+        if let Some(refusal) =
+            crate::state::refusal_for_gateway_rule_write(&input.gateway_identifier, gateway, now)
+        {
+            return Err(DeleteGatewayRuleErrorModeled::ValidationException(refusal).into());
+        }
+        // The deletion is ACCEPTED here (202) and the rule reports `DELETING` from
+        // now on; the record is removed when the span the clock owes passes, so a
+        // caller that deletes and then polls sees `DELETING` and then the modelled
+        // 404 rather than a rule that vanished mid-call. A removal supersedes
+        // whatever write last touched the rule, and a repeat of it while that
+        // removal is still owed reports the same rule instead of re-arming the
+        // clock — the record decides both, so no caller of it can disagree.
+        let Some(record) = gateway.rules.get_mut(&input.rule_id) else {
+            return Err(DeleteGatewayRuleErrorModeled::ResourceNotFoundException(
+                crate::state::gateway_rule_not_found(&input.rule_id),
+            )
+            .into());
+        };
+        record.accept_deletion(now);
+        let output = record.delete_output(now);
+
+        // The gateway's configuration includes the rules it evaluates, so removing
+        // one touches the gateway too — the same bookkeeping the rule create and
+        // the rule update do.
+        gateway.updated_at = now;
+
+        Ok(output)
     }
 }

@@ -407,6 +407,23 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
     /// is owed by the CLOCK — it was due at this instant whether or not anybody
     /// called — so every operation that reaches a gateway's rate limits
     /// materialises it first, and nothing ever sleeps for it.
+    /// On every gateway that remains, drop every RULE whose accepted deletion
+    /// the clock has already made due.
+    ///
+    /// `DeleteGatewayRule` accepts the deletion (202) and reports the rule
+    /// `DELETING`; the record itself goes when the span it owes passes, so a
+    /// caller polling it sees `DELETING` and then the modelled 404. The removal
+    /// is owed by the CLOCK — it was due at this instant whether or not anybody
+    /// called — so every operation that reaches a gateway's rules materialises it
+    /// first, and nothing ever sleeps for it.
+    pub fn expire_deleted_gateway_rules(&mut self, now: SystemTime) {
+        for gateway in self.gateways.values_mut() {
+            gateway
+                .rules
+                .retain(|_, rule| rule.removal_due_at.is_none_or(|at| now < at));
+        }
+    }
+
     pub fn expire_deleted_gateway_rate_limits(&mut self, now: SystemTime) {
         for gateway in self.gateways.values_mut() {
             gateway

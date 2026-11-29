@@ -189,6 +189,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this call looks for it, and the rules it held with it: the removal was
         // owed at this instant whether or not anybody called.
         store.expire_deleted_gateways_and_targets(now);
+        // A rule whose own earlier deletion has come due is gone with it, so a
+        // change asked of it meets the modelled 404: the removal was owed at this
+        // instant too.
+        store.expire_deleted_gateway_rules(now);
 
         let gateway = store.gateways.get(&input.gateway_identifier).ok_or_else(|| {
             UpdateGatewayRuleErrorModeled::ResourceNotFoundException(

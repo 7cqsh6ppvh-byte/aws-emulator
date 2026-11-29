@@ -161,6 +161,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A gateway whose deletion the clock has already made due is gone before
         // this read looks for it, and the rules it evaluated with it.
         store.expire_deleted_gateways_and_targets(now);
+        // A rule whose own earlier deletion has come due is gone with it, so this
+        // page cannot report one: the removal was owed at this instant too.
+        store.expire_deleted_gateway_rules(now);
 
         // A rule is addressed only through its gateway, so a listing for a gateway
         // that does not exist is the modelled 404 — never an empty page, which

@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    Action, Condition, ConflictException, CreateGatewayRuleOutput, GatewayRuleDetail,
-    GetGatewayRuleOutput, ResourceNotFoundException, SystemManagedBlock, UpdateGatewayRuleOutput,
-    ValidationException,
+    Action, Condition, ConflictException, CreateGatewayRuleOutput, DeleteGatewayRuleOutput,
+    GatewayRuleDetail, GetGatewayRuleOutput, ResourceNotFoundException, SystemManagedBlock,
+    UpdateGatewayRuleOutput, ValidationException,
 };
 
 use super::{
@@ -27,9 +27,11 @@ use super::{
 pub const GATEWAY_RULE_STATUS_CREATING: &str = "CREATING";
 pub const GATEWAY_RULE_STATUS_ACTIVE: &str = "ACTIVE";
 pub const GATEWAY_RULE_STATUS_UPDATING: &str = "UPDATING";
+pub const GATEWAY_RULE_STATUS_DELETING: &str = "DELETING";
 
 /// How long a freshly created rule stays in its transient status (`CREATING`)
-/// before the clock owes it `ACTIVE`.
+/// before the clock owes it `ACTIVE` — and, once a deletion of it has been
+/// accepted, how long it reports `DELETING` before the clock owes its removal.
 ///
 /// A rule is a child of the gateway that evaluates it, so it settles on the same
 /// span the gateway family uses ([`super::GATEWAY_SETTLE_DELAY`]): one chosen
@@ -250,6 +252,11 @@ pub struct GatewayRuleRecord {
     /// member=system`), and no operation this service models lets a caller
     /// supply it, so a rule a caller created carries none.
     pub managed_by: Option<String>,
+    /// The instant this rule's accepted deletion is owed its removal from the
+    /// gateway that held it, or `None` while no deletion has been accepted.
+    /// Stored, never slept on, and materialised by
+    /// [`super::ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState::expire_deleted_gateway_rules`].
+    pub removal_due_at: Option<SystemTime>,
 }
 
 impl GatewayRuleRecord {
@@ -279,7 +286,41 @@ impl GatewayRuleRecord {
             // Nothing but an automated process manages a rule, and no operation
             // this service models lets a caller claim one.
             managed_by: None,
+            // A created rule is one nobody has asked to delete: a write records
+            // a configuration, never a removal.
+            removal_due_at: None,
         }
+    }
+
+    /// Whether this rule's deletion has been accepted, so it is on its way out
+    /// and reports `DELETING` until the clock owes its removal.
+    pub fn is_deleting(&self) -> bool {
+        self.removal_due_at.is_some()
+    }
+
+    /// Accept this rule's deletion at `now`: it reports
+    /// [`GATEWAY_RULE_STATUS_DELETING`] from this instant and is removed from the
+    /// gateway that held it once [`GATEWAY_RULE_SETTLE_DELAY`] passes, so a caller
+    /// that deletes and then polls sees `DELETING` and then the modelled 404
+    /// rather than a rule that vanished mid-call.
+    ///
+    /// `DeleteGatewayRule` is `@idempotent`
+    /// (`smithy_query(query="operation",operation="DeleteGatewayRule")`), so a
+    /// repeat while the removal is still owed reports that same rule instead of
+    /// re-arming the clock.
+    ///
+    /// A removal supersedes whatever write last touched the rule: a rule still
+    /// settling a create or a change is on its way out from here, so there is
+    /// nothing left for the clock to settle it into but `DELETING`.
+    pub fn accept_deletion(&mut self, now: SystemTime) {
+        if self.is_deleting() {
+            return;
+        }
+        self.transient_status = GATEWAY_RULE_STATUS_DELETING.to_string();
+        self.settled_status = GATEWAY_RULE_STATUS_DELETING.to_string();
+        self.settles_at = now;
+        self.removal_due_at = Some(now + GATEWAY_RULE_SETTLE_DELAY);
+        self.updated_at = now;
     }
 
     /// The status this rule reports at `now`: the transient one until the
@@ -397,6 +438,18 @@ impl GatewayRuleRecord {
             status: created.status,
             system: created.system,
             updated_at: Some(timestamp(self.updated_at)),
+        }
+    }
+
+    /// This rule as `DeleteGatewayRule`'s response envelope: the id the request
+    /// addressed it by and the status it reports from this instant — the two
+    /// members that response declares
+    /// (`smithy_query(query="operation",operation="DeleteGatewayRule")`) — read
+    /// off the same record every other response of it is read off.
+    pub fn delete_output(&self, now: SystemTime) -> DeleteGatewayRuleOutput {
+        DeleteGatewayRuleOutput {
+            rule_id: self.rule_id.clone(),
+            status: self.status_at(now).to_string(),
         }
     }
 
