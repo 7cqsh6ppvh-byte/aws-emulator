@@ -5,17 +5,15 @@
 //!
 //! RULE: an endpoint a service publishes for a resource is an address a connection to that
 //! resource is accepted at, dialled exactly as it was published — with nothing resolving,
-//! rewriting or re-spelling it on the way — from the vantage point that endpoint is reachable
-//! from. A cache in NO VPC of the account is published at the address its own socket answers
-//! on, which a client of the machine this emulator runs on dials over an ordinary socket. A
-//! cache placed in the account's VPC is reachable only from INSIDE that VPC, and each of its
-//! nodes is published at an ADDRESS of its own there, carrying the port of its own socket — so
-//! N nodes are N addresses a client reaches N different backends at, and the client that dials
-//! one is code this emulator runs inside that VPC, which reaches it through the register of the
-//! planes this emulator serves. A SERVERLESS cache is reached through a VPC endpoint in the
-//! account's own subnets, so its endpoints are reached the same way — each at an address of its
-//! own carrying the port its ENGINE listens on for that role, which is the port the published
-//! pair is dialled at here.
+//! rewriting or re-spelling it on the way. A cache in NO VPC of the account is published at the
+//! address its own socket answers on, which a client of the machine this emulator runs on dials
+//! over an ordinary socket. Each node of a cache placed in the account's VPC is published at an
+//! ENDPOINT of its own, carrying the port of its own socket — so N nodes are N endpoints a client
+//! reaches N different backends at — and one client that dials one is code this emulator runs
+//! inside that VPC, which reaches it through the register of the planes this emulator serves. A
+//! SERVERLESS cache is reached through a VPC endpoint in the account's own subnets, so its
+//! endpoints are reached the same way — each carrying the port its ENGINE listens on for that
+//! role, which is the port the published pair is dialled at here.
 //!
 //! The rows span what the rule generalises over: WHICH kind of cache published the endpoint (a
 //! cache cluster's node endpoint, a replication group's primary and its members' node
@@ -43,13 +41,15 @@
 //!
 //! WHICH client reaches a placed cache, stated plainly, because the choice above is a
 //! consequence of the addressing and not of this suite: a node of a cache in the account's VPC is
-//! published at an address of its OWN in the loopback block, and a socket of the HOST is accepted
-//! there only where the core's bind takes every local address of the interface (`0.0.0.0`, `::`)
-//! — under the one-address bind the core makes by default, that node's endpoint is reachable only
-//! from inside the VPC, which is where ElastiCache's own endpoints are reachable from and which
-//! this emulator serves through that register. A cache in no VPC publishes the address its socket
-//! is bound on and is reached over a socket by anything on this machine, which is the row the
-//! socket client still drives here.
+//! published at an endpoint of its own, at the address its socket is bound on — or, where the
+//! core's bind takes every local address of the interface (`0.0.0.0`), at an address of that node's
+//! own in the loopback block, which a socket of the HOST is accepted at there as well. Either way
+//! the register of the planes this emulator serves holds that endpoint, which is how the code this
+//! emulator runs inside that VPC reaches one, and that is the client this suite drives for a placed
+//! cache; [`crate::published_cache_endpoint_answers_a_host_socket`] drives the other end of it,
+//! a socket of this machine dialled at the published endpoint. A cache in no VPC publishes the
+//! address its socket is bound on and is reached over a socket by anything on this machine, which
+//! is the row the socket client still drives here.
 
 use std::collections::BTreeSet;
 

@@ -1,27 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS each node of a cache placed in the account's VPC is published at: one of its
+//! The ENDPOINT each node of a cache placed in the account's VPC is published at: one of its
 //! OWN, so a cache of N nodes is N backends rather than one backend wearing N names.
 //!
 //! RULE: a cache placed in a cache subnet group runs in the account's VPC, where each of its
 //! nodes is reached at an endpoint of its own, so the endpoint the control plane publishes for a
-//! node (`Endpoint$Address`, "the DNS hostname of the cache node", with `Endpoint$Port`) carries
-//! an ADDRESS of that node's own: the N nodes of such a cache resolve to N DISTINCT addresses,
-//! no two nodes of the account share one, and each of those addresses is one a connection to
-//! THAT node is accepted at — the session opened there is served by that node itself and by no
-//! other. A cache in no VPC of the account sits behind no interface of it and keeps the address
-//! its own socket answers on.
+//! node (`Endpoint$Address`, "the DNS hostname of the cache node", with `Endpoint$Port`) is one
+//! a connection to THAT node is accepted at and no two nodes of the account publish one
+//! endpoint: the session opened at a node's endpoint is served by that node itself and by no
+//! other. The ADDRESS it carries is the node's own as well wherever an address of its own
+//! accepts a connection at all — where the core's bind takes every local address of the
+//! interface, which is the axis the reading's own table covers
+//! (`state::cache_data_plane`'s unit test) — and otherwise the address the node's own socket
+//! answers on, which a client of this machine dials, with the node's own port telling it apart
+//! from its siblings. A cache in no VPC of the account sits behind no interface of it and keeps
+//! the address its own socket answers on.
 //!
-//! WHICH node answers at an address is asked of the engine itself — `CLUSTER MYID`, "the node
+//! WHICH node answers at an endpoint is asked of the engine itself — `CLUSTER MYID`, "the node
 //! id", which a session reports for the node it is on — so the fan-out is measured by what the
 //! data plane says it is and not by the record the control plane published. For a partitioned
-//! cache the same addresses are then read back off the engine's own `CLUSTER SLOTS` map, which
+//! cache the same endpoints are then read back off the engine's own `CLUSTER SLOTS` map, which
 //! is what a cluster-aware client bootstraps its topology from: the per-shard ranges partition
-//! the keyspace and name those same per-node addresses.
+//! the keyspace and name those same per-node endpoints.
 //!
 //! This is the other half of [`crate::vpc_node_addresses_and_interface_release`]'s rule 1, over
 //! the SAME set of caches: that suite asserts each node's endpoint is its own and that the node
-//! holds an interface of its own in the account's network, and this one that the address it
+//! holds an interface of its own in the account's network, and this one that the endpoint it
 //! published reaches that node's own backend. The table, the create-and-poll helper and the
 //! membership reading are therefore that suite's, read from there rather than copied.
 //!
@@ -176,7 +180,7 @@ fn assert_slot_map(
 }
 
 #[tokio::test]
-async fn each_node_of_a_cache_in_the_accounts_vpc_publishes_an_address_of_its_own() {
+async fn each_node_of_a_cache_in_the_accounts_vpc_publishes_an_endpoint_of_its_own() {
     let emulator = Emulator::new();
     let subnets = account_subnet_ids(&emulator).await;
     let created = emulator
@@ -195,8 +199,8 @@ async fn each_node_of_a_cache_in_the_accounts_vpc_publishes_an_address_of_its_ow
         created.status, created.body
     );
 
-    // Every address a PLACED node of the account published, so no two nodes of any cache of
-    // the account are reached at one address.
+    // Every endpoint a PLACED node of the account published, so no two nodes of any cache of
+    // the account are reached at one endpoint.
     let mut across: BTreeMap<String, String> = BTreeMap::new();
     for row in ROWS {
         let described = available_cache(&emulator, row).await;
@@ -215,7 +219,7 @@ async fn each_node_of_a_cache_in_the_accounts_vpc_publishes_an_address_of_its_ow
 
         // The endpoint each member published, and WHICH node answers there.
         let mut published: BTreeMap<String, (String, String)> = BTreeMap::new();
-        let mut by_address: BTreeMap<String, String> = BTreeMap::new();
+        let mut by_endpoint: BTreeMap<String, String> = BTreeMap::new();
         for member in &members {
             let (address, port) = node_endpoint(&emulator, row.case, member).await;
             let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|error| {
@@ -231,9 +235,9 @@ async fn each_node_of_a_cache_in_the_accounts_vpc_publishes_an_address_of_its_ow
                 row.case
             );
 
-            // The identity of what answers THERE, asked of the engine on that very address: a
-            // node of this cache is reached at its own address, so the session opened at it is
-            // served by that node and by no other.
+            // The identity of what answers THERE, asked of the engine on that very endpoint: a
+            // node of this cache is reached at an endpoint of its own, so the session opened at
+            // it is served by that node and by no other.
             let mut session = session_at(&emulator, row, &address, &port).await;
             let answered = command(row.case, &mut session, &["CLUSTER", "MYID"]).await;
             assert_eq!(
@@ -245,18 +249,21 @@ async fn each_node_of_a_cache_in_the_accounts_vpc_publishes_an_address_of_its_ow
             );
 
             if row.placed {
-                let held = by_address.insert(address.clone(), member.clone());
+                // The node's own ENDPOINT, which is always its own: the address a connection to
+                // it is accepted at, carrying the port of this node's own socket.
+                let endpoint = format!("{address}:{port}");
+                let held = by_endpoint.insert(endpoint.clone(), member.clone());
                 assert_eq!(
                     held, None,
-                    "case {:?}: {member} is published at {address}, which {held:?} of the same \
-                     cache already publishes — distinct nodes sharing one address is a single \
+                    "case {:?}: {member} is published at {endpoint}, which {held:?} of the same \
+                     cache already publishes — distinct nodes sharing one endpoint is a single \
                      backend wearing every node's name",
                     row.case
                 );
-                let elsewhere = across.insert(address.clone(), format!("{member} of {}", row.id));
+                let elsewhere = across.insert(endpoint.clone(), format!("{member} of {}", row.id));
                 assert_eq!(
                     elsewhere, None,
-                    "case {:?}: {member} is published at {address}, which {elsewhere:?} already \
+                    "case {:?}: {member} is published at {endpoint}, which {elsewhere:?} already \
                      publishes",
                     row.case
                 );
@@ -265,10 +272,10 @@ async fn each_node_of_a_cache_in_the_accounts_vpc_publishes_an_address_of_its_ow
         }
         if row.placed {
             assert_eq!(
-                by_address.len(),
+                by_endpoint.len(),
                 row.nodes,
-                "case {:?}: the cache's {} nodes must publish {} DISTINCT addresses, got \
-                 {by_address:?}",
+                "case {:?}: the cache's {} nodes must publish {} DISTINCT endpoints, got \
+                 {by_endpoint:?}",
                 row.case,
                 row.nodes,
                 row.nodes

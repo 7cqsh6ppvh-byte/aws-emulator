@@ -64,10 +64,13 @@ impl Resp {
 /// Open a plaintext RESP session on the address the control plane published.
 ///
 /// The assertion is what pins the endpoint to this machine: the core binds its listeners
-/// on the operator-chosen interface, loopback by default, so a cache in no VPC of the account
-/// — published at the address its own socket answers on — is published at this machine's own
-/// loopback address, and that is the address dialled. A cache placed in a VPC of the account is
-/// reachable only from inside it and is reached through [`open_in_vpc`] instead.
+/// on the operator-chosen interface, loopback by default, so a cache published at the address
+/// its own socket answers on is published at this machine's own loopback address, and that is
+/// the address dialled. Every cache this emulator serves is published there under that bind,
+/// wherever it was placed ([`crate::published_cache_endpoint_answers_a_host_socket`] dials each
+/// of them over this very client); a cache of the account's VPC whose node was given an address
+/// of its OWN, which happens where the bind takes every local address of the interface, is
+/// reached through [`open_in_vpc`] instead.
 pub(crate) async fn open(case: &str, address: &str, port: &str) -> Session {
     assert_eq!(
         address, "127.0.0.1",
@@ -94,10 +97,11 @@ pub(crate) async fn open_tls(case: &str, address: &str, port: &str) -> Session {
 /// Open a plaintext RESP session on the published endpoint of a cache placed in a VPC of the
 /// account, as a client INSIDE that VPC reaches it.
 ///
-/// Such a cache is reachable only from inside that VPC, and each of its NODES is published at an
-/// endpoint of its own — that node's own address in the loopback block its socket is dialable
-/// on, carrying that socket's own port ([`crate::vpc_node_addresses_and_interface_release`]) — so
-/// the vantage point the endpoint is reachable from is inside the VPC, and the connection is
+/// Each NODE of such a cache is published at an endpoint of its own — the address its socket is
+/// dialable on, or that node's own address in the loopback block where a connection to one is
+/// accepted there, carrying that socket's own port
+/// ([`crate::vpc_node_addresses_and_interface_release`]) — and one vantage point every such
+/// endpoint is reachable from is inside the VPC, so the connection is
 /// opened through the register of the data planes this emulator serves
 /// ([`service_common::dialable_data_planes`]), exactly as the code of a function attached to
 /// that VPC opens one.
