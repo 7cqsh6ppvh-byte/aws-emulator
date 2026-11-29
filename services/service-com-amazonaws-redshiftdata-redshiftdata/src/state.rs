@@ -150,6 +150,10 @@ pub mod warehouse_types;
 /// when it stops.
 pub mod statement_events;
 
+/// Holding a READ of a statement until that statement has stopped running, for
+/// at most the `WaitTimeSeconds` its caller asked for.
+pub mod completion_wait;
+
 /// Taking and restoring a snapshot of a warehouse's databases, for the control
 /// planes that own the warehouses.
 mod capture;
@@ -4622,15 +4626,18 @@ fn split_batch_member(id: &str) -> Option<(&str, usize)> {
     Some((batch_id, suffix.parse().ok()?))
 }
 
-/// How long a request waits for the statement it submitted before answering.
+/// How long a request waits for the statement it names before answering.
 ///
 /// `WaitTimeSeconds` is modelled with the range 1..30, and its documentation
 /// ("the number of seconds to wait for the SQL statement to complete execution
 /// before returning the response. ... The maximum value is 30 seconds") makes it
 /// the caller's own ceiling, so a caller that named one is held to it. A request
-/// that named none waits for NOTHING: it answers with the statement as
+/// that named none waits for NOTHING: a submit answers with the statement as
 /// SUBMITTED and the execution finishes on its own, which is what makes the
-/// Data API asynchronous and two concurrent submissions concurrent.
+/// Data API asynchronous and two concurrent submissions concurrent, and a read
+/// answers from the record as it stands. Every operation that carries the member
+/// is held to it the same way — the two submits here, and the three reads of one
+/// statement through [`completion_wait::await_statement_completion`].
 pub fn wait_budget(wait_time_seconds: Option<i32>) -> Option<Duration> {
     wait_time_seconds
         .map(|seconds| Duration::from_secs(u64::from(seconds.clamp(1, 30).unsigned_abs())))

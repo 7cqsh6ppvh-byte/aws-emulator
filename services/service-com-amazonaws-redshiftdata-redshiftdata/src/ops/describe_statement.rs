@@ -11,6 +11,14 @@
 //! out of `SUBMITTED` that happened when that execution finished, whether or not
 //! anyone called.
 //!
+//! A caller that names `WaitTimeSeconds` — "the number of seconds to wait for the
+//! SQL statement to complete execution before returning the description" — is
+//! held here until the statement has stopped running, and at the latest until
+//! that wait is up ([`crate::state::completion_wait`]), so such a caller reads
+//! the outcome in ONE call instead of polling for it. The wait bounds this
+//! RESPONSE and nothing else: the execution runs on its own, and a caller whose
+//! wait runs out is answered with the status the statement has reached by then.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -209,6 +217,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // "The number of seconds to wait for the SQL statement to complete
+        // execution before returning the description": a caller that named a
+        // wait is held until the statement has stopped running, or until that
+        // wait is up, and the description below is then read from the record as
+        // it stands.
+        crate::state::completion_wait::await_statement_completion(
+            &*self.engine,
+            &input.id,
+            input.wait_time_seconds,
+        )
+        .await;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DescribeStatementErrorModeled::InternalServerException(
                 InternalServerException {

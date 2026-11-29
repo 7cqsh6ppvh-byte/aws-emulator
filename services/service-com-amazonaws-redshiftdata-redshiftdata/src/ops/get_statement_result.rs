@@ -8,6 +8,14 @@
 //! the `:<n>` ids of the statements it submitted. A reporting operation, so the
 //! only thing it writes is the outcome a statement's execution already reported.
 //!
+//! A caller that names `WaitTimeSeconds` — "the number of seconds to wait for the
+//! SQL statement to complete execution before returning the result" — is held
+//! until the statement has stopped running, and at the latest until that wait is
+//! up ([`crate::state::completion_wait`]), so a client may submit and then read
+//! the rows in ONE call. The wait bounds this RESPONSE and nothing else: a caller
+//! whose wait runs out is answered with the refusal a statement that has not
+//! finished running is read with.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -175,6 +183,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // "The number of seconds to wait for the SQL statement to complete
+        // execution before returning the result": a caller that named a wait is
+        // held until the statement has stopped running, or until that wait is
+        // up, and the page below is then read from the record as it stands.
+        crate::state::completion_wait::await_statement_completion(
+            &*self.engine,
+            &input.id,
+            input.wait_time_seconds,
+        )
+        .await;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetStatementResultErrorModeled::InternalServerException(
                 InternalServerException {

@@ -9,6 +9,11 @@
 //! — so this refuses a statement whose result is read in the JSON form. A
 //! reporting operation: it writes nothing.
 //!
+//! A caller that names `WaitTimeSeconds` — "the number of seconds to wait for the
+//! SQL statement to complete execution before returning the result" — is held
+//! until the statement has stopped running, and at the latest until that wait is
+//! up ([`crate::state::completion_wait`]), exactly as the JSON reader has it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -178,6 +183,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // "The number of seconds to wait for the SQL statement to complete
+        // execution before returning the result": a caller that named a wait is
+        // held until the statement has stopped running, or until that wait is
+        // up, and the page below is then read from the record as it stands.
+        crate::state::completion_wait::await_statement_completion(
+            &*self.engine,
+            &input.id,
+            input.wait_time_seconds,
+        )
+        .await;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(unavailable(
                 "the Redshift Data API state store is unavailable",
