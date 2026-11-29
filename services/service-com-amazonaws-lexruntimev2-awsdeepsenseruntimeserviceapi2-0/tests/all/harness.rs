@@ -651,17 +651,25 @@ impl Emulator {
 
     /// Add a second alias of `bot`, pointing at the same working copy, and
     /// answer the bot as that alias addresses it.
+    pub(crate) fn second_alias(&self, bot: &Bot, alias_id: &str) -> Bot {
+        self.alias_at_version(bot, alias_id, DRAFT)
+    }
+
+    /// Add an alias of `bot` pointing at `bot_version`, and answer the bot as
+    /// that alias addresses it — an alias points at ONE version of the bot, and
+    /// that version is what a call addressed through it is served against.
     ///
     /// Seeded into the control plane's own store because its `CreateBotAlias`
     /// is still a 501 scaffold: the record is the one `BotAlias` that service
     /// builds for an alias of a bot, so what the runtime resolves is the control
     /// plane's own state either way.
-    pub(crate) fn second_alias(&self, bot: &Bot, alias_id: &str) -> Bot {
+    pub(crate) fn alias_at_version(&self, bot: &Bot, alias_id: &str, bot_version: &str) -> Bot {
         let state = lexmodels::state::service_state(&*self.engine)
             .expect("the control plane's store is reachable through the shared engine");
         let mut alias = lexmodels::state::BotAlias::test_alias(&bot.bot_id, SystemTime::now());
         alias.bot_alias_id = alias_id.to_string();
         alias.bot_alias_name = format!("{alias_id}Name");
+        alias.bot_version = bot_version.to_string();
         state
             .lock()
             .bot_aliases
@@ -671,6 +679,39 @@ impl Emulator {
             alias_id: alias_id.to_string(),
             locales: bot.locales.clone(),
         }
+    }
+
+    /// Publish a version of `bot_id` holding a copy of each locale of `locales`
+    /// taken from the working copy, as a client publishes one
+    /// (`CreateBotVersion`), and answer the version number the control plane
+    /// assigned: "when you specify a source version, the locale data is copied
+    /// from the source version to the new version".
+    pub(crate) async fn create_bot_version(&self, bot_id: &str, locales: &[&str]) -> String {
+        let specification: Value = locales
+            .iter()
+            .map(|locale_id| ((*locale_id).to_string(), json!({"sourceBotVersion": DRAFT})))
+            .collect::<serde_json::Map<String, Value>>()
+            .into();
+        let reply = self
+            .send_control_plane(
+                "PUT",
+                &format!("/bots/{bot_id}/botversions"),
+                Some(json!({"botVersionLocaleSpecification": specification})),
+            )
+            .await;
+        assert_eq!(
+            reply.status,
+            202,
+            "CreateBotVersion for {locales:?}: expected 202, got {} {:?}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        );
+        reply
+            .json()
+            .get("botVersion")
+            .and_then(Value::as_str)
+            .expect("CreateBotVersion reports the version number it assigned")
+            .to_string()
     }
 
     /// The build state the control plane reports for that locale, as
