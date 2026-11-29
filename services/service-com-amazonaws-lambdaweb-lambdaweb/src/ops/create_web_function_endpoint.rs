@@ -16,7 +16,10 @@
 //! built, and that routing is settled where the endpoint is WRITTEN
 //! ([`crate::state::ComAmazonawsLambdawebLambdawebState::add_endpoint`]) rather than at
 //! whatever call comes next — so the `revisionWeights` this create reports are the ones
-//! every later reader of the same endpoint reports.
+//! every later reader of the same endpoint reports. Where the weights the request names
+//! are the routing the endpoint is left serving, they have to be ones it can serve: a
+//! weight naming a revision whose build failed is refused
+//! ([`crate::state::undeployable_weight_conflict`]).
 //!
 //! ## Shape of an operation
 //!
@@ -218,6 +221,17 @@ fn validation(message: String) -> CreateWebFunctionEndpointError {
         .into()
 }
 
+/// The modelled 409 for a request that conflicts with the current state of the resource,
+/// carrying `message`.
+fn conflict(message: String) -> CreateWebFunctionEndpointError {
+    CreateWebFunctionEndpointErrorModeled::ConflictException(ConflictException {
+        message,
+        resource_id: None,
+        resource_type: None,
+    })
+    .into()
+}
+
 /// The stored web function `function_name` names, or the modelled 404 for a function
 /// this store does not hold. `identifier` is what the request named it by, which is
 /// what the refusal quotes back.
@@ -249,17 +263,10 @@ fn refuse_if_taken(
     let Some(existing) = function.endpoints.get(endpoint_name) else {
         return Ok(());
     };
-    Err(
-        CreateWebFunctionEndpointErrorModeled::ConflictException(ConflictException {
-            message: format!(
-                "The endpoint {} already exists on web function {}.",
-                existing.endpoint_name, function.function_name
-            ),
-            resource_id: None,
-            resource_type: None,
-        })
-        .into(),
-    )
+    Err(conflict(format!(
+        "The endpoint {} already exists on web function {}.",
+        existing.endpoint_name, function.function_name
+    )))
 }
 
 /// Refuse a create that would take the function past the endpoints it may carry —
@@ -373,6 +380,23 @@ fn decide(
     refuse_if_taken(function, &input.endpoint_name)?;
     refuse_if_at_the_quota(function)?;
     let revision_weights = revision_weights_for(function, input.revision_weights.as_deref())?;
+    // The routing the new endpoint is left serving has to be one it can serve: only a
+    // revision the service reports `Active` is ready to serve traffic, so a weight naming
+    // a revision whose build FAILED is refused with the same conflict a switch onto such a
+    // revision is. Where the endpoint's auto-deployment mode decides the routing instead,
+    // the weights the request named are not what the endpoint is left serving, so there is
+    // nothing for the rule to refuse.
+    let mode = input
+        .auto_deployment_mode
+        .as_deref()
+        .unwrap_or(crate::state::DEFAULT_AUTO_DEPLOYMENT_MODE);
+    if !crate::state::routing_follows_the_mode(function, mode) {
+        if let Some(message) =
+            crate::state::undeployable_weight_conflict(function, &revision_weights)
+        {
+            return Err(conflict(message));
+        }
+    }
     // The two rules the model cannot express — the `endpointName` naming rule and the
     // `regions` rule — are stated against the endpoint's HOME Region, so they are
     // checked once the function that fixes that Region is in hand.

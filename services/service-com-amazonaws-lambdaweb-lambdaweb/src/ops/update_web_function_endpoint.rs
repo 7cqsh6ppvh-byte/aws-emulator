@@ -15,7 +15,9 @@
 //! the endpoint onto that revision — the switch that mode owes is taken where the mode
 //! is written, exactly as a create in that mode takes it. An update that leaves the mode
 //! as it stands stores the `revisionWeights` it names instead, whichever mode the
-//! endpoint is in. The change itself is
+//! endpoint is in — and those weights are held to the same rule the switch is, so a
+//! weight naming a revision whose build failed is refused with the same conflict
+//! ([`crate::state::undeployable_weight_conflict`]). The change itself is
 //! asynchronous: the endpoint reports its `updateStatus` `InProgress` until the clock
 //! owes it `Successful`.
 //!
@@ -362,9 +364,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let endpoint = require_endpoint(function, &endpoint_name, &input.endpoint_name)?;
             refuse_requested_weights(function, input.revision_weights.as_deref())?;
             // Switching the endpoint onto the newest revision is only a change the
-            // service can make while that revision is ready to serve traffic.
+            // service can make while that revision is ready to serve traffic. Where the
+            // request does NOT take that switch, the `revisionWeights` it names are the
+            // routing the endpoint is left serving instead, so they are held to the same
+            // rule: a revision whose build failed takes no traffic either way.
             if switches_to_latest_revision(endpoint, input.auto_deployment_mode.as_deref()) {
                 if let Some(message) = crate::state::latest_revision_switch_conflict(function) {
+                    return Err(conflict(message));
+                }
+            } else if let Some(requested) = input.revision_weights.as_deref() {
+                if let Some(message) =
+                    crate::state::undeployable_weight_conflict(function, requested)
+                {
                     return Err(conflict(message));
                 }
             }

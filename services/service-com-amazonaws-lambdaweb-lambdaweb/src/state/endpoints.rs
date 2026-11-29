@@ -20,8 +20,8 @@ use crate::ops::types::{
 };
 
 use super::{
-    resource_name_violation, ComAmazonawsLambdawebLambdawebState, RevisionState, WebFunction,
-    PROVISIONING_DELAY,
+    resource_name_violation, ComAmazonawsLambdawebLambdawebState, Revision, RevisionState,
+    WebFunction, PROVISIONING_DELAY,
 };
 
 /// The longest `endpointName` the service accepts.
@@ -483,22 +483,77 @@ pub fn revision_weight_problem(
 /// ONTO, so there is no conflict to report: the endpoint keeps serving the revisions its
 /// `@required` `revisionWeights` already name.
 ///
-/// The refusal names the LATEST revision and the state it is in, states that it cannot
-/// be deployed, states the rule that only `Active` revisions can be deployed, and tells
-/// the caller what to do about it — create a new revision. The revision id and the state
-/// word are the store's own; no other resource is named, and the model's general
-/// `ConflictException` sentence is not what this class is worded with.
+/// The refusal is worded by [`not_deployable_message`], which every path that refuses a
+/// deployment of a revision that cannot take traffic shares.
 pub fn latest_revision_switch_conflict(function: &WebFunction) -> Option<String> {
     let newest = function.latest_revision()?;
     if newest.state == RevisionState::Active {
         return None;
     }
-    let revision_id = &newest.revision_id;
-    let state = newest.state.wire();
-    Some(format!(
-        "The latest revision {revision_id} is in {state} state and cannot be deployed. Only \
+    Some(not_deployable_message("latest revision", newest))
+}
+
+/// The words a deployment of a revision that is not ready to serve traffic is refused
+/// with: the revision and the state it is in, that it cannot be deployed, the rule
+/// itself, and what the caller can do about it. Worded ONCE here, so every path that
+/// applies the rule reports it identically.
+///
+/// `named_as` is how the refused request named the revision — "latest revision" where the
+/// request named it through the auto-deployment mode, "revision" where a weight named it
+/// directly. The revision id and the state word are the store's own; no other resource is
+/// named, and the model's general `ConflictException` sentence is not what this class is
+/// worded with.
+fn not_deployable_message(named_as: &str, revision: &Revision) -> String {
+    let revision_id = &revision.revision_id;
+    let state = revision.state.wire();
+    format!(
+        "The {named_as} {revision_id} is in {state} state and cannot be deployed. Only \
          revisions in Active state can be deployed. Create a new revision."
-    ))
+    )
+}
+
+/// Why the revision weights `requested` are not a routing an endpoint of `function` can
+/// be left serving, or `None` when they are. The caller answers `Some` with the modelled
+/// `ConflictException`, exactly as it answers [`latest_revision_switch_conflict`].
+///
+/// An endpoint's weights "map a revision to a weight", and only a revision the service
+/// reports `Active` is "ready to serve traffic" (`RevisionState`), so a weight naming a
+/// revision whose build FAILED routes a share of the endpoint's traffic onto a revision
+/// that cannot take it: a conflict with the current state of the resource rather than a
+/// change the service can make. It is the same rule the mode switch is held to, so it is
+/// worded the same way.
+///
+/// A weight naming a revision that is still BUILDING is NOT refused here: `Pending` is a
+/// state the clock moves on by itself, so such a weight names a revision that is becoming
+/// ready, while a `Failed` build is terminal — nothing moves a revision out of it again.
+/// A weight naming no stored revision at all is [`revision_weight_problem`]'s refusal
+/// rather than this one.
+pub fn undeployable_weight_conflict(
+    function: &WebFunction,
+    requested: &[RevisionWeight],
+) -> Option<String> {
+    requested.iter().find_map(|weight| {
+        let revision = function.revisions.get(&weight.revision_id)?;
+        (revision.state == RevisionState::Failed)
+            .then(|| not_deployable_message("revision", revision))
+    })
+}
+
+/// Whether an endpoint of `function` stored in `auto_deployment_mode` has its routing
+/// decided by that MODE rather than by the `revisionWeights` a write names.
+///
+/// The mode "automatically serves the newest revision" (`AutoDeploymentMode`) and only a
+/// revision that BUILT takes traffic, and that switch is taken where the endpoint's mode
+/// is written ([`ComAmazonawsLambdawebLambdawebState::add_endpoint`] and
+/// [`ComAmazonawsLambdawebLambdawebState::update_endpoint`]) — so the weights such a write
+/// names are not the routing the endpoint is left serving, and the rule
+/// [`undeployable_weight_conflict`] states holds of the revision the MODE picks, which is
+/// `Active` by construction. Where no revision of the function has built there is no
+/// switch for the mode to take, so the named weights stand and are what the rule is
+/// applied to.
+pub fn routing_follows_the_mode(function: &WebFunction, auto_deployment_mode: &str) -> bool {
+    auto_deployment_mode == AUTO_DEPLOYMENT_MODE_LATEST_REVISION
+        && function.newest_built_revision().is_some()
 }
 
 /// The endpoint a create was asked for, as the two create paths supply it: the
