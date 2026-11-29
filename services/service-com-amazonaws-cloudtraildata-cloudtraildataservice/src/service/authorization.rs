@@ -140,9 +140,11 @@ pub fn judged_resource(req: &RtRequest) -> String {
 
 /// The channel reference `uri` names, or `None` when it names none.
 ///
-/// The raw query string is read through the tree's one reader of a raw one
-/// (`service_common::query_parameter`), which takes the FIRST spelling of a repeated
-/// parameter — the one the protocol's deserializer keeps.
+/// The raw query string is read through the tree's reader of a query-BOUND member
+/// (`service_common::bound_query_parameter`), which binds one exactly as the protocol's own
+/// deserializer does: the parameter NAME is compared DECODED, so a name carrying an escape
+/// binds the member here just as it does there, and the FIRST binding of that name wins —
+/// the one the deserializer keeps.
 fn channel_reference_named(uri: &str) -> Option<String> {
     let reference = channel_reference_bound(uri)?;
     (!reference.is_empty()).then_some(reference)
@@ -159,8 +161,7 @@ fn channel_reference_named(uri: &str) -> Option<String> {
 /// expression and refuses it (see [`super::validation`]).
 pub(crate) fn channel_reference_bound(uri: &str) -> Option<String> {
     let (_, query) = uri.split_once('?')?;
-    ::service_common::query_parameter(query, CHANNEL_ARN_PARAMETER)
-        .map(::smithy_server_runtime::percent_decode)
+    ::service_common::bound_query_parameter(query, CHANNEL_ARN_PARAMETER)
 }
 
 /// One modelled operation of this service, served behind the decision IAM takes in front of
@@ -569,8 +570,10 @@ mod tests {
     }
 
     /// RULE: the resource a request is judged against is the channel reference its query
-    /// string binds, whatever else the URI carries and whatever spelling the value takes;
-    /// a request that binds none addresses no channel.
+    /// string binds — bound the way the protocol's own deserializer binds a query member,
+    /// so the parameter NAME is compared decoded and the first binding of it wins — whatever
+    /// else the URI carries and whatever spelling the value takes; a request that binds none
+    /// addresses no channel.
     #[test]
     fn the_resource_judged_is_the_bound_channel_reference() {
         let arn = channel_arn("us-west-2", "7d9c2f1e-3b45-4a6d-8e90-1f2a3b4c5d6e");
@@ -601,6 +604,39 @@ mod tests {
                 "the first of two spellings, as the deserializer reads it",
                 format!("/PutAuditEvents?channelArn={arn}&channelArn=other"),
                 arn.clone(),
+            ),
+            (
+                // The deserializer decodes a parameter NAME before it binds a member, so a
+                // name carrying an escape binds this one just as the plain spelling does.
+                "one letter of the parameter name escaped (%6E is `n`)",
+                format!("/PutAuditEvents?channelAr%6E={arn}"),
+                arn.clone(),
+            ),
+            (
+                "the whole parameter name escaped",
+                format!("/PutAuditEvents?%63%68%61%6E%6E%65%6C%41%72%6E={arn}"),
+                arn.clone(),
+            ),
+            (
+                "an escaped name, in lower-case hex, among other parameters",
+                format!("/PutAuditEvents?externalId=x&channelAr%6e={encoded}"),
+                arn.clone(),
+            ),
+            (
+                "the first of two spellings, one of them with an escaped name",
+                format!("/PutAuditEvents?channelAr%6E={arn}&channelArn=other"),
+                arn.clone(),
+            ),
+            (
+                // The escape decodes to another name, so this request binds no reference.
+                "a name whose escape decodes to another member (%6D is `m`)",
+                format!("/PutAuditEvents?channelAr%6D={arn}"),
+                ANY_CHANNEL.to_string(),
+            ),
+            (
+                "a name carrying a malformed escape, which decodes to itself",
+                format!("/PutAuditEvents?channelAr%6={arn}"),
+                ANY_CHANNEL.to_string(),
             ),
             (
                 // Outside the member's modelled `@pattern`: the boundary refuses such a

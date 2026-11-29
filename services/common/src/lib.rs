@@ -1458,6 +1458,46 @@ pub fn query_parameter<'q>(query: &'q str, name: &str) -> Option<&'q str> {
         .find_map(|(key, value)| (key == name).then_some(value))
 }
 
+/// The value a raw query string BINDS to the member named `member`, read the way the
+/// protocol's own query deserializer binds one: every pair's NAME and VALUE decoded as one
+/// `application/x-www-form-urlencoded` component, and the FIRST pair whose decoded name is
+/// the member's winning.
+///
+/// `None` only when no pair of the query binds that member at all. `Some("")` both for a
+/// pair bound with no value and for a bare key, which is what the deserializer binds for
+/// either — an empty value the member's own modelled expression is then held to, not an
+/// absent member.
+///
+/// This is the reader for a layer that reads a query-bound member off the REQUEST LINE —
+/// an authorization gate, a validating wrapper, the `Service::override_operation` /
+/// `override_refusal` seams — which sees the URI before any input is deserialized and so
+/// cannot ask the deserializer what the member was bound to. Because the name is compared
+/// DECODED, such a layer and the deserializer cannot disagree about which member a request
+/// bound, whatever spelling the client wrote that name in.
+///
+/// [`query_parameter`] is the reader for the other case, and keeps its raw-name comparison:
+/// a SigV4 field (`X-Amz-Credential`, a query-protocol `Action`) is a name a client spells
+/// literally, and its value is wanted as written.
+///
+/// # Readers still comparing the name as written
+///
+/// Several service crates read a query-bound member by comparing the name as written and
+/// then decoding only the value (`grep -rn 'query_parameter(query' services/*/src` is the
+/// authority); among them
+/// `services/service-com-amazonaws-chimesdkmediapipelines-chimesdkmediapipelinesservice/src/service/authorization.rs`
+/// and
+/// `services/service-com-amazonaws-athena-amazonathena/src/service/notebook_editor.rs`.
+/// Those are to be MIGRATED onto this function by the change that owns their service's
+/// issues; nothing new should inline the rule again.
+#[must_use]
+pub fn bound_query_parameter(query: &str, member: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (smithy_server_runtime::percent_decode(name) == member)
+            .then(|| smithy_server_runtime::percent_decode(value))
+    })
+}
+
 /// The claim rule for a service whose signing name is SHARED and whose peers' modelled
 /// path spaces OVERLAP: the request's resolved routing key names this endpoint, and this
 /// service's own model binds a route for the request.
@@ -2370,6 +2410,57 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: segment {index} of {path:?} expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// A query-bound member is read the way the protocol's deserializer binds one: the
+    /// parameter NAME decoded before it is compared, the value decoded too, and the first
+    /// binding of that decoded name winning.
+    #[test]
+    fn a_query_bound_member_is_read_as_the_deserializer_binds_it() {
+        // (case, query string, expected value)
+        let rows: [(&str, &str, Option<&str>); 14] = [
+            ("the name as written", "channelArn=arn:aws:x", Some("arn:aws:x")),
+            (
+                "an escaped value, as an SDK writes one",
+                "channelArn=arn%3Aaws%3Ax%2Fy",
+                Some("arn:aws:x/y"),
+            ),
+            ("one letter of the name escaped", "channelAr%6E=arn:aws:x", Some("arn:aws:x")),
+            ("that escape in lower-case hex", "channelAr%6e=arn:aws:x", Some("arn:aws:x")),
+            ("the first letter escaped", "%63hannelArn=arn:aws:x", Some("arn:aws:x")),
+            (
+                "every letter of the name escaped",
+                "%63%68%61%6E%6E%65%6C%41%72%6E=arn:aws:x",
+                Some("arn:aws:x"),
+            ),
+            (
+                "among other parameters",
+                "externalId=x&channelAr%6E=arn:aws:x&other=y",
+                Some("arn:aws:x"),
+            ),
+            (
+                "the first binding of the decoded name wins",
+                "channelAr%6E=first&channelArn=second",
+                Some("first"),
+            ),
+            ("bound with no value", "channelArn=", Some("")),
+            ("bound as a bare key", "channelArn", Some("")),
+            ("an escaped bare key", "channelAr%6E", Some("")),
+            // The decoded name is another one, so such a query binds nothing for this member.
+            ("an escape decoding to another name", "channelAr%6D=arn:aws:x", None),
+            ("a malformed escape, left as written", "channelAr%6=arn:aws:x", None),
+            ("no parameter of that name", "externalId=x", None),
+        ];
+
+        for (case, query, expected) in rows {
+            let actual = bound_query_parameter(query, "channelArn");
+            assert_eq!(
+                actual.as_deref(),
+                expected,
+                "case {case:?}: reading channelArn out of {query:?} expected {expected:?}, \
+                 got {actual:?}"
             );
         }
     }

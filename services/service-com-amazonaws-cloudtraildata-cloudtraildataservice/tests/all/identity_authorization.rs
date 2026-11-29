@@ -533,6 +533,240 @@ async fn an_allow_is_scoped_to_the_channel_it_names() {
     }
 }
 
+/// One way a request can write the query that binds `channelArn`, where `{bound}` stands
+/// for the channel the request BINDS and `{other}` for a channel it carries but does not.
+///
+/// A query-bound member's NAME is matched DECODED, as one
+/// `application/x-www-form-urlencoded` component, and the FIRST pair binding that name
+/// carries the member's value. So an escape in the name resolves before the match, an
+/// escape resolving to another name binds nothing for this member, and a malformed escape
+/// stands for the characters it is written with.
+struct BoundQuery {
+    case: &'static str,
+    /// The query string as the request line writes it.
+    written: &'static str,
+}
+
+/// The queries below, with the two channels written in.
+fn query_of(row: &BoundQuery, bound: &str, other: &str) -> String {
+    row.written
+        .replace("{bound}", bound)
+        .replace("{other}", other)
+}
+
+/// Ways of writing one request's query that bind the SAME channel, well past the spelling
+/// the issue cited: the plain name alone and twice, an escape at the end of the name, at its
+/// start, in lower-case hex and over every letter, with the escaped spelling before and
+/// after the plain one and with another parameter between them, plus the three spellings
+/// that bind nothing at all for this member and so leave the plain one binding.
+///
+/// Every row carries the parameter name as written at least once, because the framework
+/// routes a REST request by the `@required` query bindings its route declares compared as
+/// the request line writes them (see the test below for a request that does not).
+fn bound_queries() -> Vec<BoundQuery> {
+    vec![
+        BoundQuery {
+            case: "the name as written, and nothing else",
+            written: "channelArn={bound}",
+        },
+        BoundQuery {
+            case: "the plain name twice",
+            written: "channelArn={bound}&channelArn={other}",
+        },
+        BoundQuery {
+            case: "an escaped name first, the plain one second (%6E is `n`)",
+            written: "channelAr%6E={bound}&channelArn={other}",
+        },
+        BoundQuery {
+            case: "the plain name first, an escaped one second",
+            written: "channelArn={bound}&channelAr%6E={other}",
+        },
+        BoundQuery {
+            case: "that escape in lower-case hex, first",
+            written: "channelAr%6e={bound}&channelArn={other}",
+        },
+        BoundQuery {
+            case: "the first letter escaped, first (%63 is `c`)",
+            written: "%63hannelArn={bound}&channelArn={other}",
+        },
+        BoundQuery {
+            case: "every letter of the name escaped, first",
+            written: "%63%68%61%6E%6E%65%6C%41%72%6E={bound}&channelArn={other}",
+        },
+        BoundQuery {
+            case: "another parameter between the two spellings",
+            written: "channelAr%6E={bound}&externalId=ingest-probe&channelArn={other}",
+        },
+        BoundQuery {
+            case: "a name whose escape resolves to another member (%6D is `m`)",
+            written: "channelAr%6D={other}&channelArn={bound}",
+        },
+        BoundQuery {
+            case: "a name carrying a malformed escape",
+            written: "channelAr%6={other}&channelArn={bound}",
+        },
+        BoundQuery {
+            case: "the same letters of the name in another case",
+            written: "channelarn={other}&channelArn={bound}",
+        },
+    ]
+}
+
+/// A policy granting every action of this service on every resource, with an explicit DENY
+/// of this operation's action scoped to `resource` alone: the position in which the channel
+/// the gate reads off the request is what decides the call.
+fn allow_every_resource_but_deny_on(resource: &str) -> Value {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            { "Effect": "Allow", "Action": format!("{ACTION_PREFIX}:*"), "Resource": "*" },
+            { "Effect": "Deny", "Action": ACTION, "Resource": resource },
+        ]
+    })
+}
+
+/// THE RULE: the resource the gate judges is the channel reference the request BINDS, bound
+/// the way the protocol's own deserializer binds a query-bound member — the parameter name
+/// matched DECODED, the first pair binding it winning — so the gate and the handler cannot
+/// read one request as naming two different channels, whatever spelling the client wrote
+/// that name in.
+///
+/// Every row writes a query that binds one channel and carries another, and is judged under
+/// three documents: a grant scoped to the channel it binds SERVES it and the events land in
+/// THAT channel's log; a grant scoped to the other channel refuses it, naming the channel it
+/// binds; and an explicit deny scoped to the channel it binds refuses it as well and stores
+/// nothing — so neither a grant nor a deny can be read for a channel the request does not
+/// bind.
+#[tokio::test]
+async fn the_gate_judges_the_channel_the_deserializer_binds() {
+    let bound = channel_arn("5e6f7081-92a3-44b5-86c7-d8e9f0a1b2c3");
+    let other = channel_arn("6f708192-a3b4-45c6-97d8-e9f0a1b2c3d4");
+    // (case suffix, the document in force, what the request then meets)
+    let documents: [(&str, Value, Option<Refusal>); 3] = [
+        (
+            "an allow scoped to the channel it binds",
+            allow_on(&bound),
+            None,
+        ),
+        (
+            "an allow scoped to the other channel",
+            allow_on(&other),
+            Some(Refusal::DefaultDeny),
+        ),
+        (
+            "a deny scoped to the channel it binds",
+            allow_every_resource_but_deny_on(&bound),
+            Some(Refusal::ExplicitDeny),
+        ),
+    ];
+
+    for (document_case, document, refused) in documents {
+        for row in bound_queries() {
+            let case = format!("{} / {document_case}", row.case);
+            // A fresh engine per row: no row can pass on another's write.
+            let harness = Harness::new();
+            given_session(harness.engine());
+            given_role_policy(harness.engine(), Some(&document));
+            for channel in [&bound, &other] {
+                harness.register(Channel::from_arn(channel, "Custom").expect("a channel ARN"));
+            }
+
+            let reply = harness
+                .put_with_query(
+                    SESSION_KEY_ID,
+                    &query_of(&row, &bound, &other),
+                    &[ev("evt-1", GOOD_EVENT)],
+                )
+                .await;
+            let ingested = harness.ingest_log(&bound);
+            let elsewhere = harness.ingest_log(&other);
+
+            match refused {
+                None => {
+                    assert_eq!(
+                        reply.status, 200,
+                        "case {case:?}: the grant covers the channel this request binds, got \
+                         {} with body {}",
+                        reply.status, reply.body
+                    );
+                    assert_eq!(
+                        ingested.len(),
+                        1,
+                        "case {case:?}: the event must be ingested into the channel the \
+                         request binds, got {ingested:?}"
+                    );
+                }
+                Some(refusal) => {
+                    assert_refused(&case, &reply, &session_arn(), &bound, refusal);
+                    assert!(
+                        ingested.is_empty(),
+                        "case {case:?}: a refused call must persist nothing, got {ingested:?}"
+                    );
+                }
+            }
+            assert!(
+                elsewhere.is_empty(),
+                "case {case:?}: nothing may be ingested into the channel the request does \
+                 not bind, got {elsewhere:?}"
+            );
+        }
+    }
+}
+
+/// WHERE this service's rule stops: a REST request is routed by its method, its path and
+/// the `@required` query bindings the route declares, each compared as the request line
+/// writes it — so a request that writes the name of this operation's required query member
+/// ONLY with an escape names no route of this service, reaches no operation of it, and
+/// stores nothing whatever the caller's policies say.
+///
+/// That routing decision is the FRAMEWORK's, taken before anything of this crate runs, and
+/// what this test records is the framework's behaviour as it stands, NOT what the model
+/// binds: the operation's `@http` URI carries no query literal, so the service being
+/// emulated would route such a request and bind the member once the name is decoded. The
+/// rows are here so the parity rule above is not read as a claim about such a request, and
+/// the caller is granted every action so nothing of the decision can explain the answer.
+#[tokio::test]
+async fn a_request_naming_the_required_member_only_escaped_reaches_no_operation() {
+    let arn = channel_arn("708192a3-b4c5-46d7-98e9-f0a1b2c3d4e5");
+    // (case, the parameter name as the request line writes it)
+    let rows: [(&str, &str); 3] = [
+        ("the last letter escaped (%6E is `n`)", "channelAr%6E"),
+        ("the first letter escaped (%63 is `c`)", "%63hannelArn"),
+        (
+            "every letter of the name escaped",
+            "%63%68%61%6E%6E%65%6C%41%72%6E",
+        ),
+    ];
+
+    for (case, written) in rows {
+        let harness = Harness::new();
+        given_session(harness.engine());
+        given_role_policy(harness.engine(), Some(&allow(json!("*"))));
+        harness.register(Channel::from_arn(&arn, "Custom").expect("a channel ARN"));
+
+        let reply = harness
+            .put_with_query(
+                SESSION_KEY_ID,
+                &format!("{written}={arn}"),
+                &[ev("evt-1", GOOD_EVENT)],
+            )
+            .await;
+        assert_eq!(
+            (reply.status, reply.error_code().as_str()),
+            (501, "NotImplemented"),
+            "case {case:?}: such a request names no route of this service, got {} with body \
+             {}",
+            reply.status,
+            reply.body
+        );
+        assert!(
+            harness.ingest_log(&arn).is_empty(),
+            "case {case:?}: a request that reaches no operation must persist nothing, got {:?}",
+            harness.ingest_log(&arn)
+        );
+    }
+}
+
 /// RULE: the gate is about the caller's policies and nothing else — the identical call,
 /// once the action is granted, is ingested and shows up in the channel's log; and the
 /// decision is re-read per request, so revoking the grant refuses the very call it served.

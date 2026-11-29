@@ -294,6 +294,24 @@ impl Harness {
         .await
     }
 
+    /// The same call with the request's QUERY STRING written verbatim.
+    ///
+    /// `put_as` spells the query the way an SDK does (`channelArn=<value>`), so a case about
+    /// how the request LINE binds this operation's query members — a parameter name carrying
+    /// a percent-escape, a member bound twice — hands the query over as text instead.
+    /// Everything else about the request is the same.
+    pub async fn put_with_query(&self, access_key_id: &str, query: &str, events: &[Ev]) -> Reply {
+        let body = serde_json::json!({
+            "auditEvents": events.iter().map(Ev::to_json).collect::<Vec<_>>(),
+        });
+        self.dispatch(
+            access_key_id,
+            &format!("/PutAuditEvents?{query}"),
+            serde_json::to_vec(&body).expect("serialize the request body"),
+        )
+        .await
+    }
+
     /// The same call with the request body written VERBATIM.
     ///
     /// `put_as` renders the batch from [`Ev`] values, so a case about a body this service's
