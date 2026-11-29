@@ -12,8 +12,11 @@
 //! nothing, so a caller cannot change another caller's answer by reading. For
 //! the requested month it sums the Support-eligible usage, Reserved Instance
 //! and Savings Plan spend of every account of the caller's consolidated
-//! billing family that was subscribed to Enterprise Support, charges that total
-//! by the effective pricing plan — the greater of the plan's monthly minimum
+//! billing family that was subscribed to Enterprise Support — counting of the
+//! Reserved Instance and Savings Plan fees only what the contract's two
+//! treatment methods include, since the `None` method excludes that fee class
+//! from Support-eligible spend — charges that total by the effective pricing
+//! plan — the greater of the plan's monthly minimum
 //! and what its tiers price the total at, less the plan discount — reports the
 //! percentage the charge works out to, and allocates the caller's own share of
 //! it by the contract's allocation method.
@@ -293,6 +296,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `totalSupportEligibleSpend`. The payer's own spend is accumulated
         // beside them, because it is what its share of the total charge is
         // allocated from.
+        //
+        // Which of a bill's Reserved Instance and Savings Plan fees count as
+        // Support-eligible spend is the CONTRACT's to decide: its two treatment
+        // methods are "the method used to include [those] fees in the
+        // Enterprise Support charge calculation", and the `None` method
+        // excludes that fee class from Support-eligible spend altogether. So
+        // every fee total here — and the charge priced from their sum — is what
+        // the stored methods include of the month's stored fee spend, which is
+        // the same decision `GetEnterpriseSupportContractDetails` reports.
+        let contract = &state.enterprise_support_contract;
         let mut usage_spend_minor = 0_i64;
         let mut reserved_instance_spend_minor = 0_i64;
         let mut savings_plan_spend_minor = 0_i64;
@@ -303,13 +316,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state.enterprise_support_spend_for_month(&payer_account_id, &input.billing_month)
         {
             usage_spend_minor = usage_spend_minor.saturating_add(spend.usage_basis_minor());
-            reserved_instance_spend_minor =
-                reserved_instance_spend_minor.saturating_add(spend.reserved_instance_spend_minor);
-            savings_plan_spend_minor =
-                savings_plan_spend_minor.saturating_add(spend.savings_plan_spend_minor);
+            reserved_instance_spend_minor = reserved_instance_spend_minor
+                .saturating_add(contract.support_eligible_reserved_instance_spend_minor(spend));
+            savings_plan_spend_minor = savings_plan_spend_minor
+                .saturating_add(contract.support_eligible_savings_plan_spend_minor(spend));
             if spend.account_id == payer_account_id {
                 payer_spend_minor =
-                    payer_spend_minor.saturating_add(spend.total_support_eligible_spend_minor());
+                    payer_spend_minor.saturating_add(contract.support_eligible_spend_minor(spend));
             }
             // "When false, the charge amount is finalized": the month's charge
             // is an estimate while any bill it is computed from still is.

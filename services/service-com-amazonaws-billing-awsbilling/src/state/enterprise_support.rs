@@ -449,6 +449,68 @@ impl Default for EnterpriseSupportContract {
 }
 
 impl EnterpriseSupportContract {
+    /// Whether a treatment method includes the fee class it is set for in
+    /// Support-eligible spend.
+    ///
+    /// The model gives [`SUPPORT_TREATMENT_NONE`] as "RI fees excluded from
+    /// Support-eligible spend", and its Savings Plans twin as "Savings Plan
+    /// fees excluded from Support-eligible spend" (the member docs quoted on
+    /// [`SUPPORT_TREATMENT_NONE`]); every other documented method INCLUDES
+    /// those fees and differs only in which month a fee falls in. A stored
+    /// [`SupportEligibleSpend`] record holds one billing month's Reserved
+    /// Instance and Savings Plan spend, which is the [`SUPPORT_TREATMENT_UPFRONT`]
+    /// reading of the fees that month, so under any method that includes them
+    /// the month's whole stored fee spend is Support-eligible, and under `None`
+    /// none of it is.
+    pub fn treatment_includes_fees(method: &str) -> bool {
+        method != SUPPORT_TREATMENT_NONE
+    }
+
+    /// The part of one account-month's Reserved Instance spend that is
+    /// Support-eligible under this contract's
+    /// `supportReservedInstanceTreatmentMethod`
+    /// ([`Self::treatment_includes_fees`]).
+    pub fn support_eligible_reserved_instance_spend_minor(
+        &self,
+        spend: &SupportEligibleSpend,
+    ) -> i64 {
+        if Self::treatment_includes_fees(&self.reserved_instance_treatment_method) {
+            spend.reserved_instance_spend_minor
+        } else {
+            0
+        }
+    }
+
+    /// The part of one account-month's Savings Plan spend that is
+    /// Support-eligible under this contract's
+    /// `supportSavingsPlansTreatmentMethod`
+    /// ([`Self::treatment_includes_fees`]).
+    pub fn support_eligible_savings_plan_spend_minor(&self, spend: &SupportEligibleSpend) -> i64 {
+        if Self::treatment_includes_fees(&self.savings_plans_treatment_method) {
+            spend.savings_plan_spend_minor
+        } else {
+            0
+        }
+    }
+
+    /// One account-month's whole Support-eligible spend under this contract:
+    /// its usage basis, plus whichever of its Reserved Instance and Savings
+    /// Plan fees the contract's two treatment methods include.
+    ///
+    /// The `GetEnterpriseSupportChargeSummary` output documents its
+    /// `totalSupportEligibleSpend` as including "eligible spend from usage of
+    /// Amazon Web Services, Reserved Instances, and Savings Plans", and the two
+    /// treatment methods are what decide whether a fee class is eligible at
+    /// all — so every read that prices or reports the profile's spend takes it
+    /// from here and none of them can disagree with the methods
+    /// `GetEnterpriseSupportContractDetails` reports.
+    pub fn support_eligible_spend_minor(&self, spend: &SupportEligibleSpend) -> i64 {
+        spend
+            .usage_basis_minor()
+            .saturating_add(self.support_eligible_reserved_instance_spend_minor(spend))
+            .saturating_add(self.support_eligible_savings_plan_spend_minor(spend))
+    }
+
     /// The plan a billing period is priced by — the most recently effective of
     /// the plans in effect anywhere in the half-open period
     /// `from_secs..to_secs` ([`EnterpriseSupportPricingPlan::covers_period`]),

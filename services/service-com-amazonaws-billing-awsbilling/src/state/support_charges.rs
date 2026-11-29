@@ -124,7 +124,10 @@ pub struct SupportEligibleSpend {
     /// them beside usage and Savings Plan spend), and not for a Business
     /// Support charge, whose `totalSupportEligibleSpend` the model documents as
     /// spend "from usage of Amazon Web Services". So the bill holds them and
-    /// each reader takes the part its own charge is computed from.
+    /// each reader takes the part its own charge is computed from — for the
+    /// Enterprise Support profile, the part its contract's treatment method
+    /// includes
+    /// ([`super::EnterpriseSupportContract::support_eligible_reserved_instance_spend_minor`]).
     pub reserved_instance_spend_minor: i64,
     /// The Support-eligible Savings Plan spend on the account's bill, in minor
     /// units of [`SupportEligibleSpend::currency_code`] — Support-eligible for
@@ -190,19 +193,6 @@ impl SupportEligibleSpend {
             })
     }
 
-    /// The account's whole Support-eligible spend for the month: its usage
-    /// basis, its Reserved Instance spend and its Savings Plan spend.
-    ///
-    /// The `GetEnterpriseSupportChargeSummary` output documents its
-    /// `totalSupportEligibleSpend` as including "eligible spend from usage of
-    /// Amazon Web Services, Reserved Instances, and Savings Plans", which is
-    /// exactly these three parts. Saturating, for the same reason
-    /// [`Self::usage_basis_minor`] is.
-    pub fn total_support_eligible_spend_minor(&self) -> i64 {
-        self.usage_basis_minor()
-            .saturating_add(self.reserved_instance_spend_minor)
-            .saturating_add(self.savings_plan_spend_minor)
-    }
 }
 
 impl ComAmazonawsBillingAwsbillingState {

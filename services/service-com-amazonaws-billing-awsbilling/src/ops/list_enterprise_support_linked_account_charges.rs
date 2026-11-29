@@ -12,7 +12,10 @@
 //! a billing month in the past it walks the records of the caller's
 //! consolidated billing family that were subscribed to Enterprise Support,
 //! reports each account's Support-eligible spend and the parts of it that are
-//! Reserved Instance, Savings Plan and per-service spend, counts how much of
+//! Reserved Instance, Savings Plan and per-service spend — counting of the
+//! Reserved Instance and Savings Plan fees only what the contract's two
+//! treatment methods include, since the `None` method excludes that fee class
+//! from Support-eligible spend — counts how much of
 //! the billing period the account was subscribed for from the intervals in
 //! [`crate::state::ComAmazonawsBillingAwsbillingState::enterprise_support_linked_accounts`],
 //! and prorates the account's spend by that share of the period — filtered to
@@ -283,6 +286,12 @@ fn time_period((begin_secs, end_secs): (i64, i64)) -> EnterpriseSupportTimePerio
 /// periods that overlap are one stretch of time and never count a second of the
 /// period twice — and `proratedTotalSupportEligibleSpend` is the account's
 /// spend in that share of the period.
+///
+/// The Reserved Instance and Savings Plan fees on the bill are Support-eligible
+/// only as far as the Enterprise Support contract's two treatment methods
+/// include them, the rule the profile's charge summary prices by, so the
+/// per-account breakdown and the profile total cannot disagree about which fees
+/// are eligible.
 fn linked_account_charge(
     state: &crate::state::ComAmazonawsBillingAwsbillingState,
     payer_account_id: &str,
@@ -297,7 +306,8 @@ fn linked_account_charge(
     let billable_seconds = subscription_windows
         .as_deref()
         .map_or(total_seconds, covered_seconds);
-    let total_spend_minor = spend.total_support_eligible_spend_minor();
+    let contract = &state.enterprise_support_contract;
+    let total_spend_minor = contract.support_eligible_spend_minor(spend);
 
     LinkedAccountCharge {
         account_id: spend.account_id.clone(),
@@ -317,9 +327,11 @@ fn linked_account_charge(
         subscription_time_periods: subscription_windows
             .map(|windows| windows.into_iter().map(time_period).collect()),
         total_support_eligible_reserved_instance_spend: Some(amount(
-            spend.reserved_instance_spend_minor,
+            contract.support_eligible_reserved_instance_spend_minor(spend),
         )),
-        total_support_eligible_savings_plan_spend: Some(amount(spend.savings_plan_spend_minor)),
+        total_support_eligible_savings_plan_spend: Some(amount(
+            contract.support_eligible_savings_plan_spend_minor(spend),
+        )),
         support_eligible_spend_by_service: Some(
             spend
                 .by_service
