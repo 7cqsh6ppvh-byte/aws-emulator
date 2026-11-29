@@ -47,8 +47,9 @@ use crate::image_set_copy::{copy_image_set, get_image_set, information, seed_ima
 /// The service's constant text for a data store it does not hold.
 const DATASTORE_NOT_FOUND: &str = "Datastore resource is not found.";
 
-/// The service's constant text for an image set a data store does not hold.
-const IMAGE_SET_NOT_FOUND: &str = "ImageSet resource is not found.";
+/// The service's one sentence for an image set a data store does not hold — AWS's text,
+/// which covers an absent image set and an absent version of one alike.
+const IMAGE_SET_NOT_FOUND: &str = "Requested ImageSet resource or its version does not exist.";
 
 /// How far out a retirement's due instant is pushed so an image set stays in the phase it
 /// has already reached for the whole of a case. Long enough that no scheduling hiccup can

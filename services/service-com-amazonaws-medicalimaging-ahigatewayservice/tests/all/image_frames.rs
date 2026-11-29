@@ -58,8 +58,9 @@ const SEEDED_WORKFLOW_STATUS: ImageSetWorkflowStatus = ImageSetWorkflowStatus::I
 /// The service's constant text for an image frame no image set holds pixel data under.
 const IMAGE_FRAME_NOT_FOUND: &str = "ImageFrame resource is not found.";
 
-/// The service's constant text for an image set a data store does not hold.
-const IMAGE_SET_NOT_FOUND: &str = "ImageSet resource is not found.";
+/// The service's one sentence for an image set a data store does not hold — AWS's text,
+/// which covers an absent image set and an absent version of one alike.
+const IMAGE_SET_NOT_FOUND: &str = "Requested ImageSet resource or its version does not exist.";
 
 /// The service's constant text for a data store it does not hold.
 const DATASTORE_NOT_FOUND: &str = "Datastore resource is not found.";

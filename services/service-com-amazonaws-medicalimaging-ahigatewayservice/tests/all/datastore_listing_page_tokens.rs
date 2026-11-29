@@ -19,7 +19,7 @@
 use serde_json::Value;
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    DATASTORE_ACTIVATION_DELAY, INVALID_NEXT_TOKEN_MESSAGE,
+    invalid_page_token_message, DATASTORE_ACTIVATION_DELAY,
 };
 
 use crate::datastore_lifecycle::{Answer, Emulator, SETTLE_MULTIPLE};
@@ -193,7 +193,7 @@ async fn a_list_datastores_token_is_a_position_only_in_the_region_that_minted_it
         );
         assert_eq!(
             refused.string(&["message"]),
-            INVALID_NEXT_TOKEN_MESSAGE,
+            invalid_page_token_message("ListDatastores", &token),
             "case {row:?}: expected the service's invalid-token sentence, got {refused:?}"
         );
         assert!(

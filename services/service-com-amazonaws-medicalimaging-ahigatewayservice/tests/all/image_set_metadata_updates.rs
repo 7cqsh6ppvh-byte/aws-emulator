@@ -32,16 +32,15 @@
 //! same `ImageSet::new` / `ImageFrame` the handlers use, and then asserts only over the
 //! wire.
 
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::ops::types::DICOMTags;
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
     image_set_arn, service_state, ImageFrame, ImageSet, ImageSetState, ImageSetWorkflowStatus,
-    DATASTORE_NOT_FOUND_MESSAGE, IMAGE_SET_NOT_FOUND_MESSAGE, IMAGE_SET_NOT_UPDATABLE_MESSAGE,
-    IMAGE_SET_UPDATE_DELAY, IMAGE_SET_VERSION_CONFLICT_MESSAGE,
-    IMAGE_SET_VERSION_NOT_FOUND_MESSAGE, MAX_IMAGE_SET_EXTRA_ATTRIBUTES,
+    DATASTORE_NOT_FOUND_MESSAGE, IMAGE_SET_NOT_ACTIVE_MESSAGE, IMAGE_SET_NOT_FOUND_MESSAGE,
+    IMAGE_SET_UPDATE_DELAY, IMAGE_SET_VERSION_NOT_LATEST_MESSAGE, MAX_IMAGE_SET_EXTRA_ATTRIBUTES,
 };
 
 use crate::datastore_lifecycle::{unheld_id, Answer, Emulator, SETTLE_MULTIPLE};
@@ -217,15 +216,39 @@ pub(crate) fn at(document: &Value, path: &[&str]) -> Value {
     cursor.clone()
 }
 
-/// Read the whole document of `image_set_id` back.
+/// How long a poll waits for a change the CLOCK owes before giving up. Generous on
+/// purpose: it bounds a hung emulator rather than the span this service promises, so a
+/// loaded host cannot fail a case that is only slow.
+const POLL_DEADLINE: Duration = Duration::from_secs(120);
+
+/// How long a poll waits between looks.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Read the whole document of `image_set_id` back, once the image set is serving one.
+///
+/// An accepted update leaves the image set `LOCKED` until the clock lands it `ACTIVE`
+/// again, and an image set that is not `ACTIVE` serves no metadata document at all — so
+/// this LOOKS AGAIN until the read is answered, bounded by [`POLL_DEADLINE`], rather than
+/// waiting a fixed span: what a case asserts is the document, not how fast the host ran.
 pub(crate) async fn read_document(
     emulator: &Emulator,
     datastore_id: &str,
     image_set_id: &str,
     case: &str,
 ) -> Value {
-    let answer = get_metadata(emulator, datastore_id, image_set_id).await;
-    document(&answer, case)
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let answer = get_metadata(emulator, datastore_id, image_set_id).await;
+        if answer.status == 200 {
+            return document(&answer, case);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the image set to serve its document within \
+             {POLL_DEADLINE:?}, last answer {answer:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -648,9 +671,9 @@ fn refusal_cases() -> Vec<RefusalCase> {
         RefusalCase {
             case: "a latestVersion that is not the image set's latest",
             wrong: Wrong::StaleVersion("2"),
-            expected_status: 409,
-            expected_code: "ConflictException",
-            expected_message: Some(IMAGE_SET_VERSION_CONFLICT_MESSAGE),
+            expected_status: 404,
+            expected_code: "ResourceNotFoundException",
+            expected_message: Some(IMAGE_SET_VERSION_NOT_LATEST_MESSAGE),
         },
         RefusalCase {
             case: "a data store this emulator does not hold",
@@ -778,7 +801,7 @@ fn refusal_cases() -> Vec<RefusalCase> {
             wrong: Wrong::RevertUnheld("9"),
             expected_status: 404,
             expected_code: "ResourceNotFoundException",
-            expected_message: Some(IMAGE_SET_VERSION_NOT_FOUND_MESSAGE),
+            expected_message: Some(IMAGE_SET_NOT_FOUND_MESSAGE),
         },
         RefusalCase {
             case: "a revert to the image set's own latest version",
@@ -1008,21 +1031,34 @@ async fn an_update_in_flight_locks_the_image_set_against_another() {
     );
     assert_eq!(
         second.string(&["message"]),
-        IMAGE_SET_NOT_UPDATABLE_MESSAGE,
+        IMAGE_SET_NOT_ACTIVE_MESSAGE,
         "an update while one is in flight: expected the not-updatable sentence, got {second:?}"
     );
 
-    // Once the clock has settled the first update, the image set takes another.
-    tokio::time::sleep(SETTLE_MULTIPLE * IMAGE_SET_UPDATE_DELAY).await;
-    let third = update_metadata(
-        &emulator,
-        &datastore_id,
-        &image_set_id,
-        "2",
-        dicom_updates(Some(&document), None),
-        &[],
-    )
-    .await;
+    // Once the clock has settled the first update, the image set takes another: looked
+    // for in a loop rather than waited out, so the case turns on the condition and not on
+    // how fast the host runs.
+    let deadline = Instant::now() + POLL_DEADLINE;
+    let third = loop {
+        let answer = update_metadata(
+            &emulator,
+            &datastore_id,
+            &image_set_id,
+            "2",
+            dicom_updates(Some(&document), None),
+            &[],
+        )
+        .await;
+        if answer.status == 200 {
+            break answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "an update after the first settled: expected the image set to take another \
+             within {POLL_DEADLINE:?}, last answer {answer:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     assert_eq!(
         third.status, 200,
         "an update after the first settled: expected HTTP 200, got {third:?}"

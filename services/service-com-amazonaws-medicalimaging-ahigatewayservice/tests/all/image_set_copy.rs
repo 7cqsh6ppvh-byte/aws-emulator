@@ -676,8 +676,8 @@ fn refusal_cases() -> Vec<RefusalCase> {
             source: Named::Held,
             claimed_source_version: "1",
             destination: None,
-            expected_status: 409,
-            expected_code: "ConflictException",
+            expected_status: 404,
+            expected_code: "ResourceNotFoundException",
         },
         RefusalCase {
             case: "a source version one ABOVE the latest",
@@ -685,8 +685,8 @@ fn refusal_cases() -> Vec<RefusalCase> {
             source: Named::Held,
             claimed_source_version: "3",
             destination: None,
-            expected_status: 409,
-            expected_code: "ConflictException",
+            expected_status: 404,
+            expected_code: "ResourceNotFoundException",
         },
         RefusalCase {
             case: "a source version far past the latest",
@@ -694,8 +694,8 @@ fn refusal_cases() -> Vec<RefusalCase> {
             source: Named::Held,
             claimed_source_version: "4096",
             destination: None,
-            expected_status: 409,
-            expected_code: "ConflictException",
+            expected_status: 404,
+            expected_code: "ResourceNotFoundException",
         },
         RefusalCase {
             case: "a destination version below the destination's latest",
@@ -703,8 +703,8 @@ fn refusal_cases() -> Vec<RefusalCase> {
             source: Named::Held,
             claimed_source_version: "2",
             destination: Some((Named::Held, "1")),
-            expected_status: 409,
-            expected_code: "ConflictException",
+            expected_status: 404,
+            expected_code: "ResourceNotFoundException",
         },
         RefusalCase {
             case: "a destination version above the destination's latest",
@@ -712,8 +712,8 @@ fn refusal_cases() -> Vec<RefusalCase> {
             source: Named::Held,
             claimed_source_version: "2",
             destination: Some((Named::Held, "3")),
-            expected_status: 409,
-            expected_code: "ConflictException",
+            expected_status: 404,
+            expected_code: "ResourceNotFoundException",
         },
     ]
 }

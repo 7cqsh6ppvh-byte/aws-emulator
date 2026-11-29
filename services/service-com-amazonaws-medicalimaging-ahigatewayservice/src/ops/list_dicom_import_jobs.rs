@@ -174,14 +174,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is this service's own opaque handle, marked with the data store AND
         // the status filter the position belongs to; only one this service minted for
         // THAT collection can be honoured, and anything else is a client error rather
-        // than an empty page. The refusal is the service's FIXED sentence: it does not
-        // vary with the token, so it reveals nothing about how a real one is built.
+        // than an empty page. The refusal names THIS operation's token namespace and the
+        // wrapping schema the supplied token claims
+        // ([`crate::state::invalid_page_token_message`]).
         let resume_from = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
                 decode_page_token(&input.datastore_id, status_filter, token).ok_or_else(|| {
                     ListDICOMImportJobsErrorModeled::ValidationException(ValidationException {
-                        message: crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                        message: crate::state::invalid_page_token_message(
+                            <Self as smithy_server_runtime::Operation>::NAME,
+                            token,
+                        ),
                     })
                 })?,
             ),

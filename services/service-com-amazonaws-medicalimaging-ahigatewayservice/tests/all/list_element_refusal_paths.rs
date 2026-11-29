@@ -126,6 +126,11 @@ fn sound_filter() -> Value {
 /// One filter whose `values` member cannot be evaluated, by constraint class. Each class
 /// is one the handler checks itself past the boundary validator
 /// (`src/ops/search_image_sets.rs`), so each exercises the refusal path under test.
+///
+/// The ARITY of a `BETWEEN` filter is not one of them: the service words that one with its
+/// own fixed sentence, which names no member path at all
+/// (`crate::relational_refusal_values` pins it), so it states no element position to assert
+/// here.
 fn unevaluable_filters() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -134,10 +139,6 @@ fn unevaluable_filters() -> Vec<(&'static str, Value)> {
                 "operator": "EQUAL",
                 "values": [{ "DICOMPatientId": "PID-1" }, { "DICOMPatientId": "PID-2" }],
             }),
-        ),
-        (
-            "BETWEEN given one bound",
-            json!({ "operator": "BETWEEN", "values": [{ "createdAt": 1_767_225_600.0 }] }),
         ),
         (
             "BETWEEN over an attribute that is not a date or a time",

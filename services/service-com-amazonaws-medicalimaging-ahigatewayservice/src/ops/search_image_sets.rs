@@ -211,15 +211,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is this service's own opaque handle, marked with the data store, the
         // ORDER and the FILTERS the position belongs to; only one this service minted for
         // that collection can be honoured, and anything else is a client error rather
-        // than an empty page. The refusal is the service's FIXED sentence: it does not
-        // vary with the token, so it reveals nothing about how a real one is built.
+        // than an empty page. The refusal names THIS operation's token namespace and the
+        // wrapping schema the supplied token claims
+        // ([`crate::state::invalid_page_token_message`]).
         let filters_marker = page_token_filters_segment(&predicates);
         let resume_from = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
                 sort.decode_page_token(&input.datastore_id, &filters_marker, token)
                     .ok_or_else(|| {
-                        invalid_request(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string())
+                        invalid_request(crate::state::invalid_page_token_message(
+                            <Self as smithy_server_runtime::Operation>::NAME,
+                            token,
+                        ))
                     })?,
             ),
         };
@@ -668,6 +672,15 @@ fn instant_canonical(key: (i64, u32)) -> String {
     format!("{}.{}", key.0, key.1)
 }
 
+/// The text `SearchImageSets` refuses a `BETWEEN` filter that does not carry exactly two
+/// values with.
+///
+/// AWS's own sentence for the arity of the operator, and the whole of it is fixed text: it
+/// names neither the filter's position in `searchCriteria.filters` nor anything the
+/// request carried, because what it states is how many values the operator takes rather
+/// than a constraint the model puts on one member.
+const BETWEEN_ARITY_MESSAGE: &str = "Two values need to be provided for operator BETWEEN.";
+
 /// One filter, as the comparison it stands for.
 #[derive(Debug, Clone)]
 enum Predicate {
@@ -702,13 +715,14 @@ impl Predicate {
                 Ok(Self::Equal(value.clone()))
             }
             "BETWEEN" => {
-                // "All date range queries must be input as (lowerBound, upperBound)".
+                // "All date range queries must be input as (lowerBound, upperBound)", and
+                // a range carries exactly those two values — which this service refuses
+                // with its own fixed sentence naming the operator and how many values it
+                // needs, rather than through the constraint-clause envelope: the arity of
+                // an operator is a rule of the FILTER rather than a constraint the model
+                // puts on the list member ([`BETWEEN_ARITY_MESSAGE`]).
                 let [lower, upper] = filter.values.as_slice() else {
-                    return Err(crate::state::handler_requirement_error(
-                        &values_path,
-                        None,
-                        "Member must hold a lower bound and an upper bound when the operator is BETWEEN",
-                    ));
+                    return Err(BETWEEN_ARITY_MESSAGE.to_string());
                 };
                 let range = RangeFilter::new(lower, upper).ok_or_else(|| {
                     crate::state::handler_requirement_error(

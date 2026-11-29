@@ -60,6 +60,9 @@ fn carried(key: &str, study: &str, series: &str, sop: &str) -> ScannedObject {
             pixel_description: PixelDescription::default(),
             series_number_text: None,
             pixel_data: Some(vec![1, 2, 3, 4]),
+            // These rows are about the job's own output manifest, so no frame is measured
+            // or encoded here.
+            frame_metadata: None,
         }),
         skipped: None,
     }
@@ -80,6 +83,7 @@ fn unplaceable(key: &str) -> ScannedObject {
             pixel_description: PixelDescription::default(),
             series_number_text: None,
             pixel_data: None,
+            frame_metadata: None,
         }),
         skipped: None,
     }

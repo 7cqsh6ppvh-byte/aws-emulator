@@ -26,7 +26,9 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::ops::types::JOB_STATUS_VALUES;
-use service_com_amazonaws_medicalimaging_ahigatewayservice::state::IMPORT_JOB_COMPLETION_DELAY;
+use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
+    invalid_page_token_message, IMPORT_JOB_COMPLETION_DELAY,
+};
 
 use crate::datastore_lifecycle::{Answer, Emulator, SETTLE_MULTIPLE};
 
@@ -36,10 +38,6 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/ImportRole";
 
 /// The service's constant text for a data store it does not hold.
 const DATASTORE_NOT_FOUND: &str = "Datastore resource is not found.";
-
-/// The service's fixed sentence for a `nextToken` it did not issue.
-const INVALID_NEXT_TOKEN: &str =
-    "Failed to perform requested operation due to invalid NextToken. Please try again.";
 
 /// A well-formed `DatastoreId` (`^[0-9a-z]{32}$`) no create in this suite mints.
 fn unheld_datastore_id() -> String {
@@ -581,7 +579,7 @@ struct RefusalCase {
     datastore_id: String,
     status: u16,
     error_code: &'static str,
-    message: Option<&'static str>,
+    message: Option<String>,
 }
 
 /// RULE: a listing whose data store the emulator does not hold is refused with
@@ -631,7 +629,7 @@ async fn unknown_datastores_and_malformed_listing_inputs_are_refused() {
             datastore_id: unheld_datastore_id(),
             status: 404,
             error_code: "ResourceNotFoundException",
-            message: Some(DATASTORE_NOT_FOUND),
+            message: Some(DATASTORE_NOT_FOUND.to_string()),
         },
         RefusalCase {
             case: "a 31-character data store id",
@@ -679,7 +677,12 @@ async fn unknown_datastores_and_malformed_listing_inputs_are_refused() {
             datastore_id: known.clone(),
             status: 400,
             error_code: "ValidationException",
-            message: Some(INVALID_NEXT_TOKEN),
+            // `-` is outside the base64 alphabet, so the token carries no payload to
+            // read a schema out of and the refusal states zero.
+            message: Some(invalid_page_token_message(
+                "ListDICOMImportJobs",
+                "not-a-token",
+            )),
         },
         RefusalCase {
             // Well-formed hex that decodes to UTF-8 but carries no marker of this
@@ -689,7 +692,7 @@ async fn unknown_datastores_and_malformed_listing_inputs_are_refused() {
             datastore_id: known.clone(),
             status: 400,
             error_code: "ValidationException",
-            message: Some(INVALID_NEXT_TOKEN),
+            message: Some(invalid_page_token_message("ListDICOMImportJobs", "6161")),
         },
         RefusalCase {
             case: "a nextToken issued for another data store's jobs",
@@ -697,7 +700,10 @@ async fn unknown_datastores_and_malformed_listing_inputs_are_refused() {
             datastore_id: known.clone(),
             status: 400,
             error_code: "ValidationException",
-            message: Some(INVALID_NEXT_TOKEN),
+            message: Some(invalid_page_token_message(
+                "ListDICOMImportJobs",
+                &other_token,
+            )),
         },
     ];
 
@@ -713,9 +719,9 @@ async fn unknown_datastores_and_malformed_listing_inputs_are_refused() {
             "case {:?}: expected error code {:?}, got {answer:?}",
             row.case, row.error_code
         );
-        if let Some(expected) = row.message {
+        if let Some(expected) = &row.message {
             assert_eq!(
-                answer.string(&["message"]),
+                &answer.string(&["message"]),
                 expected,
                 "case {:?}: expected message {expected:?}, got {answer:?}",
                 row.case

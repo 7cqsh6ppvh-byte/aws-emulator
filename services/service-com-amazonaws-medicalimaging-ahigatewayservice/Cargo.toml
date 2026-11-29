@@ -23,6 +23,9 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 # Encodes/decodes the opaque `nextToken` ListDatastores hands out.
 hex = { workspace = true }
+# Reads the wrapping schema out of the base64 payload of a `nextToken` a caller supplied,
+# which the refusal of a token this service did not issue names.
+base64 = "0.22"
 # Digests the canonical text of a search's filters into its page-token marker, so the
 # marker's length does not grow with the filters the request carries.
 sha2 = { workspace = true }
@@ -51,6 +54,10 @@ flate2 = "1"
 # The CRC32 checksum the aggregated metadata document reports for an image frame's pixel
 # data, from a maintained codec rather than a table written here.
 crc32fast = "1"
+# The JPEG 2000 codec an image frame's pixel data is stored and served in — a maintained,
+# pure-Rust implementation, so a frame is encoded by a codec rather than by bytes written
+# here.
+openjp2 = { version = "0.7", default-features = false, features = ["image"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -58,6 +65,11 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # `sha2` is a regular dependency above (the search page-token marker's filter digest),
 # which the test targets can use too, so it is not repeated here.
+# Declares one module per `tests/all/<name>.rs` suite, so a new suite needs no `mod` line.
+automod = { workspace = true }
+# DECODES the JPEG 2000 file `GetImageFrame` serves, so a suite can prove the samples a
+# frame was imported with survive the encode the import performed.
+openjp2 = { version = "0.7", default-features = false, features = ["image"] }
 
 [lints]
 workspace = true

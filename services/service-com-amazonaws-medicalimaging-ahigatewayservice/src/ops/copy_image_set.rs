@@ -595,9 +595,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         if source.latest_version_id() != information.source_image_set.latest_version_id {
-            return Err(CopyImageSetErrorModeled::ConflictException(ConflictException {
-                message: crate::state::IMAGE_SET_VERSION_CONFLICT_MESSAGE.to_string(),
-            })
+            // A version that is not the image set's latest is one the service holds no
+            // latest of: the NOT-FOUND class (404), by the rule
+            // [`crate::state::IMAGE_SET_VERSION_NOT_LATEST_MESSAGE`] states, which
+            // `UpdateImageSetMetadata` applies to its own `latestVersionId` too.
+            return Err(CopyImageSetErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::IMAGE_SET_VERSION_NOT_LATEST_MESSAGE.to_string(),
+                },
+            )
             .into());
         }
         if source.latest_version.image_set_state != ImageSetState::Active {
@@ -658,9 +664,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
                 if held.latest_version_id() != destination.latest_version_id {
-                    return Err(CopyImageSetErrorModeled::ConflictException(ConflictException {
-                        message: crate::state::IMAGE_SET_VERSION_CONFLICT_MESSAGE.to_string(),
-                    })
+                    return Err(CopyImageSetErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::IMAGE_SET_VERSION_NOT_LATEST_MESSAGE
+                                .to_string(),
+                        },
+                    )
                     .into());
                 }
                 if held.latest_version.image_set_state != ImageSetState::Active {

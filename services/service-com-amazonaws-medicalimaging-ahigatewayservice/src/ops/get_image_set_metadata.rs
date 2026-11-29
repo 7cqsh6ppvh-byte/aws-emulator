@@ -31,6 +31,13 @@
 //! in, nor applies one it does not name, so a client decodes the blob from the response
 //! alone.
 //!
+//! A metadata document is served only for an image set that has settled into `ACTIVE`:
+//! one still `LOCKED` by a copy or an update in flight is holding content that action has
+//! not finished writing, so the read is refused with the modelled `ConflictException`
+//! (409) rather than answered with a document describing neither the content the image
+//! set held nor the content it is about to hold
+//! ([`crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE`]).
+//!
 //! `version` names ONE version of the image set, and the document reports the DICOM
 //! attributes THAT version holds: the latest version's are the attributes the image set
 //! holds now, and an earlier version's are the snapshot taken when a later version
@@ -610,16 +617,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A metadata document describes the content the image set holds, so the image set
+        // has to have settled into `ACTIVE` before one can be served: one still `LOCKED`
+        // by a copy or an update in flight holds content the action has not finished
+        // writing, and a document aggregated from it would describe neither what the image
+        // set held nor what it is about to hold. That is the inconsistent state the
+        // modelled `ConflictException` (HTTP 409) reports, by the rule the sibling
+        // operations on an image set's content already apply
+        // ([`crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE`]).
+        if image_set.latest_version.image_set_state != crate::state::ImageSetState::Active {
+            return Err(GetImageSetMetadataErrorModeled::ConflictException(
+                ConflictException {
+                    message: crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
         // `version` names ONE version of the image set, and the attributes aggregated
         // below are the ones THAT version holds: the latest version's are the image set's
         // own, an earlier version's the snapshot taken when it was superseded. A version
         // this image set does not hold holds no attributes to read, so it is absent rather
-        // than invalid; naming no version reads the latest.
+        // than invalid — in the same words an absent image set is, which is one sentence
+        // for both ([`crate::state::IMAGE_SET_NOT_FOUND_MESSAGE`]); naming no version
+        // reads the latest.
         let attributes = match &input.version_id {
             Some(version_id) => image_set.attributes_of_version(version_id).ok_or_else(|| {
                 GetImageSetMetadataErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::IMAGE_SET_VERSION_NOT_FOUND_MESSAGE.to_string(),
+                        message: crate::state::IMAGE_SET_NOT_FOUND_MESSAGE.to_string(),
                     },
                 )
             })?,

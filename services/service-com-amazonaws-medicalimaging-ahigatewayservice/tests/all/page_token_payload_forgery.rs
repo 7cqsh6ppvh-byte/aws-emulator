@@ -9,9 +9,10 @@
 //! that part can hold, and the identifier that breaks a sort-key tie one of the
 //! identifiers the service MINTS (32 lowercase hex characters). A payload carrying
 //! anything else is a position this service never handed out and is refused with
-//! `ValidationException` (HTTP 400) and the service's fixed invalid-token sentence,
-//! never honoured as a resume point: a resume at a key no record holds walks past the
-//! record the real token named, which the caller would then never see.
+//! `ValidationException` (HTTP 400) and the service's pagination-token sentence, naming
+//! the operation and the wrapping schema the supplied token claims, never honoured as a
+//! resume point: a resume at a key no record holds walks past the record the real token
+//! named, which the caller would then never see.
 //!
 //! Every paginated listing whose token carries a tie-breaking identifier is covered:
 //! `ListDatastores` and `ListDICOMImportJobs` (whose tokens carry an instant and an id)
@@ -32,7 +33,7 @@
 
 use serde_json::json;
 
-use service_com_amazonaws_medicalimaging_ahigatewayservice::state::INVALID_NEXT_TOKEN_MESSAGE;
+use service_com_amazonaws_medicalimaging_ahigatewayservice::state::invalid_page_token_message;
 
 use crate::datastore_lifecycle::{Answer, Emulator};
 use crate::image_set_copy::seed_image_set_in_hierarchy;
@@ -284,9 +285,10 @@ async fn seeded() -> (Emulator, Vec<Listing>) {
     )
 }
 
-/// Assert that `answer` is this service's refusal of a token it did not issue: HTTP 400,
-/// `ValidationException`, the fixed sentence, and no page beside it.
-fn assert_refused(case: &str, listing: &Listing, answer: &Answer) {
+/// Assert that `answer` is this service's refusal of the token `token` it did not issue:
+/// HTTP 400, `ValidationException`, the sentence naming the operation and the wrapping
+/// schema the token claims, and no page beside it.
+fn assert_refused(case: &str, listing: &Listing, token: &str, answer: &Answer) {
     assert_eq!(
         answer.status, 400,
         "case {case:?}: expected HTTP 400 for a payload this service never wrote, got {answer:?}"
@@ -297,8 +299,8 @@ fn assert_refused(case: &str, listing: &Listing, answer: &Answer) {
     );
     assert_eq!(
         answer.string(&["message"]),
-        INVALID_NEXT_TOKEN_MESSAGE,
-        "case {case:?}: expected the service's fixed invalid-token sentence, got {answer:?}"
+        invalid_page_token_message(listing.label(), token),
+        "case {case:?}: expected the service's pagination-token sentence, got {answer:?}"
     );
     assert!(
         answer.field(&[listing.list_member()]).is_null(),
@@ -310,8 +312,9 @@ fn assert_refused(case: &str, listing: &Listing, answer: &Answer) {
 /// service writes one — every number a plain run of ASCII digits inside the range that
 /// part holds, the tie-breaking identifier one of the 32-hex-character identifiers the
 /// service mints — so a token whose payload carries anything else is refused with
-/// `ValidationException` (HTTP 400) and the fixed invalid-token sentence rather than
-/// resumed from, which is what stops a walk from being sent past a record it never served.
+/// `ValidationException` (HTTP 400) and the service's pagination-token sentence rather
+/// than resumed from, which is what stops a walk from being sent past a record it never
+/// served.
 #[tokio::test]
 async fn a_forged_token_payload_is_refused_rather_than_resumed_from() {
     let (emulator, listings) = seeded().await;
@@ -362,7 +365,7 @@ async fn a_forged_token_payload_is_refused_rather_than_resumed_from() {
             let answer = listing
                 .page(&emulator, &format!("maxResults=1&nextToken={forged}"))
                 .await;
-            assert_refused(&case, listing, &answer);
+            assert_refused(&case, listing, &forged, &answer);
         }
 
         // The controls. The unedited token still resumes the walk at the record after the

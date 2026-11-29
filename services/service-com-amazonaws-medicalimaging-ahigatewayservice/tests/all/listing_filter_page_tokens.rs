@@ -34,8 +34,8 @@ use service_com_amazonaws_medicalimaging_ahigatewayservice::ops::types::{
     DATASTORE_STATUS_VALUES, JOB_STATUS_VALUES,
 };
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    service_state, DatastoreStatus, JobStatus, DATASTORE_ACTIVATION_DELAY,
-    INVALID_NEXT_TOKEN_MESSAGE,
+    invalid_page_token_message, service_state, DatastoreStatus, JobStatus,
+    DATASTORE_ACTIVATION_DELAY,
 };
 
 use crate::datastore_lifecycle::{Answer, Emulator, SETTLE_MULTIPLE};
@@ -77,10 +77,11 @@ fn filter_axis(catalog: &'static [&'static str]) -> Vec<Option<&'static str>> {
         .collect()
 }
 
-/// Assert that `answer` is this service's refusal of a token that is not a position in
-/// the walk the request asked for: HTTP 400, `ValidationException`, the fixed sentence,
-/// and NO page beside it.
-fn assert_refused(case: &str, answer: &Answer, list: &str) {
+/// Assert that `answer` is this service's refusal of the token `token`, which is not a
+/// position in the walk the request asked for: HTTP 400, `ValidationException`, the
+/// sentence naming `operation` and the wrapping schema the token claims, and NO page
+/// beside it.
+fn assert_refused(case: &str, operation: &str, token: &str, answer: &Answer, list: &str) {
     assert_eq!(
         answer.status, 400,
         "case {case}: expected HTTP 400 for a token minted under another filter, got {answer:?}"
@@ -91,8 +92,8 @@ fn assert_refused(case: &str, answer: &Answer, list: &str) {
     );
     assert_eq!(
         answer.string(&["message"]),
-        INVALID_NEXT_TOKEN_MESSAGE,
-        "case {case}: expected the service's fixed invalid-token sentence, got {answer:?}"
+        invalid_page_token_message(operation, token),
+        "case {case}: expected the service's pagination-token sentence, got {answer:?}"
     );
     assert!(
         answer.field(&[list]).is_null(),
@@ -228,7 +229,7 @@ async fn a_datastore_listing_token_is_a_position_only_under_the_filter_that_mint
                      got {answer:?}"
                 );
             } else {
-                assert_refused(&case, &answer, "datastoreSummaries");
+                assert_refused(&case, "ListDatastores", &token, &answer, "datastoreSummaries");
             }
         }
     }
@@ -417,7 +418,7 @@ async fn an_import_job_listing_token_is_a_position_only_under_the_filter_that_mi
                 );
             } else {
                 // `jobSummaries` is `@required`, so a refusal carries no list at all.
-                assert_refused(&case, &answer, "jobSummaries");
+                assert_refused(&case, "ListDICOMImportJobs", &token, &answer, "jobSummaries");
             }
         }
     }
@@ -664,7 +665,13 @@ async fn a_search_token_is_a_position_only_under_the_filters_that_minted_it() {
             } else {
                 // `imageSetsMetadataSummaries` is `@required`, so a refusal carries no
                 // result list at all.
-                assert_refused(&case, &answer, "imageSetsMetadataSummaries");
+                assert_refused(
+                    &case,
+                    "SearchImageSets",
+                    &token,
+                    &answer,
+                    "imageSetsMetadataSummaries",
+                );
             }
         }
     }

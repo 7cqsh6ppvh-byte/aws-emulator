@@ -86,6 +86,10 @@ pub use dicom_import::*;
 mod dicom_instance;
 pub use dicom_instance::*;
 
+/// The JPEG 2000 file an image frame's pixel data is stored and served as.
+mod image_frame_codec;
+pub use image_frame_codec::*;
+
 /// What a modelled `DICOMTags` member may HOLD — the constraints the model declares on it,
 /// applied by every writer of one.
 mod modelled_attribute;
@@ -383,14 +387,14 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 //    [`IMPORT_JOB_NOT_FOUND_MESSAGE`]) — including on the ARN-keyed tagging routes,
 //    whose lookup reports the absent kind rather than the ARN it was named by
 //    ([`MissingResource`]).
-// 2. A continuation token this service did not issue is refused with ONE fixed
-//    sentence that does not vary with the token supplied
-//    ([`INVALID_NEXT_TOKEN_MESSAGE`]).
+// 2. A continuation token this service did not issue is refused with the sentence that
+//    names the OPERATION whose token namespace it failed in and the wrapping schema read
+//    out of the token itself ([`invalid_page_token_message`]).
 // 3. An input-constraint violation is stated in the AWS envelope over the framework's
 //    own clauses, with every `@pattern` quoted WITHOUT the anchors the model spells it
 //    with — and with the rejected value withheld for the members this service does not
 //    reflect ([`constraint_clause`], [`VALUE_WITHHOLDING_MEMBERS`],
-//    [`validation_envelope`]).
+//    [`URI_BOUND_MEMBERS`], [`validation_envelope`]).
 //
 // A malformed resource ARN is NOT one of them: the ARN parse runs before constraint
 // validation, so `crate::service` answers it with the modelled `BadRequestException`
@@ -422,27 +426,34 @@ pub const DATASTORE_NOT_FOUND_MESSAGE: &str = "Datastore resource is not found."
 pub const IMPORT_JOB_NOT_FOUND_MESSAGE: &str = "ImportJob resource is not found.";
 
 /// The text this service answers a request naming an image set a data store does not
-/// hold with — the resource KIND, by the same rule as [`DATASTORE_NOT_FOUND_MESSAGE`],
-/// with no identifier from the request in it.
-pub const IMAGE_SET_NOT_FOUND_MESSAGE: &str = "ImageSet resource is not found.";
+/// hold, or a VERSION of an image set it has never reached, with.
+///
+/// AWS's own sentence for both: ONE sentence covers the absent image set and the absent
+/// version, so the refusal does not reveal which of the two the service decided on — and
+/// it interpolates nothing from the request, by the same rule as
+/// [`DATASTORE_NOT_FOUND_MESSAGE`].
+pub const IMAGE_SET_NOT_FOUND_MESSAGE: &str =
+    "Requested ImageSet resource or its version does not exist.";
 
-/// The text this service answers a request naming a VERSION of an image set it holds no
-/// such version of with. Stated by kind, like [`IMAGE_SET_NOT_FOUND_MESSAGE`].
-pub const IMAGE_SET_VERSION_NOT_FOUND_MESSAGE: &str =
-    "ImageSet version resource is not found.";
+/// The text this service refuses a request whose `latestVersionId` is not the image set's
+/// current latest version with.
+///
+/// AWS's own sentence, and AWS puts the case in the NOT-FOUND class (HTTP 404
+/// `ResourceNotFoundException`) rather than the conflict class: the version the caller
+/// named is one the image set no longer has a latest of, and no retry will make that
+/// identifier the latest again. The whole sentence is fixed text — it interpolates
+/// neither the version supplied nor the one the image set is really on.
+pub const IMAGE_SET_VERSION_NOT_LATEST_MESSAGE: &str =
+    "Requested version(s) of ImageSet(s) is not the latest.";
 
-/// The text this service refuses a copy whose caller named a version that is no longer
-/// the image set's latest with. A `latestVersionId` is an optimistic-concurrency check:
-/// a stale one means the caller's view of the image set is out of date, which is what
-/// `ConflictException` (HTTP 409) reports. Constant, echoing neither version.
-pub const IMAGE_SET_VERSION_CONFLICT_MESSAGE: &str =
-    "The latest image set version identifier provided does not match the image set's latest version.";
-
-/// The text this service refuses a copy of (or into) an image set that is not `ACTIVE`
-/// with — one still `LOCKED` by a copy in flight, or already `DELETED`. Constant, and
-/// stated by rule rather than by which image set it was.
-pub const IMAGE_SET_NOT_ACTIVE_MESSAGE: &str =
-    "The image set is not in the ACTIVE state, so it cannot take part in a copy.";
+/// The text this service refuses a call on an image set that is not in the `ACTIVE` state
+/// with — one still `LOCKED` by a copy or an update in flight.
+///
+/// AWS's own sentence, and ONE sentence for every operation that requires the state:
+/// reading the metadata, copying from or into the image set, and updating its metadata all
+/// state the same rule. The whole of it is fixed text, naming neither the image set nor
+/// the state it was in.
+pub const IMAGE_SET_NOT_ACTIVE_MESSAGE: &str = "Requested ImageSet is not in ACTIVE state.";
 
 /// The text this service refuses a DELETE of an image set that is `LOCKED` by work
 /// already in flight (a copy) with. A delete admitted mid-copy would leave the copy and
@@ -452,15 +463,6 @@ pub const IMAGE_SET_NOT_ACTIVE_MESSAGE: &str =
 /// idempotent.
 pub const IMAGE_SET_NOT_DELETABLE_MESSAGE: &str =
     "The image set is locked by an action already in flight, so it cannot be deleted.";
-
-/// The text this service refuses a METADATA UPDATE of an image set that cannot take one
-/// with — one that is not `ACTIVE`, or one an action already in flight is holding. An
-/// update admitted there would leave that action and the update disagreeing about the
-/// image set, which is what `ConflictException` (HTTP 409) reports. Constant, and stated
-/// by rule rather than by which image set it was, like [`IMAGE_SET_NOT_ACTIVE_MESSAGE`]
-/// one operation across.
-pub const IMAGE_SET_NOT_UPDATABLE_MESSAGE: &str =
-    "The image set is not in the ACTIVE state, so its metadata cannot be updated.";
 
 /// The text this service refuses a copy into an image set whose patient, study or series
 /// level DICOM metadata disagrees with the copied content's, where the request did not ask
@@ -570,11 +572,73 @@ pub const DATASTORE_STILL_HOLDS_IMAGE_SETS_MESSAGE: &str =
 /// tier a new one is created in.
 pub const DEFAULT_STORAGE_TIER: &str = "FREQUENT_ACCESS";
 
-/// The text this service refuses a `nextToken` it did not issue with — fixed, and
-/// independent of the token supplied, so the refusal reveals nothing about how a real
-/// token is built.
-pub const INVALID_NEXT_TOKEN_MESSAGE: &str =
-    "Failed to perform requested operation due to invalid NextToken. Please try again.";
+/// The fixed halves of the sentence this service refuses a `nextToken` it did not issue
+/// with: the operation whose token namespace the cursor failed in, and the WRAPPING SCHEMA
+/// it read out of the token — the big-endian SIGNED 16-bit integer the first two bytes of
+/// the decoded token spell.
+///
+/// A page token is base64 over a payload that opens with that schema number, so a token
+/// this service never minted is one whose payload is wrapped in a schema it does not know,
+/// and the refusal states exactly that: which operation's cursor namespace the token failed
+/// in (variable, from the request) and which schema it claimed (variable, from the token).
+/// Nothing else of the token reaches the message.
+const PAGE_TOKEN_EXCEPTION_PREFIX: &str = "Pagination token exception in operation '";
+const PAGE_TOKEN_SCHEMA_INFIX: &str = "': invalid payload wrapping schema ";
+
+/// The text `operation` refuses the `nextToken` `token` with.
+///
+/// Lives here, like the token codec below, because every paginated listing refuses a token
+/// it did not issue the one way: `operation` is the one thing that varies between them, so
+/// a listing passes its own name and the sentence is spelled once.
+pub fn invalid_page_token_message(operation: &str, token: &str) -> String {
+    format!(
+        "{PAGE_TOKEN_EXCEPTION_PREFIX}{operation}{PAGE_TOKEN_SCHEMA_INFIX}{}",
+        page_token_wrapping_schema(token)
+    )
+}
+
+/// How many bytes of a pagination token's payload carry the schema its body is wrapped in.
+const PAGE_TOKEN_SCHEMA_BYTES: usize = 2;
+
+/// The wrapping schema `token` claims: its leading [`PAGE_TOKEN_SCHEMA_BYTES`] payload
+/// bytes read as a big-endian SIGNED integer, so the number a caller sees is a function of
+/// the token it submitted and of nothing else.
+///
+/// Bytes the decoding does not yield are absent rather than assumed: a token carrying no
+/// readable payload at all, or fewer than two bytes of one, states the number its bytes
+/// spell, which for an empty payload is zero.
+fn page_token_wrapping_schema(token: &str) -> i32 {
+    let payload = page_token_payload(token);
+    let head = &payload[..payload.len().min(PAGE_TOKEN_SCHEMA_BYTES)];
+    let magnitude = head
+        .iter()
+        .fold(0_i32, |value, byte| (value << 8) | i32::from(*byte));
+    // Two's complement over the bytes that were actually read: the leading bit of the
+    // first of them is the sign.
+    match head.first() {
+        Some(leading) if leading & 0x80 != 0 => magnitude - (1_i32 << (8 * head.len())),
+        _ => magnitude,
+    }
+}
+
+/// The bytes `token` carries as a pagination token's payload: its base64 decoding with
+/// padding optional and trailing bits ignored, or no bytes at all when the value is not
+/// base64 and so carries no payload to read.
+///
+/// This is the refusal's own reading of a value a CLIENT submitted, not the reading of a
+/// token this service minted — the tokens it mints are hex ([`encode_page_token`]), and
+/// one it minted never reaches this refusal.
+fn page_token_payload(token: &str) -> Vec<u8> {
+    use ::base64::Engine as _;
+
+    static PAYLOAD_BASE64: ::base64::engine::GeneralPurpose = ::base64::engine::GeneralPurpose::new(
+        &::base64::alphabet::STANDARD,
+        ::base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(::base64::engine::DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    PAYLOAD_BASE64.decode(token).unwrap_or_default()
+}
 
 /// The words that join a constraint clause's subject to its requirement. The framework
 /// renders `Value '<v>' at '<path>'` before it and the requirement after it, so it is
@@ -592,14 +656,15 @@ const CONSTRAINT_SEPARATOR: &str = " failed to satisfy constraint: ";
 ///   spells it with. AWS advertises the expression a value must satisfy, not the
 ///   anchoring that makes the match total, and a client reconstructing the advertised
 ///   pattern from the message must get the one the service really emits.
-/// * a violation on one of [`VALUE_WITHHOLDING_MEMBERS`] (or a DICOM attribute) is
-///   stated as `<path> failed to satisfy constraint: <requirement>`, with no value at
-///   all: this service does not reflect free text a caller composed, a key reference or
-///   patient detail back into an error body. Every other member — including one that
-///   names another AWS resource — keeps the echoed value. Both forms are in the
-///   recorded corpus, from the same operation: the clauses about the data store's name
-///   and its KMS key carry no value where the one about the authorizer's function ARN
-///   does. See [`withholds_value`].
+/// * a violation on one of [`VALUE_WITHHOLDING_MEMBERS`] or [`URI_BOUND_MEMBERS`] (or a
+///   DICOM attribute) is stated as `<path> failed to satisfy constraint: <requirement>`,
+///   with no value at all: this service does not reflect the address a request was made
+///   to, free text a caller composed, a storage location, a key reference or patient
+///   detail back into an error body. Every other member — including one that names
+///   another AWS resource — keeps the echoed value. Both forms are in the recorded
+///   corpus, from the same operation: the clauses about the data store's name and its KMS
+///   key carry no value where the one about the authorizer's function ARN does. See
+///   [`withholds_value`].
 ///
 /// The framework's clause is split at its LAST separator, and a `@pattern` is replaced
 /// in the requirement half only: the echoed value precedes it and is caller-controlled,
@@ -660,6 +725,11 @@ pub fn constraint_requirement(kind: ViolationKind) -> String {
 /// * `datastoreName` and `jobName` carry a caller-chosen NAME: free text a caller
 ///   composed, which in a clinical service can carry patient detail.
 /// * `kmsKeyArn` names an encryption key, which is credential-adjacent.
+/// * `inputS3Uri` and `outputS3Uri` carry a caller-composed storage LOCATION — a bucket
+///   and a prefix of the caller's own account, which the recorded corpus keeps out of the
+///   refusal: the clause about an `inputS3Uri` outside its `@pattern` names the member and
+///   nothing else, where this service would otherwise reflect a whole URL the request sent
+///   back into an error body.
 /// * `copiableAttributes` carries a caller-composed JSON document naming the SOP
 ///   instances a copy takes, which the model marks `@sensitive`
 ///   (`smithy_query(query="shape",shape="MetadataCopies")`) — the model itself saying
@@ -669,45 +739,53 @@ pub fn constraint_requirement(kind: ViolationKind) -> String {
 ///   (`smithy_query(query="shape",shape="DICOMUpdates")`): both target `DICOMAttribute`,
 ///   so a document of patient detail is never reproduced in an error body.
 ///
-/// A member that names another AWS resource (`lambdaAuthorizerArn`, `dataAccessRoleArn`)
-/// is in neither class and keeps its echoed value — which is what the recorded corpus
-/// shows: the clauses about the data store's name and its KMS key carry no value where
-/// the one about the authorizer's function ARN carries it. The resource IDENTIFIERS the
-/// request URI carries are their own class, keyed on the whole validation path rather
-/// than on the member name ([`URI_LABEL_MEMBERS`]).
+/// A member that names another AWS resource (`lambdaAuthorizerArn`, `dataAccessRoleArn`),
+/// and the idempotency token a caller chooses for its own call (`clientToken`), are in
+/// neither class and keep their echoed value — which is what the recorded corpus shows:
+/// the clauses about the data store's name and its KMS key carry no value where the one
+/// about the authorizer's function ARN carries it. The members the request URI binds are
+/// their own class, keyed on the whole validation path rather than on the member name
+/// ([`URI_BOUND_MEMBERS`]).
 const VALUE_WITHHOLDING_MEMBERS: &[&str] = &[
     "datastorename",
     "jobname",
     "kmskeyarn",
+    "inputs3uri",
+    "outputs3uri",
     "copiableattributes",
     "updatableattributes",
     "removableattributes",
 ];
 
-/// The input members this service's model binds to the request URI's PATH
-/// (`@httpLabel`), in the same lowercased spelling — the resource identifiers a request
-/// addresses a resource by.
+/// The input members this service's model binds to the request URI — its PATH
+/// (`@httpLabel`) and its QUERY STRING (`@httpQuery`) — in the same lowercased spelling:
+/// the address a request was made to rather than content a member of it held.
 ///
 /// A clause about one of them carries NO value: the recorded corpus words the refusal of
 /// a `datastoreId` outside its `@pattern` as `datastoreId failed to satisfy constraint:
-/// …`, with no `Value '<v>' at '<path>'` prefix — the rejected value is the URI the
-/// caller addressed the request to rather than something a member of the request held.
-/// Every `@httpLabel` of this service is listed (`smithy_query(query="digest")`:
-/// `datastoreId`, `imageSetId`, `sourceImageSetId`, `jobId`, and the `resourceArn` the
-/// tagging operations take), so the whole class is worded the one way rather than only
-/// the member the corpus happens to record.
+/// …`, and the refusal of a `versionId` outside its `@pattern` and of a `maxResults`
+/// outside its `@range` the same way, with no `Value '<v>' at '<path>'` prefix — the
+/// rejected value is part of the URI the caller addressed the request to rather than
+/// something a member of the request carried. Every member this service's model binds to
+/// the URI is listed (`smithy_query(query="digest")`: the `datastoreId`, `imageSetId`,
+/// `sourceImageSetId`, `jobId` and `resourceArn` labels, and the `versionId`, `maxResults`
+/// and `nextToken` query parameters), so the whole class is worded the one way rather than
+/// only the members the corpus happens to record.
 ///
 /// Matched on the WHOLE validation path, which is why this is a separate list from
-/// [`VALUE_WITHHOLDING_MEMBERS`]: an `@httpLabel` is always a top-level member of the
-/// input, while a member of a nested payload that shares its name
+/// [`VALUE_WITHHOLDING_MEMBERS`]: a member the URI binds is always a top-level member of
+/// the input, while a member of a nested payload that shares its name
 /// (`copyImageSetInformation.destinationImageSet.imageSetId`) is a value the request
 /// CARRIED, and keeps its echoed value.
-const URI_LABEL_MEMBERS: &[&str] = &[
+const URI_BOUND_MEMBERS: &[&str] = &[
     "datastoreid",
     "imagesetid",
     "sourceimagesetid",
     "jobid",
     "resourcearn",
+    "versionid",
+    "maxresults",
+    "nexttoken",
 ];
 
 /// The DICOM attribute members, in the same lowercased spelling. The model marks every
@@ -732,11 +810,11 @@ const SENSITIVE_DICOM_MEMBERS: &[&str] = &[
 ///
 /// Keyed on the MEMBER — the last segment of the validation path — never on what the
 /// caller sent: the same member withholds its value whatever the violation and whatever
-/// the value was. The resource identifiers the URI binds are keyed on the WHOLE path
-/// instead, for the reason [`URI_LABEL_MEMBERS`] states.
+/// the value was. The members the URI binds are keyed on the WHOLE path instead, for the
+/// reason [`URI_BOUND_MEMBERS`] states.
 fn withholds_value(path: &str) -> bool {
     let whole = path.to_ascii_lowercase();
-    if URI_LABEL_MEMBERS.contains(&whole.as_str()) {
+    if URI_BOUND_MEMBERS.contains(&whole.as_str()) {
         return true;
     }
     let member = path.rsplit('.').next().unwrap_or(path).to_ascii_lowercase();

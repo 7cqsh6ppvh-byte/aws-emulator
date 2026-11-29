@@ -188,11 +188,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // `version` names ONE version of the image set; without it the latest is
-        // reported. A version this image set does not hold is absent, not invalid.
+        // reported. A version this image set does not hold is absent, not invalid, and it
+        // is absent in exactly the words an absent image set is
+        // ([`crate::state::IMAGE_SET_NOT_FOUND_MESSAGE`]): one sentence covers the image
+        // set and its versions, so a refusal does not reveal which of the two was missing.
         let version = match &input.version_id {
             Some(version_id) => image_set.version(version_id).ok_or_else(|| {
                 GetImageSetErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: crate::state::IMAGE_SET_VERSION_NOT_FOUND_MESSAGE.to_string(),
+                    message: crate::state::IMAGE_SET_NOT_FOUND_MESSAGE.to_string(),
                 })
             })?,
             None => &image_set.latest_version,

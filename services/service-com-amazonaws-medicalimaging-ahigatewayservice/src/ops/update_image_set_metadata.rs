@@ -72,7 +72,7 @@
 //!
 //! The DATA STORE must have settled into `ACTIVE` too, and the image set must be `ACTIVE`
 //! with nothing else in flight: an update admitted beside another action would leave the
-//! two disagreeing about the image set ([`crate::state::IMAGE_SET_NOT_UPDATABLE_MESSAGE`]).
+//! two disagreeing about the image set ([`crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE`]).
 //!
 //! What one caller can accumulate here is bounded at both ends: the model caps each
 //! document at 30,000 bytes, the parser caps how deeply one may nest (which is what bounds
@@ -885,11 +885,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The optimistic-concurrency check, before the state check: a caller whose view of
-        // the image set is stale is told THAT, whatever the image set is doing now.
+        // the image set is stale is told THAT, whatever the image set is doing now. A
+        // version that is not the image set's latest is one the service holds no latest
+        // of, which is the NOT-FOUND class (404) rather than a conflict: no retry makes
+        // that identifier the latest again
+        // ([`crate::state::IMAGE_SET_VERSION_NOT_LATEST_MESSAGE`]).
         if image_set.latest_version_id() != input.latest_version_id {
-            return Err(UpdateImageSetMetadataErrorModeled::ConflictException(
-                ConflictException {
-                    message: crate::state::IMAGE_SET_VERSION_CONFLICT_MESSAGE.to_string(),
+            return Err(UpdateImageSetMetadataErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::IMAGE_SET_VERSION_NOT_LATEST_MESSAGE.to_string(),
                 },
             )
             .into());
@@ -897,7 +901,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !is_updatable(image_set) {
             return Err(UpdateImageSetMetadataErrorModeled::ConflictException(
                 ConflictException {
-                    message: crate::state::IMAGE_SET_NOT_UPDATABLE_MESSAGE.to_string(),
+                    message: crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE.to_string(),
                 },
             )
             .into());
@@ -927,8 +931,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .ok_or_else(|| {
                         UpdateImageSetMetadataErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException {
-                                message: crate::state::IMAGE_SET_VERSION_NOT_FOUND_MESSAGE
-                                    .to_string(),
+                                message: crate::state::IMAGE_SET_NOT_FOUND_MESSAGE.to_string(),
                             },
                         )
                     })?;
@@ -980,7 +983,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             if !is_updatable(other) {
                                 return Err(UpdateImageSetMetadataErrorModeled::ConflictException(
                                     ConflictException {
-                                        message: crate::state::IMAGE_SET_NOT_UPDATABLE_MESSAGE
+                                        message: crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE
                                             .to_string(),
                                     },
                                 )

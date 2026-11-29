@@ -48,8 +48,8 @@ use serde_json::Value;
 use service_com_amazonaws_medicalimaging_ahigatewayservice::ops::types::DICOMTags;
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
     image_set_arn, service_state, ImageFrame, ImageSet, ImageSetState, ImageSetWorkflowStatus,
-    DATASTORE_NOT_FOUND_MESSAGE, IMAGE_SET_COPY_DELAY, IMAGE_SET_NOT_FOUND_MESSAGE,
-    IMAGE_SET_VERSION_NOT_FOUND_MESSAGE,
+    DATASTORE_NOT_FOUND_MESSAGE, IMAGE_SET_COPY_DELAY, IMAGE_SET_NOT_ACTIVE_MESSAGE,
+    IMAGE_SET_NOT_FOUND_MESSAGE,
 };
 
 use crate::datastore_lifecycle::{Answer, Emulator, SETTLE_MULTIPLE};
@@ -652,21 +652,21 @@ fn refusal_cases() -> Vec<RefusalCase> {
             wrong: Wrong::Version("0"),
             expected_status: 404,
             expected_code: "ResourceNotFoundException",
-            expected_message: Some(IMAGE_SET_VERSION_NOT_FOUND_MESSAGE),
+            expected_message: Some(IMAGE_SET_NOT_FOUND_MESSAGE),
         },
         RefusalCase {
             case: "a version one past the latest",
             wrong: Wrong::Version("3"),
             expected_status: 404,
             expected_code: "ResourceNotFoundException",
-            expected_message: Some(IMAGE_SET_VERSION_NOT_FOUND_MESSAGE),
+            expected_message: Some(IMAGE_SET_NOT_FOUND_MESSAGE),
         },
         RefusalCase {
             case: "a version far past the latest",
             wrong: Wrong::Version("4096"),
             expected_status: 404,
             expected_code: "ResourceNotFoundException",
-            expected_message: Some(IMAGE_SET_VERSION_NOT_FOUND_MESSAGE),
+            expected_message: Some(IMAGE_SET_NOT_FOUND_MESSAGE),
         },
         RefusalCase {
             case: "a datastoreId one character short of the pattern",
@@ -916,22 +916,25 @@ async fn a_copy_delivers_the_document_its_source_aggregates() {
         );
         let destination_id = copied.string(&["destinationImageSetProperties", "imageSetId"]);
 
-        // Nothing has been delivered into the destination yet, so it aggregates no
-        // content: the document reports the hierarchy with no attribute and no series.
+        // The destination is still `LOCKED` by the copy in flight, so there is no document
+        // to serve: the read is refused with the service's not-ACTIVE conflict rather than
+        // answered with a document describing content the copy has not delivered.
         let in_flight =
             get_image_set_metadata(&emulator, &datastore_id, &destination_id, None).await;
-        let in_flight_document = document(&in_flight, case.case);
         assert_eq!(
-            in_flight_document["Patient"]["DICOM"],
-            Value::Object(serde_json::Map::new()),
-            "case {:?}: a copy in flight has delivered no patient attribute, got \
-             {in_flight_document:?}",
+            in_flight.status, 409,
+            "case {:?}: expected HTTP 409 while the copy is in flight, got {in_flight:?}",
             case.case
         );
         assert_eq!(
-            in_flight_document["Study"]["Series"],
-            Value::Object(serde_json::Map::new()),
-            "case {:?}: a copy in flight has delivered no series, got {in_flight_document:?}",
+            in_flight.error_code, "ConflictException",
+            "case {:?}: expected ConflictException, got {in_flight:?}",
+            case.case
+        );
+        assert_eq!(
+            in_flight.string(&["message"]),
+            IMAGE_SET_NOT_ACTIVE_MESSAGE,
+            "case {:?}: expected the not-ACTIVE sentence, got {in_flight:?}",
             case.case
         );
 

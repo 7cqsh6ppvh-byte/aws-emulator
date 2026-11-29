@@ -411,9 +411,10 @@ async fn a_promotion_that_also_names_a_destination_is_refused() {
         let expected_status = if case.claimed_destination_version == "2" {
             200
         } else {
-            // A destination version that is not the one held is the optimistic-
-            // concurrency conflict, which is a different refusal entirely.
-            409
+            // A destination version that is not the one held is a version the service
+            // holds no latest of, which is a different refusal entirely: the not-found
+            // class.
+            404
         };
         assert_eq!(
             without_promotion.status, expected_status,

@@ -131,6 +131,9 @@ fn instance(
         metadata: ImageSetInstance::default(),
         pixel_description: PixelDescription::default(),
         pixel_data,
+        // Nothing measured a raster here: the grouping rule these rows are about is
+        // decided before a frame is stored.
+        frame_metadata: None,
     }
 }
 

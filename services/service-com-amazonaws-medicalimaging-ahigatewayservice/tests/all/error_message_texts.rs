@@ -43,7 +43,7 @@ use service_com_amazonaws_medicalimaging_ahigatewayservice::ops::types::{
 };
 use service_com_amazonaws_medicalimaging_ahigatewayservice::scaffolded::Scaffolded;
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    enum_value_error, DATASTORE_DELETION_DELAY,
+    enum_value_error, invalid_page_token_message, DATASTORE_DELETION_DELAY,
 };
 use service_com_amazonaws_medicalimaging_ahigatewayservice::EmulatedService;
 
@@ -87,10 +87,6 @@ const ROLE_ARN_PATTERN: &str = r"arn:aws(-[^:]+)?:iam::[0-9]{12}:role/.+";
 /// `DatastoreId`'s `@pattern`, unanchored
 /// (`smithy_query(query="shape",shape="DatastoreId")`: `^[0-9a-z]{32}$`).
 const DATASTORE_ID_PATTERN: &str = r"[0-9a-z]{32}";
-
-/// The service's fixed invalid-`NextToken` sentence, as the wire corpus records it.
-const INVALID_NEXT_TOKEN: &str =
-    "Failed to perform requested operation due to invalid NextToken. Please try again.";
 
 /// The service's constant text for a data store it does not hold, as the wire corpus
 /// records it — identically from four different operations, which is what makes it a
@@ -185,8 +181,9 @@ fn envelope(clauses: &[String]) -> String {
 /// RULE: an input-constraint refusal is HTTP 400 `ValidationException` whose message is
 /// the AWS envelope `N validation error(s) detected: ` over one clause per violation,
 /// every `@pattern` requirement quoting the expression WITHOUT the model's `^` / `$`
-/// anchors — and a member carrying a caller-chosen NAME, an encryption-key reference or a
-/// resource identifier the request URI binds (`@httpLabel`) states its clause as
+/// anchors — and a member the request URI binds (an `@httpLabel` path label or an
+/// `@httpQuery` query parameter), or one carrying a caller-chosen NAME, a storage
+/// location or an encryption-key reference, states its clause as
 /// `<memberPath> failed to satisfy constraint: <requirement>`, withholding the rejected
 /// value that every other member's clause echoes.
 ///
@@ -346,10 +343,9 @@ async fn a_constraint_refusal_states_the_services_clause_for_every_member() {
             method: "GET",
             uri: "/datastore?maxResults=0".to_string(),
             body: None,
-            offending: String::new(),
-            withholds_value: false,
-            clauses: vec![clause_with_value(
-                "0",
+            offending: "0".to_string(),
+            withholds_value: true,
+            clauses: vec![clause(
                 "maxResults",
                 "Member must have value greater than or equal to 1",
             )],
@@ -359,10 +355,9 @@ async fn a_constraint_refusal_states_the_services_clause_for_every_member() {
             method: "GET",
             uri: "/datastore?maxResults=51".to_string(),
             body: None,
-            offending: String::new(),
-            withholds_value: false,
-            clauses: vec![clause_with_value(
-                "51",
+            offending: "51".to_string(),
+            withholds_value: true,
+            clauses: vec![clause(
                 "maxResults",
                 "Member must have value less than or equal to 50",
             )],
@@ -375,18 +370,13 @@ async fn a_constraint_refusal_states_the_services_clause_for_every_member() {
             uri: format!("/datastore?nextToken={over_long_token}"),
             body: None,
             offending: over_long_token.clone(),
-            withholds_value: false,
+            withholds_value: true,
             clauses: vec![
-                clause_with_value(
-                    &over_long_token,
+                clause(
                     "nextToken",
                     "Member must have length less than or equal to 8192",
                 ),
-                clause_with_value(
-                    &over_long_token,
-                    "nextToken",
-                    &pattern_requirement(NEXT_TOKEN_PATTERN),
-                ),
+                clause("nextToken", &pattern_requirement(NEXT_TOKEN_PATTERN)),
             ],
         },
         ClauseCase {
@@ -551,12 +541,15 @@ async fn two_violations_are_stated_in_the_plural_envelope() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. The invalid-NextToken sentence
+// 2. The pagination-token sentence
 // ---------------------------------------------------------------------------
 
 /// RULE: a `nextToken` this service did not issue is refused with HTTP 400
-/// `ValidationException` carrying one FIXED sentence, whatever the token was — and a
-/// token it DID issue is still honoured.
+/// `ValidationException` whose message names the OPERATION whose cursor namespace the
+/// token failed in and the wrapping schema the token itself claims — the unsigned
+/// big-endian 16-bit integer its first two base64-decoded bytes spell — and nothing else
+/// of the token; a token whose first bytes cannot be read at all claims no schema and gets
+/// the service's fixed sentence for that. A token it DID issue is still honoured.
 ///
 /// Rows span the token axis: not hex at all, odd-length hex, hex that decodes to text
 /// without this service's marker, a real token truncated, a real token's marker over a
@@ -631,9 +624,10 @@ async fn an_unissued_pagination_token_is_refused_with_the_services_fixed_text() 
             "case {case:?}: expected ValidationException, got {answer:?}"
         );
         let message = answer.string(&["message"]);
+        let expected = invalid_page_token_message("ListDatastores", token);
         assert_eq!(
-            message, INVALID_NEXT_TOKEN,
-            "case {case:?}: expected message {INVALID_NEXT_TOKEN:?}, got {message:?}"
+            message, expected,
+            "case {case:?}: expected message {expected:?}, got {message:?}"
         );
         assert!(
             !message.contains(token.as_str()),

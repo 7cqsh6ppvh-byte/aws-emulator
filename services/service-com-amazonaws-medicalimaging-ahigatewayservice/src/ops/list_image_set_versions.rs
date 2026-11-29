@@ -18,6 +18,11 @@
 //! number is the listing's whole sort key and the position its `nextToken` carries. It
 //! is compared as a NUMBER, which is what keeps version 10 after version 9.
 //!
+//! A DELETED image set has no version history to list: the record is a tombstone that
+//! takes part in no further work, so the listing answers as it does for an image set the
+//! data store never held ([`crate::state::IMAGE_SET_NOT_FOUND_MESSAGE`]). Its PROPERTIES
+//! are still reported, by `GetImageSet`.
+//!
 //! ---
 //!
 //! # Modeled contract for `ListImageSetVersions`
@@ -145,15 +150,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is this service's own opaque handle, marked with the image set the
         // position belongs to; only one this service minted against THAT image set can be
         // honoured, and anything else is a client error rather than an empty page. The
-        // refusal is the service's FIXED sentence: it does not vary with the token, so it
-        // reveals nothing about how a real one is built.
+        // refusal names THIS operation's token namespace and the wrapping schema the
+        // supplied token claims ([`crate::state::invalid_page_token_message`]).
         let resume_from = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
                 decode_page_token(&input.datastore_id, &input.image_set_id, token).ok_or_else(
                     || {
                         ListImageSetVersionsErrorModeled::ValidationException(ValidationException {
-                            message: crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                            message: crate::state::invalid_page_token_message(
+                                <Self as smithy_server_runtime::Operation>::NAME,
+                                token,
+                            ),
                         })
                     },
                 )?,
@@ -188,6 +196,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: crate::state::IMAGE_SET_NOT_FOUND_MESSAGE.to_string(),
             })
         })?;
+        // A DELETED image set is a tombstone: it takes part in no further work, so its
+        // version history is listed by nothing — the answer `GetImageSetMetadata` and
+        // `GetImageFrame` give for the content that went with the deletion, decided by the
+        // one helper that owns the rule ([`crate::state::ImageSet::is_deleted`]). The
+        // properties of the record itself are still reported, by `GetImageSet`.
+        if image_set.is_deleted() {
+            return Err(ListImageSetVersionsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::IMAGE_SET_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
 
         // Total order over the whole collection: the external version identifier,
         // ascending — oldest version first. Sorted NUMERICALLY, and here rather than

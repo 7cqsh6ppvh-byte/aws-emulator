@@ -36,7 +36,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    FIRST_IMAGE_SET_VERSION_ID, IMAGE_SET_COPY_DELAY, MAX_LIST_PAGE_SIZE, MIN_LIST_PAGE_SIZE,
+    invalid_page_token_message, FIRST_IMAGE_SET_VERSION_ID, IMAGE_SET_COPY_DELAY,
+    MAX_LIST_PAGE_SIZE, MIN_LIST_PAGE_SIZE,
 };
 
 use crate::datastore_lifecycle::{Answer, Emulator};
@@ -57,12 +58,19 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/ImportRole";
 /// The service's constant text for a data store it does not hold.
 const DATASTORE_NOT_FOUND: &str = "Datastore resource is not found.";
 
-/// The service's constant text for an image set a data store does not hold.
-const IMAGE_SET_NOT_FOUND: &str = "ImageSet resource is not found.";
+/// The service's one sentence for an image set a data store does not hold — AWS's text,
+/// which covers an absent image set and an absent version of one alike.
+const IMAGE_SET_NOT_FOUND: &str = "Requested ImageSet resource or its version does not exist.";
 
-/// The service's fixed sentence for a `nextToken` it did not issue.
-const INVALID_NEXT_TOKEN: &str =
-    "Failed to perform requested operation due to invalid NextToken. Please try again.";
+/// The service's sentence for a `nextToken` it did not issue: it names this operation's
+/// cursor namespace and the wrapping schema the token claims — the leading two payload
+/// bytes as a big-endian signed integer, zero for a token carrying no readable payload.
+fn pagination_token_exception(schema: i32) -> String {
+    format!(
+        "Pagination token exception in operation 'ListImageSetVersions': invalid payload \
+         wrapping schema {schema}"
+    )
+}
 
 /// A well-formed `[0-9a-z]{32}` resource id no call ever mints (the ids the service mints
 /// are SplitMix64 output, never all zeros).
@@ -399,17 +407,34 @@ async fn a_token_this_listing_did_not_issue_is_refused() {
         .expect("a second page of the data store's import jobs")
         .to_string();
 
-    let cases: Vec<(&str, String)> = vec![
-        ("not this service's encoding", "not-a-token".to_string()),
+    let cases: Vec<(&str, String, String)> = vec![
+        (
+            // Not base64 at all (`-` is outside the alphabet), so the token carries no
+            // payload to read a schema out of and the refusal states zero.
+            "not this service's encoding",
+            "not-a-token".to_string(),
+            pagination_token_exception(0),
+        ),
         (
             "well-formed hex holding no position",
             ::hex::encode("some other payload"),
+            // `::hex::encode` writes `736f…`; base64 reads `736f` as 0xef, 0x7e, …, so
+            // the schema the token claims is 0xef7e as a signed 16-bit integer.
+            pagination_token_exception(-4226),
         ),
-        ("another image set's versions", other_collection_token),
-        ("another collection of the same data store", other_listing_token),
+        (
+            "another image set's versions",
+            other_collection_token.clone(),
+            invalid_page_token_message("ListImageSetVersions", &other_collection_token),
+        ),
+        (
+            "another collection of the same data store",
+            other_listing_token.clone(),
+            invalid_page_token_message("ListImageSetVersions", &other_listing_token),
+        ),
     ];
 
-    for (case, token) in cases {
+    for (case, token, expected) in cases {
         let answer = list_versions(
             &emulator,
             &datastore_id,
@@ -427,8 +452,8 @@ async fn a_token_this_listing_did_not_issue_is_refused() {
         );
         assert_eq!(
             answer.string(&["message"]),
-            INVALID_NEXT_TOKEN,
-            "case {case:?}: expected the service's fixed sentence for an invalid token, got {answer:?}"
+            expected,
+            "case {case:?}: expected {expected:?}, got {answer:?}"
         );
     }
 }

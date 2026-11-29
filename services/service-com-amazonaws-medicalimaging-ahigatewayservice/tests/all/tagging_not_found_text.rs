@@ -30,9 +30,9 @@ use serde_json::json;
 /// records it from the id-keyed operations — the same sentence the tagging routes owe.
 const DATASTORE_NOT_FOUND: &str = "Datastore resource is not found.";
 
-/// The service's constant text for an image set a held data store does not own, stated
-/// by resource kind exactly as [`DATASTORE_NOT_FOUND`] is.
-const IMAGE_SET_NOT_FOUND: &str = "ImageSet resource is not found.";
+/// The service's one sentence for an image set a held data store does not own — AWS's
+/// text, which covers an absent image set and an absent version of one alike.
+const IMAGE_SET_NOT_FOUND: &str = "Requested ImageSet resource or its version does not exist.";
 
 /// The three routes `/tags/{resourceArn}` carries, one per method
 /// (`smithy_query(query="digest")`: POST TagResource, GET ListTagsForResource,

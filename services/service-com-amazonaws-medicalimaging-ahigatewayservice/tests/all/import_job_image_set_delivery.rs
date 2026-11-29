@@ -38,7 +38,8 @@ use service_com_amazonaws_medicalimaging_ahigatewayservice::ops::types::DICOMTag
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
     image_set_arn, imported_image_sets, service_state, ImageSet, ImageSetInstance, ImageSetState,
     ImageSetWorkflowStatus, ImportedInstance, PendingImageSetTransition, PixelDescription,
-    IMAGE_FRAME_NOT_FOUND_MESSAGE, MISSING_TRANSFER_SYNTAX_CONTENT_TYPE,
+    IMAGE_FRAME_NOT_FOUND_MESSAGE, IMAGE_SET_NOT_ACTIVE_MESSAGE,
+    MISSING_TRANSFER_SYNTAX_CONTENT_TYPE,
 };
 
 use crate::datastore_lifecycle::{Emulator, ACCOUNT};
@@ -104,6 +105,10 @@ impl Instance {
             pixel_description: PixelDescription::default(),
             series_number_text: None,
             pixel_data: self.pixel_data.clone(),
+            // These rows are about WHICH image sets an import delivers and what they then
+            // serve, so nothing here measures or encodes a raster: the frame is delivered
+            // as the bytes the instance carries.
+            frame_metadata: None,
         }
     }
 }
@@ -579,14 +584,21 @@ async fn a_completed_import_delivers_image_sets_that_are_active_and_searchable()
                 "case {name:?}: expected LOCKED / IMPORTING at version 1 while the import \
                  runs, got {read:?}"
             );
-            let before = document(
-                &get_image_set_metadata(&emulator, &datastore_id, &one.image_set_id, None).await,
-                name,
+            // An image set the import is still writing is LOCKED, so its metadata is not
+            // served at all: the read is refused with the not-ACTIVE conflict rather than
+            // answered with a document the import has delivered nothing into.
+            let before =
+                get_image_set_metadata(&emulator, &datastore_id, &one.image_set_id, None).await;
+            assert_eq!(
+                (before.status, before.error_code.as_str()),
+                (409, "ConflictException"),
+                "case {name:?}: expected 409 ConflictException while the import runs, got \
+                 {before:?}"
             );
-            assert!(
-                at(&before, &["Study", "DICOM", "StudyInstanceUID"]).is_null(),
-                "case {name:?}: expected no study attribute before the import delivered one, \
-                 got {before}"
+            assert_eq!(
+                before.string(&["message"]),
+                IMAGE_SET_NOT_ACTIVE_MESSAGE,
+                "case {name:?}: expected the not-ACTIVE sentence, got {before:?}"
             );
             for (sop_instance_uid, (image_frame_id, _)) in &one.frames {
                 let served =

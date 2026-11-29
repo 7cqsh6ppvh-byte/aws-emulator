@@ -130,9 +130,42 @@ pub struct ImportedInstance {
     /// How the samples of this instance's pixel data are laid out, read off the same
     /// attributes: what is reported about each frame is computed under it.
     pub pixel_description: PixelDescription,
-    /// The instance's pixel data, byte for byte as the file carried it; `None` for an
-    /// instance that carries none (a structured report, a presentation state).
+    /// The instance's pixel data, in the form the frame is STORED and served in; `None`
+    /// for an instance that carries none (a structured report, a presentation state).
+    ///
+    /// The bytes the file carried as the read took them, until [`store_imported_frame`]
+    /// has encoded them into the JPEG 2000 file the frame is held as
+    /// ([`super::frame_payload`]).
     pub pixel_data: Option<Vec<u8>>,
+    /// What is REPORTED about the frame those bytes are, measured from the raster the file
+    /// carried before it was encoded ([`store_imported_frame`]). `None` until that has
+    /// happened, in which case the measurement is made of the bytes themselves.
+    pub frame_metadata: Option<super::ImageFrameMetadata>,
+}
+
+/// Put the pixel data `instance` carries into the form the frame is STORED and served in:
+/// measure the raster the file carried, then replace it with the JPEG 2000 file encoding
+/// of it ([`super::frame_payload`]).
+///
+/// Called where the instance is READ, which is outside the service-state lock and off the
+/// assembly of the image sets: the encode is the one piece of per-frame work an import
+/// does, so it runs where it can be awaited around and cancelled rather than while a lock
+/// over the state every other caller shares is held. What the assembly step then does is
+/// move the bytes this prepared ([`imported_image_sets`]).
+///
+/// Idempotent in effect only on an instance whose raster has not been encoded yet, which
+/// is why it is called once, by the read.
+pub fn store_imported_frame(instance: &mut ImportedInstance) {
+    let Some(raster) = instance.pixel_data.take() else {
+        return;
+    };
+    // What is reported about a frame is computed from the RASTER the instance delivered,
+    // under the image pixel description the instance itself declares: the document states
+    // a frame's size and the checksum of its pixel data at each resolution the raster is
+    // held at, which are facts about the samples rather than about the file they are
+    // encoded into.
+    instance.frame_metadata = Some(instance.pixel_description.frame_metadata(&raster));
+    instance.pixel_data = Some(super::frame_payload(&instance.pixel_description, raster));
 }
 
 /// One image set a completed import materialises: the identifier it comes into existence
@@ -349,7 +382,18 @@ pub async fn read_import_prefix(
             continue;
         }
         let (instance, skipped) = match read_object(&client, &bucket, key).await {
-            Ok(instance) => (Some(instance), None),
+            Ok(mut instance) => {
+                // The frame is put into the form it is stored and served in HERE, where
+                // the object was read: outside the service-state lock, with an await point
+                // per object, so one import's encodes neither block another caller nor
+                // outlive a request that was cancelled
+                // ([`store_imported_frame`]). Each is bounded by
+                // [`MAX_IMPORTED_OBJECT_BYTES`], the ceiling the object itself was read
+                // under, and the loop by [`MAX_IMPORTED_OBJECTS`].
+                store_imported_frame(&mut instance);
+                ::tokio::task::yield_now().await;
+                (Some(instance), None)
+            }
             Err(reason) => (None, Some(reason)),
         };
         objects.push(ScannedObject {
@@ -494,6 +538,9 @@ pub fn read_part10(bytes: &[u8]) -> Result<ImportedInstance, String> {
         metadata: instance_metadata(&object),
         pixel_description: pixel_description(&object),
         pixel_data,
+        // Nothing has measured the raster yet: [`store_imported_frame`] does that, where
+        // this read is driven from.
+        frame_metadata: None,
     })
 }
 
@@ -822,12 +869,14 @@ pub fn imported_image_sets(
             let mut metadata = instance.metadata.clone();
             if let Some(pixel_data) = instance.pixel_data.clone() {
                 let image_frame_id = mint();
-                // What is reported ABOUT the frame is computed from the pixel data the
-                // frame holds, under the image pixel description the instance itself
-                // declares.
+                // What the read MEASURED of the raster this frame was encoded from, which
+                // is what the aggregated metadata document reports about the frame. An
+                // instance assembled without that read is measured on the bytes it holds.
                 metadata.frames.insert(
                     image_frame_id.clone(),
-                    instance.pixel_description.frame_metadata(&pixel_data),
+                    instance.frame_metadata.clone().unwrap_or_else(|| {
+                        instance.pixel_description.frame_metadata(&pixel_data)
+                    }),
                 );
                 image_frames.insert(
                     image_frame_id.clone(),
@@ -843,6 +892,8 @@ pub fn imported_image_sets(
                         // the stored transfer syntax is missing, the returned contentType is
                         // image/jph" ([`super::MISSING_TRANSFER_SYNTAX_CONTENT_TYPE`]).
                         transfer_syntax_uid: None,
+                        // The bytes the read prepared: the form the frame is stored and
+                        // served in ([`store_imported_frame`]).
                         pixel_data,
                     },
                 );

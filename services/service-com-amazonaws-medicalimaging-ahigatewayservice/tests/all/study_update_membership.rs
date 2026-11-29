@@ -41,7 +41,7 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    IMAGE_SET_DELETION_DELAY, IMAGE_SET_NOT_UPDATABLE_MESSAGE, IMAGE_SET_UPDATE_DELAY,
+    IMAGE_SET_DELETION_DELAY, IMAGE_SET_NOT_ACTIVE_MESSAGE, IMAGE_SET_UPDATE_DELAY,
 };
 
 use crate::datastore_lifecycle::{Emulator, SETTLE_MULTIPLE};
@@ -269,8 +269,8 @@ async fn a_study_wide_update_is_decided_by_the_image_sets_the_store_still_holds(
             );
             assert_eq!(
                 answer.string(&["message"]),
-                IMAGE_SET_NOT_UPDATABLE_MESSAGE,
-                "case {name:?}: expected the not-updatable sentence, got {answer:?}"
+                IMAGE_SET_NOT_ACTIVE_MESSAGE,
+                "case {name:?}: expected the not-ACTIVE sentence, got {answer:?}"
             );
             // A refusal writes nothing, in the study or in the image set the request named.
             let read = get_image_set(&emulator, &datastore_id, &named, None).await;

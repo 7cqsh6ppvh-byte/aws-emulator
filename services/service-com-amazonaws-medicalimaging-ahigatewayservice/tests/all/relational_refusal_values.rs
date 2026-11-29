@@ -22,7 +22,7 @@
 //! through the production front door, so what is asserted is the wire text a
 //! `medical-imaging` SDK client sees.
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::datastore_lifecycle::{Answer, Emulator};
 use crate::image_set_copy::{copy_image_set, information, seed_image_set};
@@ -33,6 +33,11 @@ use crate::resource_tagging::VALIDATION_ENVELOPE;
 /// The words that join a clause's subject to its requirement, as every refusal of this
 /// service spells them.
 const SEPARATOR: &str = " failed to satisfy constraint: ";
+
+/// AWS's own sentence for a `BETWEEN` filter that does not carry exactly two values — the
+/// one arity rule this service states outside the clause envelope, written out as the
+/// literal the wire must carry.
+const BETWEEN_ARITY_MESSAGE: &str = "Two values need to be provided for operator BETWEEN.";
 
 /// Assert `answer` is a refusal stating `path` and a requirement, carrying no echoed
 /// value at all and none of `withheld` — the identifiers and values the refused request
@@ -224,28 +229,44 @@ async fn every_relation_refusal_states_the_member_and_nothing_the_request_held()
     );
 
     // How many values a filter's `values` may hold is fixed by its SIBLING member, the
-    // operator — a relation between two members of one list element. Rows: each operator,
-    // given the cardinality the other one takes.
-    let filter_rows: [(&str, &str, Value); 2] = [
-        (
-            "EQUAL given two values",
-            "EQUAL",
-            json!([{ "DICOMPatientId": "PID-ALPHA" }, { "DICOMPatientId": "PID-BETA" }]),
-        ),
-        (
-            "BETWEEN given one bound",
-            "BETWEEN",
-            json!([{ "createdAt": 1_767_225_600.0 }]),
-        ),
-    ];
-    for (case, operator, values) in filter_rows {
-        let criteria = json!({ "filters": [{ "operator": operator, "values": values }] });
+    // operator — a relation between two members of one list element. An `EQUAL` filter
+    // given two values states that relation as a clause about the member; a `BETWEEN`
+    // filter given the wrong number of values is the one arity rule this service words
+    // with AWS's own sentence, which names no member path and echoes nothing either.
+    let criteria = json!({
+        "filters": [{
+            "operator": "EQUAL",
+            "values": [{ "DICOMPatientId": "PID-ALPHA" }, { "DICOMPatientId": "PID-BETA" }],
+        }],
+    });
+    let refused = search(&emulator, &datastore_id, Some(criteria), "").await;
+    assert_withholds_values(
+        "EQUAL given two values",
+        &refused,
+        "searchCriteria.filters.1.member.values",
+        &["PID-ALPHA", "PID-BETA", datastore_id.as_str()],
+    );
+
+    // The arity of a `BETWEEN` filter is the one rule this service words with AWS's own
+    // sentence, which names no member path and echoes nothing either. A filter carrying
+    // three values is not a row here: `values` is `@length(min: 1, max: 2)`, so the
+    // boundary validator refuses one before the operator's arity is read.
+    for (case, values) in [("BETWEEN given one bound", json!([{ "createdAt": 1_767_225_600.0 }]))] {
+        let criteria = json!({ "filters": [{ "operator": "BETWEEN", "values": values }] });
         let refused = search(&emulator, &datastore_id, Some(criteria), "").await;
-        assert_withholds_values(
-            case,
-            &refused,
-            "searchCriteria.filters.1.member.values",
-            &["PID-ALPHA", "PID-BETA", datastore_id.as_str()],
+        let message = refused.string(&["message"]);
+        assert_eq!(
+            (refused.status, refused.error_code.as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {refused:?}"
+        );
+        assert_eq!(
+            message, BETWEEN_ARITY_MESSAGE,
+            "case {case:?}: expected the operator's own arity sentence, got {message:?}"
+        );
+        assert!(
+            !message.contains(datastore_id.as_str()) && !message.contains("searchCriteria"),
+            "case {case:?}: the sentence names nothing of the request, got {message:?}"
         );
     }
 }

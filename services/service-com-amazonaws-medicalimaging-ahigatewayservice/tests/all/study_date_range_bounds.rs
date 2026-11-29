@@ -47,7 +47,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    service_state, INVALID_NEXT_TOKEN_MESSAGE,
+    invalid_page_token_message, service_state,
 };
 
 use crate::datastore_lifecycle::{Answer, Emulator};
@@ -533,7 +533,7 @@ async fn a_token_minted_under_a_time_less_bound_is_no_position_under_the_empty_t
             &format!("maxResults=1&nextToken={token}"),
         )
         .await;
-        assert_refused(row.case, &replayed);
+        assert_refused(row.case, &token, &replayed);
 
         // The control: the same token is honoured under the criteria that minted it, and
         // resumes exactly where the first page stopped.
@@ -560,10 +560,10 @@ async fn a_token_minted_under_a_time_less_bound_is_no_position_under_the_empty_t
     }
 }
 
-/// Assert that `answer` is this service's refusal of a token that is not a position in the
-/// walk the request asked for: HTTP 400, `ValidationException`, the fixed sentence, and no
-/// page beside it.
-fn assert_refused(case: &str, answer: &Answer) {
+/// Assert that `answer` is this service's refusal of `token`, which is not a position in
+/// the walk the request asked for: HTTP 400, `ValidationException`, the sentence naming
+/// this operation and the wrapping schema the token claims, and no page beside it.
+fn assert_refused(case: &str, token: &str, answer: &Answer) {
     assert_eq!(
         answer.status, 400,
         "case {case:?}: expected HTTP 400 for a token minted under other criteria, got {answer:?}"
@@ -574,8 +574,8 @@ fn assert_refused(case: &str, answer: &Answer) {
     );
     assert_eq!(
         answer.string(&["message"]),
-        INVALID_NEXT_TOKEN_MESSAGE,
-        "case {case:?}: expected the service's fixed invalid-token sentence, got {answer:?}"
+        invalid_page_token_message("SearchImageSets", token),
+        "case {case:?}: expected the service's pagination-token sentence, got {answer:?}"
     );
     assert!(
         answer.field(&["imageSetsMetadataSummaries"]).is_null(),

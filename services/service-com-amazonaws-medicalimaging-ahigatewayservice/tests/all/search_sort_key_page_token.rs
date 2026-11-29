@@ -44,7 +44,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    service_state, INVALID_NEXT_TOKEN_MESSAGE,
+    invalid_page_token_message, service_state,
 };
 
 use crate::datastore_lifecycle::{Answer, Emulator};
@@ -300,9 +300,10 @@ fn well_spelled_key_before_everything(key: &str, shape: KeyShape, order: &str) -
     }
 }
 
-/// Assert that `answer` is this service's refusal of a token it did not issue: HTTP 400,
-/// `ValidationException`, the fixed sentence, and no page beside it.
-fn assert_refused(case: &str, answer: &Answer) {
+/// Assert that `answer` is this service's refusal of the token `token` it did not issue:
+/// HTTP 400, `ValidationException`, the sentence naming this operation and the wrapping
+/// schema the token claims, and no page beside it.
+fn assert_refused(case: &str, token: &str, answer: &Answer) {
     assert_eq!(
         answer.status, 400,
         "case {case:?}: expected HTTP 400 for a sort key this service never wrote, got \
@@ -314,8 +315,8 @@ fn assert_refused(case: &str, answer: &Answer) {
     );
     assert_eq!(
         answer.string(&["message"]),
-        INVALID_NEXT_TOKEN_MESSAGE,
-        "case {case:?}: expected the service's fixed invalid-token sentence, got {answer:?}"
+        invalid_page_token_message("SearchImageSets", token),
+        "case {case:?}: expected the service's pagination-token sentence, got {answer:?}"
     );
     assert!(
         answer.field(&["imageSetsMetadataSummaries"]).is_null(),
@@ -399,7 +400,7 @@ async fn a_forged_sort_key_is_refused_rather_than_resumed_from() {
                 &format!("maxResults=1&nextToken={forged}"),
             )
             .await;
-            assert_refused(&case, &answer);
+            assert_refused(&case, &forged, &answer);
         }
 
         // The first control: a key spelled as this service writes one is honoured even
