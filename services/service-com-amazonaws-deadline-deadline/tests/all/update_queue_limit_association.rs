@@ -125,7 +125,9 @@ pub(crate) async fn poll_until_status(
 
 /// Assert `member` of `document` is the RFC 3339 date-time string the model's
 /// `@timestampFormat("date-time")` requires, and answer the instant it names.
-fn instant_at(case: &str, document: &Value, member: &str) -> DateTime {
+///
+/// `pub(crate)` so every suite in this test target reads a modelled timestamp the same way.
+pub(crate) fn instant_at(case: &str, document: &Value, member: &str) -> DateTime {
     let text = document
         .get(member)
         .and_then(Value::as_str)

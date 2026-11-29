@@ -57,7 +57,10 @@ const RESOURCE_TYPE: &str = "queue-limit-association";
 /// `DELETE` the association of `queue_id` and `limit_id` under `farm_id`, as the model lays
 /// the request out (`smithy_query(query="operation",
 /// operation="DeleteQueueLimitAssociation")`).
-async fn delete_association(
+///
+/// `pub(crate)` so every suite in this test target deletes an association through the one
+/// request shape the model lays out.
+pub(crate) async fn delete_association(
     emulator: &Emulator,
     farm_id: &str,
     queue_id: &str,
@@ -74,7 +77,9 @@ async fn delete_association(
 }
 
 /// `DELETE` the limit `limit_id` of `farm_id`.
-async fn delete_limit(emulator: &Emulator, farm_id: &str, limit_id: &str) -> (u16, Value) {
+///
+/// `pub(crate)` for the same reason as [`delete_association`].
+pub(crate) async fn delete_limit(emulator: &Emulator, farm_id: &str, limit_id: &str) -> (u16, Value) {
     emulator
         .call("DELETE", &limit_path(farm_id, limit_id), None, None)
         .await
