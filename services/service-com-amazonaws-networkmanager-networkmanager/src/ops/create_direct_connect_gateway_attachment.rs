@@ -257,6 +257,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::replay_or_conflict`], the one every tokened operation of this
         // service goes through, so what is left here is only what makes a stored attachment
         // THIS request.
+        // The NAT configuration this create asks for comes up WITH the attachment: every
+        // rule it carries is read against what the model documents for one before anything is
+        // stored, so a list this core network could not apply stores nothing.
+        let nat_support = crate::state::requested_nat_support(
+            crate::state::FIELD_NAT_GATEWAY_SUPPORT,
+            input.nat_gateway_support.as_deref(),
+        )
+        .map_err(CreateDirectConnectGatewayAttachmentErrorModeled::ValidationException)?;
+        let nat_rules = match input.nat_gateway_rules.as_deref() {
+            None => None,
+            Some(rules) => Some(
+                crate::state::check_nat_rules(crate::state::FIELD_NAT_GATEWAY_RULES, rules)
+                    .map_err(CreateDirectConnectGatewayAttachmentErrorModeled::ValidationException)?,
+            ),
+        };
+
         let client_token = crate::state::normalized_client_token(input.client_token);
         if let Some(existing) = crate::state::replay_or_conflict(
             client_token.as_deref(),
@@ -275,6 +291,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         | crate::state::AttachmentDetail::TransitGatewayRouteTable { .. } => false,
                     }
                     && crate::state::same_tags(&existing.tags, &tags)
+                    // The NAT configuration is part of the attachment the create asks for,
+                    // so a token asking for another one is asking for something else.
+                    && crate::state::NatConfigurationRecord::same_request(
+                        existing.nat.as_ref(),
+                        nat_support,
+                        input.nat_system_route_support,
+                        nat_rules.as_deref(),
+                    )
             },
             |existing| crate::state::ClientTokenConflict {
                 effect: format!("created attachment {}", existing.id),
@@ -369,6 +393,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags,
             // Nothing has changed this attachment yet; see `AttachmentRecord::changed_at`.
             changed_at: None,
+            // The NAT configuration the create asked for, or none where it asked for no NAT
+            // member at all; see `AttachmentRecord::nat`.
+            nat: crate::state::NatConfigurationRecord::created(
+                nat_support,
+                input.nat_system_route_support,
+                nat_rules,
+                now,
+            ),
             detail: crate::state::AttachmentDetail::DirectConnectGateway {
                 // Stored in the order the request listed them, so a read answers the edge
                 // locations as given rather than a reordered copy.

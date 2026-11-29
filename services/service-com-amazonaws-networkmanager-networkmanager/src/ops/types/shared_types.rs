@@ -26,6 +26,8 @@ pub struct Attachment {
     pub attachment_policy_rule_number: Option<i32>,
     pub segment_name: Option<String>,
     pub network_function_group_name: Option<String>,
+    pub nat_gateway_support: Option<String>,
+    pub nat_system_route_support: Option<bool>,
     pub tags: Option<Vec<Tag>>,
     pub proposed_segment_change: Option<ProposedSegmentChange>,
     pub proposed_network_function_group_change: Option<ProposedNetworkFunctionGroupChange>,
@@ -138,6 +140,15 @@ pub struct ServiceQuotaExceededException {
     pub service_code: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#ContextStoreAssociation")]
+#[derive(Debug, Clone, Default)]
+pub struct ContextStoreAssociation {
+    pub context_store_id: Option<String>,
+    pub transit_gateway_arn: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub state: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#CustomerGatewayAssociation")]
 #[derive(Debug, Clone, Default)]
 pub struct CustomerGatewayAssociation {
@@ -165,6 +176,14 @@ pub struct TransitGatewayConnectPeerAssociation {
     pub device_id: Option<String>,
     pub link_id: Option<String>,
     pub state: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#NatRuleRequest")]
+#[derive(Debug, Clone, Default)]
+pub struct NatRuleRequest {
+    pub rule_number: i32,
+    pub match_source_cidr: String,
+    pub nat_cidr: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#ConnectAttachmentOptions")]
@@ -238,6 +257,18 @@ pub struct ConnectPeerError {
     pub message: Option<String>,
     pub resource_arn: Option<String>,
     pub request_id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#ContextStore")]
+#[derive(Debug, Clone, Default)]
+pub struct ContextStore {
+    pub global_network_id: Option<String>,
+    pub context_store_id: Option<String>,
+    pub context_store_arn: Option<String>,
+    pub description: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub state: Option<String>,
+    pub tags: Option<Vec<Tag>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#CoreNetwork")]
@@ -554,6 +585,27 @@ pub struct NetworkResourceSummary {
     pub is_middlebox: bool,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#NatRule")]
+#[derive(Debug, Clone, Default)]
+pub struct NatRule {
+    pub rule_number: Option<i32>,
+    pub match_source_cidr: Option<String>,
+    pub nat_cidr: Option<String>,
+    pub state: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#ContextEntry")]
+#[derive(Debug, Clone, Default)]
+pub struct ContextEntry {
+    pub context_id: Option<String>,
+    pub context_type: Option<String>,
+    pub segment_type: Option<String>,
+    pub public_id: Option<String>,
+    pub region: Option<String>,
+    pub availability_zone: Option<String>,
+    pub attachment_type: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#OrganizationStatus")]
 #[derive(Debug, Clone, Default)]
 pub struct OrganizationStatus {
@@ -571,7 +623,7 @@ pub struct AccountStatus {
 }
 
 /// The values `AttachmentErrorCode` accepts on the wire.
-pub const ATTACHMENT_ERROR_CODE_VALUES: &[&str] = &["DIRECT_CONNECT_GATEWAY_EXISTING_ATTACHMENTS", "DIRECT_CONNECT_GATEWAY_NOT_FOUND", "DIRECT_CONNECT_GATEWAY_NO_PRIVATE_VIF", "MAXIMUM_NO_ENCAP_LIMIT_EXCEEDED", "SUBNET_DUPLICATED_IN_AVAILABILITY_ZONE", "SUBNET_NOT_FOUND", "SUBNET_NO_FREE_ADDRESSES", "SUBNET_NO_IPV6_CIDRS", "SUBNET_UNSUPPORTED_AVAILABILITY_ZONE", "VPC_NOT_FOUND", "VPC_UNSUPPORTED_FEATURES", "VPN_CONNECTION_NOT_FOUND", "VPN_EXISTING_ASSOCIATIONS"];
+pub const ATTACHMENT_ERROR_CODE_VALUES: &[&str] = &["CREATION_FAILED", "DELETION_FAILED", "DIRECT_CONNECT_GATEWAY_EXISTING_ATTACHMENTS", "DIRECT_CONNECT_GATEWAY_NOT_FOUND", "DIRECT_CONNECT_GATEWAY_NO_PRIVATE_VIF", "DIRECT_CONNECT_GATEWAY_TOPOLOGY_RESTRICTIONS", "MAXIMUM_NO_ENCAP_LIMIT_EXCEEDED", "SECURITY_GROUP_REFERENCING_UNSUPPORTED_AVAILABILITY_ZONE", "SUBNET_DUPLICATED_IN_AVAILABILITY_ZONE", "SUBNET_NOT_FOUND", "SUBNET_NO_FREE_ADDRESSES", "SUBNET_NO_IPV6_CIDRS", "SUBNET_UNSUPPORTED_AVAILABILITY_ZONE", "UPDATE_FAILED", "VPC_NOT_FOUND", "VPC_UNSUPPORTED_FEATURES", "VPN_CONNECTION_NOT_FOUND", "VPN_EXISTING_ASSOCIATIONS", "VPN_STATIC_ROUTES_NAT_UNSUPPORTED"];
 
 
 /// The values `AttachmentState` accepts on the wire.
@@ -603,7 +655,7 @@ pub const CONNECT_PEER_ASSOCIATION_STATE_VALUES: &[&str] = &["AVAILABLE", "DELET
 
 
 /// The values `ConnectPeerErrorCode` accepts on the wire.
-pub const CONNECT_PEER_ERROR_CODE_VALUES: &[&str] = &["EDGE_LOCATION_NO_FREE_IPS", "EDGE_LOCATION_PEER_DUPLICATE", "INVALID_INSIDE_CIDR_BLOCK", "IP_OUTSIDE_SUBNET_CIDR_RANGE", "NO_ASSOCIATED_CIDR_BLOCK", "SUBNET_NOT_FOUND"];
+pub const CONNECT_PEER_ERROR_CODE_VALUES: &[&str] = &["CREATION_FAILED", "DELETION_FAILED", "EDGE_LOCATION_NO_FREE_IPS", "EDGE_LOCATION_PEER_DUPLICATE", "INVALID_INSIDE_CIDR_BLOCK", "IP_OUTSIDE_SUBNET_CIDR_RANGE", "NO_ASSOCIATED_CIDR_BLOCK", "SUBNET_NOT_FOUND"];
 
 
 /// The values `ConnectPeerState` accepts on the wire.
@@ -620,6 +672,18 @@ pub const CONNECTION_STATUS_VALUES: &[&str] = &["DOWN", "UP"];
 
 /// The values `ConnectionType` accepts on the wire.
 pub const CONNECTION_TYPE_VALUES: &[&str] = &["BGP", "IPSEC"];
+
+
+/// The values `ContextChangeType` accepts on the wire.
+pub const CONTEXT_CHANGE_TYPE_VALUES: &[&str] = &["ADDED", "REMOVED"];
+
+
+/// The values `ContextStoreAssociationState` accepts on the wire.
+pub const CONTEXT_STORE_ASSOCIATION_STATE_VALUES: &[&str] = &["ASSOCIATED", "ASSOCIATING", "DISASSOCIATING", "FAILED"];
+
+
+/// The values `ContextStoreState` accepts on the wire.
+pub const CONTEXT_STORE_STATE_VALUES: &[&str] = &["AVAILABLE", "DELETED", "DELETING", "PENDING", "UPDATING"];
 
 
 /// The values `CoreNetworkPolicyAlias` accepts on the wire.
@@ -650,8 +714,24 @@ pub const LINK_ASSOCIATION_STATE_VALUES: &[&str] = &["AVAILABLE", "DELETED", "DE
 pub const LINK_STATE_VALUES: &[&str] = &["AVAILABLE", "DELETING", "PENDING", "UPDATING"];
 
 
+/// The values `MultipathResilienceMode` accepts on the wire.
+pub const MULTIPATH_RESILIENCE_MODE_VALUES: &[&str] = &["best-effort", "disabled"];
+
+
+/// The values `NatGatewaySupportState` accepts on the wire.
+pub const NAT_GATEWAY_SUPPORT_STATE_VALUES: &[&str] = &["DISABLED", "DISABLING", "ENABLED", "ENABLING", "PENDING_ATTACHMENT_ACCEPTANCE"];
+
+
+/// The values `NatGatewaySupportValue` accepts on the wire.
+pub const NAT_GATEWAY_SUPPORT_VALUE_VALUES: &[&str] = &["DISABLE", "ENABLE"];
+
+
+/// The values `NatRuleState` accepts on the wire.
+pub const NAT_RULE_STATE_VALUES: &[&str] = &["ACTIVATED", "ACTIVATING", "CREATING", "DEACTIVATED", "DEACTIVATING", "DELETING", "FAILED", "MODIFYING", "PENDING_ATTACHMENT_ACCEPTANCE"];
+
+
 /// The values `PeeringErrorCode` accepts on the wire.
-pub const PEERING_ERROR_CODE_VALUES: &[&str] = &["EDGE_LOCATION_PEER_DUPLICATE", "INTERNAL_ERROR", "INVALID_TRANSIT_GATEWAY_STATE", "MISSING_PERMISSIONS", "TRANSIT_GATEWAY_NOT_FOUND", "TRANSIT_GATEWAY_PEERS_LIMIT_EXCEEDED"];
+pub const PEERING_ERROR_CODE_VALUES: &[&str] = &["CREATION_FAILED", "DELETION_FAILED", "EDGE_LOCATION_PEER_DUPLICATE", "INTERNAL_ERROR", "INVALID_TRANSIT_GATEWAY_STATE", "MISSING_PERMISSIONS", "TRANSIT_GATEWAY_ENCRYPTION_NOT_SUPPORTED", "TRANSIT_GATEWAY_NOT_FOUND", "TRANSIT_GATEWAY_PEERS_LIMIT_EXCEEDED"];
 
 
 /// The values `PeeringState` accepts on the wire.
@@ -683,7 +763,7 @@ pub const ROUTE_TABLE_TYPE_VALUES: &[&str] = &["CORE_NETWORK_SEGMENT", "NETWORK_
 
 
 /// The values `RouteType` accepts on the wire.
-pub const ROUTE_TYPE_VALUES: &[&str] = &["PROPAGATED", "STATIC"];
+pub const ROUTE_TYPE_VALUES: &[&str] = &["PROPAGATED", "STATIC", "SYSTEM"];
 
 
 /// The values `RoutingPolicyDirection` accepts on the wire.

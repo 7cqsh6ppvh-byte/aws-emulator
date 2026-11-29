@@ -1248,23 +1248,40 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
     /// Drop every record the store holds that exists only as a record OF the global network
     /// `global_network_id`, answering how many were dropped.
     ///
-    /// Today that is its route analyses ([`Self::route_analyses`]): an analysis carries no
+    /// Today that is its route analyses ([`Self::route_analyses`]) and its context stores
+    /// with the associations each holds ([`Self::context_stores`]): an analysis carries no
     /// identity outside the global network it was started on
     /// ([`RouteAnalysisRecord::global_network_id`], the only one `GetRouteAnalysis` resolves
     /// it through) and this service models no operation that removes one, so the analyses go
     /// with the global network the way the ties a core network holds go with the core
-    /// network. Were they left behind, each would be keyed to a global network no call can
-    /// address: unreadable, unremovable, and no longer counted by the per-global-network
-    /// bound on the map.
+    /// network. A context store observes the transit gateways of its OWN global network and
+    /// derives its context entries from that global network's peerings
+    /// ([`Self::context_entries_of`]), so it describes nothing once the global network is
+    /// gone; the emptying order `DeleteGlobalNetwork` documents ("you must first delete all
+    /// global network objects (devices, links, and sites), deregister all transit gateways,
+    /// and delete any core networks", `smithy_query query="doc" shape="DeleteGlobalNetwork"`)
+    /// does not name a context store, so one does not block the delete and goes with it
+    /// instead.
     ///
-    /// Unlike a dependent the caller can remove itself — a child resource, or a transit
-    /// gateway registration — these cannot block the delete: there is no call that would
-    /// empty them first.
+    /// Unlike a dependent the caller has to remove itself — a child resource, or a transit
+    /// gateway registration — these cannot block the delete: the order above does not ask
+    /// for them to be emptied first.
     pub fn untie_global_network(&mut self, global_network_id: &str) -> usize {
         let held = self.route_analysis_count_of(global_network_id);
         self.route_analyses
             .retain(|_, analysis| analysis.global_network_id != global_network_id);
-        held
+        let stores: Vec<String> = self
+            .context_stores
+            .iter()
+            .filter(|(_, store)| store.global_network_id == global_network_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut dropped = held + stores.len();
+        for id in stores {
+            dropped += self.untie_context_store(&id);
+            self.context_stores.remove(&id);
+        }
+        dropped
     }
 
     /// How many route analyses the global network `global_network_id` holds, for the

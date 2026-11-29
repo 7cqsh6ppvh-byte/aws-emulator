@@ -9,6 +9,9 @@ build = "build.rs"
 [dependencies]
 # Opaque pagination tokens: this service encodes the key offset a `NextToken` names.
 hex = { workspace = true }
+# `sha2`: the digest a context store's context-entry VERSION id is, so the id a read reports
+# is a function of the entries it reported.
+sha2 = { workspace = true }
 # `ipnet`: the ONE reading of a route's prefix in CIDR notation, and of whether one prefix
 # contains another, which the CIDR matches of a read of a route table select on.
 ipnet = "2"

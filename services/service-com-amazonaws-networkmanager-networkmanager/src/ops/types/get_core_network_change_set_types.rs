@@ -58,6 +58,7 @@ pub struct CoreNetworkChangeValues {
     pub peer_edge_locations: Option<Vec<String>>,
     pub attachment_id: Option<String>,
     pub routing_policy_association_details: Option<Vec<RoutingPolicyAssociationDetail>>,
+    pub multipath_resilience: Option<MultipathResilienceChangeValues>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#ServiceInsertionAction")]
@@ -93,5 +94,12 @@ pub struct NetworkFunctionGroup {
 pub struct EdgeOverride {
     pub edge_sets: Option<Vec<Vec<String>>>,
     pub use_edge: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#MultipathResilienceChangeValues")]
+#[derive(Debug, Clone, Default)]
+pub struct MultipathResilienceChangeValues {
+    pub mode: Option<String>,
+    pub edge_sets: Option<Vec<Vec<String>>>,
 }
 

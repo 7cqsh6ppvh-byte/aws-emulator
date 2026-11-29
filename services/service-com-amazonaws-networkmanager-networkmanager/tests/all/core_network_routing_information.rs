@@ -35,6 +35,11 @@
 //! `association-method`, `tag-value-of-key`) are the published Cloud WAN core network policy
 //! schema's, the same source the other suites build documents from.
 
+/// The CIDR matches this listing narrows itself with, in their own file beside this one: a
+/// suite of the same target, standing on this one's fixture and helpers.
+#[path = "core_network_routing_information/prefix_matches.rs"]
+mod prefix_matches;
+
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};

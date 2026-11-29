@@ -2,7 +2,7 @@
 
 //! @op ListCoreNetworkRoutingInformation
 //! Reports the routes one SEGMENT of a core network holds at ONE of its edge locations,
-//! narrowed by the request's next-hop and BGP-attribute matches and paged by
+//! narrowed by the request's CIDR, next-hop and BGP-attribute matches and paged by
 //! `MaxResults`/`NextToken`. A pure READ: every entry is computed from this service's state
 //! — the policy in force on the core network and the peerings and attachments stored
 //! against it — and nothing is written: this is the ONLY file to touch for this operation.
@@ -57,8 +57,12 @@
 //!   edge location to filter routing information by.
 //! * `ExactAsPathMatches` (ConstrainedStringList) — Exact AS path values to match when
 //!   filtering routing information.
+//! * `ExactPrefixMatches` (ConstrainedStringList) — Exact prefix values to match when
+//!   filtering routing information.
 //! * `LocalPreferenceMatches` (ConstrainedStringList) — Local preference values to match when
 //!   filtering routing information.
+//! * `LongestPrefixMatches` (ConstrainedStringList) — Filters routing information based on the
+//!   longest prefix that matches each provided IP address.
 //! * `MaxResults` (MaxResults, range 1..500) — The maximum number of routing information
 //!   entries to return in a single page.
 //! * `MedMatches` (ConstrainedStringList) — Multi-Exit Discriminator (MED) values to match
@@ -68,6 +72,10 @@
 //!   results.
 //! * `SegmentName` (ConstrainedString, len 0..256, pattern ^[\s\S]*$) **required** — The name
 //!   of the segment to filter routing information by.
+//! * `SubnetOfMatches` (ConstrainedStringList) — Prefix values to filter routing information
+//!   whose prefix is a subnet of the prefixes provided.
+//! * `SupernetOfMatches` (ConstrainedStringList) — Prefix values to filter routing information
+//!   whose prefix is a supernet of the prefixes provided.
 //!
 //! ## Output
 //!
@@ -167,11 +175,19 @@ fn next_hop_member<'a>(hop: &'a RoutingInformationNextHop, name: &str) -> Option
 /// `ExactAsPathMatches` is matched against the WHOLE path, its AS numbers in order
 /// separated by spaces, which is what makes the match exact rather than a membership test;
 /// `CommunityMatches` is matched against each community the route carries, since a route is
-/// selected by any one of the communities asked for.
+/// selected by any one of the communities asked for. The four CIDR matches are read through
+/// the one reading this service gives them ([`crate::state::CidrMatches`]) and are passed in
+/// as `cidrs`, beside the `most_specific` prefixes the longest-prefix match of the whole
+/// listing answers.
 fn selected(
     entry: &CoreNetworkRoutingInformation,
     input: &ListCoreNetworkRoutingInformationInput,
+    cidrs: &crate::state::CidrMatches,
+    most_specific: &::std::collections::BTreeSet<::ipnet::IpNet>,
 ) -> bool {
+    if !cidrs.selects(entry.prefix.as_deref(), most_specific) {
+        return false;
+    }
     if let Some(filters) = input.next_hop_filters.as_ref() {
         for (name, values) in filters {
             let held = entry
@@ -231,6 +247,44 @@ fn selected(
 /// cannot run together.
 fn route_key(prefix: &str, destination: &str) -> String {
     format!("{prefix}\u{1f}{destination}")
+}
+
+/// The CIDR matches `input` carries, read through the one reading this service gives them
+/// ([`crate::state::CidrMatches`]), which is also what `GetNetworkRoutes` selects the routes
+/// of a route table by: this operation spells its exact-block match `ExactPrefixMatches` and
+/// that one `ExactCidrMatches`, and the other three members they share.
+fn cidr_matches(
+    input: &ListCoreNetworkRoutingInformationInput,
+) -> Result<crate::state::CidrMatches, ListCoreNetworkRoutingInformationErrorModeled> {
+    let requested = crate::state::RequestedCidrMatches {
+        exact: (
+            crate::state::FIELD_EXACT_PREFIX_MATCHES,
+            input.exact_prefix_matches.as_deref(),
+        ),
+        longest: (
+            crate::state::FIELD_LONGEST_PREFIX_MATCHES,
+            input.longest_prefix_matches.as_deref(),
+        ),
+        subnet_of: (
+            crate::state::FIELD_SUBNET_OF_MATCHES,
+            input.subnet_of_matches.as_deref(),
+        ),
+        supernet_of: (
+            crate::state::FIELD_SUPERNET_OF_MATCHES,
+            input.supernet_of_matches.as_deref(),
+        ),
+    };
+    // The LENGTH of every match list is bounded here, before anything is read or selected, in
+    // the walk the handler bounds its other match lists in: selecting compares each route held
+    // against each value a match carries — and a longest-prefix match resolves each of its
+    // values against every prefix held — so the work is the product of the two, and this is
+    // what caps the caller's factor of it.
+    for (member, values) in requested.lists() {
+        crate::state::check_filter_values(member, values)
+            .map_err(ListCoreNetworkRoutingInformationErrorModeled::ValidationException)?;
+    }
+    crate::state::CidrMatches::read(requested)
+        .map_err(ListCoreNetworkRoutingInformationErrorModeled::ValidationException)
 }
 
 /// The `ListCoreNetworkRoutingInformation` operation.
@@ -333,6 +387,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+
+        // The CIDR matches the request carries are read before anything is selected, so a
+        // value that names no block is refused on the member that carried it rather than
+        // narrowing the listing by nothing. The LENGTH of each list is bounded in the same
+        // walk, like every other value-match filter of this service.
+        let cidrs = cidr_matches(&input)?;
 
         // A filter name that selects on no part of a next hop is refused rather than
         // dropped: a caller that misspells one must not be answered a page selected by
@@ -510,9 +570,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Reporting a route never writes: every entry above is a function of the stored
         // policy, the stored peerings and attachments and the clock, so this read leaves the
         // store exactly as the next caller would have found it.
+        //
+        // The prefixes the listing holds, read as blocks, are what the longest-prefix match is
+        // resolved over: it asks for the most specific route matching the traffic, which is a
+        // property of the whole listing rather than of one route.
+        let blocks: Vec<::ipnet::IpNet> = routes
+            .values()
+            .filter_map(|entry| entry.prefix.as_deref().and_then(crate::state::prefix))
+            .collect();
+        let most_specific = cidrs.most_specific(&blocks);
         let entries: Vec<(String, CoreNetworkRoutingInformation)> = routes
             .into_iter()
-            .filter(|(_, entry)| selected(entry, &input))
+            .filter(|(_, entry)| selected(entry, &input, &cidrs, &most_specific))
             .collect();
         let page = crate::state::paginate(Self::NAME, entries, after.as_deref(), input.max_results);
         Ok(ListCoreNetworkRoutingInformationOutput {

@@ -18,6 +18,9 @@ pub struct CreateDirectConnectGatewayAttachmentInput {
     pub direct_connect_gateway_arn: String,
     pub routing_policy_label: Option<String>,
     pub edge_locations: Vec<String>,
+    pub nat_gateway_support: Option<String>,
+    pub nat_system_route_support: Option<bool>,
+    pub nat_gateway_rules: Option<Vec<NatRuleRequest>>,
     pub tags: Option<Vec<Tag>>,
     pub client_token: Option<String>,
 }

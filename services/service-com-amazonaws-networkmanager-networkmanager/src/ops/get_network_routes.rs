@@ -59,6 +59,9 @@
 //!   of the global network.
 //! * `LongestPrefixMatches` (ConstrainedStringList) — The most specific route that matches
 //!   the traffic (longest prefix match).
+//! * `MaxResults` (MaxResults, range 1..500) — The maximum number of results to return.
+//! * `NextToken` (NextToken, len 0..2048, pattern ^[\s\S]*$) — The token for the next page of
+//!   results.
 //! * `PrefixListIds` (ConstrainedStringList) — The IDs of the prefix lists.
 //! * `RouteTableIdentifier` (RouteTableIdentifier) **required** — The ID of the route table.
 //! * `States` (RouteStateList) — The route states.
@@ -71,9 +74,13 @@
 //!
 //! ## Output
 //!
+//! * `CoreNetworkNetworkFunctionGroup` (CoreNetworkNetworkFunctionGroupIdentifier) —
+//!   Describes a core network network function group.
 //! * `CoreNetworkSegmentEdge` (CoreNetworkSegmentEdgeIdentifier) — Describes a core network
 //!   segment edge.
 //! * `NetworkRoutes` (NetworkRouteList) — The network routes.
+//! * `NextToken` (NextToken, len 0..2048, pattern ^[\s\S]*$) — The token for the next page of
+//!   results.
 //! * `RouteTableArn` (ResourceArn, len 0..1500, pattern ^[\s\S]*$) — The ARN of the route
 //!   table.
 //! * `RouteTableTimestamp` (DateTime) — The route table creation time.
@@ -92,7 +99,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use ::std::collections::{BTreeMap, BTreeSet};
+use ::std::collections::BTreeMap;
 use ::std::time::SystemTime;
 
 use ::ipnet::IpNet;
@@ -188,21 +195,6 @@ fn destination_member<'a>(
     }
 }
 
-/// The prefix `value` names, or `None` where it names none.
-///
-/// A CIDR match is written as a block (`10.0.1.0/30`), and a bare address is the block that
-/// holds only it — the `/32` or `/128` a longest-prefix match of one address is looked up as
-/// — so both spellings name a prefix and are compared as one. Host bits are dropped
-/// ([`IpNet::trunc`]), so one prefix has one reading however the caller spelled it.
-fn prefix(value: &str) -> Option<IpNet> {
-    if let Ok(network) = value.parse::<IpNet>() {
-        return Some(network.trunc());
-    }
-    value
-        .parse::<::std::net::IpAddr>()
-        .ok()
-        .map(|address| IpNet::from(address).trunc())
-}
 
 /// Which route table the request's `RouteTableIdentifier` addresses: one form per member the
 /// shape carries (`smithy_query shape=RouteTableIdentifier`).
@@ -246,6 +238,10 @@ struct RouteTable {
     /// `CoreNetworkSegmentEdge`, which the answer reports for the table the request
     /// addressed by one.
     segment_edge: Option<CoreNetworkSegmentEdgeIdentifier>,
+    /// `CoreNetworkNetworkFunctionGroup`, the sibling identifier the answer reports for a
+    /// table the request addressed by a network function group instead of a segment. Exactly
+    /// one of the two is ever present: a table is a segment's or a group's, never both.
+    network_function_group: Option<CoreNetworkNetworkFunctionGroupIdentifier>,
     /// `RouteTableTimestamp`, absent for a table whose creation time nothing stored knows.
     created_at: Option<SystemTime>,
     /// The routes the table holds: the type each is held under, and the destinations it is
@@ -612,6 +608,7 @@ fn route_table(
                     segment_name: Some(segment_name.clone()),
                     edge_location: Some(edge_location.clone()),
                 }),
+                network_function_group: None,
                 created_at: in_force_at(core_network),
                 routes,
             })
@@ -656,12 +653,17 @@ fn route_table(
             Ok(RouteTable {
                 arn: core_network.arn.clone(),
                 kind: ROUTE_TABLE_TYPE_NETWORK_FUNCTION_GROUP,
-                // The answer reports a route table's identity through
-                // `CoreNetworkSegmentEdge`, which names a SEGMENT: a network function group
-                // is not one, and the output models no member that names a group
-                // (`smithy_query shape=GetNetworkRoutesResponse`), so this table is reported
-                // by its ARN and its type alone.
+                // A network function group is not a segment, so this table is identified by
+                // the member that names a GROUP — `CoreNetworkNetworkFunctionGroup`
+                // (`smithy_query shape=GetNetworkRoutesResponse`) — and `CoreNetworkSegmentEdge`
+                // stays absent, exactly as it is for a table addressed by a segment the other
+                // way round.
                 segment_edge: None,
+                network_function_group: Some(CoreNetworkNetworkFunctionGroupIdentifier {
+                    core_network_id: Some(core_network.id.clone()),
+                    network_function_group_name: Some(group_name.clone()),
+                    edge_location: Some(edge_location.clone()),
+                }),
                 created_at: in_force_at(core_network),
                 routes,
             })
@@ -715,6 +717,7 @@ fn route_table(
                 arn: arn.clone(),
                 kind: ROUTE_TABLE_TYPE_TRANSIT_GATEWAY_ROUTE_TABLE,
                 segment_edge: None,
+                network_function_group: None,
                 created_at: None,
                 routes: BTreeMap::new(),
             })
@@ -722,125 +725,43 @@ fn route_table(
     }
 }
 
-/// The CIDR matches a request carries, each value read as the prefix it names.
-#[derive(Debug, Default)]
-struct CidrMatches {
-    /// `ExactCidrMatches`: the prefix itself.
-    exact: Vec<IpNet>,
-    /// `LongestPrefixMatches`: the traffic whose most specific matching route is wanted.
-    longest: Vec<IpNet>,
-    /// `SubnetOfMatches`: the prefix a route's own has to be a subnet of.
-    subnet_of: Vec<IpNet>,
-    /// `SupernetOfMatches`: the prefix a route's own has to encompass.
-    supernet_of: Vec<IpNet>,
-}
-
-impl CidrMatches {
-    /// Read every CIDR match of `input`, refusing a value that names no prefix on the member
-    /// that carried it: a match this service cannot read would otherwise narrow the answer by
-    /// nothing, which reads as "no route matches" rather than "that is not a CIDR block".
-    fn read(input: &GetNetworkRoutesInput) -> Result<Self, GetNetworkRoutesErrorModeled> {
-        Ok(Self {
-            exact: prefixes(
-                crate::state::FIELD_EXACT_CIDR_MATCHES,
-                input.exact_cidr_matches.as_deref(),
-            )?,
-            longest: prefixes(
-                crate::state::FIELD_LONGEST_PREFIX_MATCHES,
-                input.longest_prefix_matches.as_deref(),
-            )?,
-            subnet_of: prefixes(
-                crate::state::FIELD_SUBNET_OF_MATCHES,
-                input.subnet_of_matches.as_deref(),
-            )?,
-            supernet_of: prefixes(
-                crate::state::FIELD_SUPERNET_OF_MATCHES,
-                input.supernet_of_matches.as_deref(),
-            )?,
-        })
+/// The CIDR matches `input` carries, read through the one reading this service gives them
+/// ([`crate::state::CidrMatches`]), which is also what
+/// `ListCoreNetworkRoutingInformation` selects its own routes by: this operation spells its
+/// exact-block match `ExactCidrMatches` and that one `ExactPrefixMatches`, and the other
+/// three members they share.
+fn cidr_matches(
+    input: &GetNetworkRoutesInput,
+) -> Result<crate::state::CidrMatches, GetNetworkRoutesErrorModeled> {
+    let requested = crate::state::RequestedCidrMatches {
+        exact: (
+            crate::state::FIELD_EXACT_CIDR_MATCHES,
+            input.exact_cidr_matches.as_deref(),
+        ),
+        longest: (
+            crate::state::FIELD_LONGEST_PREFIX_MATCHES,
+            input.longest_prefix_matches.as_deref(),
+        ),
+        subnet_of: (
+            crate::state::FIELD_SUBNET_OF_MATCHES,
+            input.subnet_of_matches.as_deref(),
+        ),
+        supernet_of: (
+            crate::state::FIELD_SUPERNET_OF_MATCHES,
+            input.supernet_of_matches.as_deref(),
+        ),
+    };
+    // The LENGTH of every match list is bounded here, before anything is read or selected:
+    // selecting compares each route the table holds against each value a match carries — and
+    // a longest-prefix match resolves each of its values against every prefix held — so the
+    // work is the product of the two, and this is what caps the caller's factor of it. It is
+    // the same bound every other filter of this service carries.
+    for (member, values) in requested.lists() {
+        crate::state::check_filter_values(member, values)
+            .map_err(GetNetworkRoutesErrorModeled::ValidationException)?;
     }
-
-    /// Whether `held`, one route's own prefix, satisfies every CIDR match carried.
-    ///
-    /// Each match NARROWS the answer and they combine: a route is reported only where every
-    /// match given selects it, and one match selects it where ANY of its values does. One
-    /// prefix is a SUBNET of another where that other holds every address of it, which is
-    /// also what makes the other its SUPERNET, so one containment test states both
-    /// directions. The longest-prefix match is not a test of one route on its own — it asks
-    /// for the most specific route matching the traffic — so the prefixes that answer it are
-    /// computed over the whole table ([`longest_prefix_matches`]) and passed in as
-    /// `most_specific`.
-    fn select(&self, held: IpNet, most_specific: &BTreeSet<IpNet>) -> bool {
-        if !self.exact.is_empty() && !self.exact.contains(&held) {
-            return false;
-        }
-        if !self.longest.is_empty() && !most_specific.contains(&held) {
-            return false;
-        }
-        if !self.subnet_of.is_empty()
-            && !self.subnet_of.iter().any(|wanted| wanted.contains(&held))
-        {
-            return false;
-        }
-        if !self.supernet_of.is_empty()
-            && !self.supernet_of.iter().any(|wanted| held.contains(wanted))
-        {
-            return false;
-        }
-        true
-    }
-
-    /// Whether any CIDR match is carried at all: a route whose prefix names no block cannot
-    /// be compared against one, so it is selected by no CIDR match and reported only where
-    /// the request carries none.
-    fn any(&self) -> bool {
-        !self.exact.is_empty()
-            || !self.longest.is_empty()
-            || !self.subnet_of.is_empty()
-            || !self.supernet_of.is_empty()
-    }
-}
-
-/// Read one CIDR match list, bounded like every other value-match filter of this service
-/// ([`crate::state::check_filter_values`]).
-fn prefixes(
-    member: &'static str,
-    values: Option<&[String]>,
-) -> Result<Vec<IpNet>, GetNetworkRoutesErrorModeled> {
-    let values = values.unwrap_or_default();
-    crate::state::check_filter_values(member, values)
-        .map_err(GetNetworkRoutesErrorModeled::ValidationException)?;
-    values
-        .iter()
-        .map(|value| {
-            prefix(value).ok_or_else(|| {
-                GetNetworkRoutesErrorModeled::ValidationException(crate::state::field_rejection(
-                    member,
-                    crate::state::REASON_FIELD_VALIDATION_FAILED,
-                    format!("{value} is not a CIDR block"),
-                ))
-            })
-        })
-        .collect()
-}
-
-/// The prefix of the route that is the LONGEST PREFIX MATCH for each of `wanted`, over the
-/// prefixes `held` holds.
-///
-/// A longest-prefix match is the most specific route whose block holds the traffic, so for
-/// each value it is the matching route with the greatest prefix length — and at most one
-/// route answers it, since two blocks of the same length either are the same block or are
-/// disjoint. A value no route's block holds is answered by no route at all.
-fn longest_prefix_matches(held: &[IpNet], wanted: &[IpNet]) -> BTreeSet<IpNet> {
-    wanted
-        .iter()
-        .filter_map(|value| {
-            held.iter()
-                .filter(|candidate| candidate.contains(value))
-                .max_by_key(|candidate| candidate.prefix_len())
-                .copied()
-        })
-        .collect()
+    crate::state::CidrMatches::read(requested)
+        .map_err(GetNetworkRoutesErrorModeled::ValidationException)
 }
 
 /// The `GetNetworkRoutes` operation.
@@ -933,7 +854,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map_err(GetNetworkRoutesErrorModeled::ValidationException)?;
             }
         }
-        let matches = CidrMatches::read(&input)?;
+        // A token this listing did not mint names no position in it, so it is refused on the
+        // member rather than answered with an empty page — the refusal every paginated
+        // listing of this service gives for the same input.
+        let after = crate::state::page_start_or_reject(Self::NAME, input.next_token.as_deref())
+            .map_err(GetNetworkRoutesErrorModeled::ValidationException)?;
+
+        let matches = cidr_matches(&input)?;
         let prefix_list_ids = input.prefix_list_ids.unwrap_or_default();
         crate::state::check_filter_values(crate::state::FIELD_PREFIX_LIST_IDS, &prefix_list_ids)
             .map_err(GetNetworkRoutesErrorModeled::ValidationException)?;
@@ -945,8 +872,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The prefixes the table holds, read as blocks, are what the longest-prefix match is
         // resolved over: it asks for the most specific route matching the traffic, which is a
         // property of the whole table rather than of one route.
-        let blocks: Vec<IpNet> = table.routes.keys().filter_map(|held| prefix(held)).collect();
-        let most_specific = longest_prefix_matches(&blocks, &matches.longest);
+        let blocks: Vec<IpNet> = table
+            .routes
+            .keys()
+            .filter_map(|held| crate::state::prefix(held))
+            .collect();
+        let most_specific = matches.most_specific(&blocks);
 
         let states = input.states.unwrap_or_default();
         crate::state::check_filter_values(crate::state::FIELD_STATES, &states)
@@ -954,46 +885,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let types = input.types.unwrap_or_default();
         crate::state::check_filter_values(crate::state::FIELD_TYPES, &types)
             .map_err(GetNetworkRoutesErrorModeled::ValidationException)?;
-        let network_routes: Vec<NetworkRoute> = table
+        let network_routes: Vec<(String, NetworkRoute)> = table
             .routes
             .into_iter()
-            .map(|(block, (route_type, destinations))| NetworkRoute {
-                destination_cidr_block: Some(block),
-                state: Some(if destinations.is_empty() {
-                    ROUTE_STATE_BLACKHOLE
-                } else {
-                    ROUTE_STATE_ACTIVE
-                }
-                .to_string()),
-                destinations: Some(destinations),
-                // A route carries a prefix list id where the prefix it reaches is a managed
-                // prefix list's rather than a block of its own. Nothing this service stores
-                // puts such a route in a table — a core network's prefix-list association ties
-                // a list of Amazon VPC's to the core network and holds none of its entries,
-                // and a transit gateway's own route tables are that gateway's — so every route
-                // reported here carries a block and no list, and the `PrefixListIds` filter
-                // below selects none of them.
-                prefix_list_id: None,
-                r#type: Some(route_type.to_string()),
+            .map(|(block, (route_type, destinations))| {
+                let route = NetworkRoute {
+                    destination_cidr_block: Some(block.clone()),
+                    state: Some(if destinations.is_empty() {
+                        ROUTE_STATE_BLACKHOLE
+                    } else {
+                        ROUTE_STATE_ACTIVE
+                    }
+                    .to_string()),
+                    destinations: Some(destinations),
+                    // A route carries a prefix list id where the prefix it reaches is a managed
+                    // prefix list's rather than a block of its own. Nothing this service stores
+                    // puts such a route in a table — a core network's prefix-list association
+                    // ties a list of Amazon VPC's to the core network and holds none of its
+                    // entries, and a transit gateway's own route tables are that gateway's — so
+                    // every route reported here carries a block and no list, and the
+                    // `PrefixListIds` filter below selects none of them.
+                    prefix_list_id: None,
+                    r#type: Some(route_type.to_string()),
+                };
+                // The key each route is paged under is the key the TABLE holds it under: the
+                // prefix it reaches, which is unique inside the table and is the order the
+                // table is walked in, so a minted token names one route and no other.
+                (block, route)
             })
             // Every filter the request carries narrows the table and an absent one matches
             // everything; a filter selects a route when what it names carries one of the
             // filter's values, so one naming something no route carries selects nothing.
-            .filter(|route| {
+            .filter(|(_, route)| {
                 states.is_empty()
                     || route
                         .state
                         .as_deref()
                         .is_some_and(|held| crate::state::filter_holds(&states, held))
             })
-            .filter(|route| {
+            .filter(|(_, route)| {
                 types.is_empty()
                     || route
                         .r#type
                         .as_deref()
                         .is_some_and(|held| crate::state::filter_holds(&types, held))
             })
-            .filter(|route| {
+            .filter(|(_, route)| {
                 prefix_list_ids.is_empty()
                     || route
                         .prefix_list_id
@@ -1003,7 +940,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A destination filter selects a route reached through at least one destination
             // carrying one of its values: the route is what is reported, so one of its
             // destinations matching is what selects it.
-            .filter(|route| {
+            .filter(|(_, route)| {
                 input.destination_filters.as_ref().is_none_or(|filters| {
                     filters.iter().all(|(name, values)| {
                         route
@@ -1018,21 +955,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                 })
             })
-            .filter(|route| {
-                match route.destination_cidr_block.as_deref().and_then(prefix) {
-                    Some(held) => matches.select(held, &most_specific),
-                    // A prefix that names no block satisfies no comparison with one.
-                    None => !matches.any(),
-                }
-            })
+            .filter(|(block, _)| matches.selects(Some(block.as_str()), &most_specific))
             .collect();
+
+        // The answer is ONE page of that table: `NetworkRoutes` is the paginated member of
+        // this operation (`smithy_query query="operation" operation="GetNetworkRoutes"`:
+        // `items: NetworkRoutes`, `pageSize: MaxResults`), so the token the page ends on names
+        // the key above, the way every other paginated listing of this service names its key
+        // offset.
+        let page = crate::state::paginate(
+            Self::NAME,
+            network_routes,
+            after.as_deref(),
+            input.max_results,
+        );
 
         Ok(GetNetworkRoutesOutput {
             route_table_arn: Some(table.arn),
             core_network_segment_edge: table.segment_edge,
+            core_network_network_function_group: table.network_function_group,
             route_table_type: Some(table.kind.to_string()),
             route_table_timestamp: table.created_at.map(crate::state::epoch_seconds),
-            network_routes: Some(network_routes),
+            network_routes: Some(page.items),
+            next_token: page.next_token,
         })
     }
 }

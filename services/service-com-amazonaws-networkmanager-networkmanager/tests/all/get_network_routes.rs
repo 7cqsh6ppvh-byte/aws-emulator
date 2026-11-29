@@ -36,6 +36,12 @@
 //! `add-to-network-function-group`) are the published Cloud WAN core network policy schema's,
 //! the same source the other suites build documents from.
 
+/// The route-table IDENTIFIER an answer reports and the paging of the routes it holds, in
+/// their own file beside this one: a suite of the same target, standing on this one's fixture
+/// and helpers.
+#[path = "get_network_routes/network_function_group_identifier.rs"]
+mod network_function_group_identifier;
+
 use std::future::Future;
 use std::time::{Duration, Instant};
 

@@ -10,6 +10,13 @@
 //! The harness below (`Emulator` and the helpers under it) is shared with the other
 //! suites in this target, which reach it as `crate::global_network_lifecycle::*`.
 
+/// The CONTEXT STORE slice of this service, in its own file beside this one: a global
+/// network's context stores, the transit gateways each observes and the context entries they
+/// bring in. It is a submodule of this suite because the harness above is what it drives the
+/// service through, and its tests run with every other test of this target.
+#[path = "global_network_lifecycle/context_stores.rs"]
+mod context_stores;
+
 use std::sync::Arc;
 use std::time::Duration;
 

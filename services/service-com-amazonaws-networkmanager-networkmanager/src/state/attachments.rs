@@ -189,6 +189,14 @@ pub struct AttachmentRecord {
     /// request answers this record instead of minting a second attachment.
     pub client_token: Option<String>,
     pub tags: Vec<Tag>,
+    /// The NAT configuration of this attachment, or `None` for one no
+    /// `UpdateAttachmentNatConfiguration` has touched: NAT gateway support is reported "only
+    /// to the core network owner for attachment types that support NAT" (`smithy_query
+    /// query="doc" shape="Attachment" member="NatGatewaySupport"`), and an attachment nobody
+    /// has configured NAT on has no configuration to report, so both NAT members of its
+    /// envelope stay absent and it is listed by no
+    /// `ListAttachmentNatConfigurations`.
+    pub nat: Option<NatConfigurationRecord>,
     /// The members only this attachment's own kind has.
     pub detail: AttachmentDetail,
 }
@@ -451,7 +459,7 @@ impl AttachmentRecord {
     /// attachments. All other attachment types retrun EdgeLocation" (`smithy_query
     /// query="doc" shape="Attachment" member="EdgeLocations"`).
     pub fn to_attachment(&self, now: SystemTime) -> Attachment {
-        self.to_attachment_at(self.state_at(now), self.updated_at(now))
+        self.to_attachment_at(self.state_at(now), self.updated_at(now), now)
     }
 
     /// The modelled `Attachment` envelope of the record a delete at `now` just removed:
@@ -465,12 +473,17 @@ impl AttachmentRecord {
     /// (`smithy_query shape=Attachment`), so it is the one delete that has an instant to
     /// report.
     pub fn to_deleted_attachment(&self, now: SystemTime) -> Attachment {
-        self.to_attachment_at(STATE_DELETING, now)
+        self.to_attachment_at(STATE_DELETING, now, now)
     }
 
     /// The shared body of the two above: the envelope with `state` and `updated_at`
     /// supplied, so neither spelling of a read can disagree with the other about the rest.
-    pub(super) fn to_attachment_at(&self, state: &str, updated_at: SystemTime) -> Attachment {
+    pub(super) fn to_attachment_at(
+        &self,
+        state: &str,
+        updated_at: SystemTime,
+        now: SystemTime,
+    ) -> Attachment {
         Attachment {
             core_network_id: Some(self.core_network_id.clone()),
             core_network_arn: Some(self.core_network_arn.clone()),
@@ -499,6 +512,14 @@ impl AttachmentRecord {
             attachment_policy_rule_number: self.attachment_policy_rule_number,
             segment_name: self.segment_name.clone(),
             network_function_group_name: self.network_function_group_name.clone(),
+            // The NAT members report the configuration the attachment carries, in the state
+            // the stored change and the clock put it in; an attachment no update has
+            // configured NAT on reports neither (see [`Self::nat`]).
+            nat_gateway_support: self
+                .nat
+                .as_ref()
+                .map(|nat| nat.support_at(self.awaits_acceptance(), now).to_string()),
+            nat_system_route_support: self.nat.as_ref().map(|nat| nat.system_route_support),
             tags: Some(self.tags.clone()),
             // A proposed change exists only while a tag or segment change is awaiting
             // acceptance, which nothing here can start.

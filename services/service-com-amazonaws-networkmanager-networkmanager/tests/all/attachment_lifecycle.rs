@@ -18,6 +18,14 @@
 //! reaches into `crate::state`: every attachment is created and read back through an
 //! operation.
 
+/// An attachment's NAT CONFIGURATION, in its own file beside this one: what
+/// `UpdateAttachmentNatConfiguration` writes onto an attachment and
+/// `ListAttachmentNatConfigurations` reports. It is a submodule of this suite because the
+/// attachments it configures are the ones the helpers below create, and its tests run with
+/// every other test of this target.
+#[path = "attachment_lifecycle/nat_configuration.rs"]
+mod nat_configuration;
+
 use serde_json::{json, Value};
 
 use crate::core_network_lifecycle::create_core_network;

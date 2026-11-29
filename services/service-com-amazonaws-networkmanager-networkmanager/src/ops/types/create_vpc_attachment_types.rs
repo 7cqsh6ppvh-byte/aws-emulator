@@ -19,6 +19,8 @@ pub struct CreateVpcAttachmentInput {
     pub subnet_arns: Vec<String>,
     pub options: Option<VpcOptions>,
     pub routing_policy_label: Option<String>,
+    pub nat_gateway_support: Option<String>,
+    pub nat_gateway_rules: Option<Vec<NatRuleRequest>>,
     pub tags: Option<Vec<Tag>>,
     pub client_token: Option<String>,
 }

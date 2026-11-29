@@ -24,6 +24,8 @@ pub struct GetNetworkRoutesInput {
     pub states: Option<Vec<String>>,
     pub types: Option<Vec<String>>,
     pub destination_filters: Option<std::collections::HashMap<String, Vec<String>>>,
+    pub max_results: Option<i32>,
+    pub next_token: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#RouteTableIdentifier")]
@@ -55,9 +57,11 @@ pub struct CoreNetworkNetworkFunctionGroupIdentifier {
 pub struct GetNetworkRoutesOutput {
     pub route_table_arn: Option<String>,
     pub core_network_segment_edge: Option<CoreNetworkSegmentEdgeIdentifier>,
+    pub core_network_network_function_group: Option<CoreNetworkNetworkFunctionGroupIdentifier>,
     pub route_table_type: Option<String>,
     pub route_table_timestamp: Option<::aws_smithy_types::DateTime>,
     pub network_routes: Option<Vec<NetworkRoute>>,
+    pub next_token: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#NetworkRoute")]

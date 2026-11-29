@@ -70,16 +70,19 @@ use crate::ops::types::{CoreNetworkChangeEvent, CoreNetworkChangeEventValues};
 // beside them for the same reason.
 use crate::ops::types::{NetworkFunctionGroup, ServiceInsertionAction, Via};
 use crate::ops::types::{
-    AWSLocation, AccountStatus, Attachment, AttachmentRoutingPolicyAssociationSummary, Bandwidth,
+    AWSLocation, AccountStatus, Attachment, AttachmentNatConfiguration,
+    AttachmentRoutingPolicyAssociationSummary, Bandwidth,
     ConnectAttachment, ConnectAttachmentOptions,
     ConnectPeer, ConnectPeerAssociation, ConnectPeerBgpConfiguration, ConnectPeerConfiguration,
     ConnectPeerSummary,
     ConflictException,
-    Connection, ConnectionHealth, CoreNetwork, CoreNetworkEdge, CoreNetworkNetworkFunctionGroup,
+    Connection, ConnectionHealth, ContextEntry, ContextStore, ContextStoreAssociation,
+    CoreNetwork, CoreNetworkEdge, CoreNetworkNetworkFunctionGroup,
     CustomerGatewayAssociation,
     CoreNetworkPolicy, CoreNetworkPolicyError, CoreNetworkPolicyException, CoreNetworkPolicyVersion,
     CoreNetworkSegment,
     Device, DirectConnectGatewayAttachment, GlobalNetwork, Link, LinkAssociation, Location,
+    NatRule, NatRuleRequest,
     NetworkResource, NetworkTelemetry, OrganizationStatus, Peering, Relationship,
     ResourceNotFoundException, RouteAnalysis, RouteAnalysisCompletion,
     RouteAnalysisEndpointOptions, RouteAnalysisEndpointOptionsSpecification, RouteAnalysisPath,
@@ -94,13 +97,19 @@ use crate::ops::types::{
 // and the computations by concern, and re-export everything, so every path a handler
 // already uses keeps resolving through `crate::state`.
 mod attachments;
+mod cidr;
+mod context;
 mod limits;
+mod nat;
 mod policy;
 mod records;
 mod store;
 
 pub use attachments::*;
+pub use cidr::*;
+pub use context::*;
 pub use limits::*;
+pub use nat::*;
 pub use policy::*;
 pub use records::*;
 
@@ -2192,6 +2201,21 @@ pub struct ComAmazonawsNetworkmanagerNetworkmanagerState {
     /// `OrganizationStatus` at all. One record, not a map — see
     /// [`OrganizationServiceAccessRecord`].
     pub organization_service_access: Option<OrganizationServiceAccessRecord>,
+    /// Context stores by `ContextStoreId`, each carrying the `GlobalNetworkId` it was
+    /// created in ([`ContextStoreRecord`]). A `BTreeMap`, so listing order is stable and a
+    /// pagination token can name a key offset into it.
+    ///
+    /// Bounded by [`MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK`] per global network, so repeated
+    /// creates cannot grow it without end.
+    pub context_stores: BTreeMap<String, ContextStoreRecord>,
+    /// Context store associations by [`context_store_association_key`], each tying one
+    /// transit gateway of Amazon VPC to the context store the key names.
+    ///
+    /// Bounded per store by [`MAX_ASSOCIATIONS_PER_CONTEXT_STORE`], and only ever holding a
+    /// pair once: like the transit gateway registrations above, the subject is a gateway of
+    /// another service rather than a stored resource, so no existing quota bounds how many
+    /// distinct ARNs a caller can name.
+    pub context_store_associations: BTreeMap<String, ContextStoreAssociationRecord>,
     /// Monotonic source for generated resource-id suffixes, so ids are unique within a
     /// run and deterministic across runs.
     pub id_counter: u64,
@@ -2263,6 +2287,7 @@ taggable_records!(
     ATTACHMENT_KIND => attachments,
     PEERING_KIND => peerings,
     CONNECT_PEER_KIND => connect_peers,
+    CONTEXT_STORE_KIND => context_stores,
 );
 
 /// The key one network resource is listed under: its resource TYPE, then its id.
@@ -3568,6 +3593,7 @@ macro_rules! client_token_records {
 client_token_records!(
     AttachmentRecord,
     ConnectPeerRecord,
+    ContextStoreRecord,
     CoreNetworkPolicyRecord,
     CoreNetworkRecord,
     PeeringRecord,

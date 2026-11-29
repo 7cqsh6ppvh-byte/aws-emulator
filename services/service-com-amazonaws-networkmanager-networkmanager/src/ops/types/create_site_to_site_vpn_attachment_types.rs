@@ -17,6 +17,9 @@ pub struct CreateSiteToSiteVpnAttachmentInput {
     pub core_network_id: String,
     pub vpn_connection_arn: String,
     pub routing_policy_label: Option<String>,
+    pub nat_gateway_support: Option<String>,
+    pub nat_system_route_support: Option<bool>,
+    pub nat_gateway_rules: Option<Vec<NatRuleRequest>>,
     pub tags: Option<Vec<Tag>>,
     pub client_token: Option<String>,
 }

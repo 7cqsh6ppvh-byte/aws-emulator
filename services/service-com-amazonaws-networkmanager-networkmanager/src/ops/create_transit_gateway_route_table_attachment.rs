@@ -391,6 +391,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             network_function_group_name: claim.network_function_group_name,
             client_token,
             tags,
+            // Nothing has configured NAT on this attachment; see `AttachmentRecord::nat`.
+            nat: None,
             detail: crate::state::AttachmentDetail::TransitGatewayRouteTable {
                 peering_id: input.peering_id,
             },
