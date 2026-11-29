@@ -743,15 +743,52 @@ pub fn managed_base_image_version_label(
 }
 
 /// The base-image version the NEWEST generation the catalogue publishes for `image_id`
-/// ships — the label a build on that base image that pins no version is resolved to
+/// ships, as of NOW — the label a build on that base image that pins no version is
+/// resolved to
 /// ([`ComAmazonawsLambdamicrovmsLambdamicrovmsState::resolve_base_image_version`]).
 ///
-/// Read from the one catalogue table, so the pedigree a version records and the entry a
-/// client discovers that base image in cannot disagree about which release the build
-/// sits on. `None` for an id the catalogue does not publish.
+/// Read from the one catalogue table ([`managed_base_image_release_as_of`]), so the
+/// pedigree a version records and the entry a client discovers that base image in cannot
+/// disagree about which release the build sits on. `None` for an id the catalogue does
+/// not publish.
 pub fn latest_managed_base_image_version_label(image_id: &str) -> Option<&'static str> {
-    let generation = latest_managed_base_image_version(image_id)?;
-    managed_base_image_version_label(image_id, generation)
+    managed_base_image_release_as_of(image_id, now_datetime())
+}
+
+/// The base-image release the catalogue publishes for `image_id` AS OF `at`: the release
+/// shipped by the newest generation of that base image the catalogue had published at or
+/// before that instant.
+///
+/// A generation ships its release from the instant AWS PUBLISHES it, and the catalogue
+/// holds both ([`MANAGED_BASE_IMAGE_VERSIONS`]), so which release an unpinned build is
+/// placed on follows from WHEN the build was accepted: a build accepted while the newest
+/// published generation was an earlier one sits on that earlier release, and one accepted
+/// after AWS published a further generation sits on the newer release. The pedigree is
+/// resolved once, at the instant the version record is written, and never moves
+/// afterwards — which is why two builds of one account on one base image can carry
+/// different releases, and why a build is never placed on a generation the catalogue had
+/// not published yet.
+///
+/// `None` for an id the catalogue does not publish, and for an instant before the first
+/// generation of that base image was published, which leaves nothing to resolve.
+pub fn managed_base_image_release_as_of(image_id: &str, at: DateTime) -> Option<&'static str> {
+    if !is_published_managed_base_image(image_id) {
+        return None;
+    }
+    let at = epoch_millis(at);
+    MANAGED_BASE_IMAGE_VERSIONS
+        .iter()
+        .filter(|(id, _, _, published_at, _)| *id == image_id && *published_at <= at)
+        .max_by_key(|(_, generation, ..)| version_order(generation))
+        .map(|(_, _, label, ..)| *label)
+}
+
+/// `at` as milliseconds since the Unix epoch, the resolution the catalogue's publication
+/// instants are held at ([`MANAGED_BASE_IMAGE_VERSIONS`]) and the one every instant of
+/// this service is kept at ([`millisecond_precision`]), so an instant and a published
+/// entry are compared as one integer each.
+fn epoch_millis(at: DateTime) -> i64 {
+    at.secs() * 1_000 + i64::from(at.subsec_nanos() / NANOS_PER_MILLISECOND)
 }
 
 /// When the catalogue entry for the base image `image_id` was published and when it was
@@ -2007,18 +2044,30 @@ fn minted_bytes() -> [u8; 32] {
     digest.finalize().into()
 }
 
-/// The prefix a minted `microvmId` carries.
+/// The prefix a minted `microvmId` carries: the kind of resource the handle names,
+/// which is how AWS opens the handle it assigns a machine it runs for an account.
 pub const MICROVM_ID_PREFIX: &str = "mvm-";
 
+/// How many characters the DRAWN half of a minted handle holds.
+///
+/// A handle AWS assigns a machine is its kind prefix and ONE UNBROKEN RUN of a fixed
+/// number of lowercase hexadecimal digits — the long-format resource id, 17 of them after
+/// the prefix, that an EC2 instance's `i-` handle carries. The width is fixed so every
+/// handle this service hands out has one byte length, which is what a client that keys a
+/// fixed-width column on it, or validates its form before re-sending it as a URI path
+/// label, depends on.
+pub const MINTED_TOKEN_WIDTH: usize = 17;
 
 /// How many times a mint redraws an identifier a store already holds before it keeps the
 /// last draw: a drawn identifier does not collide in practice, and the bound is what makes
 /// the mint terminate whatever it draws.
 const MINTED_ID_REDRAWS: usize = 8;
 
-/// Mint one identifier under `prefix`: the prefix, then a UUID DRAWN for this resource —
-/// [`mint_microvm_image_id`], the one rendering of opaque bytes as an identity this
-/// service mints through, so every identifier it hands out is drawn the same way.
+/// Mint one identifier under `prefix`: the prefix, then a fixed-width token DRAWN for
+/// this resource ([`minted_token`]) — one unbroken run of [`MINTED_TOKEN_WIDTH`]
+/// lowercase hexadecimal digits, so the whole handle is the kind prefix and one opaque
+/// token rather than a prefix and the hyphen-delimited groups of a UUID (the form AWS
+/// writes a REQUEST id in, not the form it writes the handle of a resource it assigns).
 ///
 /// Drawn rather than COUNTED. An identifier rendered from how many resources the process
 /// has minted before it is derivable from that count, so a client can address a resource
@@ -2028,7 +2077,39 @@ const MINTED_ID_REDRAWS: usize = 8;
 /// listing pages by therefore comes from the record's own creation sequence rather than
 /// from the text of its identifier.
 pub fn mint_prefixed_id(prefix: &str) -> String {
-    format!("{prefix}{}", mint_microvm_image_id())
+    format!("{prefix}{}", minted_token(MINTED_TOKEN_WIDTH))
+}
+
+/// The characters the drawn half of a handle is written with: the lowercase hexadecimal
+/// digits.
+const TOKEN_ALPHABET: &[u8; 16] = b"0123456789abcdef";
+
+/// The largest multiple of [`TOKEN_ALPHABET`]'s size a byte holds: a byte at or above it
+/// is drawn again rather than folded into the alphabet, so no character of the alphabet
+/// is drawn more often than another.
+const TOKEN_FOLD_LIMIT: u8 = 240;
+
+/// `width` characters of a token drawn for one resource: this store's own opaque bytes
+/// ([`minted_bytes`]), one character of [`TOKEN_ALPHABET`] per byte, so the token is one
+/// unbroken run of lowercase hexadecimal digits carrying no separator, no prefix and
+/// nothing of how many resources were minted before it. Bytes are drawn again until the
+/// width is filled, so the width is the caller's and not the digest's.
+fn minted_token(width: usize) -> String {
+    let mut token = String::with_capacity(width);
+    while token.len() < width {
+        for byte in minted_bytes() {
+            if token.len() >= width {
+                break;
+            }
+            if byte >= TOKEN_FOLD_LIMIT {
+                continue;
+            }
+            token.push(char::from(
+                TOKEN_ALPHABET[usize::from(byte) % TOKEN_ALPHABET.len()],
+            ));
+        }
+    }
+    token
 }
 
 /// A running (or terminated) MicroVM, keyed in

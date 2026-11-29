@@ -386,7 +386,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //   which is this service's own CloudWatch log group for the image when the
         //   caller names neither arm of the union.
         let base_image_version = Some(input.base_image_version.unwrap_or_else(|| {
-            store.resolve_base_image_version(&region, &input.base_image_arn)
+            store.resolve_base_image_version(&region, &input.base_image_arn, created_at)
         }));
         // The resolution is shared with every other operation that mints a version, so
         // the records a create and an update persist cannot disagree about it.

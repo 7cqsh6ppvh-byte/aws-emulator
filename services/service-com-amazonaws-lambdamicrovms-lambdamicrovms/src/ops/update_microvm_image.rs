@@ -371,11 +371,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A member the request OMITS whose value the service supplies is resolved here
         // and stored, through the same resolution the create performs, so the version
         // this update persists reports the configuration the service actually accepted.
-        let base_image_version = Some(
-            input
-                .base_image_version
-                .unwrap_or_else(|| store.resolve_base_image_version(&region, &input.base_image_arn)),
-        );
+        let base_image_version = Some(input.base_image_version.unwrap_or_else(|| {
+            store.resolve_base_image_version(&region, &input.base_image_arn, updated_at)
+        }));
         let egress_network_connectors = crate::state::resolve_egress_network_connectors(
             &region,
             input.egress_network_connectors,

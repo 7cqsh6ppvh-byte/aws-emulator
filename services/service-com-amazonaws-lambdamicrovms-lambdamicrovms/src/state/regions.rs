@@ -233,25 +233,37 @@ impl ComAmazonawsLambdamicrovmsLambdamicrovmsState {
     }
 
     /// The version of the base image `base_image_arn` names, for a request that named
-    /// none.
+    /// none, as of the instant `at` the version record is written at.
     ///
     /// `baseImageVersion` is "the specific version of the base MicroVM image to use", so
     /// the service RESOLVES one from the base image the request named rather than
-    /// recording a constant: the version that base image currently publishes, in the
-    /// `major.minor` label form a base-image version is published in. Which record
-    /// publishes it follows from the namespace the reference is in — an image of this
-    /// account publishes the version it is serving
+    /// recording a constant: the version that base image publishes WHEN the build is
+    /// accepted, in the `major.minor` label form a base-image version is published in.
+    /// Which record publishes it follows from the namespace the reference is in — an
+    /// image of this account publishes the version it is serving
     /// ([`MicrovmImage::latest_active_image_version`]), and an AWS-managed base image
-    /// publishes its releases through the catalogue, whose newest generation ships the
-    /// label a build on it is placed on ([`latest_managed_base_image_version_label`]).
-    /// The catalogue's own generation COUNTER (how an entry is addressed, and what a
-    /// client pins) is not that label, so a resolved pedigree is never a bare generation.
+    /// publishes its releases through the catalogue, whose newest generation published by
+    /// then ships the label a build on it is placed on
+    /// ([`crate::state::managed_base_image_release_as_of`]). The catalogue's own
+    /// generation COUNTER (how an entry is addressed, and what a client pins) is not that
+    /// label, so a resolved pedigree is never a bare generation.
     ///
-    /// A base image that publishes NO version — an own image whose every build failed, a
-    /// reference into neither namespace — leaves nothing to resolve, so the record takes
-    /// the initial version, [`FIRST_IMAGE_VERSION`]: the member is never left unset on an
-    /// accepted create.
-    pub fn resolve_base_image_version(&self, region: &str, base_image_arn: &str) -> String {
+    /// The resolution is taken ONCE, at `at`, and stored on the version record, so the
+    /// create response, both update paths, the single-version read and the listing row
+    /// report one pedigree for the life of that version even after AWS publishes a
+    /// further generation of the base image.
+    ///
+    /// A base image that publishes NO version by then — an own image whose every build
+    /// failed, a managed generation the catalogue had not published yet, a reference into
+    /// neither namespace — leaves nothing to resolve, so the record takes the initial
+    /// version, [`FIRST_IMAGE_VERSION`]: the member is never left unset on an accepted
+    /// create.
+    pub fn resolve_base_image_version(
+        &self,
+        region: &str,
+        base_image_arn: &str,
+        at: DateTime,
+    ) -> String {
         if let Some(active) = self
             .image(region, base_image_arn)
             .and_then(|image| image.latest_active_image_version.clone())
@@ -259,7 +271,7 @@ impl ComAmazonawsLambdamicrovmsLambdamicrovmsState {
             return active;
         }
         if let Some(published) = managed_microvm_image_id(base_image_arn)
-            .and_then(latest_managed_base_image_version_label)
+            .and_then(|image_id| managed_base_image_release_as_of(image_id, at))
         {
             return published.to_string();
         }
