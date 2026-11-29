@@ -12,7 +12,9 @@
 //! the list reports one summary per stored record, with the scan settings flattened onto
 //! the summary's own members, and pages at `maxResults`; and the delete removes the record,
 //! so a later get or delete of the same ARN is refused as a missing resource. A create the
-//! request boundary refuses stores nothing at all, so the list never reports it.
+//! request boundary refuses stores nothing at all, so the list never reports it — and
+//! neither does a create whose `configuration` enables neither scan mode, which is refused
+//! as invalid input because a configuration that enables none could never scan anything.
 //!
 //! Every request goes through the real `MultiServiceRouter` — routing, restJson1
 //! deserialization, modelled-constraint validation, the handler, and restJson1
@@ -137,23 +139,35 @@ struct Row {
 
 /// The create requests the round-trip test drives, spanning what the rule generalises
 /// over: both `ConfigurationLevel` tokens, every `RuleSetCategory` token and the modelled
-/// `ruleSetCategories` length bounds (1 and 3), the periodic settings absent / frequency
-/// only / frequency with a cron expression and every `PeriodicScanFrequency` token, the
+/// `ruleSetCategories` length bounds (1 and 3), the periodic settings with a cron expression
+/// of their own / frequency only / absent and every `PeriodicScanFrequency` token, the
 /// continuous-integration settings absent / one event / both events (the modelled maximum),
 /// scope settings absent (a general configuration) and present (a default one), tags
 /// absent / empty / present, the `ScanConfigurationName` length bounds (1 and 60), and
 /// four regions.
 ///
+/// Every row enables at least one scan mode, which is what a stored configuration must do
+/// (`a_configuration_that_enables_no_scan_mode_is_refused`), so the rows span the WAYS of
+/// enabling one: periodic settings alone, continuous-integration settings alone, and both
+/// together.
+///
 /// Sources: `smithy_query(query="shape", shape="ConfigurationLevel,RuleSetCategory,RuleSetCategories,PeriodicScanFrequency,ContinuousIntegrationScanEvent,ContinuousIntegrationScanSupportedEvents,ProjectSelectionScope,ScanConfigurationName")`.
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "account level, one rule set category, no periodic or CI settings",
+            case: "account level, one rule set category, weekly periodic scan with its own expression",
             region: "us-east-1",
             // The shortest name the member's modelled length admits.
             name: "a".to_string(),
             level: "ACCOUNT",
-            configuration: json!({ "ruleSetCategories": ["SAST"] }),
+            configuration: json!({
+                "ruleSetCategories": ["SAST"],
+                "periodicScanConfiguration": {
+                    "frequency": "WEEKLY",
+                    "frequencyExpression": "cron(0 0 ? * MON *)",
+                },
+            }),
+            // The create named its own schedule, so that is the one stored.
             chosen_schedule_for: None,
             scope_settings: None,
             tags: None,
@@ -412,7 +426,10 @@ async fn every_create_mints_a_distinct_configuration() {
         let body = json!({
             "name": name,
             "level": "ACCOUNT",
-            "configuration": { "ruleSetCategories": ["SAST"] },
+            "configuration": {
+                "ruleSetCategories": ["SAST"],
+                "periodicScanConfiguration": { "frequency": "WEEKLY" },
+            },
             // One tag per create, so each record carries something only it carries.
             "tags": { "index": index.to_string() },
         });
@@ -648,7 +665,10 @@ async fn list_pages_at_max_results_and_yields_every_configuration_once() {
             let body = json!({
                 "name": format!("configuration-{index}"),
                 "level": "ACCOUNT",
-                "configuration": { "ruleSetCategories": ["SAST"] },
+                "configuration": {
+                    "ruleSetCategories": ["SAST"],
+                    "periodicScanConfiguration": { "frequency": "WEEKLY" },
+                },
             });
             let (status, error_type, response) = create_in(&router, "us-east-1", &body).await;
             assert_eq!(
@@ -884,4 +904,305 @@ async fn a_refused_create_stores_no_configuration() {
         json!("WEEKLY"),
         "case \"admitted values\": expected the periodic frequency as sent, got {listed}"
     );
+}
+
+/// The sentence a configuration enabling NEITHER scan mode is refused with: fixed text
+/// naming the two scan modes, with nothing taken from the request or from state.
+const NO_SCAN_MODE_MESSAGE: &str =
+    "Either periodic scanning or continuous integration scanning must be enabled";
+
+/// The `ValidationExceptionReason` tokens a refusal can state.
+/// Source: `smithy_query(query="shape", shape="ValidationExceptionReason")` —
+/// `CANNOT_PARSE | FIELD_VALIDATION_FAILED | OTHER`.
+const VALIDATION_REASONS: [&str; 3] = ["CANNOT_PARSE", "FIELD_VALIDATION_FAILED", "OTHER"];
+
+/// The `configuration` values that enable NO scan mode: no periodic schedule and no
+/// continuous-integration settings. Rows span the FORMS that leave periodic scanning off —
+/// the member absent, present but naming no frequency, and naming the frequency that turns
+/// periodic scanning off — crossed with what the requirement does NOT depend on: how many
+/// rule set categories are named, which ones, and their modelled `@length` bounds (1 and 3).
+/// Sources: `smithy_query(query="shape", shape="RuleSetCategory,RuleSetCategories,PeriodicScanFrequency,PeriodicScanConfiguration")`
+/// — `SAST | IAC | SCA`, list length 1..3; `WEEKLY | MONTHLY | NEVER`, with both members of
+/// `PeriodicScanConfiguration` optional.
+fn configurations_enabling_no_scan_mode() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "no periodic settings at all, one rule set category",
+            json!({ "ruleSetCategories": ["SAST"] }),
+        ),
+        (
+            "no periodic settings at all, another single rule set category",
+            json!({ "ruleSetCategories": ["IAC"] }),
+        ),
+        (
+            "no periodic settings at all, every rule set category",
+            json!({ "ruleSetCategories": ["SAST", "IAC", "SCA"] }),
+        ),
+        (
+            "periodic scanning turned off",
+            json!({
+                "ruleSetCategories": ["SCA", "SAST"],
+                "periodicScanConfiguration": { "frequency": "NEVER" },
+            }),
+        ),
+        (
+            "periodic scanning turned off, with an expression of its own",
+            json!({
+                "ruleSetCategories": ["IAC"],
+                "periodicScanConfiguration": {
+                    "frequency": "NEVER",
+                    "frequencyExpression": "cron(0 0 1 1 ? 2030)",
+                },
+            }),
+        ),
+        (
+            "periodic settings naming no frequency at all",
+            json!({
+                "ruleSetCategories": ["SAST"],
+                "periodicScanConfiguration": {},
+            }),
+        ),
+    ]
+}
+
+/// Everything a create carries BESIDE its `configuration`: one row of the table below.
+struct Envelope {
+    case: &'static str,
+    region: &'static str,
+    name: String,
+    /// A `ConfigurationLevel` token.
+    level: &'static str,
+    /// The `ScopeSettings` as sent, absent for a general scan configuration.
+    scope_settings: Option<Value>,
+    tags: Option<Value>,
+}
+
+/// The requests that surround a scan-mode-less `configuration` with everything else a create
+/// can carry, so the refusal is shown to be about the configuration and nothing else: both
+/// `ConfigurationLevel` tokens, the `ScanConfigurationName` length bounds, scope settings
+/// absent (a general configuration) and present (a default one), tags absent / empty /
+/// present, and several regions.
+/// Sources: `smithy_query(query="shape", shape="ConfigurationLevel,ScanConfigurationName,ScopeSettings,ProjectSelectionScope,TagMap")`.
+fn envelopes() -> Vec<Envelope> {
+    vec![
+        Envelope {
+            case: "account level, shortest name, no scope settings, no tags",
+            region: "us-east-1",
+            name: "a".to_string(),
+            level: "ACCOUNT",
+            scope_settings: None,
+            tags: None,
+        },
+        Envelope {
+            case: "organization level, default scope, tags",
+            region: "eu-west-2",
+            name: "org-wide.scan_config:v1$".to_string(),
+            level: "ORGANIZATION",
+            scope_settings: Some(json!({ "projectSelectionScope": "ALL" })),
+            tags: Some(json!({ "owner": "security-team" })),
+        },
+        Envelope {
+            case: "account level, longest name, empty tags",
+            region: "ap-southeast-1",
+            name: "n".repeat(60),
+            level: "ACCOUNT",
+            scope_settings: None,
+            tags: Some(json!({})),
+        },
+        Envelope {
+            case: "organization level, default scope, no tags",
+            region: "us-west-2",
+            name: "no-scan-mode".to_string(),
+            level: "ORGANIZATION",
+            scope_settings: Some(json!({ "projectSelectionScope": "ALL" })),
+            tags: None,
+        },
+    ]
+}
+
+/// RULE: a code security scan configuration decides when code is scanned, so one that
+/// switches NEITHER scan mode on — no periodic settings and no continuous-integration
+/// settings — is refused as invalid input (HTTP 400 `ValidationException`, with the fixed
+/// sentence naming the two scan modes and a `ValidationExceptionReason`), and nothing is
+/// stored for it; a configuration that switches either one on is created.
+///
+/// The refused rows cross every scan-mode-less `configuration`
+/// (`configurations_enabling_no_scan_mode`) with every surrounding request
+/// (`envelopes`), so the refusal is shown to depend on the configuration alone and the
+/// sentence to interpolate nothing from the request.
+#[tokio::test]
+async fn a_configuration_that_enables_no_scan_mode_is_refused() {
+    for (configuration_case, configuration) in configurations_enabling_no_scan_mode() {
+        for envelope in envelopes() {
+            let case = format!("{configuration_case} / {}", envelope.case);
+            let region = envelope.region;
+            let router = router();
+            let mut body = json!({
+                "name": envelope.name,
+                "level": envelope.level,
+                "configuration": configuration,
+            });
+            if let Some(scope_settings) = &envelope.scope_settings {
+                body["scopeSettings"] = scope_settings.clone();
+            }
+            if let Some(tags) = &envelope.tags {
+                body["tags"] = tags.clone();
+            }
+
+            let (status, error_type, answer) = create_in(&router, region, &body).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} / {answer} ({error_type:?})"
+            );
+            assert_eq!(
+                error_type.as_deref(),
+                Some("ValidationException"),
+                "case {case:?}: expected the ValidationException error type, got \
+                 {error_type:?} / {answer}"
+            );
+            assert_eq!(
+                answer["message"].as_str(),
+                Some(NO_SCAN_MODE_MESSAGE),
+                "case {case:?}: expected the scan-mode sentence, got {answer}"
+            );
+            let reason = answer["reason"].as_str().unwrap_or_default();
+            assert!(
+                VALIDATION_REASONS.contains(&reason),
+                "case {case:?}: expected a modelled ValidationExceptionReason, got {answer}"
+            );
+            assert!(
+                answer["scanConfigurationArn"].is_null(),
+                "case {case:?}: a refused create mints no ARN, got {answer}"
+            );
+
+            // Nothing was stored for the refused call, in the region it was sent to or in
+            // any other: the list reports no configuration at all.
+            for listing_region in ["us-east-1", region] {
+                let (status, _, listed) = post_in(
+                    &router,
+                    listing_region,
+                    "/codesecurity/scan-configuration/list",
+                    &json!({}),
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: ListCodeSecurityScanConfigurations in \
+                     {listing_region:?}: expected 200, got {status} / {listed}"
+                );
+                assert_eq!(
+                    listed["configurations"],
+                    json!([]),
+                    "case {case:?}: a refused create must store nothing, got {listed}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE (the other side of it): a configuration that switches EITHER scan mode on is
+/// created, so the refusal above is about enabling no scan mode and not about the members
+/// themselves.
+///
+/// Rows span the ways of enabling one: the periodic settings scheduling scans, over every
+/// `PeriodicScanFrequency` token that recurs and with and without an expression of their own;
+/// the continuous-integration settings alone, over one event and both (the modelled maximum);
+/// and both together, including periodic scanning turned off beside continuous-integration
+/// scanning on.
+/// Sources: `smithy_query(query="shape", shape="PeriodicScanFrequency,ContinuousIntegrationScanEvent,ContinuousIntegrationScanSupportedEvents")`.
+#[tokio::test]
+async fn a_configuration_that_enables_either_scan_mode_is_created() {
+    let accepted: [(&str, Value); 6] = [
+        (
+            "weekly periodic scanning only",
+            json!({
+                "ruleSetCategories": ["SAST"],
+                "periodicScanConfiguration": { "frequency": "WEEKLY" },
+            }),
+        ),
+        (
+            "monthly periodic scanning only",
+            json!({
+                "ruleSetCategories": ["IAC"],
+                "periodicScanConfiguration": { "frequency": "MONTHLY" },
+            }),
+        ),
+        (
+            "periodic settings naming their own expression",
+            json!({
+                "ruleSetCategories": ["SCA"],
+                "periodicScanConfiguration": {
+                    "frequency": "MONTHLY",
+                    "frequencyExpression": "cron(0 0 15 * ? *)",
+                },
+            }),
+        ),
+        (
+            "continuous integration scanning on one event only",
+            json!({
+                "ruleSetCategories": ["SAST"],
+                "continuousIntegrationScanConfiguration": { "supportedEvents": ["PUSH"] },
+            }),
+        ),
+        (
+            "continuous integration scanning on both events",
+            json!({
+                "ruleSetCategories": ["SAST", "IAC", "SCA"],
+                "continuousIntegrationScanConfiguration": {
+                    "supportedEvents": ["PULL_REQUEST", "PUSH"],
+                },
+            }),
+        ),
+        (
+            "periodic scanning off, continuous integration scanning on",
+            json!({
+                "ruleSetCategories": ["SCA"],
+                "periodicScanConfiguration": { "frequency": "NEVER" },
+                "continuousIntegrationScanConfiguration": {
+                    "supportedEvents": ["PULL_REQUEST"],
+                },
+            }),
+        ),
+    ];
+
+    for (case, configuration) in accepted {
+        let router = router();
+        let body = json!({
+            "name": "enabled-scan-mode",
+            "level": "ACCOUNT",
+            "configuration": configuration,
+        });
+        let (status, error_type, created) = create_in(&router, "us-east-1", &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status} / {created} ({error_type:?})"
+        );
+        let arn = created["scanConfigurationArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no scanConfigurationArn in {created}"));
+
+        // The configuration was really stored: the get reads back exactly the scan settings
+        // the create was sent.
+        let (status, error_type, read) = get(&router, arn).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetCodeSecurityScanConfiguration: expected 200, got {status} / \
+             {read} ({error_type:?})"
+        );
+        for member in ["periodicScanConfiguration", "continuousIntegrationScanConfiguration"] {
+            let sent = &configuration[member];
+            let reported = &read["configuration"][member];
+            assert_eq!(
+                reported.is_null(),
+                sent.is_null(),
+                "case {case:?}: expected {member} to be reported exactly when it was sent, \
+                 got {read}"
+            );
+        }
+        assert_eq!(
+            read["configuration"]["continuousIntegrationScanConfiguration"],
+            configuration["continuousIntegrationScanConfiguration"],
+            "case {case:?}: expected the continuous integration settings as sent, got {read}"
+        );
+    }
 }

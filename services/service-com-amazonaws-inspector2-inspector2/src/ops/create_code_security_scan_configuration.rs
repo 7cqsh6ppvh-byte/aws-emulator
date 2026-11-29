@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateCodeSecurityScanConfiguration
-//! IMPLEMENTED: mints a scan configuration ARN, stores the configuration as it was sent —
+//! IMPLEMENTED: refuses a configuration that enables neither scan mode, and otherwise mints a
+//! scan configuration ARN, stores the configuration as it was sent —
 //! with the periodic schedule the service chooses itself filled in when the periodic
 //! settings name a frequency without an expression — and returns that ARN.
 //! `GetCodeSecurityScanConfiguration` reads the record back and
@@ -162,6 +163,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A scan configuration that switches neither scan mode on could never scan anything,
+        // so the request is refused before anything is minted or stored. Checked here rather
+        // than at the request boundary because the requirement spans two members the model
+        // declares individually optional.
+        if let Some(refusal) = crate::state::code_security_scan_mode_refusal(&input.configuration)
+        {
+            return Err(
+                CreateCodeSecurityScanConfigurationErrorModeled::ValidationException(refusal)
+                    .into(),
+            );
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateCodeSecurityScanConfigurationErrorModeled::InternalServerException(
                 InternalServerException {

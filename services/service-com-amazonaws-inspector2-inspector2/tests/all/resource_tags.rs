@@ -192,7 +192,12 @@ impl Kind {
             Kind::CodeSecurityScanConfiguration => json!({
                 "name": name,
                 "level": "ACCOUNT",
-                "configuration": { "ruleSetCategories": ["SAST"] },
+                // Enables one scan mode, which every stored code security scan
+                // configuration must do (`code_security_scan_mode_required`).
+                "configuration": {
+                    "ruleSetCategories": ["SAST"],
+                    "periodicScanConfiguration": { "frequency": "WEEKLY" },
+                },
             }),
         };
         if let Some(tags) = tags {

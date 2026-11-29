@@ -737,6 +737,12 @@ fn chosen_schedule_day_index(configuration_id: &str, count: usize) -> usize {
     usize::try_from(bucket).unwrap_or_default() % count
 }
 
+/// The `PeriodicScanFrequency` token that turns periodic scanning OFF, so a configuration
+/// carrying it schedules no periodic scan at all.
+/// Source: `smithy_query(query="shape", shape="PeriodicScanFrequency")` — `WEEKLY`,
+/// `MONTHLY`, `NEVER`.
+pub const PERIODIC_SCAN_FREQUENCY_NEVER: &str = "NEVER";
+
 /// The cron schedule expression Amazon Inspector itself picks for a periodic code security
 /// scan that was asked for by `frequency` alone, or `None` for a frequency that names no
 /// schedule at all.
@@ -774,12 +780,69 @@ pub fn chosen_frequency_expression(frequency: &str, configuration_id: &str) -> O
                 1 + chosen_schedule_day_index(configuration_id, LAST_DAY_EVERY_MONTH_HAS)
         )),
         // `NEVER` turns periodic scanning off, so there is no schedule to express.
-        "NEVER" => None,
+        PERIODIC_SCAN_FREQUENCY_NEVER => None,
         // Periodic settings that name no frequency at all run on no schedule either. The
         // boundary validator refuses a token outside `PeriodicScanFrequency` before any
         // handler runs, so nothing else reaches here.
         _ => None,
     }
+}
+
+/// What a request carrying a `CodeSecurityScanConfiguration` that switches NEITHER scan mode
+/// on is refused with: a scan configuration decides when code is scanned, so one that neither
+/// schedules periodic scans nor carries the continuous-integration settings that trigger scans
+/// on repository events would never scan anything.
+///
+/// The two members are individually OPTIONAL in the model
+/// (`smithy_query(query="shape", shape="CodeSecurityScanConfiguration")` — only
+/// `ruleSetCategories` is required), so the requirement spans them and is stated here rather
+/// than at the request boundary. FIXED text: it names the two scan modes and nothing from the
+/// request or from state, so every configuration that enables neither is refused the same way.
+pub const NO_SCAN_MODE_ENABLED_MESSAGE: &str =
+    "Either periodic scanning or continuous integration scanning must be enabled";
+
+/// Whether `configuration` switches at least one scan mode on — the cross-member requirement
+/// every operation that takes a whole `CodeSecurityScanConfiguration` holds it to, so a
+/// configuration that could never scan anything is never stored.
+///
+/// Continuous-integration scanning is on as soon as those settings are there: their
+/// `supportedEvents` is required and holds at least one event
+/// (`smithy_query(query="shape", shape="ContinuousIntegrationScanConfiguration")`), so they
+/// always name something that triggers a scan. Periodic scanning is on only when its settings
+/// SCHEDULE scans — settings that name no frequency, and settings naming the frequency that
+/// turns periodic scanning off, run on no schedule
+/// ([`chosen_frequency_expression`]), so neither switches the mode on.
+pub fn enables_a_code_security_scan_mode(
+    configuration: &crate::ops::types::CodeSecurityScanConfiguration,
+) -> bool {
+    let periodic_scans_scheduled = configuration
+        .periodic_scan_configuration
+        .as_ref()
+        .and_then(|periodic| periodic.frequency.as_deref())
+        .is_some_and(|frequency| frequency != PERIODIC_SCAN_FREQUENCY_NEVER);
+    periodic_scans_scheduled
+        || configuration
+            .continuous_integration_scan_configuration
+            .is_some()
+}
+
+/// The refusal a `CodeSecurityScanConfiguration` enabling no scan mode is answered with, and
+/// `None` for one that enables either — so every operation that takes one refuses it with the
+/// same modelled error, status and sentence.
+pub fn code_security_scan_mode_refusal(
+    configuration: &crate::ops::types::CodeSecurityScanConfiguration,
+) -> Option<crate::ops::types::ValidationException> {
+    if enables_a_code_security_scan_mode(configuration) {
+        return None;
+    }
+    Some(crate::ops::types::ValidationException {
+        message: NO_SCAN_MODE_ENABLED_MESSAGE.to_string(),
+        // The `configuration` member carried a value the service rejects, so the field
+        // itself failed validation. No single one of its members is at fault — the
+        // requirement is on the two together — so no `fields` entry names one.
+        reason: VALIDATION_FIELD_FAILED.to_string(),
+        fields: None,
+    })
 }
 
 /// One `CodeSecurityScanConfiguration` as the service STORES it: what the request carried,

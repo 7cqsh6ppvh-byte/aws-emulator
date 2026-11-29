@@ -207,7 +207,14 @@ async fn a_frequency_without_an_expression_reports_the_schedule_the_service_chos
 
     for (case, settings, owed) in rows {
         let router = router();
-        let mut configuration = json!({ "ruleSetCategories": ["SAST"] });
+        // Every row enables continuous-integration scanning, which is what lets the row
+        // that sends no periodic settings at all be stored: a configuration must enable at
+        // least one scan mode. What is asserted below is the periodic half of the
+        // configuration, which the CI settings leave alone.
+        let mut configuration = json!({
+            "ruleSetCategories": ["SAST"],
+            "continuousIntegrationScanConfiguration": { "supportedEvents": ["PULL_REQUEST"] },
+        });
         if !settings.is_null() {
             configuration["periodicScanConfiguration"] = settings.clone();
         }
@@ -379,12 +386,16 @@ async fn an_expression_the_request_named_is_reported_back_unchanged() {
 
     for (case, frequency, expression) in rows {
         let router = router();
+        // Continuous-integration scanning is enabled too, so the row whose frequency turns
+        // periodic scanning off still enables a scan mode, which every stored configuration
+        // must do. What is asserted below is the expression, which it leaves alone.
         let configuration = json!({
             "ruleSetCategories": ["IAC"],
             "periodicScanConfiguration": {
                 "frequency": frequency,
                 "frequencyExpression": expression,
             },
+            "continuousIntegrationScanConfiguration": { "supportedEvents": ["PUSH"] },
         });
         let arn = create(&router, case, &configuration, None).await;
         let read = get(&router, case, &arn).await;
@@ -432,7 +443,12 @@ async fn the_tag_map_is_always_reported() {
 
     for (case, tags, expected) in rows {
         let router = router();
-        let configuration = json!({ "ruleSetCategories": ["SCA"] });
+        // Enables one scan mode, which every stored configuration must do; the tag map is
+        // what this test asserts.
+        let configuration = json!({
+            "ruleSetCategories": ["SCA"],
+            "continuousIntegrationScanConfiguration": { "supportedEvents": ["PUSH"] },
+        });
         let arn = create(&router, case, &configuration, tags.as_ref()).await;
         let read = get(&router, case, &arn).await;
         let reported = read.get("tags").cloned().unwrap_or(Value::Null);
