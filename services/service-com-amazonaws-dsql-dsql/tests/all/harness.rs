@@ -532,6 +532,31 @@ pub fn absent_identifier() -> String {
     "0zzzzzzzzzzzzzzzzzzzzzzzzz".to_string()
 }
 
+/// The endpoint-service suffix a `GetVpcEndpointServiceName` reply names the endpoint
+/// service by: what follows its `.dsql-` label prefix. `ServiceName`'s
+/// `^com\.amazonaws\.[a-z0-9-]+\.dsql[a-z0-9-]*$` (`smithy_query(query="shape",
+/// shape="ServiceName")`) is what puts the suffix there, and the cluster's VPC connection
+/// host carries the same one in its own `dsql-` label — so the one reading of it lives here
+/// and every suite that pairs the two members of that reply reads it the same way.
+pub fn reported_endpoint_service_suffix(service_name: &str) -> String {
+    service_name
+        .rsplit_once(".dsql-")
+        .map(|(_region, suffix)| suffix.to_string())
+        .unwrap_or_default()
+}
+
+/// Whether `value` is a host `ClusterVpcEndpoint`'s `^[a-zA-Z0-9.-]+$` admits
+/// (`smithy_query(query="shape", shape="ClusterVpcEndpoint")`): non-empty, and nothing
+/// outside the letters, digits, dots and hyphens a hostname is written with — so no port,
+/// no scheme and no brackets. `Endpoint`, the cluster's own data-plane host, declares the
+/// same pattern.
+pub fn is_cluster_vpc_endpoint(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
 /// The policy document a reply carries, read as the DOCUMENT it is rather than as the
 /// bytes it is written in.
 ///

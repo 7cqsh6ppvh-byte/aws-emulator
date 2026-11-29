@@ -21,7 +21,10 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::harness::{absent_identifier, wait_for_the_clock, Answer, Dsql};
+use crate::harness::{
+    absent_identifier, is_cluster_vpc_endpoint, reported_endpoint_service_suffix,
+    wait_for_the_clock, Answer, Dsql,
+};
 
 /// `ServiceName`'s published bounds. Source: the service's own model,
 /// `smithy_query(query="shape", shape="ServiceName")` — `@length(min: 1, max: 128)`
@@ -52,15 +55,6 @@ fn is_service_name(value: &str) -> bool {
     region_ok
         && qualifier_ok
         && (SERVICE_NAME_MIN_LEN..=SERVICE_NAME_MAX_LEN).contains(&value.len())
-}
-
-/// Whether `value` satisfies `ClusterVpcEndpoint`'s `^[a-zA-Z0-9.-]+$`. Source:
-/// `smithy_query(query="shape", shape="ClusterVpcEndpoint")`.
-fn is_cluster_vpc_endpoint(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
 impl Dsql {
@@ -94,15 +88,6 @@ const ANNOUNCED_ZONE: &str = "localhost";
 /// cluster's 26-character identifier. The suffix VALUE of any one reply is minted per
 /// cluster and is not asserted anywhere below.
 const SUFFIX_LENGTH: usize = 4;
-
-/// The endpoint-service suffix a reply's `serviceName` carries: what follows its
-/// `dsql-` label prefix.
-fn reported_suffix(service_name: &str) -> String {
-    service_name
-        .rsplit_once(".dsql-")
-        .map(|(_region, suffix)| suffix.to_string())
-        .unwrap_or_default()
-}
 
 /// Whether `suffix` has the FORM the rule requires of a cluster's endpoint-service
 /// suffix: [`SUFFIX_LENGTH`] characters of the lowercase alphanumerics `ServiceName`'s
@@ -148,7 +133,7 @@ async fn the_service_name_names_the_persisted_cluster_and_its_region() {
             );
 
             let service_name = answered.str("serviceName");
-            let suffix = reported_suffix(&service_name);
+            let suffix = reported_endpoint_service_suffix(&service_name);
             let expected = format!("com.amazonaws.{region}.dsql-{suffix}");
             assert_eq!(
                 service_name, expected,
@@ -272,7 +257,7 @@ async fn the_region_is_the_clusters_not_the_readers() {
         // The cluster's endpoint-service suffix is minted with the cluster, so the
         // expectation is read off the cluster's own region's reply once and then
         // required of the read signed for another region too.
-        let suffix = reported_suffix(
+        let suffix = reported_endpoint_service_suffix(
             &at_home
                 .vpc_endpoint_service_name(&identifier)
                 .await
@@ -483,7 +468,7 @@ async fn the_endpoint_service_is_named_by_a_short_per_cluster_suffix() {
         );
         let service_name = answered.str("serviceName");
         let reported = answered.str("clusterVpcEndpoint");
-        let suffix = reported_suffix(&service_name);
+        let suffix = reported_endpoint_service_suffix(&service_name);
 
         assert!(
             is_endpoint_service_suffix(&suffix),
