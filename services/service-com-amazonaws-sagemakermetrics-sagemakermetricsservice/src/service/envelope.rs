@@ -519,6 +519,11 @@ fn unreadable_item_member(
 
 /// The values of `submitted` that `shape` declares a member for, each with that member's
 /// own schema, in the order the request carries them.
+///
+/// This module's ONE pairing of a body key to a member: the rule itself — a member's wire
+/// name is its `@jsonName` when the model gives one, else its Smithy member name — is the
+/// workspace's single statement of it (`service_common::json_wire_values`), so every pass
+/// of this layer reads a key the way the codec reads it.
 fn declared_members<'a>(
     shape: &'a Schema,
     submitted: &'a serde_json::Map<String, Value>,
@@ -531,6 +536,22 @@ fn declared_members<'a>(
     })
 }
 
+/// The value the request carries for the member of `shape` the model names `member_name`,
+/// or `None` when it carries no key naming that member.
+///
+/// Paired through [`declared_members`], so WHICH key names a member is read one way in this
+/// module: a member found here is the same member the unreadable passes above judge, and a
+/// member the model later gives another wire name is followed by both or by neither.
+fn submitted_value<'a>(
+    shape: &'a Schema,
+    submitted: &'a serde_json::Map<String, Value>,
+    member_name: &str,
+) -> Option<&'a Value> {
+    declared_members(shape, submitted)
+        .find(|(member, _)| member.member_name() == Some(member_name))
+        .map(|(_, held)| held)
+}
+
 /// The refusal earned by the first member of `input` that
 /// [`unset_member_refusal_for`] names and the request carries no value for, in the order
 /// the shape declares its members.
@@ -541,11 +562,7 @@ fn unset_member_refusal(
     input.members().iter().find_map(|member| {
         let name = member.member_name()?;
         let refusal = unset_member_refusal_for(name)?;
-        let wire = member
-            .json_name()
-            .map(|json_name| json_name.value())
-            .unwrap_or(name);
-        carries_no_value(members.get(wire)).then_some(refusal)
+        carries_no_value(submitted_value(input, members, name)).then_some(refusal)
     })
 }
 
