@@ -54,6 +54,7 @@
 //! what `ListBusinessSupportSubscriptionHistory` reports — are read off them by
 //! the `support_subscriptions` module.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1175,15 +1176,15 @@ impl ComAmazonawsBillingAwsbillingState {
     /// `UpdateBillingPreferences` doc scopes it to that credit's ownership: the
     /// key is settable "by member accounts for credits they own, or by the
     /// management account for any credit in the family". So the id is resolved
-    /// against [`Self::credits`], the store keyed by exactly that id: an id no
-    /// credit of this family is held under names nothing the caller can speak
-    /// for, whichever option the key carries.
+    /// against [`Self::credits`] through [`Self::credit_of_id`]: an id no credit
+    /// of this family is held under names nothing the caller can speak for,
+    /// whichever option the key carries.
     pub fn credit_preference_authority(
         &self,
         account_id: &str,
         credit_id: &str,
     ) -> Result<(), CreditPreferenceRefusal> {
-        let Some(credit) = self.credits.get(credit_id) else {
+        let Some(credit) = self.credit_of_id(credit_id) else {
             return Err(CreditPreferenceRefusal::OutsideFamily);
         };
         if credit.account_id == account_id {
@@ -1222,12 +1223,17 @@ impl ComAmazonawsBillingAwsbillingState {
     /// requested keys, so the cost is one ordered pass over a store that
     /// [`MAX_BILLING_PREFERENCES`] bounds plus a set lookup per stored key —
     /// never a scan per requested key, and no allocation per probe.
+    ///
+    /// Each requested key is counted under the slot it is stored in
+    /// ([`preference_slot_key`]), so two spellings of one key in one request add
+    /// one entry, not two.
     pub fn new_preference_keys<'a>(
         &self,
         feature: &str,
         keys: impl IntoIterator<Item = &'a str>,
     ) -> usize {
-        let mut absent: BTreeSet<&str> = keys.into_iter().collect();
+        let mut absent: BTreeSet<Cow<'a, str>> =
+            keys.into_iter().map(preference_slot_key).collect();
         for (stored_feature, stored_key) in self.billing_preferences.keys() {
             if stored_feature == feature {
                 absent.remove(stored_key.as_str());
@@ -1241,7 +1247,13 @@ impl ComAmazonawsBillingAwsbillingState {
     ///
     /// A write that does not move the value records nothing: the history is a
     /// record of CHANGES.
+    ///
+    /// The preference is stored under the slot the key names
+    /// ([`preference_slot_key`]), so a key naming a resource has ONE slot
+    /// however the request spelled that resource's id.
     pub fn set_preference(&mut self, feature: &str, key: &str, value: &str, at: SystemTime) {
+        let key = preference_slot_key(key);
+        let key = key.as_ref();
         let slot = (feature.to_string(), key.to_string());
         let changed = self.billing_preferences.get(&slot).map(String::as_str) != Some(value);
         self.billing_preferences.insert(slot, value.to_string());
@@ -1350,6 +1362,25 @@ impl ComAmazonawsBillingAwsbillingState {
         true
     }
 
+    /// The credit `credit_id` names, or `None` when this store holds none.
+    ///
+    /// A modelled `CreditId` is a decimal number (`^[0-9]+$`), and
+    /// `GetCreditAllocationHistory$creditId` carries the same id as a `Long`, so
+    /// an id is read as the NUMBER its digits denote: a spelling that differs
+    /// only in leading zeros names the same credit. The store is keyed by the
+    /// id as the credit carries it, so the spelling that was written is looked
+    /// up directly and any other spelling of the same number is resolved by
+    /// comparing numbers over the store, which [`MAX_CREDITS`] bounds.
+    pub fn credit_of_id(&self, credit_id: &str) -> Option<&Credit> {
+        if let Some(credit) = self.credits.get(credit_id) {
+            return Some(credit);
+        }
+        let number = credit_id_number(credit_id)?;
+        self.credits
+            .values()
+            .find(|credit| credit_id_number(&credit.credit_id) == Some(number))
+    }
+
     /// Whether another credit fits in the store, i.e. whether
     /// [`Self::insert_credit`] would store one rather than refuse it. Read-only,
     /// so a handler can refuse before it consumes anything the credit would be
@@ -1362,14 +1393,17 @@ impl ComAmazonawsBillingAwsbillingState {
     ///
     /// The modeled `CreditId` is 1..32 characters of `^[0-9]+$`, so an id is a
     /// decimal number; `GetCreditAllocationHistory$creditId` carries the same id
-    /// as a `long`, which is what keeps it numeric rather than opaque. The
-    /// returned id is not stored by this call — the caller inserts the credit it
-    /// belongs to with [`Self::insert_credit`].
+    /// as a `long`, which is what keeps it numeric rather than opaque. An id a
+    /// stored credit already NAMES is one the store holds a credit under
+    /// ([`Self::credit_of_id`], the numeric reading), so a credit held under a
+    /// padded spelling of a number is not minted a second time. The returned id
+    /// is not stored by this call — the caller inserts the credit it belongs to
+    /// with [`Self::insert_credit`].
     pub fn mint_credit_id(&mut self) -> String {
         loop {
             let credit_id = self.next_credit_id.to_string();
             self.next_credit_id += 1;
-            if !self.credits.contains_key(&credit_id) {
+            if self.credit_of_id(&credit_id).is_none() {
                 return credit_id;
             }
         }
@@ -1468,6 +1502,58 @@ pub fn is_credit_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= CREDIT_ID_MAX_LEN
         && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The number a `CreditId` denotes, or `None` for a value outside that shape.
+///
+/// The modeled `CreditId` is 1..[`CREDIT_ID_MAX_LEN`] decimal digits and
+/// `GetCreditAllocationHistory$creditId` carries the same id as a `Long`, so an
+/// id IS a number: this is how every reader of a `creditId` in this crate
+/// compares two spellings of one. At most [`CREDIT_ID_MAX_LEN`] digits fit in a
+/// `u128`, so a value [`is_credit_id`] admits always parses.
+pub fn credit_id_number(value: &str) -> Option<u128> {
+    if !is_credit_id(value) {
+        return None;
+    }
+    value.parse::<u128>().ok()
+}
+
+/// The canonical spelling of a `CreditId`: the digits of the number it denotes,
+/// with no leading zeros (`0007` -> `7`, `000` -> `0`).
+///
+/// Two ids differing only in leading zeros name the same credit, so they share
+/// this spelling — the one a key naming that credit is stored under. A value
+/// outside the modelled shape ([`is_credit_id`]) names no credit and is its own
+/// spelling.
+pub fn canonical_credit_id(credit_id: &str) -> &str {
+    if !is_credit_id(credit_id) {
+        return credit_id;
+    }
+    let digits = credit_id.trim_start_matches('0');
+    if digits.is_empty() {
+        // Every digit was a zero, so the number the id denotes is zero.
+        "0"
+    } else {
+        digits
+    }
+}
+
+/// The slot a preference key is stored under: the key itself, except that a
+/// `credit/{creditId}/{option}` key carries its credit's id in the canonical
+/// spelling ([`canonical_credit_id`]).
+///
+/// A key that NAMES a resource names it however the request spelled its id, and
+/// the ids a `CreditId` admits are numbers, so one credit's option has ONE slot
+/// rather than one per spelling.
+pub fn preference_slot_key(key: &str) -> Cow<'_, str> {
+    let Some((credit_id, option)) = credit_key_parts(key) else {
+        return Cow::Borrowed(key);
+    };
+    let canonical = canonical_credit_id(credit_id);
+    if canonical.len() == credit_id.len() {
+        return Cow::Borrowed(key);
+    }
+    Cow::Owned(format!("{CREDIT_KEY_PREFIX}/{canonical}/{option}"))
 }
 
 /// Whether `key` under `feature` is a sharing key: every key of a sharing

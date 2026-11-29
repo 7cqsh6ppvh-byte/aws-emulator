@@ -84,6 +84,7 @@
 //! * `ValidationException` (HTTP 400) — The input fails to satisfy the constraints specified
 //!   by an Amazon Web Services service.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 #[allow(unused_imports)]
@@ -315,8 +316,13 @@ fn validate_filters(input: &GetBillingPreferencesInput) -> Result<(), GetBilling
 ///
 /// The one place the request's filters are interpreted, so what a page REPORTS
 /// and what its token is scoped to cannot read them two ways.
-fn filtered_keys(input: &GetBillingPreferencesInput) -> Option<BTreeSet<&str>> {
-    let mut selected: Option<BTreeSet<&str>> = None;
+///
+/// Each value names the SLOT a key is stored under
+/// ([`crate::state::preference_slot_key`]), so a filter naming a credit selects
+/// that credit's key however it spelled the credit's id — the same reading the
+/// write of such a key makes.
+fn filtered_keys(input: &GetBillingPreferencesInput) -> Option<BTreeSet<Cow<'_, str>>> {
+    let mut selected: Option<BTreeSet<Cow<'_, str>>> = None;
     for filter in input.filters.iter().flatten() {
         if !is_preference_key_filter(filter) {
             continue;
@@ -324,9 +330,12 @@ fn filtered_keys(input: &GetBillingPreferencesInput) -> Option<BTreeSet<&str>> {
         let Some(values) = filter.value.as_deref().filter(|values| !values.is_empty()) else {
             continue;
         };
-        let named: BTreeSet<&str> = values.iter().map(String::as_str).collect();
+        let named: BTreeSet<Cow<'_, str>> = values
+            .iter()
+            .map(|value| crate::state::preference_slot_key(value))
+            .collect();
         selected = Some(match selected {
-            Some(narrowed) => narrowed.intersection(&named).copied().collect(),
+            Some(narrowed) => narrowed.intersection(&named).cloned().collect(),
             None => named,
         });
     }
@@ -336,7 +345,7 @@ fn filtered_keys(input: &GetBillingPreferencesInput) -> Option<BTreeSet<&str>> {
 /// Whether `entry` is one the request's filters select.
 fn matches_filters(
     entry: &crate::state::PreferenceEntry,
-    selected: Option<&BTreeSet<&str>>,
+    selected: Option<&BTreeSet<Cow<'_, str>>>,
 ) -> bool {
     selected.is_none_or(|keys| keys.contains(entry.key.as_str()))
 }
@@ -357,7 +366,7 @@ fn matches_filters(
 /// modeled `PageToken` length holds — and the scope only ever has to be
 /// COMPARED with the one the next request computes. It is the whole digest, at
 /// one width whatever the request's filters are.
-fn filter_scope(selected: Option<&BTreeSet<&str>>) -> String {
+fn filter_scope(selected: Option<&BTreeSet<Cow<'_, str>>>) -> String {
     let mut digest = ::sha2::Sha256::new();
     match selected {
         None => digest.update(SCOPE_EVERY_KEY),

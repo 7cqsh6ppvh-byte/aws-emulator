@@ -12,8 +12,10 @@
 //! A key that NAMES a resource is resolved against the store that holds it,
 //! whichever feature the key is set under: an account-list key's trailing
 //! account against the consolidated billing family, and a
-//! `credit/{creditId}/{option}` key's credit against `state::credits`. A key
-//! naming a resource the family does not hold is refused 403
+//! `credit/{creditId}/{option}` key's credit against `state::credits`. A
+//! `creditId` is the number its digits denote, so a key naming a credit
+//! resolves and is stored under one slot however the request spelled that id. A
+//! key naming a resource the family does not hold is refused 403
 //! `AccessDeniedException` and stores nothing. (Who may set a key — the
 //! management-account rule — is scoped to sharing keys; which account a key may
 //! NAME is scoped to the key's shape.)
@@ -233,11 +235,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // "All keys in a single request ... must not be duplicated." A set
-        // lookup, so the pass costs O(n log n) in the bounded entry count.
-        let mut seen: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+        // "All keys in a single request ... must not be duplicated." Two keys
+        // are the same key when they name the same slot, which is what a key
+        // naming a resource does whichever way the request spelled that
+        // resource's id (`state::preference_slot_key`). A set lookup, so the
+        // pass costs O(n log n) in the bounded entry count.
+        let mut seen: ::std::collections::BTreeSet<::std::borrow::Cow<'_, str>> =
+            ::std::collections::BTreeSet::new();
         for preference in &input.billing_preferences_per_key {
-            if !seen.insert(preference.key.as_str()) {
+            if !seen.insert(crate::state::preference_slot_key(&preference.key)) {
                 return Err(invalid_field(
                     KEYS_MEMBER,
                     &format!("key {} is named more than once", preference.key),
@@ -249,9 +255,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // feature": the model documents a key form for exactly one feature, so
         // that is the one checked here. "For CREDIT_PREFERENCE_OPTIONS, all keys
         // must reference the same creditId."
+        //
+        // A `creditId` is the NUMBER its digits denote, so which credit two keys
+        // reference is compared as numbers (`state::credit_id_number`): keys
+        // spelling one credit's id differently still reference the same credit.
         let mut named_credit: Option<&str> = None;
         if feature == crate::state::CREDIT_PREFERENCE_OPTIONS_FEATURE {
-            let mut credit: Option<&str> = None;
+            let mut credit: Option<(&str, u128)> = None;
             for preference in &input.billing_preferences_per_key {
                 let Some((credit_id, _)) = crate::state::credit_key_parts(&preference.key) else {
                     return Err(invalid_field(
@@ -263,9 +273,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ),
                     ));
                 };
+                // `credit_key_parts` admits only a modelled `CreditId`, which
+                // is exactly what has a number.
+                let Some(number) = crate::state::credit_id_number(credit_id) else {
+                    return Err(invalid_field(
+                        KEYS_MEMBER,
+                        &format!("key {} does not name a credit", preference.key),
+                    ));
+                };
                 match credit {
-                    None => credit = Some(credit_id),
-                    Some(first) if first != credit_id => {
+                    None => credit = Some((credit_id, number)),
+                    Some((_, first)) if first != number => {
                         return Err(invalid_field(
                             KEYS_MEMBER,
                             "every key in one request must reference the same creditId",
@@ -274,7 +292,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some(_) => {}
                 }
             }
-            named_credit = credit;
+            named_credit = credit.map(|(credit_id, _)| credit_id);
         }
 
         // Only what needs the store is done under the lock, so a caller's batch
@@ -334,7 +352,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // only "for credits they own, or ... for any credit in the family": the
         // id is resolved against the stored credits exactly as an account-list
         // key's account is resolved against the family above, so no preference
-        // is ever stored for a credit this family does not hold.
+        // is ever stored for a credit this family does not hold. The resolution
+        // reads the id as the number it denotes, so a credit the family holds is
+        // found however the key spelled its id.
+        //
+        // The refusal names the id as the request wrote it, which is the id the
+        // caller asked about.
         if let Some(credit_id) = named_credit {
             if let Err(refusal) = state.credit_preference_authority(caller, credit_id) {
                 return Err(access_denied(match refusal {
@@ -352,7 +375,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store grows with every new key, so it carries an explicit
         // ceiling; past it the request is refused rather than letting a caller's
         // request rate size the process.
-        let adding = state.new_preference_keys(feature, seen.iter().copied());
+        let adding = state.new_preference_keys(feature, seen.iter().map(::std::convert::AsRef::as_ref));
         if state.billing_preferences.len() + adding > crate::state::MAX_BILLING_PREFERENCES {
             return Err(invalid_field(
                 KEYS_MEMBER,
