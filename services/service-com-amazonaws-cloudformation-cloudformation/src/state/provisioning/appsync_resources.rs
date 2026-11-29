@@ -444,6 +444,10 @@ const API_CACHE_MEMBER: &str = "apiCache";
 const CACHE_AVAILABLE: &str = "AVAILABLE";
 const CACHE_FAILED: &str = "FAILED";
 
+/// The `ApiCacheStatus` AppSync reports an instance whose teardown it has accepted in, which is
+/// the state the removal of the resource is still pending in ([`removal`]).
+const CACHE_DELETING: &str = "DELETING";
+
 /// Every property `AWS::AppSync::Type` publishes: the API the type lives in, the SDL (or JSON)
 /// document declaring it, and which of those two formats that document is written in. The
 /// type's NAME and DESCRIPTION are read-only — AppSync reads both off the definition — so a
@@ -1008,7 +1012,9 @@ async fn read_api_cache(
 /// as it answers, and that service reports no state a removed one is still being deleted in — a
 /// SCHEMA has no delete at all and goes with its API. A CACHE is the exception:
 /// `DeleteApiCache` takes the instance DOWN, which AppSync reports in the non-terminal
-/// `DELETING` status, so that arm asks until the API holds no cache any more.
+/// `DELETING` status, so that arm asks until the API holds no cache any more and then until
+/// AppSync has nothing of that teardown left to carry out
+/// ([`finished_api_cache_teardown`]).
 pub(super) async fn removal(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -1019,7 +1025,7 @@ pub(super) async fn removal(
         return Ok(Removal::Gone);
     }
     match read_api_cache(ctx, region, physical_resource_id).await? {
-        None => Ok(Removal::Gone),
+        None => finished_api_cache_teardown(ctx, region, physical_resource_id).await,
         Some(cache) => Ok(Removal::Pending(
             cache
                 .get("status")
@@ -1027,6 +1033,31 @@ pub(super) async fn removal(
                 .unwrap_or_default()
                 .to_string(),
         )),
+    }
+}
+
+/// Whether AppSync has NOTHING of the torn-down cache left to remove, asked of the only call
+/// that answers it: the teardown itself.
+///
+/// The instance is already gone from the API's reads by the time this is asked, but that is not
+/// the whole of the removal: AppSync still ACCEPTS a teardown of a cache it has taken down —
+/// answering the delete rather than refusing it — and goes on reporting the API as one whose
+/// cache was deleted until that teardown is carried out. A delete it refuses as addressing no
+/// cache at all is the answer that there is nothing left, which is the state AppSync reports an
+/// API that holds no cache in, so the stack's deletion of the resource is complete only then.
+async fn finished_api_cache_teardown(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    api_id: &str,
+) -> Result<Removal, Refusal> {
+    match call_appsync(ctx, region, "DELETE", &api_caches_uri(api_id), None).await {
+        // Accepted: AppSync had a teardown of this cache left to carry out, so the removal the
+        // stack is waiting on is not finished yet.
+        Ok(_) => Ok(Removal::Pending(CACHE_DELETING.to_string())),
+        // Refused as addressing nothing: neither a cache nor a teardown of one is left — which
+        // is also what deleting the API that held it leaves behind.
+        Err(refusal) if refusal.code == NOT_FOUND => Ok(Removal::Gone),
+        Err(refusal) => Err(refusal),
     }
 }
 
