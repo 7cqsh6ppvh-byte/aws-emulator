@@ -26,7 +26,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::function_url_data_plane::{
-    control, given_configured_url, given_function, grant, router_on, send, Answer, Endpoint,
+    control, given_configured_url, given_function, grant_public_access, router_on, send, Answer,
+    Endpoint,
 };
 
 /// The handler every function below runs: it reports the path the event carried, so the
@@ -40,7 +41,7 @@ def lambda_handler(event, context):
     )
 }
 
-/// The grant that makes an `AuthType=NONE` endpoint public, which is what admits the
+/// The grants that make an `AuthType=NONE` endpoint public, which is what admits the
 /// credential-less caller a consumer of a published endpoint is.
 async fn given_public_url(
     router: &MultiServiceRouter,
@@ -48,18 +49,7 @@ async fn given_public_url(
     qualifier: Option<&str>,
 ) -> Endpoint {
     let endpoint = given_configured_url(router, function, qualifier, "NONE", &Value::Null).await;
-    grant(
-        router,
-        function,
-        qualifier,
-        &json!({
-            "StatementId": "public-url",
-            "Action": "lambda:InvokeFunctionUrl",
-            "Principal": "*",
-            "FunctionUrlAuthType": "NONE",
-        }),
-    )
-    .await;
+    grant_public_access(router, function, qualifier).await;
     endpoint
 }
 

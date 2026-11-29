@@ -90,7 +90,8 @@
 //! is reached with no credential presented, and a request presenting none speaks for nobody —
 //! no identity-based policy is in force on it and the only `Principal` element that can name
 //! it is the wildcard — which is what makes such an endpoint public exactly while the
-//! function's own policy grants the invocation to everyone
+//! function's own policy grants EVERY action the request is performed under
+//! ([`ANONYMOUS_REQUIRED_ACTIONS`]) to everyone
 //! ([`admits_function_url_request`]).
 //!
 //! ## What one decision costs, and what it reads
@@ -133,6 +134,19 @@ pub const INVOKE_ASYNC_ACTION: &str = "lambda:InvokeAsync";
 /// grant the `lambda:InvokeFunctionUrl` permission" — so a grant of the API action is not a
 /// grant of the endpoint, and the other way round.
 pub const INVOKE_FUNCTION_URL_ACTION: &str = "lambda:InvokeFunctionUrl";
+
+/// Every action an UNAUTHENTICATED request through a function URL is performed under, each of
+/// which the function's own resource-based policy has to allow for the request to be served.
+///
+/// Reaching the endpoint is one action ([`INVOKE_FUNCTION_URL_ACTION`]) and invoking the
+/// function behind it is another ([`INVOKE_FUNCTION_ACTION`]), and a request nothing
+/// authenticated carries no identity-based policy that could grant the second: the function's
+/// policy is the only document in force on it, so a grant of the endpoint's action alone
+/// leaves the invocation itself unpermitted and the request is refused. A request presenting a
+/// credential is in the other position — the principal it speaks for carries its own
+/// documents — and is decided under the endpoint's own action, the permission AWS publishes
+/// for a function URL's caller.
+const ANONYMOUS_REQUIRED_ACTIONS: [&str; 2] = [INVOKE_FUNCTION_URL_ACTION, INVOKE_FUNCTION_ACTION];
 
 /// The condition key a grant scoped to one kind of function-URL endpoint is written with,
 /// which `AddPermission`'s `FunctionUrlAuthType` becomes
@@ -332,7 +346,8 @@ pub fn authorize_invocation<Eng: Send + Sync + 'static>(
 ///   all, admit it nowhere. "Bypass IAM authentication to create a public endpoint"
 ///   (`FunctionUrlConfig$AuthType`) is what makes that the whole decision for such a request:
 ///   the endpoint is reached unauthenticated, and the resource-based policy is what says
-///   whether the public may invoke it.
+///   whether the public may invoke it — for EVERY action the request is performed under
+///   ([`ANONYMOUS_REQUIRED_ACTIONS`]), reaching the endpoint and invoking the function alike.
 /// * every other request presented a credential the emulator VERIFIED, so it speaks for the
 ///   principal that credential speaks for and is decided exactly as an `Invoke` of the same
 ///   function is — the union of that principal's identity-based policies and the function's
@@ -370,23 +385,25 @@ pub fn admits_function_url_request<Eng: Send + Sync + 'static>(
         );
     }
     // Nobody: no principal to read policies for, so the decision rests on the function's own
-    // policy naming everyone.
-    let anonymous = iam::Request::new(INVOKE_FUNCTION_URL_ACTION, resource, &[])
-        .with_context(&context)
-        .with_published_keys(&published);
-    if function_policy.as_deref().is_some_and(|document| {
-        iam::resource_decision(document, &anonymous) == Decision::Allowed
-    }) {
-        return Ok(());
+    // policy naming everyone — for EVERY action the request is performed under
+    // ([`ANONYMOUS_REQUIRED_ACTIONS`]), each of which such a policy has to allow on its own.
+    for action in ANONYMOUS_REQUIRED_ACTIONS {
+        let asked = iam::Request::new(action, resource, &[])
+            .with_context(&context)
+            .with_published_keys(&published);
+        if function_policy.as_deref().is_some_and(|document| {
+            iam::resource_decision(document, &asked) == Decision::Allowed
+        }) {
+            continue;
+        }
+        return Err(not_authorized(
+            ANONYMOUS_PRINCIPAL,
+            action,
+            resource,
+            &format!("because no resource-based policy allows the {action} action"),
+        ));
     }
-    Err(not_authorized(
-        ANONYMOUS_PRINCIPAL,
-        INVOKE_FUNCTION_URL_ACTION,
-        resource,
-        &format!(
-            "because no resource-based policy allows the {INVOKE_FUNCTION_URL_ACTION} action"
-        ),
-    ))
+    Ok(())
 }
 
 /// The decision itself, over the documents in force: `Ok(())` for a request IAM permits, and

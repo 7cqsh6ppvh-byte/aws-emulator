@@ -459,26 +459,33 @@ async fn a_function_url_request_is_admitted_against_the_same_pool() {
         created.status,
         created.text()
     );
-    let granted = call(
-        &router,
-        "POST",
-        &format!("{FUNCTIONS_URI}/{name}/policy"),
-        &serde_json::to_vec(&json!({
-            "StatementId": "public-url",
-            "Action": "lambda:InvokeFunctionUrl",
-            "Principal": "*",
-            "FunctionUrlAuthType": "NONE",
-        }))
-        .expect("the policy body serializes"),
-    )
-    .await;
-    assert_eq!(
-        granted.status,
-        201,
-        "AddPermission must succeed, got {} {}",
-        granted.status,
-        granted.text()
-    );
+    // An anonymous request through a function URL is performed under the endpoint's own action
+    // AND the invoke action behind it, so the public is granted both.
+    for (sid, action) in [
+        ("public-url", "lambda:InvokeFunctionUrl"),
+        ("public-invoke", "lambda:InvokeFunction"),
+    ] {
+        let granted = call(
+            &router,
+            "POST",
+            &format!("{FUNCTIONS_URI}/{name}/policy"),
+            &serde_json::to_vec(&json!({
+                "StatementId": sid,
+                "Action": action,
+                "Principal": "*",
+                "FunctionUrlAuthType": "NONE",
+            }))
+            .expect("the policy body serializes"),
+        )
+        .await;
+        assert_eq!(
+            granted.status,
+            201,
+            "AddPermission({action}) must succeed, got {} {}",
+            granted.status,
+            granted.text()
+        );
+    }
     let url = created
         .json()
         .get("FunctionUrl")

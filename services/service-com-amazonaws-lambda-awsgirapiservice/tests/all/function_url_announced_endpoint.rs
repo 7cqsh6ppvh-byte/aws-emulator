@@ -254,27 +254,35 @@ async fn given_function(router: &MultiServiceRouter, row: &Row, name: &str) {
         );
     }
 
-    let granted = control(
-        router,
-        row.host,
-        row.region,
-        "POST",
-        &format!("{FUNCTIONS_URI}/{name}/policy{}", qualifier_query(row)),
-        &json!({
-            "StatementId": "public-url",
-            "Action": "lambda:InvokeFunctionUrl",
-            "Principal": "*",
-            "FunctionUrlAuthType": "NONE",
-        }),
-    )
-    .await;
-    assert_eq!(
-        granted.status,
-        201,
-        "case {:?}: AddPermission must answer 201, got {}",
-        row.case,
-        granted.summary()
-    );
+    // An anonymous request through a function URL is performed under the endpoint's own
+    // action AND the invoke action behind it, so the public is granted both: the function's
+    // resource-based policy is the only document in force on a caller nothing authenticated.
+    for (sid, action) in [
+        ("public-url", "lambda:InvokeFunctionUrl"),
+        ("public-invoke", "lambda:InvokeFunction"),
+    ] {
+        let granted = control(
+            router,
+            row.host,
+            row.region,
+            "POST",
+            &format!("{FUNCTIONS_URI}/{name}/policy{}", qualifier_query(row)),
+            &json!({
+                "StatementId": sid,
+                "Action": action,
+                "Principal": "*",
+                "FunctionUrlAuthType": "NONE",
+            }),
+        )
+        .await;
+        assert_eq!(
+            granted.status,
+            201,
+            "case {:?}: AddPermission({action}) must answer 201, got {}",
+            row.case,
+            granted.summary()
+        );
+    }
 }
 
 /// The `?Qualifier=` the row's calls carry, empty for a URL on the unpublished version.

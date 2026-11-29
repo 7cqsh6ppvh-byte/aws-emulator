@@ -42,7 +42,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::function_lifecycle::{make_activation_due, ROLE};
 use crate::function_url_data_plane::{
-    control, given_configured_url, grant, send, statement, Answer, Endpoint,
+    control, given_configured_url, grant, grant_public_access, send, statement, Answer, Endpoint,
     AUTHORIZER_FORBIDDEN_MESSAGE, FRONT_DOOR_FORBIDDEN_MESSAGE,
 };
 use crate::function_url_invocation_series::{
@@ -468,14 +468,9 @@ async fn the_series_counts_the_served_request_and_none_of_the_refused_ones() {
     assert_unmetered(&setup, &format!("{case}: before the grant"), SERVED_FUNCTION).await;
 
     // What makes a `NONE` endpoint public is the function's own resource-based policy granting
-    // the endpoint's action to everyone. From here the same unsigned client is SERVED.
-    grant(
-        &setup,
-        SERVED_FUNCTION,
-        None,
-        &statement("public-url", INVOKE_FUNCTION_URL, "*", "NONE"),
-    )
-    .await;
+    // everyone every action such a request is performed under. From here the same unsigned
+    // client is SERVED.
+    grant_public_access(&setup, SERVED_FUNCTION, None).await;
     let served = send(&router, "GET", &endpoint.host, "/probe", &[], &[]).await;
     assert_eq!(
         served.status, 200,

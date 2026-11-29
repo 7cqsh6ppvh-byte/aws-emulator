@@ -3,8 +3,9 @@
 //! End-to-end tests for WHICH CALLER a function URL whose `AuthType` is `NONE` admits.
 //!
 //! The rule under test: a request that arrives at a function URL is an invocation of the
-//! function, decided at the IAM layer under the endpoint's own action
-//! (`lambda:InvokeFunctionUrl`) against the function's resource-based policy for the
+//! function, decided at the IAM layer under every action it is performed under — the
+//! endpoint's own (`lambda:InvokeFunctionUrl`) and the invoke action behind it
+//! (`lambda:InvokeFunction`) — against the function's resource-based policy for the
 //! qualifier the URL is attached to. `AuthType=NONE` "bypass[es] IAM authentication to create
 //! a public endpoint", so WHO the request is decided as follows from the credential it
 //! presented, which is the same fact the emulator decided its AUTHENTICATION by:
@@ -38,8 +39,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::function_url_data_plane::{
-    control, given_configured_url, given_function, grant, router_on, send, statement, Answer,
-    Endpoint,
+    control, given_configured_url, given_function, grant, grant_public_access, router_on, send,
+    statement, Answer, Endpoint,
 };
 
 /// Where the function operations are bound (`POST /2015-03-31/functions`).
@@ -116,8 +117,8 @@ struct Row {
     case: &'static str,
     /// The function the row stands up, so each row is decided on its own policy.
     function: &'static str,
-    /// The statement the function's policy carries, or none at all.
-    statement: Option<Value>,
+    /// The statements the function's policy carries, none at all for an empty list.
+    statements: Vec<Value>,
     /// Whether the request presents a credential.
     credentialled: bool,
     /// The status the endpoint answers.
@@ -125,8 +126,10 @@ struct Row {
 }
 
 /// RULE: a `NONE` function URL admits exactly the caller the function's resource-based policy
-/// allows the endpoint's own action for, and refuses every other caller with the URL
-/// authorizer's own `403` document and nothing of the function run.
+/// allows EVERY action the request is performed under for — the endpoint's own action, and the
+/// invoke action behind it for a caller nothing authenticated, which carries no identity-based
+/// policy that could grant it — and refuses every other caller with the URL authorizer's own
+/// `403` document and nothing of the function run.
 #[tokio::test]
 async fn a_none_endpoint_admits_the_caller_its_policy_names() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -136,68 +139,85 @@ async fn a_none_endpoint_admits_the_caller_its_policy_names() {
         Row {
             case: "no policy at all, unsigned",
             function: "admit-none",
-            statement: None,
+            statements: Vec::new(),
             credentialled: false,
             status: 403,
         },
         Row {
-            case: "the endpoint's action granted to everyone, unsigned",
+            case: "both actions granted to everyone, unsigned",
             function: "admit-public",
-            statement: Some(statement("public", INVOKE_FUNCTION_URL, "*", "NONE")),
+            statements: vec![
+                statement("public-url", INVOKE_FUNCTION_URL, "*", "NONE"),
+                statement("public-invoke", INVOKE_FUNCTION, "*", "NONE"),
+            ],
             credentialled: false,
             status: 200,
         },
         Row {
-            case: "the endpoint's action granted to a named IAM user, unsigned",
+            case: "only the endpoint's own action granted to everyone, unsigned",
+            function: "admit-endpoint-only",
+            statements: vec![statement("public-url", INVOKE_FUNCTION_URL, "*", "NONE")],
+            credentialled: false,
+            status: 403,
+        },
+        Row {
+            case: "both actions granted to a named IAM user, unsigned",
             function: "admit-named-user",
-            statement: Some(statement("named", INVOKE_FUNCTION_URL, &named_user, "NONE")),
+            statements: vec![
+                statement("named-url", INVOKE_FUNCTION_URL, &named_user, "NONE"),
+                statement("named-invoke", INVOKE_FUNCTION, &named_user, "NONE"),
+            ],
             credentialled: false,
             status: 403,
         },
         Row {
-            case: "the endpoint's action granted to the account, unsigned",
+            case: "both actions granted to the account, unsigned",
             function: "admit-account",
-            statement: Some(statement("account", INVOKE_FUNCTION_URL, ACCOUNT, "NONE")),
+            statements: vec![
+                statement("account-url", INVOKE_FUNCTION_URL, ACCOUNT, "NONE"),
+                statement("account-invoke", INVOKE_FUNCTION, ACCOUNT, "NONE"),
+            ],
             credentialled: false,
             status: 403,
         },
         Row {
-            case: "the endpoint's action granted to a service principal, unsigned",
+            case: "both actions granted to a service principal, unsigned",
             function: "admit-service",
-            statement: Some(statement(
-                "service",
-                INVOKE_FUNCTION_URL,
-                "events.amazonaws.com",
-                "NONE",
-            )),
+            statements: vec![
+                statement("service-url", INVOKE_FUNCTION_URL, "events.amazonaws.com", "NONE"),
+                statement("service-invoke", INVOKE_FUNCTION, "events.amazonaws.com", "NONE"),
+            ],
             credentialled: false,
             status: 403,
         },
         Row {
-            case: "the API action granted to everyone, which is not the endpoint's, unsigned",
+            case: "only the API action granted to everyone, which is not the endpoint's, unsigned",
             function: "admit-wrong-action",
-            statement: Some(statement("api", INVOKE_FUNCTION, "*", "NONE")),
+            statements: vec![statement("api", INVOKE_FUNCTION, "*", "NONE")],
             credentialled: false,
             status: 403,
         },
         Row {
-            case: "the endpoint's action granted to everyone for the OTHER auth type, unsigned",
+            case: "both actions granted to everyone for the OTHER auth type, unsigned",
             function: "admit-wrong-auth-type",
-            statement: Some(statement("scoped", INVOKE_FUNCTION_URL, "*", "AWS_IAM")),
+            statements: vec![
+                statement("scoped-url", INVOKE_FUNCTION_URL, "*", "AWS_IAM"),
+                statement("scoped-invoke", INVOKE_FUNCTION, "*", "AWS_IAM"),
+            ],
             credentialled: false,
             status: 403,
         },
         Row {
             case: "no policy at all, presenting the account's own credential",
             function: "admit-signed-ungranted",
-            statement: None,
+            statements: Vec::new(),
             credentialled: true,
             status: 200,
         },
         Row {
             case: "granted to another principal, presenting the account's own credential",
             function: "admit-signed-named",
-            statement: Some(statement("named", INVOKE_FUNCTION_URL, &named_user, "NONE")),
+            statements: vec![statement("named", INVOKE_FUNCTION_URL, &named_user, "NONE")],
             credentialled: true,
             status: 200,
         },
@@ -207,7 +227,7 @@ async fn a_none_endpoint_admits_the_caller_its_policy_names() {
         given_function(&router, row.function, &handler()).await;
         let endpoint = given_configured_url(&router, row.function, None, "NONE", &Value::Null)
             .await;
-        if let Some(statement) = &row.statement {
+        for statement in &row.statements {
             grant(&router, row.function, None, statement).await;
         }
         let answer = request(&router, &endpoint, row.credentialled).await;
@@ -293,13 +313,7 @@ async fn the_policy_of_the_qualifier_the_url_is_attached_to_decides() {
 
     // A grant made at the FUNCTION level is attached to the function's own ARN, which the
     // alias the URL is attached to is not: the anonymous caller is still refused.
-    grant(
-        &router,
-        "admit-alias",
-        None,
-        &statement("function-level", INVOKE_FUNCTION_URL, "*", "NONE"),
-    )
-    .await;
+    grant_public_access(&router, "admit-alias", None).await;
     let refused = request(&router, &endpoint, false).await;
     assert_eq!(
         (refused.status, refused.text()),
@@ -308,14 +322,8 @@ async fn the_policy_of_the_qualifier_the_url_is_attached_to_decides() {
         refused.summary()
     );
 
-    // The same grant made on the ALIAS admits it.
-    grant(
-        &router,
-        "admit-alias",
-        Some("live"),
-        &statement("alias-level", INVOKE_FUNCTION_URL, "*", "NONE"),
-    )
-    .await;
+    // The same grants made on the ALIAS admit it.
+    grant_public_access(&router, "admit-alias", Some("live")).await;
     let served = request(&router, &endpoint, false).await;
     assert_eq!(
         (served.status, served.text()),
@@ -339,13 +347,7 @@ async fn a_credential_presented_to_a_public_endpoint_is_verified() {
     given_function(&router, "admit-verified", &handler()).await;
     let endpoint =
         given_configured_url(&router, "admit-verified", None, "NONE", &Value::Null).await;
-    grant(
-        &router,
-        "admit-verified",
-        None,
-        &statement("public", INVOKE_FUNCTION_URL, "*", "NONE"),
-    )
-    .await;
+    grant_public_access(&router, "admit-verified", None).await;
 
     let mut authenticating = router_on(&engine);
     authenticating.set_request_authentication(true);

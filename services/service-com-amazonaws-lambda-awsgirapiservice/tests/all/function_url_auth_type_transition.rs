@@ -5,7 +5,9 @@
 //!
 //! RULE: every request to a function URL is authorized at the endpoint's own front door,
 //! against the function's resource-based policy as it stands AT THAT MOMENT for the qualifier
-//! the URL is attached to, under the endpoint's own action (`lambda:InvokeFunctionUrl`) and
+//! the URL is attached to, under every action the request is performed under (the endpoint's
+//! own `lambda:InvokeFunctionUrl`, and `lambda:InvokeFunction` for a caller nothing
+//! authenticated) and
 //! with the condition keys such a request publishes a value for — the `AuthType` of the URL it
 //! arrived at, and that it came through a URL at all. `AuthType` decides only whether the
 //! emulator AUTHENTICATES the request ("`NONE` – Bypass IAM authentication to create a public
@@ -161,11 +163,26 @@ fn steps() -> Vec<Step> {
             signed: Expected::Served,
         },
         Step {
-            case: "NONE, the endpoint's action then granted to everyone for the type in force",
+            case: "NONE, both actions then granted to everyone for the type in force",
             configured: None,
-            granted: vec![statement("sPublic", INVOKE_FUNCTION_URL, "*", "NONE")],
+            granted: vec![
+                statement("sPublic", INVOKE_FUNCTION_URL, "*", "NONE"),
+                statement("sPublicInvoke", INVOKE_FUNCTION, "*", "NONE"),
+            ],
             revoked: Vec::new(),
             unsigned: Expected::Served,
+            signed: Expected::Served,
+        },
+        Step {
+            // An anonymous caller carries no identity-based policy, so the invocation behind
+            // the endpoint is permitted by the function's policy alone: taking that grant
+            // away closes the URL again on the next request, with the endpoint's own grant
+            // left in place.
+            case: "NONE, the wildcard grant of the invoke action taken away",
+            configured: None,
+            granted: Vec::new(),
+            revoked: vec!["sPublicInvoke"],
+            unsigned: Expected::AuthorizerRefusal,
             signed: Expected::Served,
         },
         Step {
@@ -205,7 +222,10 @@ fn steps() -> Vec<Step> {
         Step {
             case: "NONE, the endpoint's action re-granted to everyone for the type in force",
             configured: None,
-            granted: vec![statement("sPublicNone", INVOKE_FUNCTION_URL, "*", "NONE")],
+            granted: vec![
+                statement("sPublicNone", INVOKE_FUNCTION_URL, "*", "NONE"),
+                statement("sPublicInvokeNone", INVOKE_FUNCTION, "*", "NONE"),
+            ],
             revoked: Vec::new(),
             unsigned: Expected::Served,
             signed: Expected::Served,

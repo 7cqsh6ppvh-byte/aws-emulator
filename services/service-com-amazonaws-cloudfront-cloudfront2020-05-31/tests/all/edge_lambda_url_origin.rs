@@ -368,17 +368,22 @@ impl Topology {
             )
             .await;
         // `AuthType=NONE` leaves IAM out of it; the function's own resource policy is what
-        // admits the anonymous caller the edge's unsigned origin fetch is.
-        self.lambda()
-            .add_permission()
-            .function_name(function)
-            .statement_id("public-url")
-            .action("lambda:InvokeFunctionUrl")
-            .principal("*")
-            .function_url_auth_type(aws_sdk_lambda::types::FunctionUrlAuthType::None)
-            .send()
-            .await
-            .unwrap_or_else(|error| panic!("setup {case}: granting the public invoke: {error}"));
+        // admits the anonymous caller the edge's unsigned origin fetch is — for both actions
+        // such a request is performed under, the endpoint's own and the invocation behind it.
+        for action in ["lambda:InvokeFunctionUrl", "lambda:InvokeFunction"] {
+            self.lambda()
+                .add_permission()
+                .function_name(function)
+                .statement_id(action.replace(':', "-"))
+                .action(action)
+                .principal("*")
+                .function_url_auth_type(aws_sdk_lambda::types::FunctionUrlAuthType::None)
+                .send()
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("setup {case}: granting the public {action}: {error}")
+                });
+        }
         host
     }
 

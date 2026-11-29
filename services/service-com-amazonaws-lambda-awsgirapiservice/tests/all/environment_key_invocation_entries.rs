@@ -40,7 +40,9 @@ use crate::environment_variable_key_state::{
     RELAY_HEAD, RELAY_TAIL, VARIABLE,
 };
 use crate::function_lifecycle::{create_function, make_activation_due, send, zip_file, ROLE};
-use crate::function_url_data_plane::{given_configured_url, grant, send as plane_request, statement};
+use crate::function_url_data_plane::{
+    given_configured_url, grant_public_access, send as plane_request,
+};
 use crate::synchronous_invoke_run::package;
 
 /// Where `InvokeWithResponseStream` is bound.
@@ -225,13 +227,7 @@ async fn every_entry_point_that_runs_a_function_follows_its_environment_key() {
     // The third entry point: a public URL of the same function, which admits an anonymous
     // caller only once the function's resource-based policy grants it.
     let endpoint = given_configured_url(&router, name, None, "NONE", &Value::Null).await;
-    grant(
-        &router,
-        name,
-        None,
-        &statement("public-url", "lambda:InvokeFunctionUrl", "*", "NONE"),
-    )
-    .await;
+    grant_public_access(&router, name, None).await;
 
     // The sentence a refused invocation of this function states: Lambda's own, the key
     // service's answer about THIS key, and the relayed call's envelope.

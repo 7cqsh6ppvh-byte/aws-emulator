@@ -398,21 +398,27 @@ async fn staged_function_url(router: &MultiServiceRouter) -> String {
     )
     .await;
     // `AuthType=NONE` leaves IAM out of it; the function's own resource policy is what admits
-    // the anonymous caller the edge's unsigned origin fetch is.
-    lambda(
-        router,
-        "the grant on the function URL",
-        "POST",
-        &format!("/2015-03-31/functions/{FUNCTION}/policy"),
-        Some(json!({
-            "StatementId": "public-url",
-            "Action": "lambda:InvokeFunctionUrl",
-            "Principal": "*",
-            "FunctionUrlAuthType": "NONE",
-        })),
-        201,
-    )
-    .await;
+    // the anonymous caller the edge's unsigned origin fetch is — for both actions such a
+    // request is performed under, the endpoint's own and the invocation behind it.
+    for (sid, action) in [
+        ("public-url", "lambda:InvokeFunctionUrl"),
+        ("public-invoke", "lambda:InvokeFunction"),
+    ] {
+        lambda(
+            router,
+            "the grant on the function URL",
+            "POST",
+            &format!("/2015-03-31/functions/{FUNCTION}/policy"),
+            Some(json!({
+                "StatementId": sid,
+                "Action": action,
+                "Principal": "*",
+                "FunctionUrlAuthType": "NONE",
+            })),
+            201,
+        )
+        .await;
+    }
     let endpoint = member("CreateFunctionUrlConfig", &url, "FunctionUrl");
     endpoint
         .trim_start_matches("https://")

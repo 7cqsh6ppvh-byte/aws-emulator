@@ -25,7 +25,7 @@
 
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::function_url_data_plane::{
     given_configured_url, given_function, router_on, send, Answer, Endpoint,
@@ -338,19 +338,9 @@ async fn only_a_function_url_request_reads_that_refusal() {
     given_function(&router, "url-public", &handler()).await;
     let public =
         given_configured_url(&router, "url-public", None, "NONE", &Value::Null).await;
-    // What makes a `NONE` endpoint public is the function's own resource-based policy.
-    crate::function_url_data_plane::grant(
-        &router,
-        "url-public",
-        None,
-        &json!({
-            "StatementId": "public-url",
-            "Action": "lambda:InvokeFunctionUrl",
-            "Principal": "*",
-            "FunctionUrlAuthType": "NONE",
-        }),
-    )
-    .await;
+    // What makes a `NONE` endpoint public is the function's own resource-based policy,
+    // granting the public every action such a request is performed under.
+    crate::function_url_data_plane::grant_public_access(&router, "url-public", None).await;
 
     let mut authenticating = router_on(&engine);
     authenticating.set_request_authentication(true);

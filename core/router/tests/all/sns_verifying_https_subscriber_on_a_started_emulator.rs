@@ -389,23 +389,29 @@ fn given_verifier(emulator: &Started, case: &str) -> (String, String) {
         emulator.log()
     );
     // `AuthType=NONE` leaves IAM out of it; the function's own resource policy is what admits
-    // the anonymous caller an SNS delivery is.
-    let (status, granted) = lambda(
-        emulator,
-        "POST",
-        &format!("/2015-03-31/functions/{function}/policy"),
-        Some(&json!({
-            "StatementId": "public-url",
-            "Action": "lambda:InvokeFunctionUrl",
-            "Principal": "*",
-            "FunctionUrlAuthType": "NONE",
-        })),
-    );
-    assert_eq!(
-        status, 201,
-        "AddPermission must answer 201, got {status} with {granted}; the log:\n{}",
-        emulator.log()
-    );
+    // the anonymous caller an SNS delivery is — for both actions such a request is performed
+    // under, the endpoint's own and the invocation behind it.
+    for (sid, action) in [
+        ("public-url", "lambda:InvokeFunctionUrl"),
+        ("public-invoke", "lambda:InvokeFunction"),
+    ] {
+        let (status, granted) = lambda(
+            emulator,
+            "POST",
+            &format!("/2015-03-31/functions/{function}/policy"),
+            Some(&json!({
+                "StatementId": sid,
+                "Action": action,
+                "Principal": "*",
+                "FunctionUrlAuthType": "NONE",
+            })),
+        );
+        assert_eq!(
+            status, 201,
+            "AddPermission({action}) must answer 201, got {status} with {granted}; the log:\n{}",
+            emulator.log()
+        );
+    }
     let endpoint = url["FunctionUrl"]
         .as_str()
         .unwrap_or_else(|| panic!("no FunctionUrl in {url}"))

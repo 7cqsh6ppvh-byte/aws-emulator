@@ -310,23 +310,29 @@ impl Chain {
         );
         // An `AuthType` of `NONE` bypasses IAM authentication, and the function's own
         // resource-based policy is what admits the anonymous caller — so the endpoint is
-        // public only once that grant is written.
-        let (status, granted) = self
-            .lambda(
-                "POST",
-                &format!("{FUNCTIONS_URI}/{name}/policy"),
-                &json!({
-                    "StatementId": "public-url",
-                    "Action": "lambda:InvokeFunctionUrl",
-                    "Principal": "*",
-                    "FunctionUrlAuthType": "NONE",
-                }),
-            )
-            .await;
-        assert_eq!(
-            status, 201,
-            "AddPermission must answer 201, got {status} with {granted}"
-        );
+        // public only once both actions such a request is performed under are granted, the
+        // endpoint's own and the invocation behind it.
+        for (sid, action) in [
+            ("public-url", "lambda:InvokeFunctionUrl"),
+            ("public-invoke", "lambda:InvokeFunction"),
+        ] {
+            let (status, granted) = self
+                .lambda(
+                    "POST",
+                    &format!("{FUNCTIONS_URI}/{name}/policy"),
+                    &json!({
+                        "StatementId": sid,
+                        "Action": action,
+                        "Principal": "*",
+                        "FunctionUrlAuthType": "NONE",
+                    }),
+                )
+                .await;
+            assert_eq!(
+                status, 201,
+                "AddPermission({action}) must answer 201, got {status} with {granted}"
+            );
+        }
         string(&url, "FunctionUrl")
             .trim_end_matches('/')
             .to_string()

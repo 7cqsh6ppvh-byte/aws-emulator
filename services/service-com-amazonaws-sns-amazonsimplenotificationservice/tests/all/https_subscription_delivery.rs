@@ -274,22 +274,29 @@ pub(crate) async fn given_function_url(emulator: &Emulator, function: &str) -> S
         status, 201,
         "CreateFunctionUrlConfig {function}: expected HTTP 201, got {status} with {url}"
     );
-    let (status, granted) = lambda(
-        emulator,
-        "POST",
-        &format!("/2015-03-31/functions/{function}/policy"),
-        json!({
-            "StatementId": "public-url",
-            "Action": "lambda:InvokeFunctionUrl",
-            "Principal": "*",
-            "FunctionUrlAuthType": "NONE",
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "AddPermission {function}: expected HTTP 201, got {status} with {granted}"
-    );
+    // An anonymous request through a function URL is performed under the endpoint's own action
+    // AND the invoke action behind it, so the public is granted both.
+    for (sid, action) in [
+        ("public-url", "lambda:InvokeFunctionUrl"),
+        ("public-invoke", "lambda:InvokeFunction"),
+    ] {
+        let (status, granted) = lambda(
+            emulator,
+            "POST",
+            &format!("/2015-03-31/functions/{function}/policy"),
+            json!({
+                "StatementId": sid,
+                "Action": action,
+                "Principal": "*",
+                "FunctionUrlAuthType": "NONE",
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "AddPermission {function} ({action}): expected HTTP 201, got {status} with {granted}"
+        );
+    }
     url["FunctionUrl"]
         .as_str()
         .unwrap_or_else(|| panic!("CreateFunctionUrlConfig {function}: no FunctionUrl in {url}"))

@@ -30,7 +30,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::function_url_data_plane::{
-    given_configured_url, given_function, grant, router_on, send, statement, Answer, Endpoint,
+    given_configured_url, given_function, grant, grant_public_access, router_on, send, Answer,
+    Endpoint,
 };
 
 /// The action a public function URL's own invocation is granted under: what makes a `NONE`
@@ -154,13 +155,7 @@ fn authenticating_router(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceRo
 async fn given_public_url(router: &MultiServiceRouter, function: &str) -> Endpoint {
     given_function(router, function, &handler()).await;
     let endpoint = given_configured_url(router, function, None, "NONE", &Value::Null).await;
-    grant(
-        router,
-        function,
-        None,
-        &statement("public-url", INVOKE_FUNCTION_URL, "*", "NONE"),
-    )
-    .await;
+    grant_public_access(router, function, None).await;
     endpoint
 }
 

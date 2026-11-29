@@ -238,20 +238,34 @@ async fn given_url(
 ) -> Endpoint {
     let endpoint = given_url_without_grant(router, function, qualifier, auth_type).await;
     if auth_type == "NONE" {
-        grant(
-            router,
-            function,
-            qualifier,
-            &json!({
-                "StatementId": "public-url",
-                "Action": "lambda:InvokeFunctionUrl",
-                "Principal": "*",
-                "FunctionUrlAuthType": "NONE",
-            }),
-        )
-        .await;
+        grant_public_access(router, function, qualifier).await;
     }
     endpoint
+}
+
+/// The action a request through a function URL reaches the ENDPOINT under.
+pub(crate) const INVOKE_FUNCTION_URL_ACTION: &str = "lambda:InvokeFunctionUrl";
+
+/// The action the INVOCATION behind that endpoint is performed under, which is the Lambda
+/// API's own invoke action.
+pub(crate) const INVOKE_FUNCTION_ACTION: &str = "lambda:InvokeFunction";
+
+/// Grant the public anonymous access to the URL attached to `qualifier` of `function`: both
+/// actions such a request is performed under, to the wildcard principal, scoped to the `NONE`
+/// auth type. A request nothing authenticated carries no identity-based policy that could
+/// grant the invocation itself, so the function's own policy has to allow both before the
+/// endpoint serves anybody. Stated once for this whole test target.
+pub(crate) async fn grant_public_access(
+    router: &MultiServiceRouter,
+    function: &str,
+    qualifier: Option<&str>,
+) {
+    for (sid, action) in [
+        ("public-url", INVOKE_FUNCTION_URL_ACTION),
+        ("public-invoke", INVOKE_FUNCTION_ACTION),
+    ] {
+        grant(router, function, qualifier, &statement(sid, action, "*", "NONE")).await;
+    }
 }
 
 /// One statement `AddPermission` is asked for: the action `action` granted to `principal`
@@ -1276,59 +1290,65 @@ async fn aws_iam_urls_admit_only_callers_the_emulator_verified() {
 }
 
 /// A `NONE` endpoint is public only while the function's resource-based policy grants the
-/// invocation to EVERYONE: a grant to a named principal, and no grant at all, admit no
-/// anonymous caller.
+/// invocation to EVERYONE — both the action the endpoint is reached under and the action the
+/// invocation behind it is performed under: a grant to a named principal, a grant of one of
+/// the two actions alone, and no grant at all admit no anonymous caller.
 #[tokio::test]
 async fn a_none_endpoint_admits_the_public_only_while_the_policy_grants_it() {
     let engine = std::sync::Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    // (case, the function, the statement its policy carries, the status an anonymous
+    // (case, the function, the statements its policy carries, the status an anonymous
     // request is answered)
-    let rows: &[(&str, &str, Option<Value>, u16)] = &[
-        (
-            "no grant at all",
-            "url-ungranted",
-            None,
-            403,
-        ),
+    let rows: Vec<(&str, &str, Vec<Value>, u16)> = vec![
+        ("no grant at all", "url-ungranted", Vec::new(), 403),
         (
             "a grant to a named principal",
             "url-named-principal",
-            Some(json!({
+            vec![json!({
                 "StatementId": "named",
                 "Action": "lambda:InvokeFunctionUrl",
                 "Principal": format!("arn:aws:iam::{ACCOUNT}:user/someone"),
                 "FunctionUrlAuthType": "NONE",
-            })),
+            })],
             403,
         ),
         (
             "a grant to a service principal",
             "url-service-principal",
-            Some(json!({
+            vec![json!({
                 "StatementId": "service",
                 "Action": "lambda:InvokeFunctionUrl",
                 "Principal": "events.amazonaws.com",
                 "FunctionUrlAuthType": "NONE",
-            })),
+            })],
             403,
         ),
         (
-            "a grant to everyone",
+            "only the endpoint's own action granted to everyone",
+            "url-public-endpoint-only",
+            vec![statement("public-url", INVOKE_FUNCTION_URL_ACTION, "*", "NONE")],
+            403,
+        ),
+        (
+            "only the invoke action granted to everyone",
+            "url-public-invoke-only",
+            vec![statement("public-invoke", INVOKE_FUNCTION_ACTION, "*", "NONE")],
+            403,
+        ),
+        (
+            "both actions granted to everyone",
             "url-public",
-            Some(json!({
-                "StatementId": "public",
-                "Action": "lambda:InvokeFunctionUrl",
-                "Principal": "*",
-                "FunctionUrlAuthType": "NONE",
-            })),
+            vec![
+                statement("public-url", INVOKE_FUNCTION_URL_ACTION, "*", "NONE"),
+                statement("public-invoke", INVOKE_FUNCTION_ACTION, "*", "NONE"),
+            ],
             200,
         ),
     ];
-    for (case, function, statement, status) in rows {
+    for (case, function, statements, status) in &rows {
         given_function(&router, function, &responding_handler()).await;
         let endpoint = given_url_without_grant(&router, function, None, "NONE").await;
-        if let Some(statement) = statement {
+        for statement in statements {
             grant(&router, function, None, statement).await;
         }
         let answer = get(&router, &endpoint, "/document").await;

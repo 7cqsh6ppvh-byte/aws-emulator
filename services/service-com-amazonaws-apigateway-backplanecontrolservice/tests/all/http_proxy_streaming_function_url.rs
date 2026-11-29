@@ -300,20 +300,27 @@ async fn given_streaming_url(router: &MultiServiceRouter) -> String {
         201,
     )
     .await;
-    lambda(
-        router,
-        "AddPermission",
-        "POST",
-        &format!("/2015-03-31/functions/{FUNCTION}/policy"),
-        Some(json!({
-            "StatementId": "public-url",
-            "Action": "lambda:InvokeFunctionUrl",
-            "Principal": "*",
-            "FunctionUrlAuthType": "NONE",
-        })),
-        201,
-    )
-    .await;
+    // An anonymous request through a function URL is performed under the endpoint's own
+    // action AND the invoke action behind it, so the public is granted both.
+    for (sid, action) in [
+        ("public-url", "lambda:InvokeFunctionUrl"),
+        ("public-invoke", "lambda:InvokeFunction"),
+    ] {
+        lambda(
+            router,
+            "AddPermission",
+            "POST",
+            &format!("/2015-03-31/functions/{FUNCTION}/policy"),
+            Some(json!({
+                "StatementId": sid,
+                "Action": action,
+                "Principal": "*",
+                "FunctionUrlAuthType": "NONE",
+            })),
+            201,
+        )
+        .await;
+    }
     member("CreateFunctionUrlConfig", &created, "FunctionUrl")
 }
 

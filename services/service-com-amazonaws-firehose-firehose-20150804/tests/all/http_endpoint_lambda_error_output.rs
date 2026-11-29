@@ -594,24 +594,30 @@ pub(crate) async fn given_endpoint(emulator: &Emulator) -> String {
         "setup: CreateFunctionUrlConfig must succeed, got {status} {url}"
     );
     // An `AuthType=NONE` URL bypasses IAM authentication, and the function's own
-    // resource-based policy is what admits the caller: without this grant the endpoint
-    // refuses every anonymous request, including a delivery.
-    let (status, granted) = emulator
-        .lambda(
-            "POST",
-            &format!("/2015-03-31/functions/{FUNCTION}/policy"),
-            Some(json!({
-                "StatementId": "public-url",
-                "Action": "lambda:InvokeFunctionUrl",
-                "Principal": "*",
-                "FunctionUrlAuthType": "NONE",
-            })),
-        )
-        .await;
-    assert_eq!(
-        status, 201,
-        "setup: AddPermission must succeed, got {status} {granted}"
-    );
+    // resource-based policy is what admits the caller: without a grant of BOTH actions such a
+    // request is performed under — the endpoint's own and the invocation behind it — the
+    // endpoint refuses every anonymous request, including a delivery.
+    for (sid, action) in [
+        ("public-url", "lambda:InvokeFunctionUrl"),
+        ("public-invoke", "lambda:InvokeFunction"),
+    ] {
+        let (status, granted) = emulator
+            .lambda(
+                "POST",
+                &format!("/2015-03-31/functions/{FUNCTION}/policy"),
+                Some(json!({
+                    "StatementId": sid,
+                    "Action": action,
+                    "Principal": "*",
+                    "FunctionUrlAuthType": "NONE",
+                })),
+            )
+            .await;
+        assert_eq!(
+            status, 201,
+            "setup: AddPermission({action}) must succeed, got {status} {granted}"
+        );
+    }
     url.get("FunctionUrl")
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("setup: the create must answer a FunctionUrl, got {url}"))

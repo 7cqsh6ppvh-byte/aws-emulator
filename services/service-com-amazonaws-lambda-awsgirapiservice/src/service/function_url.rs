@@ -42,9 +42,11 @@
 //! (`crate::state::invoke_authorization::admits_function_url_request`), under the endpoint's
 //! own action `lambda:InvokeFunctionUrl`. A request presenting a credential speaks for that
 //! principal and is decided on its policies and the function's own; a request presenting NONE
-//! speaks for nobody, so the only `Principal` element that can name it is the wildcard — which
-//! is what makes such an endpoint PUBLIC exactly while the function's resource-based policy
-//! grants the invocation to everyone. A policy whose grants all name a principal, and a
+//! speaks for nobody, so the only `Principal` element that can name it is the wildcard, and no
+//! identity-based policy is in force on it — which is what makes such an endpoint PUBLIC
+//! exactly while the function's resource-based policy grants everyone BOTH actions such a
+//! request is performed under, the endpoint's own and the invocation behind it. A policy whose
+//! grants all name a principal, one granting a single one of those actions, and a
 //! function with no policy at all, admit no anonymous caller and refuse it the URL
 //! authorizer's whole `403` document ([`AUTHORIZER_FORBIDDEN_MESSAGE`]).
 
@@ -810,7 +812,8 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
     /// the mounting serving an ANONYMOUS caller declares no auth scheme, so nothing
     /// authenticated it and it speaks for nobody — only a grant to the wildcard principal can
     /// name it, which is what makes a `NONE` URL public exactly while its function's policy
-    /// grants the invocation to everyone ("`NONE` – Bypass IAM authentication to create a
+    /// grants everyone every action the request is performed under ("`NONE` – Bypass IAM
+    /// authentication to create a
     /// public endpoint"). The mounting serving a credentialled caller declares the SigV4
     /// scheme, so the emulator VERIFIED that credential before this plane ran, and what the
     /// principal it speaks for may do is the union of its own policies and the function's.

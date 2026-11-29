@@ -44,7 +44,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::function_lifecycle::{make_activation_due, ROLE};
 use crate::function_url_data_plane::{
-    control, given_configured_url, grant, send, statement, Endpoint,
+    control, given_configured_url, grant_public_access, send, Endpoint,
 };
 use crate::kinesis_event_source_delivery::cloudwatch;
 use crate::synchronous_invoke_run::package;
@@ -80,12 +80,9 @@ const RUNTIME: &str = "python3.12";
 /// See [`RUNTIME`].
 const HANDLER: &str = "lambda_function.lambda_handler";
 
-/// The `AuthType` the URLs below carry, and the action a caller of such a URL is granted:
-/// `AuthType=NONE` bypasses IAM authentication, so the function's own resource-based policy
-/// is what admits the anonymous caller.
+/// The `AuthType` the URLs below carry: `AuthType=NONE` bypasses IAM authentication, so the
+/// function's own resource-based policy is what admits the anonymous caller.
 const PUBLIC_AUTH_TYPE: &str = "NONE";
-/// See [`PUBLIC_AUTH_TYPE`].
-const INVOKE_URL_ACTION: &str = "lambda:InvokeFunctionUrl";
 
 /// The emulator's own endpoint, which a client that resolves no AWS hostname reaches.
 const OWN_ENDPOINT: &str = "127.0.0.1:9297";
@@ -189,13 +186,7 @@ async fn given_function_url(
     make_activation_due(engine);
     let endpoint =
         given_configured_url(router, FUNCTION, None, PUBLIC_AUTH_TYPE, &Value::Null).await;
-    grant(
-        router,
-        FUNCTION,
-        None,
-        &statement("public-url", INVOKE_URL_ACTION, "*", PUBLIC_AUTH_TYPE),
-    )
-    .await;
+    grant_public_access(router, FUNCTION, None).await;
     endpoint
 }
 

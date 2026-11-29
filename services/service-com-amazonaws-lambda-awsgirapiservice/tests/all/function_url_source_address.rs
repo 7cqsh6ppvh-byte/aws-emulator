@@ -25,7 +25,7 @@ use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::function_url_data_plane::{
-    given_configured_url, given_function, grant, router_on, send, statement, Endpoint,
+    given_configured_url, given_function, grant_public_access, router_on, send, Endpoint,
 };
 
 /// A SigV4 credential scope naming this service's signing name (`lambda`) in `us-east-1`,
@@ -35,10 +35,6 @@ use crate::function_url_data_plane::{
 const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      Credential=emulator-test-key/20260101/us-east-1/lambda/aws4_request, \
      SignedHeaders=host, Signature=not-verified";
-
-/// The action a function URL's own invocation is granted under, for the `NONE` endpoint whose
-/// callers the function's resource-based policy admits.
-const INVOKE_FUNCTION_URL: &str = "lambda:InvokeFunctionUrl";
 
 /// The header a client's claim about the hops ahead of this one travels in.
 const FORWARDED_FOR: &str = "x-forwarded-for";
@@ -256,13 +252,7 @@ async fn the_reported_address_is_the_connections_and_never_the_clients_header() 
         given_function(&router, function, &handler()).await;
         let endpoint = given_configured_url(&router, function, None, auth_type, &Value::Null).await;
         if auth_type == "NONE" {
-            grant(
-                &router,
-                function,
-                None,
-                &statement("public-url", INVOKE_FUNCTION_URL, "*", "NONE"),
-            )
-            .await;
+            grant_public_access(&router, function, None).await;
         }
         // Every row of one endpoint is the SAME client making another call, so the address
         // they all report has to be one address.

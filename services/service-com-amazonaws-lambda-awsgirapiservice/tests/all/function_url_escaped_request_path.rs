@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::function_url_data_plane::{
-    given_configured_url_at, given_function, grant, router_on, send, statement, Endpoint,
+    given_configured_url_at, given_function, grant_public_access, router_on, send, Endpoint,
 };
 
 /// The control-plane endpoint of this service, which a client that resolves AWS's own hosts
@@ -79,18 +79,12 @@ def lambda_handler(event, context):
 /// answer the endpoint it announces.
 ///
 /// `AuthType=NONE` bypasses IAM authentication, and the function's resource-based policy is
-/// what admits the anonymous caller — so a public endpoint is that `AuthType` plus the grant
+/// what admits the anonymous caller — so a public endpoint is that `AuthType` plus the grants
 /// to the wildcard principal, both through the shared harness.
 async fn given_public_url(router: &MultiServiceRouter, function: &str, host: &str) -> Endpoint {
     let endpoint =
         given_configured_url_at(router, host, function, None, "NONE", &Value::Null).await;
-    grant(
-        router,
-        function,
-        None,
-        &statement("public-url", "lambda:InvokeFunctionUrl", "*", "NONE"),
-    )
-    .await;
+    grant_public_access(router, function, None).await;
     endpoint
 }
 

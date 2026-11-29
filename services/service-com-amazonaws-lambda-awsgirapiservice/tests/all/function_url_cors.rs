@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::function_url_data_plane::{
-    given_configured_url, given_function, grant, router_on, send, Endpoint,
+    given_configured_url, given_function, grant_public_access, router_on, send, Endpoint,
 };
 
 /// The origin the configured URL below admits by name.
@@ -88,18 +88,7 @@ def lambda_handler(event, context):
 /// `Value::Null`), granting the public the invocation that makes a `NONE` URL public.
 async fn given_url(router: &MultiServiceRouter, function: &str, cors: &Value) -> Endpoint {
     let endpoint = given_configured_url(router, function, None, "NONE", cors).await;
-    grant(
-        router,
-        function,
-        None,
-        &json!({
-            "StatementId": "public-url",
-            "Action": "lambda:InvokeFunctionUrl",
-            "Principal": "*",
-            "FunctionUrlAuthType": "NONE",
-        }),
-    )
-    .await;
+    grant_public_access(router, function, None).await;
     endpoint
 }
 

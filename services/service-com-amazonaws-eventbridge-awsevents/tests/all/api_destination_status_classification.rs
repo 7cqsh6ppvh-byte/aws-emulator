@@ -326,23 +326,30 @@ pub async fn given_endpoint(emulator: &Emulator, name: &str, source: &str) -> St
          ({url})"
     );
     // `AuthType=NONE` bypasses IAM authentication; the function's own resource policy is
-    // what admits the anonymous caller an api-destination invocation is.
-    let (status, granted) = lambda(
-        emulator,
-        "POST",
-        &format!("/2015-03-31/functions/{name}/policy"),
-        json!({
-            "StatementId": "public-url",
-            "Action": "lambda:InvokeFunctionUrl",
-            "Principal": "*",
-            "FunctionUrlAuthType": "NONE",
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "case {case:?}: expected HTTP 201 from Lambda AddPermission, got {status} ({granted})"
-    );
+    // what admits the anonymous caller an api-destination invocation is — for both actions
+    // such a request is performed under, the endpoint's own and the invocation behind it.
+    for (sid, action) in [
+        ("public-url", "lambda:InvokeFunctionUrl"),
+        ("public-invoke", "lambda:InvokeFunction"),
+    ] {
+        let (status, granted) = lambda(
+            emulator,
+            "POST",
+            &format!("/2015-03-31/functions/{name}/policy"),
+            json!({
+                "StatementId": sid,
+                "Action": action,
+                "Principal": "*",
+                "FunctionUrlAuthType": "NONE",
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected HTTP 201 from Lambda AddPermission({action}), got {status} \
+             ({granted})"
+        );
+    }
     member(case, &url, "FunctionUrl")
         .trim_end_matches('/')
         .to_string()

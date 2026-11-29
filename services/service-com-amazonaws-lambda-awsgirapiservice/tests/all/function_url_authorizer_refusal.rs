@@ -3,8 +3,9 @@
 //! End-to-end tests for the DOCUMENT a function URL's own authorizer refuses a caller with.
 //!
 //! RULE: a request to a function URL that the URL's authorizer does not admit — the decision
-//! on the function's resource-based policy for the endpoint's own action
-//! (`lambda:InvokeFunctionUrl`) at the qualifier the URL is attached to — is answered HTTP
+//! on the function's resource-based policy for every action the request is performed under
+//! (`lambda:InvokeFunctionUrl`, and `lambda:InvokeFunction` for a caller nothing
+//! authenticated) at the qualifier the URL is attached to — is answered HTTP
 //! 403 with `x-amzn-errortype: AccessDeniedException` and the one document AWS words that
 //! refusal with: a single `Message` member carrying the word `Forbidden` AND the fixed
 //! sentence pointing at the Function-URL authorization documentation. The document is fixed
@@ -283,8 +284,9 @@ async fn every_policy_that_admits_nobody_is_refused_with_the_same_document() {
         assert_authorizer_refusal(step.case, &answer);
     }
 
-    // The grant that admits the anonymous caller: the same probe is now served by the
-    // function.
+    // The grants that admit the anonymous caller: such a request is performed under the
+    // endpoint's own action AND the invoke action behind it, and the step above already
+    // granted the second to everyone — so granting the first serves the same probe.
     grant(
         &router,
         "authz-policies",
@@ -296,7 +298,7 @@ async fn every_policy_that_admits_nobody_is_refused_with_the_same_document() {
     assert_eq!(
         (served.status, served.text()),
         (200, MARKER.to_string()),
-        "case \"the endpoint's action granted to everyone\": expected the function's own \
+        "case \"both actions granted to everyone\": expected the function's own \
          answer, got {}",
         served.summary()
     );
