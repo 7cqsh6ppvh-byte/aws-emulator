@@ -12,14 +12,22 @@
 //! request addressed, and absent for an action that addresses none (`s3:ListAllMyBuckets`,
 //! the account's own bucket listing).
 //!
+//! A grant in force settles what the session may do only where the serving service admits
+//! such a credential at all: Amazon Cognito Identity's OWN developer-credentials API never
+//! does — a call to it signed with a credential one of its pools vended is refused for the
+//! credential it is, with that service's own fixed sentence, however broadly the role is
+//! granted (`service-com-amazonaws-cognitoidentity-awscognitoidentityservice`'s
+//! `vended_credential_control_plane_refusal.rs` pins that refusal on its own).
+//!
 //! Only a cross-service suite can pin this: the role is written by `iam:CreateRole` and its
 //! policy by `iam:PutRolePolicy`, the session is minted by the identity pool's vend, and what
 //! the session may do is answered by Amazon S3 and by the Cognito Identity control plane —
 //! four services over ONE engine, as `core/router/src/lib.rs` mounts them.
 //!
 //! The rows differ along what the rule generalises over: which service serves the call, which
-//! action it asks for, whether the resource is one the action addresses at all, and whether
-//! the role's documents grant that action.
+//! action it asks for, whether the resource is one the action addresses at all, whether the
+//! role's documents grant that action, and whether the serving service admits a vended
+//! credential once it does.
 //!
 //! Assembling the whole router costs stack (see `boot_serve.rs`), so it is built — and the
 //! requests driven — on a sized thread.
@@ -271,6 +279,11 @@ struct Row<'a> {
     message: Option<String>,
     /// The document that grants the call, as an inline policy of the vended role.
     grant: String,
+    /// Whether the grant being in force is enough for the call to be SERVED. False for a
+    /// service that admits no vended credential whatever the role is granted — Cognito
+    /// Identity's own developer-credentials API — which is then refused the same status and
+    /// code as before, for the credential rather than for the grant.
+    grant_serves: bool,
 }
 
 #[test]
@@ -406,6 +419,7 @@ fn a_vended_session_is_bounded_by_the_policies_in_force_on_its_role() {
                         LIST_ALL_MY_BUCKETS,
                     )),
                     grant: allow(LIST_ALL_MY_BUCKETS),
+                    grant_serves: true,
                 },
                 Row {
                     case: "cognito-identity:ListIdentityPools — the account's own pools",
@@ -413,6 +427,8 @@ fn a_vended_session_is_bounded_by_the_policies_in_force_on_its_role() {
                     refusal: (403, "AccessDeniedException"),
                     message: None,
                     grant: allow(LIST_IDENTITY_POOLS),
+                    // The vend's own control plane is reached by no credential it vended.
+                    grant_serves: false,
                 },
             ];
 
@@ -476,7 +492,7 @@ fn a_vended_session_is_bounded_by_the_policies_in_force_on_its_role() {
                     let case = row.case;
                     let granted_case = granted.case;
                     let answered = (row.call)(&router, &runtime, &access_key_id);
-                    let expected = if std::ptr::eq(row, granted) {
+                    let expected = if std::ptr::eq(row, granted) && row.grant_serves {
                         200
                     } else {
                         row.refusal.0

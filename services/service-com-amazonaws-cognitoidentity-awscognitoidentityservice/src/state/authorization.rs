@@ -56,10 +56,27 @@
 //! An expired session credential speaks for nobody: it carries no document and no
 //! principal spelling, so every action it asks for is refused.
 //!
-//! Resolving the caller goes through STS's own `resolve_caller`, which materialises the
-//! session expiries the clock has already made due before it answers: that write is owed
+//! ## The caller no grant admits
+//!
+//! A credential an identity pool vended stands for an END USER of that pool, not for a
+//! developer of the account, and this API's signed operations are the account's own
+//! ("You must use Amazon Web Services developer credentials to call this operation"): a
+//! request signed with such a credential is refused by this endpoint itself, whatever the
+//! role it is a session of is granted ([`identity_pool_credential_refusal`]). It is decided
+//! AFTER the identity-based policies, so a caller the role's own documents do not allow is
+//! told that first — the two refusals are different things and a client branches on which
+//! sentence it was answered with.
+//!
+//! The @optionalAuth identity flow is not judged here at all, so the credential exchange a
+//! pool's end user performs stays reachable for it: what this guard closes is the
+//! developer-credentials half of the API.
+//!
+//! Resolving the caller goes through STS's own `resolve_request_caller`, which materialises
+//! the session expiries the clock has already made due before it answers: that write is owed
 //! at the same instant whether or not anybody called, which is why a REPORTING operation
-//! of this service may make this decision.
+//! of this service may make this decision. It is the reading that answers the whole
+//! credential record, the web identity its mint exchanged among it, which is what the guard
+//! above is decided on.
 
 use std::time::SystemTime;
 
@@ -95,6 +112,16 @@ pub fn empty_identity_pool_arn(region: &str) -> String {
     )
 }
 
+/// How AWS words the refusal of a request to this API signed with a credential an identity
+/// pool vended: the whole message, with no part of the request in it.
+///
+/// RECORDED behaviour — this service's model declares no such refusal and documents no
+/// sentence for it — and it is not an authorization decision's wording: it names neither the
+/// principal, the action nor the resource, because what it reports is that the CREDENTIAL
+/// presented is not one this API is called with.
+pub const IDENTITY_POOL_CREDENTIAL_MESSAGE: &str =
+    "These credentials are not valid for accessing this resource";
+
 /// The principal a request speaks for, and the identity-based documents in force on it.
 #[derive(Debug, Clone)]
 pub struct Caller {
@@ -108,6 +135,10 @@ pub struct Caller {
     /// Set when the principal has a policy attached whose document the IAM store does not
     /// hold — an AWS-managed policy (see the module docs).
     pub unreadable_attachment: bool,
+    /// Set when the credential the request signed with is one an identity pool vended: a
+    /// session minted by exchanging a web identity THIS service issued, which is what its
+    /// federated claims are published under (see [`vends_an_identity_pool_credential`]).
+    pub identity_pool_credential: bool,
 }
 
 impl Caller {
@@ -133,9 +164,12 @@ fn not_authorized(principal: &str, action: &str, resource: &str, explicit: bool)
     )
 }
 
-/// `Some(message)` when the calling principal's identity-based policies do not allow
-/// `cognito-identity:<operation>` on `resource` — the message the refusal carries — and
-/// `None` when they do.
+/// `Some(message)` when this request may not perform `cognito-identity:<operation>` on
+/// `resource` — the message the refusal carries — and `None` when it may.
+///
+/// Two things can withhold it, in the order AWS decides them: the calling principal's
+/// identity-based policies ([`not_authorized`]), and then the CREDENTIAL the request was
+/// signed with ([`identity_pool_credential_refusal`]), which no grant can admit.
 ///
 /// `resource` is the ARN the request addresses, computed before anything is looked up so
 /// the decision does not depend on whether that resource exists, or `None` for a request
@@ -152,25 +186,58 @@ pub fn refusal<Eng: Send + Sync + 'static>(
         .is_none()
         .then(|| empty_identity_pool_arn(&super::request_region(ctx.parts())));
     let resource = resource.or(fallback.as_deref()).unwrap_or_default();
-    if caller.identity_is_unbounded() {
-        return None;
+    if !caller.identity_is_unbounded() {
+        let request = iam::Request::new(&action, resource, &[]);
+        let said = iam::identity_decision(&caller.documents, &request);
+        if !iam::is_allowed(said, Decision::NotStated) {
+            return Some(not_authorized(
+                &caller.arn,
+                &action,
+                resource,
+                said == Decision::Denied,
+            ));
+        }
     }
-    let request = iam::Request::new(&action, resource, &[]);
-    let said = iam::identity_decision(&caller.documents, &request);
-    if iam::is_allowed(said, Decision::NotStated) {
-        return None;
-    }
-    Some(not_authorized(
-        &caller.arn,
-        &action,
-        resource,
-        said == Decision::Denied,
-    ))
+    // The grant is in force, and the credential presented may still be one this API is not
+    // called with at all.
+    identity_pool_credential_refusal(&caller)
 }
 
-/// The refusal an operation returns for a request IAM does not allow, or `None` when it is
-/// allowed: the one call an implemented handler makes, placed before it reads or writes
-/// this service's state.
+/// `Some(message)` when the credential the request signed with is one an identity pool
+/// vended, and `None` for every other caller.
+///
+/// A vended credential stands for an end user of a pool, and the signed half of this API is
+/// the account's own developer surface, so no grant on the role the session is of admits it:
+/// the refusal is the credential's, which is why its sentence names nothing of the request
+/// ([`IDENTITY_POOL_CREDENTIAL_MESSAGE`]).
+fn identity_pool_credential_refusal(caller: &Caller) -> Option<String> {
+    caller
+        .identity_pool_credential
+        .then(|| IDENTITY_POOL_CREDENTIAL_MESSAGE.to_string())
+}
+
+/// Whether `federated_claims` are the claims of a web identity THIS service issued — the
+/// identity pool and the identity a vend published, under the provider name every one of its
+/// condition keys is named after ([`super::AUDIENCE_CONDITION_KEY`],
+/// [`super::SUBJECT_CONDITION_KEY`]).
+///
+/// The claims travel with the session its mint recorded ([`super::mint_vended_role_session`]),
+/// so this reads what the exchange wrote rather than the spelling of an ARN: a session minted
+/// by any other exchange publishes no claim under that provider, and a long-term key publishes
+/// none at all.
+fn vends_an_identity_pool_credential(federated_claims: &[(String, String)]) -> bool {
+    let claimed = |key: &str| {
+        federated_claims
+            .iter()
+            .any(|(name, value)| name == key && !value.is_empty())
+    };
+    claimed(super::AUDIENCE_CONDITION_KEY) && claimed(super::SUBJECT_CONDITION_KEY)
+}
+
+/// The refusal an operation returns for a request this service may not serve — one IAM does
+/// not allow, and one signed with a credential this API is not called with ([`refusal`]) —
+/// or `None` when it may: the one call an implemented handler makes, placed before it reads
+/// or writes this service's state.
 ///
 /// Generic over the operation's own modelled error enum because the refusal is NOT one of
 /// them — this service's model declares no `AccessDeniedException` — so it travels through
@@ -190,19 +257,23 @@ pub fn caller<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> Caller {
     let access_key_id = ::engine::extract_akid(&ctx.parts().headers);
-    let identity = match sts_store::service_state(engine) {
-        Some(sts) => sts_store::resolve_caller(
+    // The whole credential record rather than the identity alone: what the session was
+    // minted by exchanging is part of who is calling (see the module docs).
+    let resolved = match sts_store::service_state(engine) {
+        Some(sts) => sts_store::resolve_request_caller(
             &mut sts.lock(),
             &access_key_id,
             SystemTime::now(),
             ctx.credential_store(),
-        ),
+            sts_store::ambient_identity(),
+        )
+        .map(|caller| (caller.identity, caller.federated_claims)),
         // No STS store on this engine: the only identity a request can present is the
-        // account's own published credential.
-        None => Ok(sts_store::ambient_identity()),
+        // account's own published credential, which no exchange federated.
+        None => Ok((sts_store::ambient_identity(), Vec::new())),
     };
-    let identity = match identity {
-        Ok(identity) => identity,
+    let (identity, federated_claims) = match resolved {
+        Ok(resolved) => resolved,
         // The session credential has expired, so it speaks for nobody.
         Err(expired) => {
             return Caller {
@@ -210,6 +281,7 @@ pub fn caller<Eng: Send + Sync + 'static>(
                 documents: Vec::new(),
                 account_credential: false,
                 unreadable_attachment: false,
+                identity_pool_credential: false,
             }
         }
     };
@@ -219,6 +291,7 @@ pub fn caller<Eng: Send + Sync + 'static>(
         arn: identity.arn,
         documents: Vec::new(),
         unreadable_attachment: false,
+        identity_pool_credential: vends_an_identity_pool_credential(&federated_claims),
     };
     let Some(iam) = iam_store::service_state(engine) else {
         return caller;
