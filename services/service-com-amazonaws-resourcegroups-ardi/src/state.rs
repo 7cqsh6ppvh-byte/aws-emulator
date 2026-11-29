@@ -44,7 +44,7 @@ pub use stacks::StackRecord;
 
 use crate::ops::types::{
     AccountSettings, FailedResource, Group, GroupConfiguration, GroupConfigurationItem,
-    GroupIdentifier, GroupingStatusesItem, ListGroupResourcesItem,
+    GroupConfigurationParameter, GroupIdentifier, GroupingStatusesItem, ListGroupResourcesItem,
     QueryError, ResourceIdentifier, ResourceQuery, ResourceStatus, TagSyncTaskItem,
     GROUP_LIFECYCLE_EVENTS_DESIRED_STATUS_VALUES, QUERY_TYPE_VALUES,
 };
@@ -1159,8 +1159,16 @@ impl GroupRecord {
     }
 
     /// The modelled `Group` structure for this record.
+    ///
+    /// `OwnerId` is the account that owns the group, which is the account segment of
+    /// the group's own ARN ([`owner_account_of`]): it is read back off the stored
+    /// identity rather than held a second time, so the two can never disagree. The
+    /// member is absent from the shipped model slice for this shape and declared in
+    /// this service's own `smithy-model/` copy, because every recorded Group-returning
+    /// response carries it.
     pub fn to_group(&self) -> Group {
         Group {
+            owner_id: owner_account_of(&self.group_arn),
             group_arn: self.group_arn.clone(),
             name: self.name.clone(),
             description: self.description.clone(),
@@ -1183,6 +1191,47 @@ impl GroupRecord {
         }
     }
 
+    /// The identifiers that ADDRESS this group: its name and its ARN, and nothing
+    /// else about it.
+    ///
+    /// What a configuration response reports the group by — a caller that addressed
+    /// the group by one of the two learns the other — so it carries the pair that
+    /// addresses the group rather than the group's attributes, which the group's own
+    /// reads report ([`Self::to_group`]).
+    pub fn to_addressing_identifier(&self) -> GroupIdentifier {
+        GroupIdentifier {
+            group_name: Some(self.name.clone()),
+            group_arn: Some(self.group_arn.clone()),
+            description: None,
+            criticality: None,
+            owner: None,
+            display_name: None,
+        }
+    }
+
+    /// The parameters the configuration in effect on this group sets, in
+    /// configuration order, or `None` for a group whose configuration sets none.
+    ///
+    /// The one reading of the parameters in force
+    /// ([`Self::configuration_parameter_values`] answers one parameter from the same
+    /// document), flattened across the items that declare them: the configuration is
+    /// one document whatever item type declares a parameter, so what is in force for
+    /// the group is the parameters of every item together.
+    fn configuration_parameters(&self) -> Option<Vec<GroupConfigurationParameter>> {
+        let parameters: Vec<GroupConfigurationParameter> = self
+            .effective_configuration()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.parameters.as_ref())
+            .flatten()
+            .cloned()
+            .collect();
+        match parameters.is_empty() {
+            true => None,
+            false => Some(parameters),
+        }
+    }
+
     /// The modelled `GroupConfiguration` for this record, if it holds a service
     /// configuration or has an update to one in flight, and `None` for a group
     /// that has neither.
@@ -1193,14 +1242,16 @@ impl GroupRecord {
     /// it reports neither a proposal nor a `FailureReason` — no update this
     /// emulator accepts fails, so nothing writes that reason.
     ///
-    /// The document carries the configuration ITEMS and nothing derived from
-    /// them: the modelled `GroupConfiguration` declares `Configuration`,
-    /// `ProposedConfiguration`, `Status` and `FailureReason`, so each item's own
-    /// parameters are reported on that item and nowhere else.
+    /// The document carries the configuration ITEMS and the parameters they set:
+    /// each item reports its own parameters, and `GroupParameters` reports the
+    /// parameters in force for the group across every item
+    /// ([`Self::configuration_parameters`]), so the two readings of one document
+    /// cannot disagree.
     pub fn to_group_configuration(&self) -> Option<GroupConfiguration> {
         let now = SystemTime::now();
         if let Some(in_flight) = self.configuration_update_in_flight(now) {
             return Some(GroupConfiguration {
+                group_parameters: self.configuration_parameters(),
                 configuration: self.configuration.clone(),
                 proposed_configuration: Some(
                     in_flight.configuration.clone().unwrap_or_default(),
@@ -1209,13 +1260,13 @@ impl GroupRecord {
                 failure_reason: None,
             });
         }
-        self.configuration_at(now)
-            .map(|items| GroupConfiguration {
-                configuration: Some(items.clone()),
-                proposed_configuration: None,
-                status: Some(CONFIGURATION_IN_EFFECT.to_string()),
-                failure_reason: None,
-            })
+        self.configuration_at(now).map(|items| GroupConfiguration {
+            group_parameters: self.configuration_parameters(),
+            configuration: Some(items.clone()),
+            proposed_configuration: None,
+            status: Some(CONFIGURATION_IN_EFFECT.to_string()),
+            failure_reason: None,
+        })
     }
 
     /// Whether this record's stored service configuration sets `parameter` to
@@ -2208,6 +2259,18 @@ pub fn check_application_group_target(group: &GroupRecord) -> Result<(), String>
         return Ok(());
     }
     Err(APPLICATION_GROUP_TARGET_MESSAGE.to_string())
+}
+
+/// The account segment of `arn`, which is the account that OWNS the resource the ARN
+/// names: `arn:<partition>:<service>:<region>:<account>:<resource>`.
+///
+/// `None` for a value that carries no account segment at all, so a malformed ARN
+/// reports no owner rather than an invented one.
+pub fn owner_account_of(arn: &str) -> Option<String> {
+    arn.split(':')
+        .nth(4)
+        .filter(|account| !account.is_empty())
+        .map(str::to_string)
 }
 
 /// The ARN of the group named `name` in `region`, in the form every operation of

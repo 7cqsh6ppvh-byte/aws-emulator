@@ -1,0 +1,48 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.codeartifact#PackageVersionSummary": {
+      "type": "structure",
+      "members": {
+        "version": {
+          "target": "com.amazonaws.codeartifact#PackageVersion",
+          "traits": { "smithy.api#required": {} }
+        },
+        "revision": { "target": "com.amazonaws.codeartifact#PackageVersionRevision" },
+        "status": {
+          "target": "com.amazonaws.codeartifact#PackageVersionStatus",
+          "traits": { "smithy.api#required": {} }
+        },
+        "origin": { "target": "com.amazonaws.codeartifact#PackageVersionOrigin" },
+        "publishedTime": { "target": "com.amazonaws.codeartifact#Timestamp" }
+      }
+    },
+    "com.amazonaws.codeartifact#PackageVersion": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 },
+        "smithy.api#pattern": "^[^#/\\s]+$"
+      }
+    },
+    "com.amazonaws.codeartifact#PackageVersionRevision": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 50 },
+        "smithy.api#pattern": "^\\S+$"
+      }
+    },
+    "com.amazonaws.codeartifact#PackageVersionStatus": {
+      "type": "enum",
+      "members": {
+        "Published": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Published" } },
+        "Unfinished": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Unfinished" } },
+        "Unlisted": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Unlisted" } },
+        "Archived": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Archived" } },
+        "Disposed": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Disposed" } },
+        "Deleted": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Deleted" } }
+      }
+    },
+    "com.amazonaws.codeartifact#PackageVersionOrigin": { "type": "structure" },
+    "com.amazonaws.codeartifact#Timestamp": { "type": "timestamp" }
+  }
+}

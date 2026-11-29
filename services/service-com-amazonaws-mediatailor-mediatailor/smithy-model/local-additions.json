@@ -1,0 +1,143 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.mediatailor#GetPlaybackConfigurationResponse": {
+      "type": "structure",
+      "members": {
+        "AdDecisionServerUrl": { "target": "com.amazonaws.mediatailor#__string" },
+        "AvailSuppression": { "target": "com.amazonaws.mediatailor#AvailSuppression" },
+        "Bumper": { "target": "com.amazonaws.mediatailor#Bumper" },
+        "CdnConfiguration": { "target": "com.amazonaws.mediatailor#CdnConfiguration" },
+        "ConfigurationAliases": { "target": "com.amazonaws.mediatailor#ConfigurationAliasesResponse" },
+        "DashConfiguration": { "target": "com.amazonaws.mediatailor#DashConfiguration" },
+        "HlsConfiguration": { "target": "com.amazonaws.mediatailor#HlsConfiguration" },
+        "InsertionMode": {
+          "target": "com.amazonaws.mediatailor#InsertionMode",
+          "traits": { "smithy.api#default": "STITCHED_ONLY" }
+        },
+        "LivePreRollConfiguration": { "target": "com.amazonaws.mediatailor#LivePreRollConfiguration" },
+        "LogConfiguration": { "target": "com.amazonaws.mediatailor#LogConfiguration" },
+        "ManifestProcessingRules": { "target": "com.amazonaws.mediatailor#ManifestProcessingRules" },
+        "Name": { "target": "com.amazonaws.mediatailor#__string" },
+        "PersonalizationThresholdSeconds": { "target": "com.amazonaws.mediatailor#__integerMin1" },
+        "PlaybackConfigurationArn": { "target": "com.amazonaws.mediatailor#__string" },
+        "PlaybackEndpointPrefix": { "target": "com.amazonaws.mediatailor#__string" },
+        "DualStackPlaybackEndpointPrefix": { "target": "com.amazonaws.mediatailor#__string" },
+        "SessionInitializationEndpointPrefix": { "target": "com.amazonaws.mediatailor#__string" },
+        "DualStackSessionInitializationEndpointPrefix": { "target": "com.amazonaws.mediatailor#__string" },
+        "SlateAdUrl": { "target": "com.amazonaws.mediatailor#__string" },
+        "Tags": {
+          "target": "com.amazonaws.mediatailor#__mapOf__string",
+          "traits": { "smithy.api#jsonName": "tags" }
+        },
+        "TranscodeProfileName": { "target": "com.amazonaws.mediatailor#__string" },
+        "VideoContentSourceUrl": { "target": "com.amazonaws.mediatailor#__string" },
+        "AdConditioningConfiguration": { "target": "com.amazonaws.mediatailor#AdConditioningConfiguration" },
+        "AdDecisionServerConfiguration": { "target": "com.amazonaws.mediatailor#AdDecisionServerConfiguration" },
+        "YieldOptimizationConfiguration": { "target": "com.amazonaws.mediatailor#YieldOptimizationConfiguration" },
+        "FunctionMapping": { "target": "com.amazonaws.mediatailor#FunctionMapping" },
+        "AdsPersonalizationTimeouts": { "target": "com.amazonaws.mediatailor#AdsPersonalizationTimeouts" },
+        "AdsPersonalizationConcurrency": { "target": "com.amazonaws.mediatailor#AdsPersonalizationConcurrency" },
+        "BeaconingConfiguration": { "target": "com.amazonaws.mediatailor#BeaconingConfiguration" },
+        "LiveAdBuffetMode": { "target": "com.amazonaws.mediatailor#AdBuffetMode" },
+        "VodAdBuffetMode": { "target": "com.amazonaws.mediatailor#AdBuffetMode" }
+      }
+    },
+    "com.amazonaws.mediatailor#PutPlaybackConfigurationRequest": {
+      "type": "structure",
+      "members": {
+        "AdDecisionServerUrl": { "target": "com.amazonaws.mediatailor#__string" },
+        "AvailSuppression": { "target": "com.amazonaws.mediatailor#AvailSuppression" },
+        "Bumper": { "target": "com.amazonaws.mediatailor#Bumper" },
+        "CdnConfiguration": { "target": "com.amazonaws.mediatailor#CdnConfiguration" },
+        "ConfigurationAliases": { "target": "com.amazonaws.mediatailor#ConfigurationAliasesRequest" },
+        "DashConfiguration": { "target": "com.amazonaws.mediatailor#DashConfigurationForPut" },
+        "InsertionMode": {
+          "target": "com.amazonaws.mediatailor#InsertionMode",
+          "traits": { "smithy.api#default": "STITCHED_ONLY" }
+        },
+        "LivePreRollConfiguration": { "target": "com.amazonaws.mediatailor#LivePreRollConfiguration" },
+        "ManifestProcessingRules": { "target": "com.amazonaws.mediatailor#ManifestProcessingRules" },
+        "Name": {
+          "target": "com.amazonaws.mediatailor#__string",
+          "traits": { "smithy.api#required": {} }
+        },
+        "PersonalizationThresholdSeconds": { "target": "com.amazonaws.mediatailor#__integerMin1" },
+        "SlateAdUrl": { "target": "com.amazonaws.mediatailor#__string" },
+        "Tags": {
+          "target": "com.amazonaws.mediatailor#__mapOf__string",
+          "traits": { "smithy.api#jsonName": "tags" }
+        },
+        "TranscodeProfileName": { "target": "com.amazonaws.mediatailor#__string" },
+        "VideoContentSourceUrl": { "target": "com.amazonaws.mediatailor#__string" },
+        "AdConditioningConfiguration": { "target": "com.amazonaws.mediatailor#AdConditioningConfiguration" },
+        "AdDecisionServerConfiguration": { "target": "com.amazonaws.mediatailor#AdDecisionServerConfiguration" },
+        "YieldOptimizationConfiguration": { "target": "com.amazonaws.mediatailor#YieldOptimizationConfiguration" },
+        "FunctionMapping": { "target": "com.amazonaws.mediatailor#FunctionMapping" },
+        "AdsPersonalizationTimeouts": { "target": "com.amazonaws.mediatailor#AdsPersonalizationTimeouts" },
+        "AdsPersonalizationConcurrency": { "target": "com.amazonaws.mediatailor#AdsPersonalizationConcurrency" },
+        "BeaconingConfiguration": { "target": "com.amazonaws.mediatailor#BeaconingConfiguration" },
+        "LiveAdBuffetMode": { "target": "com.amazonaws.mediatailor#AdBuffetMode" },
+        "VodAdBuffetMode": { "target": "com.amazonaws.mediatailor#AdBuffetMode" }
+      }
+    },
+    "com.amazonaws.mediatailor#AdBuffetMode": { "type": "string" },
+    "com.amazonaws.mediatailor#__string": { "type": "string" },
+    "com.amazonaws.mediatailor#__integerMin1": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 1 } }
+    },
+    "com.amazonaws.mediatailor#__mapOf__string": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.mediatailor#__string" },
+      "value": { "target": "com.amazonaws.mediatailor#__string" }
+    },
+    "com.amazonaws.mediatailor#ConfigurationAliasesResponse": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.mediatailor#__string" },
+      "value": { "target": "com.amazonaws.mediatailor#__mapOf__string" }
+    },
+    "com.amazonaws.mediatailor#ConfigurationAliasesRequest": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.mediatailor#__string" },
+      "value": { "target": "com.amazonaws.mediatailor#__mapOf__string" }
+    },
+    "com.amazonaws.mediatailor#FunctionMapping": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.mediatailor#EventName" },
+      "value": { "target": "com.amazonaws.mediatailor#__string" }
+    },
+    "com.amazonaws.mediatailor#EventName": {
+      "type": "enum",
+      "members": {
+        "PRE_SESSION_INITIALIZATION": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PRE_SESSION_INITIALIZATION" } },
+        "PRE_ADS_REQUEST": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PRE_ADS_REQUEST" } },
+        "POST_ADS_RESPONSE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "POST_ADS_RESPONSE" } },
+        "PRE_MANIFEST_INSERTION": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PRE_MANIFEST_INSERTION" } },
+        "POST_ORIGIN_RESPONSE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "POST_ORIGIN_RESPONSE" } }
+      }
+    },
+    "com.amazonaws.mediatailor#InsertionMode": {
+      "type": "enum",
+      "members": {
+        "STITCHED_ONLY": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "STITCHED_ONLY" } },
+        "PLAYER_SELECT": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PLAYER_SELECT" } }
+      }
+    },
+    "com.amazonaws.mediatailor#AvailSuppression": { "type": "structure" },
+    "com.amazonaws.mediatailor#Bumper": { "type": "structure" },
+    "com.amazonaws.mediatailor#CdnConfiguration": { "type": "structure" },
+    "com.amazonaws.mediatailor#DashConfiguration": { "type": "structure" },
+    "com.amazonaws.mediatailor#DashConfigurationForPut": { "type": "structure" },
+    "com.amazonaws.mediatailor#HlsConfiguration": { "type": "structure" },
+    "com.amazonaws.mediatailor#LivePreRollConfiguration": { "type": "structure" },
+    "com.amazonaws.mediatailor#LogConfiguration": { "type": "structure" },
+    "com.amazonaws.mediatailor#ManifestProcessingRules": { "type": "structure" },
+    "com.amazonaws.mediatailor#AdConditioningConfiguration": { "type": "structure" },
+    "com.amazonaws.mediatailor#AdDecisionServerConfiguration": { "type": "structure" },
+    "com.amazonaws.mediatailor#YieldOptimizationConfiguration": { "type": "structure" },
+    "com.amazonaws.mediatailor#AdsPersonalizationTimeouts": { "type": "structure" },
+    "com.amazonaws.mediatailor#AdsPersonalizationConcurrency": { "type": "structure" },
+    "com.amazonaws.mediatailor#BeaconingConfiguration": { "type": "structure" }
+  }
+}

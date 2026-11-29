@@ -1994,7 +1994,7 @@ async fn every_response_announces_the_charset_and_carries_an_entity_tag() {
             "GET",
             "/networks/99999999".to_string(),
             None,
-            403,
+            401,
         ),
         (
             "a delete",

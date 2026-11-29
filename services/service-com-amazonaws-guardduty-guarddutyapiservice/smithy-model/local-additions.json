@@ -1,0 +1,198 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.guardduty#DataSourceConfigurationsResult": {
+      "type": "structure",
+      "members": {
+        "CloudTrail": {
+          "target": "com.amazonaws.guardduty#CloudTrailConfigurationResult",
+          "traits": {
+            "smithy.api#clientOptional": {},
+            "smithy.api#jsonName": "cloudTrail",
+            "smithy.api#required": {}
+          }
+        },
+        "DNSLogs": {
+          "target": "com.amazonaws.guardduty#DNSLogsConfigurationResult",
+          "traits": {
+            "smithy.api#clientOptional": {},
+            "smithy.api#jsonName": "dnsLogs",
+            "smithy.api#required": {}
+          }
+        },
+        "FlowLogs": {
+          "target": "com.amazonaws.guardduty#FlowLogsConfigurationResult",
+          "traits": {
+            "smithy.api#clientOptional": {},
+            "smithy.api#jsonName": "flowLogs",
+            "smithy.api#required": {}
+          }
+        },
+        "S3Logs": {
+          "target": "com.amazonaws.guardduty#S3LogsConfigurationResult",
+          "traits": {
+            "smithy.api#clientOptional": {},
+            "smithy.api#jsonName": "s3Logs",
+            "smithy.api#required": {}
+          }
+        },
+        "Kubernetes": {
+          "target": "com.amazonaws.guardduty#KubernetesConfigurationResult",
+          "traits": { "smithy.api#jsonName": "kubernetes" }
+        },
+        "MalwareProtection": {
+          "target": "com.amazonaws.guardduty#MalwareProtectionConfigurationResult",
+          "traits": { "smithy.api#jsonName": "malwareProtection" }
+        },
+        "Database": {
+          "target": "com.amazonaws.guardduty#DatabaseConfigurationResult",
+          "traits": { "smithy.api#jsonName": "database" }
+        }
+      }
+    },
+    "com.amazonaws.guardduty#CloudTrailConfigurationResult": {
+      "type": "structure",
+      "members": {
+        "Status": {
+          "target": "com.amazonaws.guardduty#DataSourceStatus",
+          "traits": {
+            "smithy.api#clientOptional": {},
+            "smithy.api#jsonName": "status",
+            "smithy.api#required": {}
+          }
+        },
+        "UpdatedAt": {
+          "target": "com.amazonaws.guardduty#String",
+          "traits": { "smithy.api#jsonName": "updatedAt" }
+        }
+      }
+    },
+    "com.amazonaws.guardduty#DNSLogsConfigurationResult": {
+      "type": "structure",
+      "members": {
+        "Status": {
+          "target": "com.amazonaws.guardduty#DataSourceStatus",
+          "traits": {
+            "smithy.api#clientOptional": {},
+            "smithy.api#jsonName": "status",
+            "smithy.api#required": {}
+          }
+        },
+        "UpdatedAt": {
+          "target": "com.amazonaws.guardduty#String",
+          "traits": { "smithy.api#jsonName": "updatedAt" }
+        }
+      }
+    },
+    "com.amazonaws.guardduty#FlowLogsConfigurationResult": {
+      "type": "structure",
+      "members": {
+        "Status": {
+          "target": "com.amazonaws.guardduty#DataSourceStatus",
+          "traits": {
+            "smithy.api#clientOptional": {},
+            "smithy.api#jsonName": "status",
+            "smithy.api#required": {}
+          }
+        },
+        "UpdatedAt": {
+          "target": "com.amazonaws.guardduty#String",
+          "traits": { "smithy.api#jsonName": "updatedAt" }
+        }
+      }
+    },
+    "com.amazonaws.guardduty#S3LogsConfigurationResult": {
+      "type": "structure",
+      "members": {
+        "Status": {
+          "target": "com.amazonaws.guardduty#DataSourceStatus",
+          "traits": {
+            "smithy.api#clientOptional": {},
+            "smithy.api#jsonName": "status",
+            "smithy.api#required": {}
+          }
+        },
+        "UpdatedAt": {
+          "target": "com.amazonaws.guardduty#String",
+          "traits": { "smithy.api#jsonName": "updatedAt" }
+        }
+      }
+    },
+    "com.amazonaws.guardduty#KubernetesAuditLogsConfigurationResult": {
+      "type": "structure",
+      "members": {
+        "Status": {
+          "target": "com.amazonaws.guardduty#DataSourceStatus",
+          "traits": {
+            "smithy.api#clientOptional": {},
+            "smithy.api#jsonName": "status",
+            "smithy.api#required": {}
+          }
+        },
+        "UpdatedAt": {
+          "target": "com.amazonaws.guardduty#String",
+          "traits": { "smithy.api#jsonName": "updatedAt" }
+        }
+      }
+    },
+    "com.amazonaws.guardduty#EbsVolumesResult": {
+      "type": "structure",
+      "members": {
+        "Status": {
+          "target": "com.amazonaws.guardduty#DataSourceStatus",
+          "traits": { "smithy.api#jsonName": "status" }
+        },
+        "Reason": {
+          "target": "com.amazonaws.guardduty#String",
+          "traits": { "smithy.api#jsonName": "reason" }
+        },
+        "UpdatedAt": {
+          "target": "com.amazonaws.guardduty#String",
+          "traits": { "smithy.api#jsonName": "updatedAt" }
+        }
+      }
+    },
+    "com.amazonaws.guardduty#DatabaseConfigurationResult": {
+      "type": "structure",
+      "members": {
+        "Rds": {
+          "target": "com.amazonaws.guardduty#RdsConfigurationResult",
+          "traits": { "smithy.api#jsonName": "rds" }
+        }
+      }
+    },
+    "com.amazonaws.guardduty#RdsConfigurationResult": {
+      "type": "structure",
+      "members": {
+        "DatabaseEvents": {
+          "target": "com.amazonaws.guardduty#RdsDatabaseEventsConfigurationResult",
+          "traits": { "smithy.api#jsonName": "databaseEvents" }
+        }
+      }
+    },
+    "com.amazonaws.guardduty#RdsDatabaseEventsConfigurationResult": {
+      "type": "structure",
+      "members": {
+        "Status": {
+          "target": "com.amazonaws.guardduty#DataSourceStatus",
+          "traits": { "smithy.api#jsonName": "status" }
+        },
+        "UpdatedAt": {
+          "target": "com.amazonaws.guardduty#String",
+          "traits": { "smithy.api#jsonName": "updatedAt" }
+        }
+      }
+    },
+    "com.amazonaws.guardduty#DataSourceStatus": {
+      "type": "enum",
+      "members": {
+        "ENABLED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ENABLED" } },
+        "DISABLED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "DISABLED" } }
+      },
+      "traits": { "smithy.api#length": { "min": 1, "max": 300 } }
+    },
+    "com.amazonaws.guardduty#String": { "type": "string" },
+    "com.amazonaws.guardduty#KubernetesConfigurationResult": { "type": "structure" },
+    "com.amazonaws.guardduty#MalwareProtectionConfigurationResult": { "type": "structure" }
+  }
+}

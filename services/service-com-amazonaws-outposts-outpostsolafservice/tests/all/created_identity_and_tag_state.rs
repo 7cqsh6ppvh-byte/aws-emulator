@@ -7,10 +7,10 @@
 //!
 //! The rules under test, each stated once and then exercised over a SET of inputs:
 //!
-//! 1. `CreateSite`'s 200 reports the new site on the `Site` its output declares, and
-//!    nothing beside it — that projection is the only place a caller learns the id
-//!    the service minted, and every later call addressed with it (`GetSite`,
-//!    `CreateOutpost$SiteId`) reaches that site.
+//! 1. `CreateSite`'s 200 reports the new site on the `Site` its output declares and
+//!    the minted id BESIDE it, at the top level — the same id, twice, which is what a
+//!    caller chaining its next call reads — and nothing else; every later call
+//!    addressed with it (`GetSite`, `CreateOutpost$SiteId`) reaches that site.
 //! 2. A success response projects the resource AS STORED, so `UpdateSite`'s 200
 //!    carries the tag map the site holds at that moment — including tags a
 //!    `TagResource` applied after the create, and excluding ones an `UntagResource`
@@ -46,8 +46,13 @@ async fn create_site(outposts: &Outposts, request: &Value) -> Value {
 
 /// The members `CreateSiteOutput` declares, as
 /// `smithy_query(query="operation", operation="CreateSite")` reports its output: the
-/// created site alone.
-const CREATE_SITE_OUTPUT_MEMBERS: &[&str] = &["Site"];
+/// created site, and the minted id beside it. Sorted, because what a response carries is
+/// a SET of members and the order a JSON object writes them in is not fixed.
+///
+/// `SiteId` is the member the published snapshot omits and the crate's own overlay model
+/// declares (`smithy-model/LOCAL-ADDITIONS.md`), because the recorded create carries the
+/// id at the top level as well as on the site.
+const CREATE_SITE_OUTPUT_MEMBERS: &[&str] = &["Site", "SiteId"];
 
 /// Rule 1, over everything `CreateSite` generalises over: the optional members the
 /// request may carry (none, a description, notes, tags, each address, the rack
@@ -112,10 +117,11 @@ async fn create_site_answers_the_minted_id_on_the_site_it_created() {
 
     for (case, request) in &cases {
         let created = create_site(&outposts, request).await;
-        let reported: Vec<String> = created
+        let mut reported: Vec<String> = created
             .as_object()
             .map(|members| members.keys().cloned().collect())
             .unwrap_or_default();
+        reported.sort();
         assert_eq!(
             reported,
             CREATE_SITE_OUTPUT_MEMBERS
@@ -131,6 +137,12 @@ async fn create_site_answers_the_minted_id_on_the_site_it_created() {
             is_minted_id(&answered, SITE_ID_PREFIX),
             "case {case:?}: the created site must carry the minted SiteId, got \
              {answered:?} in {created:?}"
+        );
+        assert_eq!(
+            text(&created, "SiteId"),
+            answered,
+            "case {case:?}: the top-level SiteId must be the id the created site \
+             carries, got {created:?}"
         );
         let site_arn = text(&created["Site"], "SiteArn");
         assert_eq!(

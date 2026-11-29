@@ -83,6 +83,13 @@ const REPORTED_MEMBERS: [&str; 29] = [
     "tags",
 ];
 
+/// The members only the READ path reports: the two ad buffet modes.
+///
+/// `GetPlaybackConfigurationResponse` is the one of the three shapes that declares
+/// them — the surface the recorded service reports them on — and they are declared in
+/// this service's own `smithy-model/` copy, the shipped slice carrying neither.
+pub(crate) const READ_ONLY_MEMBERS: [&str; 2] = ["LiveAdBuffetMode", "VodAdBuffetMode"];
+
 /// `PUT /configureLogs/playbackConfiguration` for one configuration.
 pub(crate) async fn configure_logs(emulator: &Emulator, name: &str, settings: &Value) -> Reply {
     let mut body = settings.clone();
@@ -511,9 +518,13 @@ async fn every_read_reports_the_tag_map_and_only_members_the_model_declares() {
                 body.get("tags")
             );
             // A key the output shape does not declare is a member no client
-            // generated from the model can read, so no read reports one.
-            let declared: BTreeSet<String> =
+            // generated from the model can read, so no read reports one. The read
+            // path declares two members the write and the list item do not.
+            let mut declared: BTreeSet<String> =
                 REPORTED_MEMBERS.iter().map(|m| (*m).to_string()).collect();
+            if source == "the read" {
+                declared.extend(READ_ONLY_MEMBERS.iter().map(|m| (*m).to_string()));
+            }
             let undeclared: BTreeSet<String> = reported_keys(body)
                 .difference(&declared)
                 .cloned()
@@ -524,16 +535,30 @@ async fn every_read_reports_the_tag_map_and_only_members_the_model_declares() {
                  declares, got the undeclared {undeclared:?} in {body:?}"
             );
         }
-        // One stored configuration viewed through three shapes that declare the
-        // same members: the three readings report the same key set.
-        let keys = reported_keys(readings[0].1);
+        // One stored configuration viewed through three shapes: the three readings
+        // report the same key set for every member they all declare, and the read
+        // path reports its own two beside them.
+        let shared = |body: &Value| -> BTreeSet<String> {
+            reported_keys(body)
+                .into_iter()
+                .filter(|key| !READ_ONLY_MEMBERS.contains(&key.as_str()))
+                .collect()
+        };
+        let keys = shared(readings[0].1);
         for (source, body) in &readings[1..] {
             assert_eq!(
-                reported_keys(body),
+                shared(body),
                 keys,
                 "case {case:?}: expected {source} to report the same members as the write \
                  {keys:?}, got {:?}",
-                reported_keys(body)
+                shared(body)
+            );
+        }
+        for member in READ_ONLY_MEMBERS {
+            assert!(
+                got.body.get(member).is_some_and(|value| value.is_string()),
+                "case {case:?}: expected the read to report {member}, got {:?}",
+                got.body
             );
         }
     }

@@ -32,7 +32,11 @@ const UPDATABLE: [&str; 4] = ["Description", "Criticality", "Owner", "DisplayNam
 /// The members the modelled `Group` structure declares
 /// (`smithy_query(query="shape",shape="Group",model_path="services/service-com-amazonaws-resourcegroups-ardi/smithy-model/com-amazonaws-resourcegroups-ardi.json")`),
 /// the two `@required` ones first.
-const GROUP_MEMBERS: [&str; 7] = [
+///
+/// `OwnerId` is the member the shipped model slice omits and this service's own
+/// `smithy-model/` copy declares, because every recorded response that carries a
+/// `Group` reports the account that owns it.
+const GROUP_MEMBERS: [&str; 8] = [
     "GroupArn",
     "Name",
     "Description",
@@ -40,6 +44,7 @@ const GROUP_MEMBERS: [&str; 7] = [
     "Owner",
     "DisplayName",
     "ApplicationTag",
+    "OwnerId",
 ];
 
 /// The account segment of an ARN
@@ -80,6 +85,14 @@ fn assert_modelled_group(case: &str, source: &str, group: &Value) {
         ACCOUNT,
         "case {case:?}: {source} must identify the group by an ARN naming the owning \
          account {ACCOUNT}, got {arn}",
+    );
+    // The owning account is reported as a member of its own as well, and it is the
+    // account the group's own ARN names: one owner, read two ways.
+    assert_eq!(
+        group["OwnerId"].as_str(),
+        Some(arn_account(arn)),
+        "case {case:?}: {source} must report Group.OwnerId as the account its ARN names, \
+         got {group}",
     );
 }
 

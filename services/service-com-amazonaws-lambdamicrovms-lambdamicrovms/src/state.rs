@@ -38,7 +38,7 @@ use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
     CloudWatchLogging, CodeArtifact, CpuConfiguration, Hooks, IdlePolicy, Logging, RecordedMember,
-    Resources, SnapshotBuild, ARCHITECTURE_VALUES,
+    Resources, SnapshotBuild,
 };
 
 /// The MicroVM endpoint: the address a MicroVM is published on, the tokens that
@@ -605,9 +605,11 @@ pub fn managed_base_image_arn(region: &str, image_id: &str) -> String {
 /// [`latest_managed_base_image_version_label`].
 ///
 /// Each generation also publishes the architectures a MicroVM built on it can target,
-/// which is how a caller selects a base image by architecture; the catalogue's images
-/// support every architecture this API models (`ARCHITECTURE_VALUES`, the values
-/// `smithy_query(query="shape",shape="Architecture")` lists).
+/// which is how a caller selects a base image by architecture. Those architectures are
+/// published metadata of the base IMAGE — the ones AWS built that image for — and not
+/// "every architecture this API models": the Amazon Linux 2023 base image is published
+/// for [`AL2023_PUBLISHED_ARCHITECTURES`] alone, while `Architecture` names more values
+/// than any one base image is built for.
 ///
 /// A generation's version label and its publication INSTANT are both published metadata
 /// of AWS's own catalogue, not anything this emulator or an account does, so each is a
@@ -628,11 +630,33 @@ pub fn managed_base_image_arn(region: &str, image_id: &str) -> String {
 /// unrelated, and an unpinned build must report the base image's own pedigree.
 pub const MANAGED_BASE_IMAGE_VERSIONS: &[(&str, &str, &str, i64, &[&str])] = &[
     // Generation 1, shipping base-image release 2.0, published 2026-09-29T17:29:38.629Z.
-    ("al2023-1", "1", "2.0", 1_790_702_978_629, ARCHITECTURE_VALUES),
+    (
+        "al2023-1",
+        "1",
+        "2.0",
+        1_790_702_978_629,
+        AL2023_PUBLISHED_ARCHITECTURES,
+    ),
     // Generation 0, shipping the earlier release 1.0 of the same base image, published
     // 2026-06-17T17:00:10.862Z.
-    ("al2023-1", "0", "1.0", 1_781_715_610_862, ARCHITECTURE_VALUES),
+    (
+        "al2023-1",
+        "0",
+        "1.0",
+        1_781_715_610_862,
+        AL2023_PUBLISHED_ARCHITECTURES,
+    ),
 ];
+
+/// The architectures the catalogue publishes the Amazon Linux 2023 base image for.
+///
+/// Recorded AWS behaviour: every generation of that base image the corpus records a
+/// listing of publishes exactly one `CpuConfiguration`, the 64-bit ARM one. Which
+/// architectures a managed base image supports is a property of the IMAGE AWS built,
+/// so it is published per base image here rather than taken from the full
+/// `Architecture` value set — a client selecting a base image by architecture is told
+/// what that image was built for, not what the API can name.
+const AL2023_PUBLISHED_ARCHITECTURES: &[&str] = &["ARM_64"];
 
 /// A `ManagedMicrovmImageVersionStatus` value
 /// (`MANAGED_MICROVM_IMAGE_VERSION_STATUS_VALUES`): "the version is available for

@@ -1898,16 +1898,15 @@ impl PackageVersion {
     ///
     /// Every member is derived from the stored version, so a summary can never disagree
     /// with the description of the same version: the `revision` is the same derived token
-    /// ([`Self::revision`]) and the `origin` is the same entry point and origin type. A
-    /// summary carries exactly the members the shape models — `version`, `revision`,
-    /// `status` and `origin`
-    /// (`smithy_query(query="shape",shape="PackageVersionSummary")`). The members only a
-    /// description carries (the coordinate `format`, `namespace`, `packageName`, and the
-    /// publish instant `publishedTime`) are NOT repeated per summary: the listing reports
-    /// the package's coordinate once beside the page, and a per-version read reports the
-    /// rest.
+    /// ([`Self::revision`]), the `origin` is the same entry point and origin type, and
+    /// the `publishedTime` is the same stored instant [`Self::description`] reports, so
+    /// a listing and a per-version read date the same version identically. The members
+    /// that stay with the description are the package's COORDINATE (`format`,
+    /// `namespace`, `packageName`): the listing reports it once beside the page rather
+    /// than per version.
     pub fn summary(&self) -> PackageVersionSummary {
         PackageVersionSummary {
+            published_time: Some(self.published_time.into()),
             version: self.version.clone(),
             revision: Some(self.revision()),
             status: self.status.clone(),

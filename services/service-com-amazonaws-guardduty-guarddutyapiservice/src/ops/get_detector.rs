@@ -189,6 +189,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             data_sources: Some(crate::state::data_source_configurations_view(
                 &detector.features,
                 Some(&detector.malware_protection_service_role),
+                // A switch the detector's feature list does not carry at all last
+                // changed when the detector's own configuration did.
+                detector.updated_at_millis,
             )),
             // Projected through the ONE tag-map rule every read of this service
             // shares ([`crate::state::reported_tags`]): the member is always

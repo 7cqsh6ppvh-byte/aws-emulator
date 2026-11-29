@@ -266,6 +266,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // due a span later, so a caller reading straight after this call still sees the
         // update in flight.
         record.put_configuration(input.configuration, now);
+        // What the put took from the request, read back off the record it wrote, and the
+        // group it addressed named by the pair of identifiers that address it: the two
+        // things a caller reads off an accepted put. This is the document the put
+        // ACCEPTED, not the group's configuration projection — the group's own
+        // projection reports the update as in flight until the clock owes it, and
+        // `GetGroupConfiguration` is where it is read.
+        let accepted = GroupConfiguration {
+            configuration: Some(
+                record
+                    .configuration_update_in_flight(now)
+                    .and_then(|pending| pending.configuration.clone())
+                    .unwrap_or_default(),
+            ),
+            group_parameters: None,
+            proposed_configuration: None,
+            status: None,
+            failure_reason: None,
+        };
+        let group_identifier = record.to_addressing_identifier();
         let items_proposed = record
             .configuration_update_in_flight(now)
             .map(|pending| pending.configuration.iter().flatten().count())
@@ -286,10 +305,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             outcome = "configuration update accepted",
             "resource group configuration update accepted",
         );
-        // The 202 says the update was accepted rather than applied. The modelled
-        // output declares no member, so the answer carries the empty document and
-        // the update is read back through `GetGroupConfiguration`.
-        Ok(PutGroupConfigurationOutput {})
+        // The 202 says the update was accepted rather than applied, and the body is
+        // what was accepted: the group it was accepted for, and the document it
+        // carried. What that update DID to the group is read back through
+        // `GetGroupConfiguration`.
+        Ok(PutGroupConfigurationOutput {
+            group_identifier: Some(group_identifier),
+            group_configuration: Some(accepted),
+        })
     }
 }
 

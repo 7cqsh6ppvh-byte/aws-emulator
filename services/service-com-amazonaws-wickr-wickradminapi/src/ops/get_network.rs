@@ -18,15 +18,18 @@
 //! * an id that is not a `NetworkId` at all (`@length` 8, `@pattern ^[0-9]{8}$`) is
 //!   denied before the model's own constraints are reached, which is why the boundary
 //!   check is taken in front of this operation
-//!   (`crate::service::network_ownership`) rather than here;
+//!   (`crate::service::network_ownership`) rather than here, as `ForbiddenError` (403);
 //! * an id this account owned and deleted is `ForbiddenError` (403);
-//! * an id this store cannot place at all is `ForbiddenError` (403) too, which discloses
-//!   nothing about whether such a network exists.
+//! * an id this store cannot PLACE as a network of this account at all is
+//!   `UnauthorizedError` (401), which discloses nothing about whether such a network
+//!   exists.
 //!
-//! Every one of those is the PERMISSION class: the caller is authenticated, and what the
-//! answer states is that these credentials may not be shown the resource.
-//! `UnauthorizedError` (401) is the authentication class — missing or invalid credentials —
-//! and so is never an answer this handler reaches from the store.
+//! The first two are the PERMISSION class: the label, or the resource behind it, is one
+//! these credentials may not be shown. The third is the AUTHENTICATION class: the id is
+//! resolved against the caller's own account before anything is read, so an id that
+//! cannot be placed there is answered as a credential-scope failure rather than as a
+//! permission one. The three outcomes stay three classifications, and all three answer
+//! the same fixed sentence the state module holds for them.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken".
@@ -218,12 +221,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
             crate::state::NetworkAccess::Unplaceable => {
-                // An authenticated caller asking for an id this store cannot place as a
-                // network of this account is refused in the PERMISSION class, never in the
-                // authentication one: the credentials are valid, they just may not be shown
-                // this resource. The sentence names neither the member nor the id, so the
-                // denial says nothing about whether a network holds it.
-                return Err(GetNetworkErrorModeled::ForbiddenError(ForbiddenError {
+                // An id this store cannot place as a network of this account is refused
+                // in the AUTHENTICATION class: the id is resolved against the caller's
+                // own account before anything about a network is read, so an id that
+                // resolves nowhere there is a credential-scope failure rather than a
+                // permission one — unlike a label this API rejects outright, and unlike
+                // an id it CAN place but may not show, which are both the permission
+                // class. The sentence names neither the member nor the id, so the denial
+                // says nothing about whether a network holds it.
+                return Err(GetNetworkErrorModeled::UnauthorizedError(UnauthorizedError {
                     message: Some(crate::state::ACCESS_DENIED_MESSAGE.to_string()),
                 })
                 .into())

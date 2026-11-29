@@ -125,11 +125,18 @@ pub struct ScanEc2InstanceWithFindingsResult {
     pub ebs_volumes: Option<EbsVolumesResult>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.guardduty#EbsVolumesResult")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.guardduty#EbsVolumesResult",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct EbsVolumesResult {
     pub status: Option<String>,
     pub reason: Option<String>,
+    /// The instant the switch governing this data source last changed. Declared in
+    /// the crate's own overlay model for the reason given on
+    /// [`DataSourceConfigurationsResult::database`].
+    pub updated_at: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.guardduty#FindingCriteria")]
@@ -252,9 +259,19 @@ pub struct CoverageFilterCondition {
     pub not_equals: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.guardduty#DataSourceConfigurationsResult")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.guardduty#DataSourceConfigurationsResult",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DataSourceConfigurationsResult {
+    /// The data-source view of RDS Protection.
+    ///
+    /// The node is absent from the published model snapshot for this shape, which is
+    /// kept exactly as shipped, so this structure is declared from the crate's own
+    /// overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`), exactly as the
+    /// per-node `updatedAt` instants below are.
+    pub database: Option<DatabaseConfigurationResult>,
     pub cloud_trail: CloudTrailConfigurationResult,
     pub dns_logs: DNSLogsConfigurationResult,
     pub flow_logs: FlowLogsConfigurationResult,
@@ -263,28 +280,82 @@ pub struct DataSourceConfigurationsResult {
     pub malware_protection: Option<MalwareProtectionConfigurationResult>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.guardduty#CloudTrailConfigurationResult")]
+/// The RDS Protection branch of the deprecated data-source view.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.guardduty#DatabaseConfigurationResult",
+    model = "smithy-model/local-additions.json"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct DatabaseConfigurationResult {
+    pub rds: Option<RdsConfigurationResult>,
+}
+
+/// The RDS data sources the detector's RDS Protection switch governs.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.guardduty#RdsConfigurationResult",
+    model = "smithy-model/local-additions.json"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct RdsConfigurationResult {
+    pub database_events: Option<RdsDatabaseEventsConfigurationResult>,
+}
+
+/// One RDS data source: the governing switch's status and the instant it last
+/// changed.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.guardduty#RdsDatabaseEventsConfigurationResult",
+    model = "smithy-model/local-additions.json"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct RdsDatabaseEventsConfigurationResult {
+    pub status: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.guardduty#CloudTrailConfigurationResult",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CloudTrailConfigurationResult {
     pub status: String,
+    /// The instant the switch governing this data source last changed, as the
+    /// `Features` view reports it for that feature.
+    ///
+    /// Declared in the crate's own overlay model for the reason given on
+    /// [`DataSourceConfigurationsResult::database`], and rendered the way GuardDuty
+    /// renders `CreatedAt`/`UpdatedAt` — an ISO-8601 instant in text.
+    pub updated_at: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.guardduty#DNSLogsConfigurationResult")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.guardduty#DNSLogsConfigurationResult",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DNSLogsConfigurationResult {
     pub status: String,
+    pub updated_at: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.guardduty#FlowLogsConfigurationResult")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.guardduty#FlowLogsConfigurationResult",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct FlowLogsConfigurationResult {
     pub status: String,
+    pub updated_at: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.guardduty#S3LogsConfigurationResult")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.guardduty#S3LogsConfigurationResult",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct S3LogsConfigurationResult {
     pub status: String,
+    pub updated_at: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.guardduty#KubernetesConfigurationResult")]
@@ -293,10 +364,14 @@ pub struct KubernetesConfigurationResult {
     pub audit_logs: KubernetesAuditLogsConfigurationResult,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.guardduty#KubernetesAuditLogsConfigurationResult")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.guardduty#KubernetesAuditLogsConfigurationResult",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct KubernetesAuditLogsConfigurationResult {
     pub status: String,
+    pub updated_at: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.guardduty#ScanConfigurationContinuousScanDetails")]

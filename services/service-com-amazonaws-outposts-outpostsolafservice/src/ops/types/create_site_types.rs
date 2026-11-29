@@ -23,9 +23,20 @@ pub struct CreateSiteInput {
     pub rack_physical_properties: Option<RackPhysicalProperties>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.outposts#CreateSiteOutput")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.outposts#CreateSiteOutput",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateSiteOutput {
+    /// The id of the created site, reported beside the site itself.
+    ///
+    /// The member is absent from the published model snapshot for this shape, which is
+    /// kept exactly as shipped, so this structure is declared from the crate's own
+    /// overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`): the recorded
+    /// create carries the id at the top level as well as on the `Site`, which is the
+    /// handle a caller feeds its next call.
+    pub site_id: Option<String>,
     pub site: Option<Site>,
 }
 

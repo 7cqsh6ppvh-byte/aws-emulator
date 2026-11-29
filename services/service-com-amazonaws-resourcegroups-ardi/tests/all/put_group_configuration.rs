@@ -38,7 +38,6 @@ use service_com_amazonaws_resourcegroups_ardi::state::{
     CONFIGURATION_UPDATING,
 };
 
-use super::group_configuration_projection::is_empty_document;
 use super::resource_group_lifecycle::{error_code, Emulator, ACCOUNT};
 
 /// The region every row works in unless it is asserting the per-region rule.
@@ -56,29 +55,41 @@ async fn put(emulator: &Emulator, body: &Value) -> (u16, Value) {
     put_in(emulator, HOME, body).await
 }
 
-/// A put the caller expects to be accepted: a 202 carrying the empty document its
-/// modelled output declares, after which the document the request carried is the
-/// group's PROPOSED configuration, under the `UPDATING` status, because the span a put
-/// starts is never zero.
+/// A put the caller expects to be accepted: a 202 carrying the group it addressed and
+/// the document it took from the request, after which the document the request carried
+/// is the group's PROPOSED configuration, under the `UPDATING` status, because the span
+/// a put starts is never zero.
 async fn accepted(emulator: &Emulator, case: &str, body: &Value) {
     let (status, answered) = put(emulator, body).await;
     assert_eq!(
         status, 202,
         "case {case:?}: expected an accepted put to answer 202, got {status} {answered}",
     );
-    assert!(
-        is_empty_document(&answered),
-        "case {case:?}: PutGroupConfiguration declares no output member, so an accepted \
-         put answers the empty document, got {answered}",
-    );
     let group = body["Group"].as_str().expect("the request names a group");
+    let expected_items = body
+        .get("Configuration")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    assert_eq!(
+        answered["GroupConfiguration"]["Configuration"], expected_items,
+        "case {case:?}: expected the put to answer the document it took from the \
+         request, got {answered}",
+    );
+    assert_eq!(
+        answered["GroupIdentifier"]["GroupName"],
+        json!(group),
+        "case {case:?}: expected the put to name the group it addressed, got {answered}",
+    );
+    assert!(
+        answered["GroupIdentifier"]["GroupArn"].is_string(),
+        "case {case:?}: expected the put to name the group's ARN, got {answered}",
+    );
     // What the put wrote is read back where the model puts it: the group's own
     // configuration document.
     let (_in_effect, proposed, status_reported) =
         members_of(&reported(emulator, case, group).await);
     assert_eq!(
-        proposed,
-        body.get("Configuration").cloned().unwrap_or_else(|| json!([])),
+        proposed, expected_items,
         "case {case:?}: expected the configuration the put accepted to be the group's \
          proposed one",
     );

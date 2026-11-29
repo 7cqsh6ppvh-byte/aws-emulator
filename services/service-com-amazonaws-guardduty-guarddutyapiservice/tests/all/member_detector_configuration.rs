@@ -278,11 +278,15 @@ fn assert_views_agree(
         expected,
         "{case}: feature {feature_name} expected {expected}, got {configuration:?}"
     );
-    // The node reports the status and nothing else: `UpdatedAt` is a member of the
-    // `Features` view, which is where the instant the switch last changed is read.
+    // Both views of one switch agree: the node reports the same status and the same
+    // instant the `Features` view does, rendered as the ISO-8601 text this service
+    // renders every reported instant of a data-source node in.
     assert!(
-        node["updatedAt"].is_null(),
-        "{case}: dataSources.{} models no updatedAt, got {node:?}",
+        node["updatedAt"]
+            .as_str()
+            .is_some_and(|instant| instant.ends_with('Z')),
+        "{case}: dataSources.{} must report the instant its switch last changed, got \
+         {node:?}",
         path.join(".")
     );
     feature_instant(configuration, feature_name, case)

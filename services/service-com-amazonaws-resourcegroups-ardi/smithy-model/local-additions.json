@@ -1,0 +1,131 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.resourcegroups#Group": {
+      "type": "structure",
+      "members": {
+        "GroupArn": {
+          "target": "com.amazonaws.resourcegroups#GroupArnV2",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Name": {
+          "target": "com.amazonaws.resourcegroups#GroupName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Description": { "target": "com.amazonaws.resourcegroups#Description" },
+        "Criticality": { "target": "com.amazonaws.resourcegroups#Criticality" },
+        "Owner": { "target": "com.amazonaws.resourcegroups#Owner" },
+        "DisplayName": { "target": "com.amazonaws.resourcegroups#DisplayName" },
+        "ApplicationTag": { "target": "com.amazonaws.resourcegroups#ApplicationTag" },
+        "OwnerId": { "target": "com.amazonaws.resourcegroups#AccountId" }
+      }
+    },
+    "com.amazonaws.resourcegroups#GroupConfiguration": {
+      "type": "structure",
+      "members": {
+        "Configuration": { "target": "com.amazonaws.resourcegroups#GroupConfigurationList" },
+        "ProposedConfiguration": { "target": "com.amazonaws.resourcegroups#GroupConfigurationList" },
+        "Status": { "target": "com.amazonaws.resourcegroups#GroupConfigurationStatus" },
+        "FailureReason": { "target": "com.amazonaws.resourcegroups#GroupConfigurationFailureReason" },
+        "GroupParameters": { "target": "com.amazonaws.resourcegroups#GroupParameterList" }
+      }
+    },
+    "com.amazonaws.resourcegroups#GetGroupConfigurationOutput": {
+      "type": "structure",
+      "members": {
+        "GroupConfiguration": { "target": "com.amazonaws.resourcegroups#GroupConfiguration" },
+        "GroupIdentifier": { "target": "com.amazonaws.resourcegroups#GroupIdentifier" }
+      }
+    },
+    "com.amazonaws.resourcegroups#PutGroupConfigurationOutput": {
+      "type": "structure",
+      "members": {
+        "GroupIdentifier": { "target": "com.amazonaws.resourcegroups#GroupIdentifier" },
+        "GroupConfiguration": { "target": "com.amazonaws.resourcegroups#GroupConfiguration" }
+      }
+    },
+    "com.amazonaws.resourcegroups#AccountId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 12, "max": 12 },
+        "smithy.api#pattern": "^[0-9]{12}$"
+      }
+    },
+    "com.amazonaws.resourcegroups#GroupArnV2": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 12, "max": 1600 },
+        "smithy.api#pattern": "^arn:aws(-[a-z]+)*:resource-groups:[a-z]{2}(-[a-z]+)+-\\d{1}:[0-9]{12}:group/([a-zA-Z0-9_\\.-]{1,300}|[a-zA-Z0-9_\\.-]{1,150}/[a-z0-9]{26})$"
+      }
+    },
+    "com.amazonaws.resourcegroups#GroupName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 300 },
+        "smithy.api#pattern": "^[a-zA-Z0-9_\\.-]{1,300}|[a-zA-Z0-9_\\.-]{1,150}/[a-z0-9]{26}$"
+      }
+    },
+    "com.amazonaws.resourcegroups#Description": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 1024 },
+        "smithy.api#pattern": "^[\\sa-zA-Z0-9_\\.-]*$"
+      }
+    },
+    "com.amazonaws.resourcegroups#Criticality": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 1, "max": 10 } }
+    },
+    "com.amazonaws.resourcegroups#Owner": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 300 },
+        "smithy.api#pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+      }
+    },
+    "com.amazonaws.resourcegroups#DisplayName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 300 },
+        "smithy.api#pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+      }
+    },
+    "com.amazonaws.resourcegroups#ApplicationTag": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.resourcegroups#ApplicationTagKey" },
+      "value": { "target": "com.amazonaws.resourcegroups#ApplicationArn" }
+    },
+    "com.amazonaws.resourcegroups#ApplicationTagKey": {
+      "type": "string",
+      "traits": { "smithy.api#pattern": "^awsApplication$" }
+    },
+    "com.amazonaws.resourcegroups#ApplicationArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 12, "max": 1600 },
+        "smithy.api#pattern": "^arn:aws(-[a-z]+)*:resource-groups:[a-z]{2}(-[a-z]+)+-\\d{1}:[0-9]{12}:group/[a-zA-Z0-9_\\.-]{1,150}/[a-zA-Z0-9]{22,26}$"
+      }
+    },
+    "com.amazonaws.resourcegroups#GroupConfigurationList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.resourcegroups#GroupConfigurationItem" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 2 } }
+    },
+    "com.amazonaws.resourcegroups#GroupConfigurationItem": { "type": "structure" },
+    "com.amazonaws.resourcegroups#GroupParameterList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.resourcegroups#GroupConfigurationParameter" }
+    },
+    "com.amazonaws.resourcegroups#GroupConfigurationParameter": { "type": "structure" },
+    "com.amazonaws.resourcegroups#GroupConfigurationStatus": {
+      "type": "enum",
+      "members": {
+        "UPDATING": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "UPDATING" } },
+        "UPDATE_COMPLETE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "UPDATE_COMPLETE" } },
+        "UPDATE_FAILED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "UPDATE_FAILED" } }
+      }
+    },
+    "com.amazonaws.resourcegroups#GroupConfigurationFailureReason": { "type": "string" },
+    "com.amazonaws.resourcegroups#GroupIdentifier": { "type": "structure" }
+  }
+}

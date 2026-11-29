@@ -17,9 +17,22 @@ pub struct GetGroupConfigurationInput {
     pub group: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.resourcegroups#GetGroupConfigurationOutput")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.resourcegroups#GetGroupConfigurationOutput",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetGroupConfigurationOutput {
+    /// The group this configuration belongs to, as the two identifiers that address
+    /// it.
+    ///
+    /// The member is absent from the published model snapshot for this shape, which is
+    /// kept exactly as shipped, so this structure is declared from the crate's own
+    /// overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`): the recorded
+    /// read carries the identifier beside the configuration — a caller that read the
+    /// configuration by name learns the ARN, and one that read it by ARN learns the
+    /// name.
+    pub group_identifier: Option<GroupIdentifier>,
     pub group_configuration: Option<GroupConfiguration>,
 }
 

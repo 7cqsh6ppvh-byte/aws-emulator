@@ -38,9 +38,20 @@ pub struct ListPackageVersionsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.codeartifact#PackageVersionSummary")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.codeartifact#PackageVersionSummary",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct PackageVersionSummary {
+    /// The instant the version was published, which CodeArtifact reports on every
+    /// listed version as well as on the per-version read.
+    ///
+    /// The member is absent from the published model snapshot for this shape, which is
+    /// kept exactly as shipped, so this structure is declared from the crate's own
+    /// overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`);
+    /// `PackageVersionDescription` models the same instant under the same name.
+    pub published_time: Option<::aws_smithy_types::DateTime>,
     pub version: String,
     pub revision: Option<String>,
     pub status: String,

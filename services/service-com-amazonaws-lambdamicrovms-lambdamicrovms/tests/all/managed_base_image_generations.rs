@@ -206,6 +206,70 @@ async fn every_published_generation_reports_the_architectures_it_supports() {
     }
 }
 
+/// RULE: the architectures the catalogue publishes a generation as supporting are the
+/// ones AWS built THAT base image for — not every architecture the API models. The set
+/// is per published image, so an image built for one architecture publishes one entry
+/// even where `Architecture` names several.
+///
+/// The expected sets are written out here, from the recorded listing of each published
+/// base image, rather than read back from the table the service answers from: reading
+/// the table would assert nothing about what it holds. `Architecture` is the value set
+/// each entry must come from.
+#[tokio::test]
+async fn a_generation_publishes_the_architectures_its_base_image_was_built_for() {
+    let router = emulator();
+
+    // (base image id, the architectures the catalogue publishes it for). The recorded
+    // `ListManagedMicrovmImageVersions` of the Amazon Linux 2023 base image reports a
+    // single `{architecture}` entry per generation, the 64-bit ARM one.
+    const PUBLISHED_ARCHITECTURES: [(&str, &[&str]); 1] = [("al2023-1", &["ARM_64"])];
+
+    for image_id in MANAGED_BASE_IMAGE_IDS {
+        let expected_set = PUBLISHED_ARCHITECTURES
+            .iter()
+            .find(|(published, _)| published == image_id)
+            .map(|(_, architectures)| *architectures)
+            .unwrap_or_else(|| {
+                panic!("case {image_id:?}: every published base image is named in this table")
+            });
+        let expected: Value = expected_set
+            .iter()
+            .map(|architecture| json!({"architecture": architecture}))
+            .collect();
+        for architecture in expected_set {
+            assert!(
+                ARCHITECTURE_VALUES.contains(architecture),
+                "case {image_id:?}: {architecture:?} is not a modelled Architecture \
+                 ({ARCHITECTURE_VALUES:?})"
+            );
+        }
+        // The published set is the image's own: where the API models more values than
+        // the image was built for, the listing reports the smaller set.
+        assert!(
+            expected_set.len() <= ARCHITECTURE_VALUES.len(),
+            "case {image_id:?}: a published set cannot be wider than the modelled one"
+        );
+
+        let case = format!("{image_id:?}");
+        let (status, body) = list_versions(&router, image_id, "").await;
+        assert_eq!(status, 200, "case {case}: expected 200, got {status} {body}");
+        let items = page_items(&body, &case);
+        assert_eq!(
+            items.len(),
+            published_managed_base_image_versions(image_id).len(),
+            "case {case}: every published generation is on the page, got {body}"
+        );
+        for item in items {
+            let version = item["imageVersion"].as_str().unwrap_or_default();
+            assert_eq!(
+                item["supportedCpuConfigurations"], expected,
+                "case {case}: generation {version:?} reports the architectures its base \
+                 image was built for, got {item}"
+            );
+        }
+    }
+}
+
 /// RULE: the catalogue is the ONE table both sides of the service read — a create that
 /// pins a generation the catalogue publishes is accepted and records that generation, one
 /// that pins none records the base-image release the newest generation of the base image

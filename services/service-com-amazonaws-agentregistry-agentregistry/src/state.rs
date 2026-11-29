@@ -161,9 +161,13 @@ pub struct PageSizeBounds {
 /// what they default to, in what they refuse or in how they word the refusal; each
 /// read passes its own [`PageSizeBounds`], so each states its own numbers in that one
 /// sentence. The requested value is narrowed to a record count here as well: a page
-/// size that is no count at all is outside the range for the same reason a value past
-/// the maximum is, so there is one branch rather than a second, unreachable one that
-/// could answer differently.
+/// size that is no count at all is below the minimum for the same reason a negative
+/// count is.
+///
+/// The refusal is the constraint-violation sentence ([`constraint_violation`]) naming
+/// the bound the value failed — the upper bound for a value past the maximum, the
+/// lower bound for one under the minimum — because which bound was missed is what
+/// tells the caller the page size to send instead.
 pub fn page_size(
     requested: Option<i32>,
     bounds: PageSizeBounds,
@@ -174,11 +178,52 @@ pub fn page_size(
     };
     match usize::try_from(requested) {
         Ok(page) if (min..=max).contains(&page) => Ok(page),
-        _ => Err(field_validation(
+        Ok(page) if page > max => Err(constraint_violation(
             MAX_RESULTS_MEMBER,
-            &format!("{requested} is outside the valid range {min} through {max}."),
+            &at_most_constraint(max),
+        )),
+        _ => Err(constraint_violation(
+            MAX_RESULTS_MEMBER,
+            &at_least_constraint(min),
         )),
     }
+}
+
+/// The modelled `ValidationException` for an input member whose value the request's
+/// own constraint on it does not admit, worded the way AWS words a constraint
+/// violation.
+///
+/// The fixed text is `"<n> validation error detected: Value at '<member>' failed to
+/// satisfy constraint: <constraint>"`; the variable parts are the number of
+/// violations the request was refused for, the member's name as the model spells it,
+/// and the clause stating the constraint it failed. The rejected value is NOT part of
+/// the sentence for this violation class: the refusal names the member and the bound,
+/// so a caller reads the limit it must respect rather than its own value back.
+///
+/// `field_list` carries the same member and the same constraint clause, so the
+/// structured member list and the sentence cannot disagree.
+pub fn constraint_violation(member: &str, constraint: &str) -> ValidationException {
+    ValidationException {
+        message: format!(
+            "1 validation error detected: Value at '{member}' failed to satisfy \
+             constraint: {constraint}"
+        ),
+        reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: member.to_string(),
+            message: constraint.to_string(),
+        }]),
+    }
+}
+
+/// The constraint clause for a value above an inclusive upper bound, as AWS states it.
+pub fn at_most_constraint(max: usize) -> String {
+    format!("Member must have value less than or equal to {max}")
+}
+
+/// The constraint clause for a value below an inclusive lower bound, as AWS states it.
+pub fn at_least_constraint(min: usize) -> String {
+    format!("Member must have value greater than or equal to {min}")
 }
 
 /// The modelled `ValidationException` whose sentence the service words itself,

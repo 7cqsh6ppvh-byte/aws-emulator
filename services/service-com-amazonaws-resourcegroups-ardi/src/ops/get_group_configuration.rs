@@ -213,9 +213,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         // Reported from the stored record, so the answer and the store cannot
-        // disagree. The modelled output declares `GroupConfiguration` and nothing
-        // else, so the document is the whole answer.
+        // disagree: the configuration in effect, and the group it belongs to named by
+        // the pair of identifiers that address it.
         Ok(GetGroupConfigurationOutput {
+            group_identifier: Some(record.to_addressing_identifier()),
             group_configuration: Some(configuration),
         })
     }

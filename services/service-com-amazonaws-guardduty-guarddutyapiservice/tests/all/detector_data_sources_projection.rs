@@ -10,11 +10,11 @@
 //! call:
 //!
 //! 1. Every node of the deprecated `DataSources` view reports the STATUS of the
-//!    feature that governs it: one stored switch, read back under either name. The
-//!    node carries only that status — the model declares no other member on it
-//!    (`smithy_query(shape="DataSourceConfigurationsResult")`) — so the instant the
-//!    switch last CHANGED is the `Features` view's to report, and it moves only when
-//!    the switch changes.
+//!    feature that governs it and the INSTANT that switch last changed: one stored
+//!    switch, read back under either name, so the two views of it can never
+//!    disagree. The node's instant moves only when the switch changes, and it is
+//!    rendered the way this service renders `CreatedAt`/`UpdatedAt` — ISO-8601 text —
+//!    while the `Features` view models the same instant as a `Timestamp`.
 //! 2. A data source's reported status is the stored configuration, never a function
 //!    of the detector's own `Status`; the three foundational sources (CloudTrail
 //!    management events, DNS logs, VPC flow logs) have no switch at all and always
@@ -36,9 +36,10 @@ use super::detector_lifecycle::{call, create_detector, new_router, Router};
 /// The node paths are the `jsonName`s of `DataSourceConfigurationsResult` and its
 /// nested result shapes (`smithy_query(shape="DataSourceConfigurationsResult")`);
 /// the feature names are `DetectorFeature` members
-/// (`smithy_query(shape="DetectorFeature")`). A feature the result shape has no node
-/// for — RDS login activity, for one — is reported under `Features` alone, which is
-/// the whole-set rule below.
+/// (`smithy_query(shape="DetectorFeature")`). RDS login activity has a node of its
+/// own too — the `database.rds.databaseEvents` branch this service's model copy
+/// declares — but no `DataSourceConfigurations` member writes it, so it is switched
+/// through `Features` alone and is covered by the whole-set rule below.
 const GOVERNED_NODES: [(&str, &[&str], &str); 3] = [
     ("S3_DATA_EVENTS", &["s3Logs"], "ENABLED"),
     ("EKS_AUDIT_LOGS", &["kubernetes", "auditLogs"], "ENABLED"),
@@ -145,16 +146,19 @@ fn feature<'a>(got: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("feature {name} is not reported at all: got {got:?}"))
 }
 
-/// The members a `dataSources` node carries: its `Status`, and nothing else. The
-/// result shapes under `DataSourceConfigurationsResult` declare `Status` — and, for
-/// the EBS volumes node, the `Reason` a source was not enabled, which nothing stopped
-/// here (`smithy_query(shape="DataSourceConfigurationsResult")`).
-const NODE_MEMBERS: [&str; 2] = ["status", "reason"];
+/// The members a `dataSources` node carries: the governing switch's `Status`, the
+/// instant it last changed, and — for the EBS volumes node — the `Reason` a source
+/// was not enabled, which nothing stopped here
+/// (`smithy_query(shape="DataSourceConfigurationsResult")`, plus the `updatedAt` this
+/// service's own model copy declares on every such node).
+const NODE_MEMBERS: [&str; 3] = ["status", "reason", "updatedAt"];
 
-/// Assert a `dataSources` node carries the members the model declares for it, and no
-/// instant of its own: a data source is a projection of the feature that governs it,
-/// and `UpdatedAt` is that feature's member.
-fn assert_node_members(value: &Value, case: &str) {
+/// Assert a `dataSources` node carries the members the model declares for it, and
+/// return the instant it reports for the switch.
+///
+/// A node's instant is ISO-8601 TEXT, so it compares in time order as text — which is
+/// how the callers below assert that it moves exactly when the switch changes.
+fn assert_node_members(value: &Value, case: &str) -> String {
     let object = value
         .as_object()
         .unwrap_or_else(|| panic!("{case}: expected a data-source node object, got {value:?}"));
@@ -165,6 +169,16 @@ fn assert_node_members(value: &Value, case: &str) {
              in {value:?}"
         );
     }
+    let instant = value["updatedAt"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{case}: expected an ISO-8601 updatedAt, got {value:?}"))
+        .to_string();
+    assert!(
+        instant.ends_with('Z') && instant.contains('T'),
+        "{case}: a node's instant is rendered the way CreatedAt/UpdatedAt are, got \
+         {instant:?}"
+    );
+    instant
 }
 
 /// The epoch instant a `features` entry carries (`DetectorFeatureConfigurationResult`
@@ -202,7 +216,8 @@ async fn a_data_source_node_reports_the_status_of_the_feature_that_governs_it() 
         // Both views start at the status a bare create left the switch in, and agree
         // on the instant.
         let got = read(&router, &id).await;
-        let mut last = assert_views_agree(&got, feature_name, path, default_status, &case);
+        let (mut last, mut last_text) =
+            assert_views_agree(&got, feature_name, path, default_status, &case);
 
         // Walk the whole value space of the switch, ending where it started.
         let other = if default_status == "ENABLED" { "DISABLED" } else { "ENABLED" };
@@ -214,12 +229,18 @@ async fn a_data_source_node_reports_the_status_of_the_feature_that_governs_it() 
             )
             .await;
             let got = read(&router, &id).await;
-            let moved = assert_views_agree(&got, feature_name, path, target, &case);
+            let (moved, moved_text) = assert_views_agree(&got, feature_name, path, target, &case);
             assert!(
                 moved > last,
                 "{case}: a status change to {target} must move updatedAt: was {last:?}, got {moved:?}"
             );
+            assert!(
+                moved_text > last_text,
+                "{case}: the node's own instant must move with it: was {last_text:?}, got \
+                 {moved_text:?}"
+            );
             last = moved;
+            last_text = moved_text;
 
             // Re-applying the SAME status changes nothing, so the instant records
             // when the switch last CHANGED, not when it was last written.
@@ -230,24 +251,28 @@ async fn a_data_source_node_reports_the_status_of_the_feature_that_governs_it() 
             )
             .await;
             let got = read(&router, &id).await;
-            let again = assert_views_agree(&got, feature_name, path, target, &case);
+            let (again, again_text) = assert_views_agree(&got, feature_name, path, target, &case);
             assert!(
                 (again - last).abs() < SAME_INSTANT,
                 "{case}: re-applying {target} must not move updatedAt: was {last:?}, got {again:?}"
+            );
+            assert_eq!(
+                again_text, last_text,
+                "{case}: re-applying {target} must not move the node's instant either"
             );
         }
     }
 }
 
 /// Assert both views of one switch report `expected`, and return the instant the
-/// FEATURE view reports for it.
+/// FEATURE view reports for it beside the one the NODE reports.
 fn assert_views_agree(
     got: &Value,
     feature_name: &str,
     path: &[&str],
     expected: &str,
     case: &str,
-) -> f64 {
+) -> (f64, String) {
     let node = node(got, path);
     assert_eq!(
         node["status"],
@@ -255,14 +280,14 @@ fn assert_views_agree(
         "{case}: dataSources.{} expected {expected}, got {got:?}",
         path.join(".")
     );
-    assert_node_members(node, case);
+    let node_instant = assert_node_members(node, case);
     let entry = feature(got, feature_name);
     assert_eq!(
         entry["status"],
         json!(expected),
         "{case}: feature {feature_name} expected {expected}, got {got:?}"
     );
-    feature_instant(entry, case)
+    (feature_instant(entry, case), node_instant)
 }
 
 /// Writing the switch through the deprecated `DataSources` input is read back

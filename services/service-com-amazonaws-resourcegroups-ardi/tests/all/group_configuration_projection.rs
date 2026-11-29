@@ -13,11 +13,11 @@
 //! parameters and values each one carries:
 //!
 //! * a reported configuration document carries every item it holds with the parameters
-//!   attached to that item, and carries only the members the model declares for it, so
-//!   nothing restates a parameter beside the item it belongs to;
+//!   attached to that item, and the parameters in force for the group beside them, and
+//!   carries only the members the model declares for it;
 //! * an operation answers exactly the members its modelled output declares: a read of
-//!   one group's configuration answers the document alone, and an accepted put answers
-//!   the empty document;
+//!   one group's configuration answers the document and the identifiers that address
+//!   the group, and an accepted put answers the empty document;
 //! * applying a configuration writes it, so the projection a later read reports is the
 //!   one the put accepted rather than an empty document.
 
@@ -39,16 +39,22 @@ struct ConfigurationCase {
 
 /// The members the modelled `GroupConfiguration` structure declares
 /// (`smithy_query(query="shape",shape="GroupConfiguration",model_path="services/service-com-amazonaws-resourcegroups-ardi/smithy-model/com-amazonaws-resourcegroups-ardi.json")`).
-const CONFIGURATION_MEMBERS: [&str; 4] = [
+///
+/// `GroupParameters` is the member the shipped model slice omits and this service's own
+/// `smithy-model/` copy declares, because every recorded response that carries a group
+/// configuration reports the parameters in force beside the items that declare them.
+const CONFIGURATION_MEMBERS: [&str; 5] = [
     "Configuration",
     "ProposedConfiguration",
     "Status",
     "FailureReason",
+    "GroupParameters",
 ];
 
 /// The members the modelled `GetGroupConfigurationOutput` declares
-/// (`smithy_query(query="shape",shape="GetGroupConfigurationOutput",model_path="services/service-com-amazonaws-resourcegroups-ardi/smithy-model/com-amazonaws-resourcegroups-ardi.json")`).
-const GET_OUTPUT_MEMBERS: [&str; 1] = ["GroupConfiguration"];
+/// (`smithy_query(query="shape",shape="GetGroupConfigurationOutput",model_path="services/service-com-amazonaws-resourcegroups-ardi/smithy-model/com-amazonaws-resourcegroups-ardi.json")`),
+/// `GroupIdentifier` being the second one this service's own model copy declares.
+const GET_OUTPUT_MEMBERS: [&str; 2] = ["GroupConfiguration", "GroupIdentifier"];
 
 /// Every configuration document the rules are asserted over.
 ///
@@ -202,8 +208,35 @@ async fn a_reported_configuration_carries_its_items_and_only_its_modelled_member
              {echoed}",
         );
 
+        // The parameters in force for the group are reported beside the items that
+        // declare them: the same parameters, flattened across the document in
+        // configuration order, and absent for a document that sets none.
+        let expected_parameters: Vec<Value> = case
+            .configuration
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.get("Parameters"))
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let reported_parameters = match expected_parameters.is_empty() {
+            true => Value::Null,
+            false => Value::Array(expected_parameters),
+        };
+        assert_eq!(
+            echoed.get("GroupParameters").cloned().unwrap_or(Value::Null),
+            reported_parameters,
+            "case {label:?}: expected the parameters in force beside the items, got {echoed}",
+        );
+
         // The same document on every read of it — whichever form the request
-        // addressed the group in — and nothing beside it.
+        // addressed the group in — and the identifiers that address the group beside
+        // it, so a caller that read by one form learns the other.
         for (addressed, identifying) in [("by name", name), ("by ARN", arn.as_str())] {
             let read = emulator
                 .ok("/get-group-configuration", &json!({ "Group": identifying }))
@@ -219,13 +252,20 @@ async fn a_reported_configuration_carries_its_items_and_only_its_modelled_member
                 "case {label:?} ({addressed}): expected the read to report the document the \
                  create reported, got {read}",
             );
+            assert_eq!(
+                read["GroupIdentifier"],
+                json!({ "GroupName": name, "GroupArn": arn }),
+                "case {label:?} ({addressed}): expected the read to name the group by the \
+                 two identifiers that address it, got {read}",
+            );
         }
     }
 }
 
-/// A put is accepted with the empty document its model declares, and the projection it
-/// wrote is what a read then reports: the accepted document as the proposed one while
-/// the update is in flight, and the one in effect once the clock owes the update.
+/// A put is accepted with the group it addressed and the document it took from the
+/// request, and the projection it wrote is what a read then reports: the accepted
+/// document as the proposed one while the update is in flight, and the one in effect
+/// once the clock owes the update.
 #[tokio::test]
 async fn applying_a_configuration_answers_the_empty_document_and_writes_the_projection() {
     for case in configuration_cases() {
@@ -234,7 +274,7 @@ async fn applying_a_configuration_answers_the_empty_document_and_writes_the_proj
         let name = "configuration-applied";
         // A group created with neither a configuration nor a query: it holds none in
         // effect until this row's put attaches one.
-        create(&emulator, &json!({ "Name": name })).await;
+        let (_created, arn) = create(&emulator, &json!({ "Name": name })).await;
 
         let (status, answered) = emulator
             .call(
@@ -246,10 +286,16 @@ async fn applying_a_configuration_answers_the_empty_document_and_writes_the_proj
             status, 202,
             "case {label:?}: expected an accepted put to answer 202, got {status} {answered}",
         );
-        assert!(
-            is_empty_document(&answered),
-            "case {label:?}: PutGroupConfiguration declares no output member, so an \
-             accepted put answers the empty document, got {answered}",
+        assert_eq!(
+            answered["GroupConfiguration"]["Configuration"], case.configuration,
+            "case {label:?}: expected the put to answer the document it took from the \
+             request, got {answered}",
+        );
+        assert_eq!(
+            answered["GroupIdentifier"],
+            json!({ "GroupName": name, "GroupArn": arn }),
+            "case {label:?}: expected the put to name the group it addressed, got \
+             {answered}",
         );
 
         // While the update is in flight it is the proposed configuration, and the
@@ -298,10 +344,4 @@ async fn applying_a_configuration_answers_the_empty_document_and_writes_the_proj
             &read["GroupConfiguration"],
         );
     }
-}
-
-/// Whether a response carries no member at all: an empty body, or the empty JSON
-/// document the restJson1 wire writes for an output shape that declares none.
-pub(crate) fn is_empty_document(body: &Value) -> bool {
-    body.is_null() || body.as_object().is_some_and(|members| members.is_empty())
 }

@@ -1083,10 +1083,19 @@ pub fn member_reported_features() -> Vec<&'static str> {
 /// `DataSources` is "deprecated, use Features instead"
 /// (`smithy_query(operation="GetDetector")`), so every node here is read back off
 /// the feature that governs it: the same stored switch, projected under its other
-/// name. A node reports exactly the members the model declares for it
-/// (`smithy_query(shape="DataSourceConfigurationsResult")`) — each data source's
-/// `Status`, and nothing else; the instant a switch last changed is reported by the
-/// `Features` view, which is the view that models it.
+/// name. A node reports that switch's STATUS and the instant it last changed —
+/// the same pair the `Features` view reports for the governing feature, read
+/// through the one [`feature_data_source`], so the two views of one switch cannot
+/// disagree — and the view carries the RDS Protection branch (`database.rds.
+/// databaseEvents`) beside the sources the shipped model declares. Neither the
+/// per-node instant nor that branch is in the shipped model slice, so both are
+/// declared in this service's own `smithy-model/` copy: a response is serialized
+/// from the schema, so a member the model does not carry cannot be emitted at all.
+///
+/// `fallback_millis` is the instant reported for a feature the stored list does not
+/// carry at all, which reports `DISABLED`: the instant the resource holding the
+/// list last changed. Nothing here reads a clock — a read reports when a switch
+/// changed, which is never the instant of the read.
 ///
 /// One projection for both readers — `GetDetector` for a detector and
 /// `GetMemberDetectors` for a member account — so two reads of one switch cannot
@@ -1097,38 +1106,67 @@ pub fn member_reported_features() -> Vec<&'static str> {
 pub fn data_source_configurations_view(
     features: &[FeatureRecord],
     malware_protection_service_role: Option<&str>,
+    fallback_millis: i64,
 ) -> crate::ops::types::shared_types::DataSourceConfigurationsResult {
     use crate::ops::types::shared_types::*;
 
-    let reported = |feature: &str| feature_status_in(features, feature).to_string();
+    // One reading of a governing switch: its status, and the instant it last
+    // changed rendered the way this service renders every reported instant.
+    let reported = |feature: &str| -> (String, Option<String>) {
+        let (status, updated_at_millis) = feature_data_source(features, feature, fallback_millis);
+        (status, Some(crate::state::iso8601(updated_at_millis)))
+    };
+    let (cloud_trail_status, cloud_trail_updated_at) = reported(FEATURE_CLOUD_TRAIL);
+    let (dns_status, dns_updated_at) = reported(FEATURE_DNS_LOGS);
+    let (flow_status, flow_updated_at) = reported(FEATURE_FLOW_LOGS);
+    let (s3_status, s3_updated_at) = reported(FEATURE_S3_DATA_EVENTS);
+    let (kubernetes_status, kubernetes_updated_at) = reported(FEATURE_EKS_AUDIT_LOGS);
+    let (ebs_status, ebs_updated_at) = reported(FEATURE_EBS_MALWARE_PROTECTION);
+    let (rds_status, rds_updated_at) = reported(FEATURE_RDS_LOGIN_EVENTS);
     DataSourceConfigurationsResult {
         cloud_trail: CloudTrailConfigurationResult {
-            status: reported(FEATURE_CLOUD_TRAIL),
+            status: cloud_trail_status,
+            updated_at: cloud_trail_updated_at,
         },
         dns_logs: DNSLogsConfigurationResult {
-            status: reported(FEATURE_DNS_LOGS),
+            status: dns_status,
+            updated_at: dns_updated_at,
         },
         flow_logs: FlowLogsConfigurationResult {
-            status: reported(FEATURE_FLOW_LOGS),
+            status: flow_status,
+            updated_at: flow_updated_at,
         },
         s3_logs: S3LogsConfigurationResult {
-            status: reported(FEATURE_S3_DATA_EVENTS),
+            status: s3_status,
+            updated_at: s3_updated_at,
         },
         kubernetes: Some(KubernetesConfigurationResult {
             audit_logs: KubernetesAuditLogsConfigurationResult {
-                status: reported(FEATURE_EKS_AUDIT_LOGS),
+                status: kubernetes_status,
+                updated_at: kubernetes_updated_at,
             },
         }),
         malware_protection: Some(MalwareProtectionConfigurationResult {
             scan_ec2_instance_with_findings: Some(ScanEc2InstanceWithFindingsResult {
                 ebs_volumes: Some(EbsVolumesResult {
-                    status: Some(reported(FEATURE_EBS_MALWARE_PROTECTION)),
+                    status: Some(ebs_status),
                     // Nothing stopped the source from being enabled, so there is no
                     // reason to report.
                     reason: None,
+                    updated_at: ebs_updated_at,
                 }),
             }),
             service_role: malware_protection_service_role.map(str::to_string),
+        }),
+        // RDS Protection under its data-source name: the detector's RDS login
+        // event switch, which is `DISABLED` on a detector that never enabled it.
+        database: Some(DatabaseConfigurationResult {
+            rds: Some(RdsConfigurationResult {
+                database_events: Some(RdsDatabaseEventsConfigurationResult {
+                    status: Some(rds_status),
+                    updated_at: rds_updated_at,
+                }),
+            }),
         }),
     }
 }
@@ -1153,6 +1191,10 @@ pub fn member_data_source_configuration_view(
             // in THAT account, which this emulator does not hold, and the member is
             // optional: omitted rather than invented.
             None,
+            // A switch the member's feature list does not carry at all last changed
+            // when the member relationship itself did, which is the same instant the
+            // `Features` view below reports for such a feature.
+            member.updated_at_millis,
         ),
         features: Some(
             member_reported_features()

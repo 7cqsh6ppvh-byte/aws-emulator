@@ -465,13 +465,20 @@ async fn every_reported_detector_feature_carries_the_whole_member_set() {
             );
         }
 
-        // The RDS login-events switch is reported under `Features`: the deprecated
-        // data-source view declares no node for it
-        // (`smithy_query(shape="DataSourceConfigurationsResult")`), so the view carries
-        // nothing for RDS at all rather than a node the model does not model.
+        // The RDS login-events switch is reported under BOTH views of one stored
+        // switch: as a `Features` entry, and as the `database.rds.databaseEvents`
+        // node of the deprecated data-source view, which is the data-source name of
+        // RDS Protection.
+        assert_eq!(
+            body["dataSources"]["database"]["rds"]["databaseEvents"]["status"],
+            json!(rds_status),
+            "case {case:?}: the data-source view of RDS Protection reports the same \
+             switch, got {body:?}"
+        );
         assert!(
-            body["dataSources"]["database"].is_null(),
-            "case {case:?}: the data-source view models no RDS node, got {body:?}"
+            body["dataSources"]["database"]["rds"]["databaseEvents"]["updatedAt"].is_string(),
+            "case {case:?}: that node carries the instant the switch last changed, got \
+             {body:?}"
         );
         let rds_feature = features
             .iter()

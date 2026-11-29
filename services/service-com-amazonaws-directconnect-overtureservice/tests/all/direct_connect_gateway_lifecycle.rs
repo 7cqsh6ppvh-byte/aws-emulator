@@ -62,11 +62,17 @@ type GatewayRow<'a> = (&'a str, &'a str, Option<i64>, &'a [(&'a str, &'a str)]);
 /// One row of the projection table: case, name, tags.
 type ProjectionRow<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
 
-/// Every member the model declares on `DirectConnectGateway`, in declaration order
-/// (`smithy_query(query="shape", shape="DirectConnectGateway")`) — the WHOLE set a
-/// response may carry for a gateway, and the catalog the projection assertions are
-/// derived from rather than transcribing one expected body.
-const MODELLED_GATEWAY_MEMBERS: [&str; 8] = [
+/// Every member this service's model declares on `DirectConnectGateway`, in
+/// declaration order (`smithy_query(query="shape", shape="DirectConnectGateway")`) —
+/// the WHOLE set a response may carry for a gateway, and the catalog the projection
+/// assertions are derived from rather than transcribing one expected body.
+///
+/// The first two are the members the shipped model slice omits and this service's own
+/// `smithy-model/` copy declares, because AWS reports both on every gateway it answers
+/// with (recorded behaviour).
+const MODELLED_GATEWAY_MEMBERS: [&str; 10] = [
+    "directConnectGatewayArn",
+    "directConnectGatewayType",
     "directConnectGatewayId",
     "directConnectGatewayName",
     "amazonSideAsn",
@@ -370,9 +376,10 @@ async fn every_gateway_record_carries_exactly_the_modelled_member_set() {
     // RULE: a response carries exactly the members the model declares for the shape it
     // answers — never one the model does not declare — and ONE projection renders a
     // stored Direct Connect gateway, so create, describe, update and delete report that
-    // same member set for the same gateway: its id, its name, its Amazon-side ASN, its
-    // owning account, the state the record is actually in, the prefix-pool allocation
-    // count and the tag list (present and empty when nothing tagged it).
+    // same member set for the same gateway: its ARN, its type, its id, its name, its
+    // Amazon-side ASN, its owning account, the state the record is actually in, the
+    // prefix-pool allocation count and the tag list (present and empty when nothing
+    // tagged it).
     //
     // The rows differ in what the rule generalises over — the tag count (none, one,
     // several) and the name shape — since none of those changes the member set.
@@ -411,6 +418,8 @@ async fn every_gateway_record_carries_exactly_the_modelled_member_set() {
         );
         assert_eq!(
             (
+                created["directConnectGatewayArn"].clone(),
+                created["directConnectGatewayType"].clone(),
                 created["directConnectGatewayName"].clone(),
                 created["ownerAccount"].clone(),
                 created["tags"].clone(),
@@ -418,14 +427,16 @@ async fn every_gateway_record_carries_exactly_the_modelled_member_set() {
                 created["totalPrefixPoolAllocations"].clone(),
             ),
             (
+                json!(&expected_arn),
+                json!("Default"),
                 json!(name),
                 json!(engine::EMULATOR_ACCOUNT_ID),
                 tag_list(tags),
                 json!("available"),
                 json!(0),
             ),
-            "case {case:?}: expected the create to report the gateway's name, owner, tag \
-             list, state and prefix-pool count, got {created}"
+            "case {case:?}: expected the create to report the gateway's ARN, type, name, \
+             owner, tag list, state and prefix-pool count, got {created}"
         );
 
         // The read path renders the SAME projection, member for member.
@@ -437,10 +448,10 @@ async fn every_gateway_record_carries_exactly_the_modelled_member_set() {
              {described:?}"
         );
 
-        // A gateway record publishes no ARN of its own — the shape declares no member for
-        // one — so the ARN a client BUILDS for it, in the form AWS names a Direct Connect
-        // gateway under, is what this service resolves back to that same gateway, and a
-        // client can tag or read tags by it.
+        // The ARN a gateway record PUBLISHES is the one AWS names a Direct Connect
+        // gateway under, so the ARN a client reads off the response is the ARN this
+        // service resolves back to that same gateway, and a client can tag or read tags
+        // by it.
         let (status, tagged) = dx
             .call("DescribeTags", json!({"resourceArns": [&expected_arn]}))
             .await;
@@ -452,8 +463,9 @@ async fn every_gateway_record_carries_exactly_the_modelled_member_set() {
              {status} with {tagged}"
         );
 
-        // A rename changes the name and NOTHING else of the projection, and the read
-        // path serves the new name.
+        // A rename changes the name and NOTHING else of the projection — the ARN is
+        // keyed on the gateway's id, so it survives the rename — and the read path
+        // serves the new name.
         let renamed_to = format!("{name}-renamed");
         let (status, renamed) = dx
             .call(

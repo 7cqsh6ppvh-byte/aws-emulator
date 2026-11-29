@@ -17,9 +17,23 @@ pub struct GetPlaybackConfigurationInput {
     pub name: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mediatailor#GetPlaybackConfigurationResponse")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mediatailor#GetPlaybackConfigurationResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetPlaybackConfigurationOutput {
+    /// The ad buffet mode the configuration holds for live content.
+    ///
+    /// The member is absent from the published model snapshot for this shape, which is
+    /// kept exactly as shipped, so this structure is declared from the crate's own
+    /// overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`). MediaTailor
+    /// reports it on every read of a configuration, including one created before the
+    /// setting existed, which is why the stored record always carries a mode.
+    pub live_ad_buffet_mode: Option<String>,
+    /// The ad buffet mode the configuration holds for VOD content, declared for the
+    /// same reason as [`Self::live_ad_buffet_mode`].
+    pub vod_ad_buffet_mode: Option<String>,
     pub ad_decision_server_url: Option<String>,
     pub avail_suppression: Option<AvailSuppression>,
     pub bumper: Option<Bumper>,

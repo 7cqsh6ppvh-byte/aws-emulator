@@ -1,0 +1,46 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.directconnect#DirectConnectGateway": {
+      "type": "structure",
+      "members": {
+        "directConnectGatewayId": { "target": "com.amazonaws.directconnect#DirectConnectGatewayId" },
+        "directConnectGatewayName": { "target": "com.amazonaws.directconnect#DirectConnectGatewayName" },
+        "amazonSideAsn": { "target": "com.amazonaws.directconnect#LongAsn" },
+        "ownerAccount": { "target": "com.amazonaws.directconnect#OwnerAccount" },
+        "directConnectGatewayState": { "target": "com.amazonaws.directconnect#DirectConnectGatewayState" },
+        "stateChangeError": { "target": "com.amazonaws.directconnect#StateChangeError" },
+        "totalPrefixPoolAllocations": { "target": "com.amazonaws.directconnect#PrefixPoolAllocatedCount" },
+        "tags": { "target": "com.amazonaws.directconnect#TagList" },
+        "directConnectGatewayArn": { "target": "com.amazonaws.directconnect#DirectConnectGatewayArn" },
+        "directConnectGatewayType": { "target": "com.amazonaws.directconnect#DirectConnectGatewayType" }
+      }
+    },
+    "com.amazonaws.directconnect#DirectConnectGatewayArn": { "type": "string" },
+    "com.amazonaws.directconnect#DirectConnectGatewayType": { "type": "string" },
+    "com.amazonaws.directconnect#DirectConnectGatewayId": { "type": "string" },
+    "com.amazonaws.directconnect#DirectConnectGatewayName": { "type": "string" },
+    "com.amazonaws.directconnect#LongAsn": { "type": "long" },
+    "com.amazonaws.directconnect#OwnerAccount": { "type": "string" },
+    "com.amazonaws.directconnect#DirectConnectGatewayState": {
+      "type": "enum",
+      "members": {
+        "pending": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "pending" } },
+        "available": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "available" } },
+        "deleting": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "deleting" } },
+        "deleted": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "deleted" } }
+      }
+    },
+    "com.amazonaws.directconnect#StateChangeError": { "type": "string" },
+    "com.amazonaws.directconnect#PrefixPoolAllocatedCount": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 0 } }
+    },
+    "com.amazonaws.directconnect#TagList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.directconnect#Tag" },
+      "traits": { "smithy.api#length": { "min": 1 } }
+    },
+    "com.amazonaws.directconnect#Tag": { "type": "structure" }
+  }
+}

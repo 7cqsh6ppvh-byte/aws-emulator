@@ -395,6 +395,15 @@ pub struct PlaybackConfigurationRecord {
     pub slate_ad_url: Option<String>,
     pub transcode_profile_name: Option<String>,
     pub insertion_mode: String,
+    /// The ad buffet mode the configuration applies to LIVE content.
+    ///
+    /// Always a value: MediaTailor reports a mode on every read of a configuration,
+    /// including one stored before the setting existed, so a request that names none
+    /// stores [`DEFAULT_AD_BUFFET_MODE`] rather than leaving the setting unset.
+    pub live_ad_buffet_mode: String,
+    /// The ad buffet mode the configuration applies to VOD content, held for the same
+    /// reason as [`Self::live_ad_buffet_mode`].
+    pub vod_ad_buffet_mode: String,
     pub personalization_threshold_seconds: Option<i32>,
     pub cdn_configuration: Option<CdnConfiguration>,
     pub dash_configuration: Option<DashConfiguration>,
@@ -420,67 +429,85 @@ pub struct PlaybackConfigurationRecord {
     pub dual_stack_session_initialization_endpoint_prefix: String,
 }
 
-/// Renders a stored configuration into one of the three identical wire shapes
-/// the model declares for it.
+/// The ad buffet mode a playback configuration holds when the request that stored it
+/// named none.
+///
+/// Recorded behaviour: the shipped model declares neither member nor a value set for
+/// them, and the configuration the corpus records a read of reports `INSERT_ALL` for
+/// both the live and the VOD mode. MediaTailor reports a mode on every read, so a
+/// configuration stored without one is reported at the service's own default, the way
+/// `InsertionMode` ([`DEFAULT_INSERTION_MODE`]) is.
+pub const DEFAULT_AD_BUFFET_MODE: &str = "INSERT_ALL";
+
+/// Renders a stored configuration into one of the three wire shapes the model
+/// declares for it.
 ///
 /// `PutPlaybackConfigurationResponse`, `GetPlaybackConfigurationResponse` and
-/// the `PlaybackConfiguration` list item carry the SAME member set, so every
-/// one of them is the stored record viewed through a different generated
-/// struct. Implementing one rendering for all three is what keeps the Put
-/// response, the Get response and the list item from drifting apart.
+/// the `PlaybackConfiguration` list item carry the same members for everything
+/// the configuration stores, so every one of them is the stored record viewed
+/// through a different generated struct. Implementing one rendering for all
+/// three is what keeps the Put response, the Get response and the list item
+/// from drifting apart; a shape that carries a member the other two do not
+/// declare fills it beside the shared set, from the same record.
 pub trait PlaybackConfigurationView: Sized {
     fn from_record(record: &PlaybackConfigurationRecord, tags: HashMap<String, String>) -> Self;
 }
 
 macro_rules! impl_playback_configuration_view {
-    ($($shape:ty),+ $(,)?) => {
+    (
+        $record:ident,
+        $($shape:ty $(=> { $($extra:ident : $value:expr),* $(,)? })?),+ $(,)?
+    ) => {
         $(impl PlaybackConfigurationView for $shape {
             fn from_record(
-                record: &PlaybackConfigurationRecord,
+                $record: &PlaybackConfigurationRecord,
                 tags: HashMap<String, String>,
             ) -> Self {
                 Self {
-                    name: Some(record.name.clone()),
-                    playback_configuration_arn: Some(record.arn.clone()),
-                    ad_decision_server_url: record.ad_decision_server_url.clone(),
-                    video_content_source_url: record.video_content_source_url.clone(),
-                    slate_ad_url: record.slate_ad_url.clone(),
-                    transcode_profile_name: record.transcode_profile_name.clone(),
-                    insertion_mode: record.insertion_mode.clone(),
-                    personalization_threshold_seconds: record.personalization_threshold_seconds,
-                    cdn_configuration: record.cdn_configuration.clone(),
-                    dash_configuration: record.dash_configuration.clone(),
-                    hls_configuration: record.hls_configuration.clone(),
-                    manifest_processing_rules: record.manifest_processing_rules.clone(),
-                    avail_suppression: record.avail_suppression.clone(),
-                    bumper: record.bumper.clone(),
-                    configuration_aliases: record.configuration_aliases.clone(),
-                    live_pre_roll_configuration: record.live_pre_roll_configuration.clone(),
-                    ad_conditioning_configuration: record.ad_conditioning_configuration.clone(),
-                    ad_decision_server_configuration: record
+                    name: Some($record.name.clone()),
+                    playback_configuration_arn: Some($record.arn.clone()),
+                    ad_decision_server_url: $record.ad_decision_server_url.clone(),
+                    video_content_source_url: $record.video_content_source_url.clone(),
+                    slate_ad_url: $record.slate_ad_url.clone(),
+                    transcode_profile_name: $record.transcode_profile_name.clone(),
+                    insertion_mode: $record.insertion_mode.clone(),
+                    personalization_threshold_seconds: $record.personalization_threshold_seconds,
+                    cdn_configuration: $record.cdn_configuration.clone(),
+                    dash_configuration: $record.dash_configuration.clone(),
+                    hls_configuration: $record.hls_configuration.clone(),
+                    manifest_processing_rules: $record.manifest_processing_rules.clone(),
+                    avail_suppression: $record.avail_suppression.clone(),
+                    bumper: $record.bumper.clone(),
+                    configuration_aliases: $record.configuration_aliases.clone(),
+                    live_pre_roll_configuration: $record.live_pre_roll_configuration.clone(),
+                    ad_conditioning_configuration: $record.ad_conditioning_configuration.clone(),
+                    ad_decision_server_configuration: $record
                         .ad_decision_server_configuration
                         .clone(),
-                    yield_optimization_configuration: record
+                    yield_optimization_configuration: $record
                         .yield_optimization_configuration
                         .clone(),
-                    function_mapping: record.function_mapping.clone(),
-                    ads_personalization_timeouts: record.ads_personalization_timeouts.clone(),
-                    ads_personalization_concurrency: record.ads_personalization_concurrency.clone(),
-                    beaconing_configuration: record.beaconing_configuration.clone(),
-                    log_configuration: Some(record.log_configuration.clone()),
-                    playback_endpoint_prefix: Some(record.playback_endpoint_prefix.clone()),
+                    function_mapping: $record.function_mapping.clone(),
+                    ads_personalization_timeouts: $record.ads_personalization_timeouts.clone(),
+                    ads_personalization_concurrency: $record
+                        .ads_personalization_concurrency
+                        .clone(),
+                    beaconing_configuration: $record.beaconing_configuration.clone(),
+                    log_configuration: Some($record.log_configuration.clone()),
+                    playback_endpoint_prefix: Some($record.playback_endpoint_prefix.clone()),
                     dual_stack_playback_endpoint_prefix: Some(
-                        record.dual_stack_playback_endpoint_prefix.clone(),
+                        $record.dual_stack_playback_endpoint_prefix.clone(),
                     ),
                     session_initialization_endpoint_prefix: Some(
-                        record.session_initialization_endpoint_prefix.clone(),
+                        $record.session_initialization_endpoint_prefix.clone(),
                     ),
                     dual_stack_session_initialization_endpoint_prefix: Some(
-                        record.dual_stack_session_initialization_endpoint_prefix.clone(),
+                        $record.dual_stack_session_initialization_endpoint_prefix.clone(),
                     ),
                     // Always present: the tag map, empty for an untagged
                     // configuration.
                     tags: Some(tags),
+                    $($($extra: $value,)*)?
                 }
             }
         })+
@@ -488,8 +515,15 @@ macro_rules! impl_playback_configuration_view {
 }
 
 impl_playback_configuration_view!(
+    record,
     PutPlaybackConfigurationOutput,
-    GetPlaybackConfigurationOutput,
+    // The read path is the one surface the recorded service reports the two ad
+    // buffet modes on, so it is the one shape that declares them; both come from
+    // the stored record, so a read reports the modes the Put retained.
+    GetPlaybackConfigurationOutput => {
+        live_ad_buffet_mode: Some(record.live_ad_buffet_mode.clone()),
+        vod_ad_buffet_mode: Some(record.vod_ad_buffet_mode.clone()),
+    },
     PlaybackConfiguration,
 );
 

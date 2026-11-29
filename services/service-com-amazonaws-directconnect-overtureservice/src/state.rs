@@ -38,12 +38,34 @@ pub const DIRECT_CONNECT_ARN_NAMESPACE: &str = "directconnect";
 /// under is `dx-gateway`, which is the segment
 /// `arn:<partition>:directconnect::<account>:dx-gateway/<id>` carries. A gateway "is
 /// global and visible in any Amazon Web Services Region after it is created", so such an
-/// ARN carries no Region at all. The gateway shape this service answers with declares no
-/// ARN member, so this path is never PUBLISHED: it is only parsed out of an ARN a client
-/// built itself and named a gateway by, on the tag read ([`tags_of_resource`]) and on the
+/// ARN carries no Region at all. The path is both PUBLISHED, as the resource segment of
+/// the ARN every rendering of a gateway reports ([`gateway_arn`]), and parsed back out of
+/// an ARN a client named a gateway by, on the tag read ([`tags_of_resource`]) and on the
 /// tag write ([`tags_of_resource_mut`]) alike, both of which resolve it through the one
 /// [`tagged_resource`].
 pub const DIRECT_CONNECT_GATEWAY_ARN_PATH: &str = "dx-gateway";
+
+/// The ARN of the Direct Connect gateway `gateway_id`: this service's ARN namespace, NO
+/// Region — a gateway "is global and visible in any Amazon Web Services Region after it
+/// is created" — the owning account and the `dx-gateway/<id>` resource path.
+///
+/// Keyed on the gateway's own id, so renaming a gateway leaves its ARN where it was, and
+/// built in ONE place, so the ARN a rendering reports is the ARN the tag paths parse.
+pub fn gateway_arn(gateway_id: &str) -> String {
+    ::emulator_server::emulator_arn(
+        DIRECT_CONNECT_ARN_NAMESPACE,
+        "",
+        &format!("{DIRECT_CONNECT_GATEWAY_ARN_PATH}/{gateway_id}"),
+    )
+}
+
+/// The `directConnectGatewayType` of a gateway `CreateDirectConnectGateway` minted: the
+/// kind of gateway this service creates, and the only kind it holds.
+///
+/// Recorded behaviour: the shipped model declares neither the member nor a value set for
+/// it, and every gateway the corpus records a create/describe/update/delete of reports
+/// `Default` — the type of a gateway created without a type override.
+pub const DIRECT_CONNECT_GATEWAY_TYPE_DEFAULT: &str = "Default";
 
 /// The resource paths a CONNECTION's and a VIRTUAL INTERFACE's ARN carry before the
 /// resource's own id (`arn:<partition>:directconnect:<region>:<account>:dxcon/<id>`
@@ -633,11 +655,19 @@ impl ComAmazonawsDirectconnectOvertureserviceState {
     /// inbound route prefixes allocated to the attachments on the Direct Connect
     /// gateway") is a property of the attachments, so it is counted from the
     /// stored virtual interfaces rather than kept as a second copy on the gateway.
+    ///
+    /// The ARN and the gateway type are derived here rather than stored, so they
+    /// cannot drift from the id and the kind the record already carries: the ARN is
+    /// keyed on the gateway's own id ([`gateway_arn`]), which is what keeps it stable
+    /// across a rename and across the create, listing, rename and delete views of one
+    /// gateway.
     pub fn gateway_output(
         &self,
         gateway: &DirectConnectGateway,
     ) -> crate::ops::types::DirectConnectGateway {
         crate::ops::types::DirectConnectGateway {
+            direct_connect_gateway_arn: Some(gateway_arn(&gateway.direct_connect_gateway_id)),
+            direct_connect_gateway_type: Some(DIRECT_CONNECT_GATEWAY_TYPE_DEFAULT.to_string()),
             direct_connect_gateway_id: Some(gateway.direct_connect_gateway_id.clone()),
             direct_connect_gateway_name: Some(gateway.direct_connect_gateway_name.clone()),
             amazon_side_asn: Some(gateway.amazon_side_asn),

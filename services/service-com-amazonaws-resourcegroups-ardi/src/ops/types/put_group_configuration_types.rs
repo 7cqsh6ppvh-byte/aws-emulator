@@ -18,8 +18,22 @@ pub struct PutGroupConfigurationInput {
     pub configuration: Option<Vec<GroupConfigurationItem>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.resourcegroups#PutGroupConfigurationOutput")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.resourcegroups#PutGroupConfigurationOutput",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct PutGroupConfigurationOutput {
+    /// The group the configuration was put on, as the two identifiers that address it.
+    pub group_identifier: Option<GroupIdentifier>,
+    /// The configuration document this request put on that group.
+    ///
+    /// Both members are absent from the published model snapshot for this shape, which
+    /// is kept exactly as shipped, so this structure is declared from the crate's own
+    /// overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`): the recorded
+    /// accepted put answers with them rather than with an empty body — what a caller
+    /// reads off the put is the group it addressed and the document the service took
+    /// from it.
+    pub group_configuration: Option<GroupConfiguration>,
 }
 

@@ -207,9 +207,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         Ok(CreateSiteOutput {
-            // The output declares the created site and nothing beside it, so the
-            // minted id reaches the caller exactly once: on the `Site` that was just
-            // stored.
+            // The minted id reaches the caller twice: once on the `Site` that was just
+            // stored, and once at the top level, which is where a caller chaining the
+            // next call reads it. Both are the same stored id, so they cannot disagree.
+            site_id: site.site_id.clone(),
             site: Some(site),
         })
     }

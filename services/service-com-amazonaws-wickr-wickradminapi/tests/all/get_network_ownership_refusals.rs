@@ -5,10 +5,10 @@
 //!
 //! The rule under test: this API resolves ownership of the `networkId` path label
 //! before it validates the label or reports anything about the network behind it, so a
-//! request it cannot serve from a network of this account is refused in the
-//! authorization class with a fixed sentence that names neither the member nor the id —
-//! never as a validation failure and never as a statement that the resource was not
-//! found. Three classes of id, every one of them refused that way:
+//! request it cannot serve from a network of this account is refused with a fixed
+//! sentence that names neither the member nor the id — never as a validation failure and
+//! never as a statement that the resource was not found. Three classes of id, and the
+//! class each is refused in follows from what the store can say about it:
 //!
 //! * a label outside `NetworkId` (`@length` 8, `@pattern ^[0-9]{8}$`, from
 //!   `smithy_query(query="shape",shape="NetworkId")`) is denied before the model's own
@@ -16,13 +16,14 @@
 //! * a network this account owned and deleted — `ForbiddenError` (403) with the
 //!   service's "gone" sentence, which is the terminal answer a client polling for the
 //!   end of an initiated deletion waits for;
-//! * a well-formed label this store cannot place at all — `ForbiddenError`
-//!   (`@httpError(403)`), disclosing nothing about whether such a network exists.
+//! * a well-formed label this store cannot PLACE as a network of this account —
+//!   `UnauthorizedError` (`@httpError(401)`), disclosing nothing about whether such a
+//!   network exists.
 //!
-//! All three are the PERMISSION class: the caller is authenticated, so what the answer
-//! states is that these credentials may not be shown the resource. The authentication
-//! class (`UnauthorizedError`, `@httpError(401)`) is for a request whose credentials are
-//! missing or invalid, which no id in the path can make true.
+//! The first two are the PERMISSION class: the label, or the resource behind it, is one
+//! these credentials may not be shown. The third is the AUTHENTICATION class: the label
+//! is resolved against the caller's own account before anything is read, so one that
+//! resolves nowhere there is answered as a credential-scope failure.
 //!
 //! Every case goes through the real multi-service router — route resolution, restJson1
 //! deserialization, modelled-constraint validation, the handler and response
@@ -204,7 +205,8 @@ async fn a_well_formed_network_id_that_names_no_network_is_denied() {
     // Well formed per `NetworkId` and never minted by this store: the low end of the
     // 8-digit space, the high end, one just below the first id a store mints, and one
     // in the middle. A network this store DID mint is readable, so the denial is not
-    // simply "every id is denied".
+    // simply "every id is denied". An id the store cannot PLACE resolves nowhere in the
+    // caller's own account, so it is denied in the AUTHENTICATION class.
     let owned = create_network(&router, "owned-net").await;
     let cases: &[(&str, &str)] = &[
         ("the low end of the id space", "00000001"),
@@ -222,8 +224,8 @@ async fn a_well_formed_network_id_that_names_no_network_is_denied() {
         assert_denied(
             case,
             &answer,
-            403,
-            "ForbiddenError",
+            401,
+            "UnauthorizedError",
             ACCESS_DENIED_MESSAGE,
             network_id,
         );
@@ -330,8 +332,8 @@ async fn the_three_refusal_classes_are_told_apart() {
         (
             "well formed and unplaceable",
             "87654321".to_string(),
-            403,
-            "ForbiddenError",
+            401,
+            "UnauthorizedError",
             ACCESS_DENIED_MESSAGE,
         ),
     ];
@@ -348,12 +350,6 @@ async fn the_three_refusal_classes_are_told_apart() {
             answer.wire_code(),
             "ValidationError",
             "case {case:?}: a read this API denies is never a validation failure, got {}",
-            answer.body
-        );
-        assert_ne!(
-            answer.wire_code(),
-            "UnauthorizedError",
-            "case {case:?}: a read this API denies is never an authentication failure, got {}",
             answer.body
         );
     }

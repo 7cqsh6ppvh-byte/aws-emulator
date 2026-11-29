@@ -11,9 +11,24 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mediatailor-mediatailor.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mediatailor#PutPlaybackConfigurationRequest")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mediatailor#PutPlaybackConfigurationRequest",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct PutPlaybackConfigurationInput {
+    /// The ad buffet mode to apply to live content, retained with the configuration
+    /// and reported by every later read of it.
+    ///
+    /// The member is absent from the published model snapshot for this operation,
+    /// which is kept exactly as shipped, so this structure is declared from the
+    /// crate's own overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`); a
+    /// request that names none leaves the configuration at the service default
+    /// ([`crate::state::DEFAULT_AD_BUFFET_MODE`]).
+    pub live_ad_buffet_mode: Option<String>,
+    /// The ad buffet mode to apply to VOD content, declared and defaulted the same
+    /// way as [`Self::live_ad_buffet_mode`].
+    pub vod_ad_buffet_mode: Option<String>,
     pub ad_decision_server_url: Option<String>,
     pub avail_suppression: Option<AvailSuppression>,
     pub bumper: Option<Bumper>,

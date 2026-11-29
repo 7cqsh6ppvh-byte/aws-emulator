@@ -68,9 +68,19 @@ pub struct GroupConfigurationParameter {
     pub values: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.resourcegroups#Group")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.resourcegroups#Group",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Group {
+    /// The account that owns the group.
+    ///
+    /// The member is absent from the published model snapshot for this shape, which is
+    /// kept exactly as shipped, so this structure is declared from the crate's own
+    /// overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`): every recorded
+    /// response that carries a `Group` reports it.
+    pub owner_id: Option<String>,
     pub group_arn: String,
     pub name: String,
     pub description: Option<String>,
@@ -80,9 +90,20 @@ pub struct Group {
     pub application_tag: Option<std::collections::HashMap<String, String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.resourcegroups#GroupConfiguration")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.resourcegroups#GroupConfiguration",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GroupConfiguration {
+    /// The parameters the configuration sets, across its items.
+    ///
+    /// The member is absent from the published model snapshot for this shape, which is
+    /// kept exactly as shipped, so this structure is declared from the crate's own
+    /// overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`): every recorded
+    /// response that carries a group configuration reports the parameters in force
+    /// beside the items that declare them.
+    pub group_parameters: Option<Vec<GroupConfigurationParameter>>,
     pub configuration: Option<Vec<GroupConfigurationItem>>,
     pub proposed_configuration: Option<Vec<GroupConfigurationItem>>,
     pub status: Option<String>,

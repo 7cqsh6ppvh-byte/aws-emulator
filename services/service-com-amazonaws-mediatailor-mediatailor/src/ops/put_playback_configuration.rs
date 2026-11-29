@@ -222,6 +222,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::types::*;
 use crate::state::{
     request_region, tag_set_violation, PlaybackConfigurationRecord, PlaybackConfigurationView,
+    DEFAULT_AD_BUFFET_MODE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -565,6 +566,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             slate_ad_url: input.slate_ad_url,
             transcode_profile_name: input.transcode_profile_name,
             insertion_mode,
+            // A mode the request named, or the service default: a configuration is
+            // always stored with a mode, because every later read reports one.
+            live_ad_buffet_mode: input
+                .live_ad_buffet_mode
+                .unwrap_or_else(|| DEFAULT_AD_BUFFET_MODE.to_string()),
+            vod_ad_buffet_mode: input
+                .vod_ad_buffet_mode
+                .unwrap_or_else(|| DEFAULT_AD_BUFFET_MODE.to_string()),
             personalization_threshold_seconds: input.personalization_threshold_seconds,
             cdn_configuration: input.cdn_configuration,
             dash_configuration: Some(DashConfiguration {

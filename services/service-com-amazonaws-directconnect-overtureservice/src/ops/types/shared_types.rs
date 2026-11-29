@@ -198,9 +198,22 @@ pub struct ResiliencyGroupAssociation {
     pub state: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.directconnect#DirectConnectGateway")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.directconnect#DirectConnectGateway",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DirectConnectGateway {
+    /// The gateway's own ARN, which Direct Connect reports on every gateway it
+    /// answers with.
+    ///
+    /// The member is absent from the published model snapshot for this shape, which is
+    /// kept exactly as shipped, so this structure is declared from the crate's own
+    /// overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`).
+    pub direct_connect_gateway_arn: Option<String>,
+    /// Which kind of Direct Connect gateway this is, declared in the same overlay and
+    /// for the same reason as [`Self::direct_connect_gateway_arn`].
+    pub direct_connect_gateway_type: Option<String>,
     pub direct_connect_gateway_id: Option<String>,
     pub direct_connect_gateway_name: Option<String>,
     pub amazon_side_asn: Option<i64>,

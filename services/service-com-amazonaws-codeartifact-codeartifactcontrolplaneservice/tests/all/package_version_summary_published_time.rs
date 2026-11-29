@@ -9,13 +9,14 @@
 //! The rules under test, each asserted over a TABLE of inputs rather than one example:
 //!
 //! 1. A listing entry carries exactly the members its shape models — `version`,
-//!    `revision`, `status` and `origin`
+//!    `revision`, `status`, `origin` and the publish instant `publishedTime`
 //!    (`smithy_query(query="shape",shape="PackageVersionSummary",model_path="services/service-com-amazonaws-codeartifact-codeartifactcontrolplaneservice/smithy-model/com-amazonaws-codeartifact-codeartifactcontrolplaneservice.json")`)
-//!    — and nothing the shape does not model: the publish instant (`publishedTime`) is a
-//!    member of the per-version DESCRIPTION, so it is read through
-//!    `DescribePackageVersion` and never reported per listing entry. Rows differ along
-//!    the asset size, the version string's shape, the namespace, the package and the
-//!    number of versions the package holds.
+//!    — and nothing the shape does not model. `publishedTime` is the member the shipped
+//!    model slice omits and this service's own `smithy-model/` copy declares, because
+//!    CodeArtifact reports the instant on every listed version as well as on the
+//!    per-version description (recorded behaviour). Rows differ along the asset size, the
+//!    version string's shape, the namespace, the package and the number of versions the
+//!    package holds.
 //! 2. Every member a summary does carry is the same reading of the same stored version
 //!    its description reports, and both readings keep their value across repeated reads
 //!    and across a status move (`UpdatePackageVersionsStatus`, `DisposePackageVersions`)
@@ -24,8 +25,7 @@
 //!    operations can leave a stored version in.
 //! 3. The ordering the operation sorts by reads the stored publish instant: under
 //!    `sortBy=PUBLISHED_TIME` the most recently published version comes first, so the
-//!    instants each listed version's description reports are non-increasing down the
-//!    page.
+//!    instants the listed entries themselves report are non-increasing down the page.
 
 use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
@@ -46,10 +46,11 @@ const SORT_BY_PUBLISHED_TIME: &str = "PUBLISHED_TIME";
 /// Every member `PackageVersionSummary` models, in the order the shape declares them
 /// (`smithy_query(query="shape",shape="PackageVersionSummary")`). A listing entry may
 /// carry these and no others.
-const SUMMARY_MEMBERS: [&str; 4] = ["version", "revision", "status", "origin"];
+const SUMMARY_MEMBERS: [&str; 5] = ["version", "revision", "status", "origin", "publishedTime"];
 
-/// The members the shape marks `required`, which therefore appear on every entry.
-const REQUIRED_SUMMARY_MEMBERS: [&str; 2] = ["version", "status"];
+/// The members every entry carries: the two the shape marks `required`, and the publish
+/// instant CodeArtifact reports on every listed version.
+const REQUIRED_SUMMARY_MEMBERS: [&str; 3] = ["version", "status", "publishedTime"];
 
 /// `ListPackageVersions` for the package a [`Publish`] addresses; `sort_by` is sent only
 /// when a case pins the ordering. Every member is `httpQuery`-bound, so the body is empty.
@@ -132,12 +133,13 @@ async fn description(router: &MultiServiceRouter, request: &Publish, version: &s
     described.body["packageVersion"].clone()
 }
 
-/// The `publishedTime` a description reports, asserted to be the epoch-seconds JSON NUMBER
-/// `restJson1` writes a timestamp as rather than a string or an absent member.
-fn published_time(description: &Value, case: &str) -> f64 {
-    let reported = &description["publishedTime"];
+/// The `publishedTime` a listing entry or a description reports, asserted to be the
+/// epoch-seconds JSON NUMBER `restJson1` writes a timestamp as rather than a string or an
+/// absent member.
+fn published_time(reported_on: &Value, case: &str) -> f64 {
+    let reported = &reported_on["publishedTime"];
     let seconds = reported.as_f64().unwrap_or_else(|| {
-        panic!("case {case:?}: expected a publishedTime number, got {description:?}")
+        panic!("case {case:?}: expected a publishedTime number, got {reported_on:?}")
     });
     assert!(
         seconds > 0.0,
@@ -219,14 +221,17 @@ async fn every_summary_carries_only_the_members_the_shape_models() {
             let case = format!("{case}/{}", request.version);
             let summary = summary_of(&listing, &request.version, &case);
             assert_modelled_members(&summary, &case);
-            // The publish instant is a member of the DESCRIPTION, so it is absent here …
-            assert!(
-                summary.get("publishedTime").is_none(),
-                "case {case:?}: the summary shape models no publishedTime, got {summary:?}"
-            );
-            // … and reported, well-formed, by the per-version read.
+            // The publish instant is reported per listing entry …
+            published_time(&summary, &case);
+            // … and is the same reading the per-version read reports.
             let described = description(&router, request, &request.version).await;
             published_time(&described, &case);
+            assert_eq!(
+                summary["publishedTime"], described["publishedTime"],
+                "case {case:?}: the listed instant must be the described one, got {:?} and \
+                 {:?}",
+                summary["publishedTime"], described["publishedTime"]
+            );
         }
     }
 }
@@ -303,7 +308,7 @@ async fn a_summary_agrees_with_the_description_in_every_status_a_version_can_be_
 
         // The members the summary carries are the description's own readings …
         let described = description(&router, &published[0], version).await;
-        for member in ["status", "revision", "origin"] {
+        for member in ["status", "revision", "origin", "publishedTime"] {
             assert_eq!(
                 summary[member], described[member],
                 "case {case:?}: expected the summary's {member:?} to be the described {:?}, \
@@ -363,8 +368,14 @@ async fn a_publish_time_sorted_page_is_ordered_by_the_stored_instant() {
     for summary in &page {
         let case = summary["version"].as_str().unwrap_or_default().to_string();
         assert_modelled_members(summary, &case);
+        let instant = published_time(summary, &case);
         let described = description(&router, &published[0], &case).await;
-        let instant = published_time(&described, &case);
+        assert_eq!(
+            summary["publishedTime"], described["publishedTime"],
+            "case {case:?}: the ordering key the page reports must be the stored instant, \
+             got {:?} and {:?}",
+            summary["publishedTime"], described["publishedTime"]
+        );
         if let Some(previous) = previous {
             assert!(
                 instant <= previous,

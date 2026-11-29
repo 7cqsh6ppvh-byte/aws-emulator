@@ -3,13 +3,16 @@
 //! Which CLASS a read of one network refuses in, driven over HTTP against one running
 //! emulator.
 //!
-//! The rule under test: a read of one network refuses a `networkId` it cannot resolve to a
-//! network of this authenticated account in the PERMISSION class — the modelled
-//! `ForbiddenError` (`@httpError(403)`, from
-//! `smithy_query(query="operation",operation="GetNetwork")`) — whatever the id was or became;
-//! the authentication class (`UnauthorizedError`, `@httpError(401)`) states that credentials
-//! are missing or invalid, which nothing in the path can make true, so no refusal of this
-//! read carries it.
+//! The rule under test: a read of one network resolves the `networkId` against the
+//! caller's own account before it reads anything, so WHICH class it refuses in follows
+//! from what the store can say about that id. An id it cannot PLACE as a network of
+//! this account is the authentication class — the modelled `UnauthorizedError`
+//! (`@httpError(401)`, from `smithy_query(query="operation",operation="GetNetwork")`) —
+//! because the id resolves nowhere in the credential's own scope; a label outside
+//! `NetworkId` altogether and an id this account owned and DELETED are the permission
+//! class, the modelled `ForbiddenError` (`@httpError(403)`): the label, or the resource
+//! behind it, is one these credentials may not be shown. Every refusal states the fixed
+//! sentence for it and discloses neither the id nor whether a network holds it.
 //!
 //! The rows span what the store can answer about an id: one it never minted (over the
 //! `NetworkId` digit space, both published bounds included), one it minted and deleted, and a
@@ -29,11 +32,12 @@ use service_com_amazonaws_wickr_wickradminapi::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The status the model declares for `ForbiddenError` (`@httpError(403)`) — the permission
-/// class every refusal of this read travels in.
+/// class, which the refusal of a label this API rejects and of a resource these credentials
+/// may not be shown travel in.
 const FORBIDDEN_STATUS: u16 = 403;
 
 /// The status the model declares for `UnauthorizedError` (`@httpError(401)`) — the
-/// authentication class, which no refusal of this read may carry.
+/// authentication class, which the refusal of an id this store cannot place travels in.
 const UNAUTHORIZED_STATUS: u16 = 401;
 
 /// One answer as a client sees it: the status, the `x-amzn-errortype` header restJson1
@@ -133,7 +137,7 @@ async fn create_network(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 #[tokio::test]
-async fn every_network_read_refusal_is_the_permission_class() {
+async fn each_network_read_refusal_travels_in_the_class_its_outcome_decides() {
     let router = emulator();
     // A network this store minted and then deleted, so the id can still be placed; and one it
     // keeps, as the control that a resolvable id is reported rather than refused.
@@ -147,70 +151,84 @@ async fn every_network_read_refusal_is_the_permission_class() {
         answer.body
     );
 
-    // (case, the id asked for, the sentence this API states for it)
+    // (case, the id asked for, the sentence this API states for it, the status and the
+    // modelled error shape its outcome decides)
     // The unplaceable rows walk the `NetworkId` space (`@length` 8, `@pattern ^[0-9]{8}$`):
     // both published bounds, a repeated digit, one just below the minted range and one in the
     // middle. The last two rows are the other things an id can be: owned-and-deleted, and a
     // label outside the shape entirely.
-    let cases: Vec<(&str, String, &str)> = vec![
+    let cases: Vec<(&str, String, &str, u16, &str)> = vec![
         (
             "the low bound of the id space",
             "00000000".to_string(),
             ACCESS_DENIED_MESSAGE,
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "the high bound of the id space",
             "99999999".to_string(),
             ACCESS_DENIED_MESSAGE,
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "one digit repeated",
             "77777777".to_string(),
             ACCESS_DENIED_MESSAGE,
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "just below the minted range",
             "09999999".to_string(),
             ACCESS_DENIED_MESSAGE,
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "the middle of the id space",
             "45678901".to_string(),
             ACCESS_DENIED_MESSAGE,
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
-        ("owned and deleted", deleted.clone(), NETWORK_GONE_MESSAGE),
+        (
+            "owned and deleted",
+            deleted.clone(),
+            NETWORK_GONE_MESSAGE,
+            FORBIDDEN_STATUS,
+            "ForbiddenError",
+        ),
         (
             "a label outside the modelled shape",
             "12x".to_string(),
             ACCESS_DENIED_MESSAGE,
+            FORBIDDEN_STATUS,
+            "ForbiddenError",
         ),
     ];
 
-    for (case, network_id, message) in &cases {
+    for (case, network_id, message, status, code) in &cases {
         assert_ne!(
             network_id, &kept,
             "case {case:?}: the refused id must not be the one this store still holds"
         );
         let answer = call(&router, "GET", &format!("/networks/{network_id}"), None).await;
         assert_eq!(
-            answer.status, FORBIDDEN_STATUS,
-            "case {case:?}: expected the permission class {FORBIDDEN_STATUS}, got {} with {}",
+            answer.status, *status,
+            "case {case:?}: expected the class this outcome decides ({status}), got {} with {}",
             answer.status, answer.body
-        );
-        assert_ne!(
-            answer.status, UNAUTHORIZED_STATUS,
-            "case {case:?}: a refusal of this read is never the authentication class, got {}",
-            answer.body
         );
         assert_eq!(
             answer.wire_code(),
-            "ForbiddenError",
-            "case {case:?}: expected the modelled ForbiddenError in the body, got {}",
+            *code,
+            "case {case:?}: expected the modelled {code} in the body, got {}",
             answer.body
         );
         assert_eq!(
-            answer.error_type, "ForbiddenError",
-            "case {case:?}: expected x-amzn-errortype ForbiddenError, got {:?}",
+            answer.error_type, *code,
+            "case {case:?}: expected x-amzn-errortype {code}, got {:?}",
             answer.error_type
         );
         assert_eq!(

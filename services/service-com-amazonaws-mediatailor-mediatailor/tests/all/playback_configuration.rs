@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::{NOT_FOUND_CODE, NOT_FOUND_STATUS, RESOURCE_NOT_FOUND_MESSAGE};
+use service_com_amazonaws_mediatailor_mediatailor::state::DEFAULT_AD_BUFFET_MODE;
 
 /// The region this suite signs for, so the ARNs and endpoint hosts it asserts
 /// are the ones the request's SigV4 credential scope names.
@@ -291,6 +292,36 @@ fn table() -> Vec<(&'static str, Value)> {
 /// documented defaults.
 const NOT_ECHOED_VERBATIM: [&str; 3] = ["Name", "InsertionMode", "DashConfiguration"];
 
+/// The members the READ path reports and the write and the list item do not declare:
+/// the two ad buffet modes, which MediaTailor reports on every read of a
+/// configuration.
+const READ_ONLY_MEMBERS: [&str; 2] = ["LiveAdBuffetMode", "VodAdBuffetMode"];
+
+/// The read body with the two read-path members taken off, so the rest can be compared
+/// with what the write answered — after asserting each is the mode the configuration
+/// holds: the one the request named, or the service default for a request that named
+/// none.
+fn read_body_beside_the_modes(case: &str, request: &Value, body: &Value) -> Value {
+    let mut rest = body.clone();
+    let object = rest
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a read body object, got {body:?}"));
+    for member in READ_ONLY_MEMBERS {
+        let expected = request
+            .get(member)
+            .and_then(Value::as_str)
+            .unwrap_or(DEFAULT_AD_BUFFET_MODE);
+        let reported = object.remove(member);
+        assert_eq!(
+            reported.as_ref().and_then(Value::as_str),
+            Some(expected),
+            "case {case:?}: expected the read to report {member} {expected:?}, got \
+             {reported:?}"
+        );
+    }
+    rest
+}
+
 #[tokio::test]
 async fn put_persists_every_member_and_the_reads_report_it() {
     let emulator = Emulator::new();
@@ -397,7 +428,8 @@ async fn put_persists_every_member_and_the_reads_report_it() {
         }
 
         // The read reports the stored record, byte for byte what the write
-        // answered — not a canned or echoed body.
+        // answered — not a canned or echoed body — beside the two members only the
+        // read path declares.
         let got = emulator.get(&name).await;
         assert_eq!(
             got.status, 200,
@@ -405,7 +437,8 @@ async fn put_persists_every_member_and_the_reads_report_it() {
             got.status, got.body
         );
         assert_eq!(
-            got.body, put.body,
+            read_body_beside_the_modes(case, &request, &got.body),
+            put.body,
             "case {case:?}: expected the read to report the stored record, got {:?}",
             got.body
         );
@@ -432,6 +465,71 @@ async fn put_persists_every_member_and_the_reads_report_it() {
         assert!(
             playback_prefixes.insert(playback.clone()),
             "case {case:?}: two configurations were given the same playback endpoint"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_read_reports_the_ad_buffet_modes_the_configuration_holds() {
+    // RULE: a playback configuration holds an ad buffet mode for live and one for VOD
+    // content, and every read reports both — the mode the write that stored it named,
+    // and the service default for a side the write named nothing for.
+    //
+    // The two members are declared in this service's own model copy, which gives them
+    // no value set, so the tokens below are caller values and not a claim about which
+    // modes AWS publishes. The rows differ along which SIDE the write names and along
+    // the value it names, so neither member can be answered from a constant.
+    let emulator = Emulator::new();
+    let rows: [(&str, Option<&str>, Option<&str>); 4] = [
+        ("neither side named", None, None),
+        ("both sides named", Some("INSERT_ALL"), Some("INSERT_ALL")),
+        ("live named only", Some("INSERT_NONE"), None),
+        (
+            "the two sides named differently",
+            Some("INSERT_NONE"),
+            Some("INSERT_ALL"),
+        ),
+    ];
+
+    for (case, live, vod) in rows {
+        let name = format!("buffet-{}", case.replace(' ', "-"));
+        let mut request = json!({ "Name": &name });
+        if let Some(live) = live {
+            request["LiveAdBuffetMode"] = json!(live);
+        }
+        if let Some(vod) = vod {
+            request["VodAdBuffetMode"] = json!(vod);
+        }
+        let put = emulator.put(&request).await;
+        assert_eq!(
+            put.status, 200,
+            "case {case:?}: expected the write to succeed, got {} {:?}",
+            put.status, put.body
+        );
+
+        let got = emulator.get(&name).await;
+        assert_eq!(
+            got.status, 200,
+            "case {case:?}: expected the read to succeed, got {} {:?}",
+            got.status, got.body
+        );
+        for (member, named) in [("LiveAdBuffetMode", live), ("VodAdBuffetMode", vod)] {
+            let expected = named.unwrap_or(DEFAULT_AD_BUFFET_MODE);
+            assert_eq!(
+                got.get(&format!("/{member}")),
+                &json!(expected),
+                "case {case:?}: expected the read to report {member} {expected:?}, got {:?}",
+                got.get(&format!("/{member}"))
+            );
+        }
+
+        // A second read reports the same stored modes: nothing about them is minted
+        // per call.
+        let again = emulator.get(&name).await;
+        assert_eq!(
+            again.body, got.body,
+            "case {case:?}: expected a second read to report the same record, got {:?}",
+            again.body
         );
     }
 }
@@ -507,7 +605,8 @@ async fn put_under_an_existing_name_updates_it_in_place() {
 
     let got = emulator.get("replaced").await;
     assert_eq!(
-        got.body, second.body,
+        read_body_beside_the_modes("replace", &json!({}), &got.body),
+        second.body,
         "case {:?}: expected the read to report the replacement, got {:?}",
         "replace", got.body
     );
