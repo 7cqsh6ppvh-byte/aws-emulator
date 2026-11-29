@@ -22,8 +22,9 @@
 //!
 //! * a type whose resources carry tags ([`TAGGABLE_ARN_RESOURCES`]), naming a resource
 //!   this service holds — the tags are written, reported or removed;
-//! * such a type naming no resource this service holds — HTTP 404 with the code this
-//!   plane is served with ([`tag_target_not_found`]): address a resource that exists;
+//! * such a type naming no resource this service holds — the modelled
+//!   `ResourceNotFoundException` ([`tagged_resource_not_found`]): address a resource that
+//!   exists;
 //! * another resource type OF THIS SERVICE ([`AGENTCORE_RESOURCE_TYPES`]) — the
 //!   modelled `ValidationException`: that resource takes no tags through this plane, so
 //!   the request is what has to change;
@@ -34,6 +35,20 @@
 //! A resource whose deletion has already been ACCEPTED resolves to nothing either: the
 //! removal is owed by the clock, so a tag written on it would be gone at an instant no
 //! caller chose, and the tags it carried are already on their way out with it.
+//!
+//! ## A NESTED resource the ARN addresses
+//!
+//! The resource part of a `TaggableResourcesArn` is a PATH: one `<type>/<id>` pair
+//! followed by any number of sub-resource pairs
+//! (`([a-z-]+/[^/]+)(?:/[a-z-]+/[^/]+)*`,
+//! `smithy_query(query="shape",shape="TaggableResourcesArn")`). So an ARN that nests a
+//! sub-resource under its parent addresses THE SUB-RESOURCE, and the tag set it is
+//! served against is that sub-resource's own record's — not the parent's, and not a
+//! parent whose id happens to carry slashes. An agent runtime's endpoint is the
+//! sub-resource this service publishes such an ARN for ([`runtime_endpoint_arn`]), and
+//! it carries a tag map of its own ([`AgentRuntimeEndpointRecord`]), so the two tag sets
+//! are independent: a write against the runtime's ARN leaves every endpoint's alone, and
+//! a write against an endpoint's ARN leaves the runtime's alone.
 
 use super::*;
 use crate::ops::types::ServiceQuotaExceededException;
@@ -92,25 +107,25 @@ pub enum TagTarget {
 }
 
 /// The not-found answer the tag plane serves for a `resourceArn` it resolves no
-/// resource of this account for: HTTP 404 with the error code `NotFoundException` and
-/// the sentence "Resource was not found".
+/// resource of this account for: the shape every one of the three operations declares
+/// for a resource that does not exist (`ResourceNotFoundException`, HTTP 404 —
+/// `smithy_query(query="operation",operation="ListTagsForResource,TagResource,UntagResource")`),
+/// so a client branching on the modelled exception catches it as that error.
 ///
-/// The code is the one this service's tag plane is SERVED with, which is not a shape
-/// its model declares for these operations (they list `ResourceNotFoundException`), so
-/// it is answered through the crate's own error channel rather than renamed to a
-/// modelled shape: the code is what a client branches on. The sentence has no variable
-/// part — the ARN is the caller's own value and the remedy, address a resource that
-/// exists, does not depend on it — so one answer covers every ARN this plane resolves
-/// nothing for, whichever of the three operations asked. It is NOT the sentence the
-/// resource-policy plane of this service answers for an unresolvable ARN
-/// ([`resource_arn_not_found`]): the two planes are served by different components and
-/// word it differently.
-pub fn tag_target_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::not_found(TAGGED_RESOURCE_NOT_FOUND)
+/// The sentence has no variable part — the ARN is the caller's own value and the
+/// remedy, address a resource that exists, does not depend on it — so one answer covers
+/// every ARN this plane resolves nothing for, whichever of the three operations asked.
+/// It is NOT the sentence the resource-policy plane of this service answers for an
+/// unresolvable ARN ([`resource_arn_not_found`]): the two planes are served by
+/// different components and word it differently.
+pub fn tagged_resource_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(TAGGED_RESOURCE_NOT_FOUND.to_string()),
+    }
 }
 
 /// How the tag plane words an ARN it resolves no resource for (see
-/// [`tag_target_not_found`]).
+/// [`tagged_resource_not_found`]).
 pub const TAGGED_RESOURCE_NOT_FOUND: &str = "Resource was not found";
 
 /// The modelled validation error for a `resourceArn` that names a resource of this
@@ -143,17 +158,37 @@ pub fn tag_quota_exceeded(merged: usize) -> ServiceQuotaExceededException {
     }
 }
 
+/// The agent-runtime ENDPOINT a resource path nests, read off the id part of a
+/// `runtime/<...>` resource path: the runtime's id and the endpoint's name, for the one
+/// nested form this family publishes
+/// (`runtime/{agentRuntimeId}/runtime-endpoint/{endpointName}` —
+/// [`runtime_endpoint_arn`], `AgentRuntimeEndpointArn`).
+///
+/// `None` for an id part that nests nothing (the runtime itself) or nests something
+/// else: a path of a form this service publishes no resource under names no resource,
+/// so it resolves to nothing rather than to the runtime that happens to lead it.
+pub fn nested_runtime_endpoint(resource_id: &str) -> Option<(&str, &str)> {
+    let (agent_runtime_id, nested) = resource_id.split_once('/')?;
+    let (nested_type, endpoint_name) = nested.split_once('/')?;
+    (nested_type == RUNTIME_ENDPOINT_ARN_RESOURCE
+        && !agent_runtime_id.is_empty()
+        && !endpoint_name.is_empty()
+        && !endpoint_name.contains('/'))
+    .then_some((agent_runtime_id, endpoint_name))
+}
+
 impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
     /// What `resource_arn` resolves to for the tag plane: the key the resource's tag
     /// set is reached under, or which refusal the ARN earns (see the module docs and
     /// [`TagTarget`]).
     ///
-    /// The ARN is resolved rather than parsed loosely: the resource part names the type
-    /// and the id, and the whole ARN must be the one this service publishes for that
-    /// resource in the Region the request was signed for ([`runtime_arn`] /
-    /// [`gateway_arn`] / [`browser_arn`] / [`browser_profile_arn`] /
-    /// [`code_interpreter_arn`]), so a partition, account or Region that is not this
-    /// emulator's names no resource here.
+    /// The ARN is resolved rather than parsed loosely: the resource part is the PATH it
+    /// carries, whose leading pair names the family and whose further pairs nest a
+    /// sub-resource of it (see the module docs), and the whole ARN must be the one this
+    /// service publishes for that resource in the Region the request was signed for
+    /// ([`runtime_arn`] / [`runtime_endpoint_arn`] / [`gateway_arn`] / [`browser_arn`] /
+    /// [`browser_profile_arn`] / [`code_interpreter_arn`]), so a partition, account or
+    /// Region that is not this emulator's names no resource here.
     pub fn tag_target(&self, region: &str, resource_arn: &str) -> TagTarget {
         let Some((_, resource)) = resource_arn.rsplit_once(':') else {
             return TagTarget::Unrecognized;
@@ -171,11 +206,24 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         // A resource the clock already owes a removal is on its way out, so the tag
         // plane resolves it no more than a resource that is gone.
         let published = match resource_type {
-            POLICY_TARGET_RUNTIME => self
-                .agent_runtimes
-                .get(resource_id)
-                .filter(|record| !record.is_deleting())
-                .map(|_| runtime_arn(region, resource_id)),
+            POLICY_TARGET_RUNTIME => match nested_runtime_endpoint(resource_id) {
+                // The ARN nests an endpoint under its runtime, so what it addresses is
+                // that endpoint: it resolves only when the runtime still holds an
+                // endpoint of that name.
+                Some((agent_runtime_id, endpoint_name)) => self
+                    .agent_runtimes
+                    .get(agent_runtime_id)
+                    .filter(|record| !record.is_deleting())
+                    .and_then(|record| record.endpoints.get(endpoint_name))
+                    .map(|endpoint| {
+                        runtime_endpoint_arn(region, agent_runtime_id, &endpoint.endpoint_name)
+                    }),
+                None => self
+                    .agent_runtimes
+                    .get(resource_id)
+                    .filter(|record| !record.is_deleting())
+                    .map(|_| runtime_arn(region, resource_id)),
+            },
             POLICY_TARGET_GATEWAY => self
                 .gateways
                 .get(resource_id)
@@ -206,10 +254,20 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
 
     /// The tag set the resource `target` names carries, as the record that resource
     /// lives on holds it.
+    ///
+    /// `target` is the resource PATH the ARN carried, so a nested sub-resource reaches
+    /// its OWN map rather than its parent's (see the module docs).
     pub fn resource_tags(&self, target: &str) -> Option<&BTreeMap<String, String>> {
         let (resource_type, resource_id) = target.split_once('/')?;
         match resource_type {
-            POLICY_TARGET_RUNTIME => self.agent_runtimes.get(resource_id).map(|r| &r.tags),
+            POLICY_TARGET_RUNTIME => match nested_runtime_endpoint(resource_id) {
+                Some((agent_runtime_id, endpoint_name)) => self
+                    .agent_runtimes
+                    .get(agent_runtime_id)
+                    .and_then(|record| record.endpoints.get(endpoint_name))
+                    .map(|endpoint| &endpoint.tags),
+                None => self.agent_runtimes.get(resource_id).map(|r| &r.tags),
+            },
             POLICY_TARGET_GATEWAY => self.gateways.get(resource_id).map(|r| &r.tags),
             BROWSER_ARN_RESOURCE => self.browsers.get(resource_id).map(|r| &r.tags),
             BROWSER_PROFILE_ARN_RESOURCE => self.browser_profiles.get(resource_id).map(|r| &r.tags),
@@ -220,11 +278,19 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
 
     /// The tag set the resource `target` names carries, to write: the one map the
     /// resource's own record holds, so a tag write and every read of that resource see
-    /// one tag set.
+    /// one tag set. A nested sub-resource is written on its own map, which leaves its
+    /// parent's alone (see the module docs).
     pub fn resource_tags_mut(&mut self, target: &str) -> Option<&mut BTreeMap<String, String>> {
         let (resource_type, resource_id) = target.split_once('/')?;
         match resource_type {
-            POLICY_TARGET_RUNTIME => self.agent_runtimes.get_mut(resource_id).map(|r| &mut r.tags),
+            POLICY_TARGET_RUNTIME => match nested_runtime_endpoint(resource_id) {
+                Some((agent_runtime_id, endpoint_name)) => self
+                    .agent_runtimes
+                    .get_mut(agent_runtime_id)
+                    .and_then(|record| record.endpoints.get_mut(endpoint_name))
+                    .map(|endpoint| &mut endpoint.tags),
+                None => self.agent_runtimes.get_mut(resource_id).map(|r| &mut r.tags),
+            },
             POLICY_TARGET_GATEWAY => self.gateways.get_mut(resource_id).map(|r| &mut r.tags),
             BROWSER_ARN_RESOURCE => self.browsers.get_mut(resource_id).map(|r| &mut r.tags),
             BROWSER_PROFILE_ARN_RESOURCE => {

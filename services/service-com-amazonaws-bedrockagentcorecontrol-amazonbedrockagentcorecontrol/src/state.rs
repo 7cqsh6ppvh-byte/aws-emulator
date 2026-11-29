@@ -3867,6 +3867,11 @@ pub fn runtime_arn(region: &str, agent_runtime_id: &str) -> String {
     ::engine::emulator_arn(ARN_SERVICE, region, &format!("runtime/{agent_runtime_id}"))
 }
 
+/// The ARN resource type an agent runtime's ENDPOINT is nested under its runtime
+/// as, the sub-resource segment [`runtime_endpoint_arn`] publishes
+/// (`AgentRuntimeEndpointArn`).
+pub const RUNTIME_ENDPOINT_ARN_RESOURCE: &str = "runtime-endpoint";
+
 /// `arn:aws:bedrock-agentcore:{region}:{account}:runtime/{agentRuntimeId}/runtime-endpoint/{name}`
 /// — `AgentRuntimeEndpointArn`'s pattern, which nests the endpoint under the
 /// runtime that holds it and ends in the endpoint's name.
@@ -3874,7 +3879,10 @@ pub fn runtime_endpoint_arn(region: &str, agent_runtime_id: &str, endpoint_name:
     ::engine::emulator_arn(
         ARN_SERVICE,
         region,
-        &format!("runtime/{agent_runtime_id}/runtime-endpoint/{endpoint_name}"),
+        &format!(
+            "{POLICY_TARGET_RUNTIME}/{agent_runtime_id}/{RUNTIME_ENDPOINT_ARN_RESOURCE}/\
+             {endpoint_name}"
+        ),
     )
 }
 

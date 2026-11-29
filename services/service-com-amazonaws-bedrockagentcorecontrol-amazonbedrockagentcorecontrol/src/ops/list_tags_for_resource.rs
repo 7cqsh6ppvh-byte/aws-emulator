@@ -169,7 +169,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `TagResource`).
         let target = match store.tag_target(&region, &input.resource_arn) {
             crate::state::TagTarget::Resolved(target) => target,
-            crate::state::TagTarget::Absent => return Err(crate::state::tag_target_not_found()),
+            crate::state::TagTarget::Absent => {
+                return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
+                    crate::state::tagged_resource_not_found(),
+                )
+                .into())
+            }
             crate::state::TagTarget::OutOfScope => {
                 return Err(ListTagsForResourceErrorModeled::ValidationException(
                     crate::state::tagging_unsupported_type(),
@@ -194,7 +199,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect::<::std::collections::HashMap<String, String>>()
             })
-            .ok_or_else(crate::state::tag_target_not_found)?;
+            .ok_or_else(|| {
+                ListTagsForResourceErrorModeled::ResourceNotFoundException(
+                    crate::state::tagged_resource_not_found(),
+                )
+            })?;
 
         Ok(ListTagsForResourceOutput { tags: Some(tags) })
     }

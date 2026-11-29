@@ -356,6 +356,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the endpoint that tracks the runtime's newest published version, which
             // this create publishes as version 1. Every endpoint BESIDE it is a
             // `CreateAgentRuntimeEndpoint` call of the caller's.
+            let tags = crate::state::sorted_map(input.tags);
             let default_endpoint = crate::state::managed_default_endpoint(
                 &region,
                 &agent_runtime_id,
@@ -365,6 +366,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     now,
                 ),
                 &version,
+                // The endpoint this create establishes carries the tag set the create
+                // carried: one call established both, so the endpoint's own map starts
+                // as a snapshot of the runtime's, and later tag writes against either
+                // ARN are served against that resource's own map alone.
+                tags.clone(),
                 now,
             );
             let record = crate::state::AgentRuntimeRecord {
@@ -381,7 +387,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )]
                 .into_iter()
                 .collect(),
-                tags: crate::state::sorted_map(input.tags),
+                tags,
                 workload_identity_details: output.workload_identity_details.clone(),
                 // Nobody has deleted this runtime, so the clock owes no removal.
                 removal_due_at: None,

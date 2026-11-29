@@ -42,15 +42,16 @@ const REGION: &str = "us-east-1";
 const KEY_ID: &str = "AKIDEXAMPLE";
 
 /// How every tag operation words a `resourceArn` of a taggable type that names no
-/// resource this account holds (`crate::state::tag_target_not_found`). It is not the
+/// resource this account holds (`crate::state::tagged_resource_not_found`). It is not the
 /// sentence the resource-policy plane of this service answers for an unresolvable ARN:
 /// the two planes word it differently.
 const RESOURCE_MISSING: &str = "Resource was not found";
 
 /// The error code this service's tag plane is served with for an ARN it resolves no
-/// resource for. It is NOT `ResourceNotFoundException`, the shape the operations' model
-/// lists: the code a client branches on is the one the service answers.
-const NOT_FOUND_CODE: &str = "NotFoundException";
+/// resource for: the shape every one of the three operations declares for a resource that
+/// does not exist (`smithy_query(query="operation",operation="ListTagsForResource")`), so
+/// a client branching on the modelled exception catches it as that error.
+const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
 
 /// How every tag operation words a `resourceArn` whose resource type this plane does not
 /// tag: the member's own refusal, in the shape this service reports one refused member in

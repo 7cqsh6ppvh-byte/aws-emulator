@@ -178,7 +178,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service addresses nothing of this account.
         let target = match store.tag_target(&region, &input.resource_arn) {
             crate::state::TagTarget::Resolved(target) => target,
-            crate::state::TagTarget::Absent => return Err(crate::state::tag_target_not_found()),
+            crate::state::TagTarget::Absent => {
+                return Err(TagResourceErrorModeled::ResourceNotFoundException(
+                    crate::state::tagged_resource_not_found(),
+                )
+                .into())
+            }
             crate::state::TagTarget::OutOfScope => {
                 return Err(TagResourceErrorModeled::ValidationException(
                     crate::state::tagging_unsupported_type(),
@@ -198,7 +203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let submitted = crate::state::sorted_map(Some(input.tags));
         let Some(held) = store.resource_tags_mut(&target) else {
-            return Err(crate::state::tag_target_not_found());
+            return Err(TagResourceErrorModeled::ResourceNotFoundException(
+                crate::state::tagged_resource_not_found(),
+            )
+            .into());
         };
         // The set a resource carries is bounded, so a caller looping on tag writes meets
         // the modelled quota instead of a tag set no read can report. Counted on the

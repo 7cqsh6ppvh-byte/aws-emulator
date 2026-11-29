@@ -22,6 +22,12 @@
 //! BY the create (or BY the publish), so it is ready exactly when the version it fronts
 //! is, rather than one further span later as a caller's own create is
 //! ([`AGENT_RUNTIME_ENDPOINT_SETTLE_DELAY`]).
+//!
+//! Its TAGS are the runtime's as the create carried them: the endpoint is established by
+//! that one call, so the tag set it is created holding is the one the request supplied,
+//! and it is the endpoint's own from then on — a later tag write against the runtime's
+//! ARN is served against the runtime's map and leaves this one exactly as the create
+//! left it (`crate::state::tags`).
 
 use super::*;
 
@@ -46,8 +52,8 @@ pub const AGENT_RUNTIME_HAS_ENDPOINTS: &str =
     "This agent has endpoints that must be deleted before the agent can be removed.";
 
 /// The service-managed endpoint record a runtime is created with: the reserved name, the
-/// ARN that name gives it under its runtime, and the newest published `version` as the
-/// version it tracks.
+/// ARN that name gives it under its runtime, the newest published `version` as the
+/// version it tracks, and `tags` — the set the create that established it carried.
 ///
 /// `endpoint_id` is minted by the store exactly as a caller-created endpoint's is, so one
 /// endpoint is never two kinds of resource.
@@ -56,6 +62,7 @@ pub fn managed_default_endpoint(
     agent_runtime_id: &str,
     endpoint_id: String,
     version: &AgentRuntimeVersionRecord,
+    tags: BTreeMap<String, String>,
     now: SystemTime,
 ) -> AgentRuntimeEndpointRecord {
     AgentRuntimeEndpointRecord {
@@ -74,8 +81,9 @@ pub fn managed_default_endpoint(
         // Established BY the create of the version it fronts, so its transition is that
         // version's: ready when the runtime is, and transient until then.
         settles_at: version.settles_at,
-        // A caller that named no endpoint tagged none either.
-        tags: BTreeMap::new(),
+        // Established BY the create of the runtime, so the tags it holds are the ones
+        // that create carried — its own set from then on (see the module docs).
+        tags,
         failure_reason: None,
     }
 }
