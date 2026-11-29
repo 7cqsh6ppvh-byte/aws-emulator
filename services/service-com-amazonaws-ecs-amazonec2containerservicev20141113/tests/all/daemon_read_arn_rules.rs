@@ -820,12 +820,13 @@ async fn a_daemon_read_reports_an_entry_whose_daemon_this_account_does_not_hold_
 
         // The rows differ along HOW MUCH of the identifier this account holds nothing under:
         // only the id, the daemon the cluster does not hold, a daemon name the held daemon's
-        // name is a prefix of, a cluster of this account that holds no daemon at all, and a
-        // cluster that was never created. Every one of them is a well-formed ARN, so every one
-        // of them is a usable identifier that simply resolves to nothing: the read answers HTTP
-        // 200 and reports it on the modelled per-entry `failures` channel, whether such an entry
-        // comes alone or beside an entry that does resolve.
-        let rows: [(&str, String); 5] = [
+        // name is a prefix of, a cluster of this account that holds no daemon at all, a
+        // cluster that was never created, and a cluster whose name differs from the held one
+        // only in case (so it is another cluster). Every one of them is a well-formed ARN, so
+        // every one of them is a usable identifier that simply resolves to nothing: the read
+        // answers HTTP 200 and reports it on the modelled per-entry `failures` channel,
+        // whether such an entry comes alone or beside an entry that does resolve.
+        let rows: [(&str, String); 6] = [
             (
                 "an id this store holds nothing under",
                 below_daemon(
@@ -850,6 +851,15 @@ async fn a_daemon_read_reports_an_entry_whose_daemon_this_account_does_not_hold_
             (
                 "a cluster this account never created",
                 below_daemon(resource_type, "daemon-nowhere", "agents", &sequence_id(1)),
+            ),
+            (
+                "a cluster whose name differs from the held one only in case",
+                below_daemon(
+                    resource_type,
+                    &CLUSTER.to_uppercase(),
+                    "agents",
+                    &sequence_id(1),
+                ),
             ),
         ];
         for (row, entry) in rows {

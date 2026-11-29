@@ -5,15 +5,15 @@
 //!
 //! The rule under test: a call that leaves a cluster coming up or being modified owes it a
 //! move back into service, and the emulator owes that move within its own span
-//! (`state::STATUS_SETTLE_DELAY`) — so the FIRST `DescribeClusters` a client issues after
-//! the call reports the cluster settled, with the node count the call asked for serving
-//! requests. No case polls: each leg below is driven by exactly ONE read, which is what a
-//! client whose look-again interval is far longer than the emulator's span gets charged for
-//! otherwise.
+//! (`state::STATUS_SETTLE_DELAY`) — so a client that LOOKS AGAIN until the cluster reports
+//! `available` sees the node count the call asked for serving requests, every leg of a
+//! scaling round trip. Each leg waits for that CONDITION rather than for a fixed time, so
+//! what is asserted does not depend on how fast or how loaded the host is.
 //!
-//! Nothing settles EARLY for that: the call that starts the move still answers with the
-//! transient status, and a second modification inside the span still meets the state error
-//! that status causes. Both are asserted below.
+//! Nothing settles EARLY for that, and no read waits the move out: the call that starts the
+//! move answers with the transient status, a read taken straight afterwards reports that
+//! same status, and a second modification inside the span still meets the state error that
+//! status causes. All three are asserted below.
 //!
 //! Every case drives `POST /` with `X-Amz-Target: AmazonDAXV3.<Operation>` through the same
 //! `MultiServiceRouter` the production router builds, so what is asserted is the HTTP
@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_dax_amazondaxv3::state;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::dax_account_network::{call, emulator, error_code};
+use crate::dax_account_network::{call, cluster_in_status, emulator, error_code};
 
 /// A role ARN to pass as the required `IamRoleArn`.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/DAXRole";
@@ -44,19 +44,16 @@ fn create_cluster_body(name: &str, replication_factor: i64) -> Value {
     })
 }
 
-/// ONE `DescribeClusters` for `name` — never a poll loop — and the cluster it reports.
-async fn read_once(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
-    let (status, body) = call(
-        router,
-        "DescribeClusters",
-        json!({ "ClusterNames": [name] }),
-    )
-    .await;
+/// The cluster `name` as `DescribeClusters` reports it once the move it is owed has been
+/// made: looked for in a loop ([`cluster_in_status`]) rather than waited out.
+async fn read_settled(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
+    let cluster = cluster_in_status(router, name, state::CLUSTER_AVAILABLE).await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: DescribeClusters {name:?} got {status} {body:?}"
+        cluster["Status"],
+        json!(state::CLUSTER_AVAILABLE),
+        "case {case:?}: expected {name:?} settled, got {cluster:?}"
     );
-    body["Clusters"][0].clone()
+    cluster
 }
 
 /// The `NodeId`s a cluster view reports.
@@ -78,8 +75,7 @@ fn assert_in_service(case: &str, leg: &str, cluster: &Value, nodes: i64) {
     assert_eq!(
         cluster["Status"],
         json!(state::CLUSTER_AVAILABLE),
-        "case {case:?} leg {leg:?}: the first read after the call must report the settled \
-         cluster, got {cluster:?}"
+        "case {case:?} leg {leg:?}: expected the settled cluster, got {cluster:?}"
     );
     assert_eq!(
         cluster["TotalNodes"],
@@ -135,9 +131,9 @@ async fn scale(router: &MultiServiceRouter, case: &str, name: &str, from: i64, t
 
 // ---------------------------------------------------------------------------
 // Rule: the move a create or a scaling call owes a cluster — `creating`/`modifying` back
-// to `available`, with the nodes it asked for serving requests — has fallen due by the
-// time the FIRST `DescribeClusters` after the call answers, so a client observes the end
-// state of every leg with one read instead of a whole polling interval.
+// to `available`, with the nodes it asked for serving requests — falls due within the
+// span the emulator owes it over, so a client that looks again until the cluster reports
+// `available` observes the end state of every leg.
 // Source: `IncreaseReplicationFactor` ("Adds one or more nodes to a DAX cluster"),
 // `DecreaseReplicationFactor` ("Removes one or more nodes from a DAX cluster") and
 // `Cluster$ActiveNodes` ("The number of nodes in the cluster that are active", i.e.
@@ -145,7 +141,7 @@ async fn scale(router: &MultiServiceRouter, case: &str, name: &str, from: i64, t
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_scaling_round_trip_completes_with_one_read_per_leg() {
+async fn a_scaling_round_trip_completes_on_every_leg() {
     let router = emulator();
 
     // Rows differ along what the rule generalises over: the node count each leg lands on,
@@ -169,13 +165,13 @@ async fn a_scaling_round_trip_completes_with_one_read_per_leg() {
             json!(state::CLUSTER_CREATING),
             "case {case:?}: the create answers the transient status, got {body:?}"
         );
-        let cluster = read_once(&router, case, name).await;
+        let cluster = read_settled(&router, case, name).await;
         assert_in_service(case, "create", &cluster, created);
 
         let mut held = created;
         for &wanted in &factors[1..] {
             let leg = scale(&router, case, name, held, wanted).await;
-            let cluster = read_once(&router, case, name).await;
+            let cluster = read_settled(&router, case, name).await;
             assert_in_service(case, &leg, &cluster, wanted);
             held = wanted;
         }
@@ -191,7 +187,7 @@ async fn a_scaling_round_trip_completes_with_one_read_per_leg() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_named_shrink_and_an_unnamed_read_complete_with_one_read_too() {
+async fn a_named_shrink_and_an_unnamed_read_complete_too() {
     let router = emulator();
     let case = "named-shrink";
     let name = "named-shrink";
@@ -201,6 +197,7 @@ async fn a_named_shrink_and_an_unnamed_read_complete_with_one_read_too() {
 
     // The create's own leg, read back WITHOUT naming the cluster: a read that reports every
     // cluster it holds is owed the same move.
+    read_settled(&router, case, name).await;
     let (status, body) = call(&router, "DescribeClusters", json!({})).await;
     assert_eq!(status, 200, "case {case:?}: DescribeClusters got {status} {body:?}");
     let clusters = body["Clusters"].as_array().expect("Clusters is a list");
@@ -212,7 +209,7 @@ async fn a_named_shrink_and_an_unnamed_read_complete_with_one_read_too() {
     assert_in_service(case, "create, unnamed read", &clusters[0], 1);
 
     let leg = scale(&router, case, name, 1, 3).await;
-    let grown = read_once(&router, case, name).await;
+    let grown = read_settled(&router, case, name).await;
     assert_in_service(case, &leg, &grown, 3);
     let grown_ids = node_ids(&grown);
 
@@ -238,7 +235,7 @@ async fn a_named_shrink_and_an_unnamed_read_complete_with_one_read_too() {
         "case {case:?}: the node being given up is named until it is gone, got {body:?}"
     );
 
-    let shrunk = read_once(&router, case, name).await;
+    let shrunk = read_settled(&router, case, name).await;
     assert_in_service(case, "3 -> 2, named", &shrunk, 2);
     assert!(
         !node_ids(&shrunk).contains(&giving_up),
@@ -247,10 +244,11 @@ async fn a_named_shrink_and_an_unnamed_read_complete_with_one_read_too() {
 }
 
 // ---------------------------------------------------------------------------
-// Rule: nothing settles EARLY to achieve the above. The span a move is owed over is still
-// non-zero, so the call that starts it answers the transient status, and a modification
-// made inside that span — before any read has answered — is still refused with
-// `InvalidClusterStateFault`, leaving the store alone.
+// Rule: nothing settles EARLY to achieve the above, and no read waits a move out. The
+// span a move is owed over is non-zero, so the call that starts it answers the transient
+// status, a read taken straight afterwards reports that same status, and a modification
+// made inside that span is refused with `InvalidClusterStateFault`, leaving the store
+// alone.
 // Source: `InvalidClusterStateFault` ("The requested DAX cluster is not in the available
 // state") and `IncreaseReplicationFactor`/`UpdateCluster`, which act on an available
 // cluster.
@@ -273,11 +271,27 @@ async fn a_modification_inside_the_owed_span_is_still_refused() {
         let (status, body) = call(&router, "CreateCluster", create_cluster_body(&name, 2)).await;
         assert_eq!(status, 200, "case {case:?}: CreateCluster got {status} {body:?}");
         if expected == state::CLUSTER_MODIFYING {
-            // Settle the create with the one read it needs, then start a scaling call.
-            let cluster = read_once(&router, case, &name).await;
+            // Settle the create, then start the scaling call whose own span the
+            // modifications below land inside.
+            let cluster = read_settled(&router, case, &name).await;
             assert_in_service(case, "create", &cluster, 2);
             scale(&router, case, &name, 2, 3).await;
         }
+
+        // The read a client takes straight after the call reports the cluster AS IT STANDS:
+        // the transient status the call answered with, never the end of the move.
+        let (status, body) = call(
+            &router,
+            "DescribeClusters",
+            json!({ "ClusterNames": [name.clone()] }),
+        )
+        .await;
+        assert_eq!(
+            (status, &body["Clusters"][0]["Status"]),
+            (200, &json!(expected)),
+            "case {case:?}: a read inside the owed span reports the transient status, \
+             got {status} {body:?}"
+        );
 
         for operation in ["IncreaseReplicationFactor", "UpdateCluster"] {
             let mut request = json!({ "ClusterName": name.clone() });
@@ -301,7 +315,7 @@ async fn a_modification_inside_the_owed_span_is_still_refused() {
 
         // The refused modifications changed nothing: the cluster settles into the node
         // count the accepted calls asked for.
-        let settled = read_once(&router, case, &name).await;
+        let settled = read_settled(&router, case, &name).await;
         let nodes = if expected == state::CLUSTER_MODIFYING { 3 } else { 2 };
         assert_in_service(case, "after the refusals", &settled, nodes);
     }

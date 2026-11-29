@@ -180,12 +180,12 @@ pub const MAX_TAG_VALUE_LEN: usize = 256;
 /// How long after the starting call a clock-owed cluster status move becomes due
 /// (`creating`/`modifying` -> `available`, `deleting` -> gone). The emulator picks this
 /// span; AWS takes minutes. It is deliberately non-zero, so the call that starts a move
-/// answers with the transient status the live service answers with, and a request made
-/// inside the span meets the state errors that status causes — a second modification of a
-/// cluster still coming up is refused — and short enough that nothing waits on it for
-/// long: a read that lands inside the span answers once the move has fallen due
-/// ([`ComAmazonawsDaxAmazondaxv3State::in_service_owed`]) rather than charging the caller
-/// a whole polling interval for it.
+/// answers with the transient status the live service answers with, the read a client
+/// takes straight afterwards reports that same status
+/// ([`ComAmazonawsDaxAmazondaxv3State::settle_due`] materialises only what the clock has
+/// ALREADY made due, and no read waits for what is still owed), and a request made inside
+/// the span meets the state errors that status causes — a second modification of a cluster
+/// still coming up is refused — and short enough that nothing waits on it for long.
 pub const STATUS_SETTLE_DELAY: Duration = Duration::from_secs(3);
 
 /// The Availability Zone suffixes nodes are spread over when neither the request nor the
@@ -1003,34 +1003,6 @@ impl ComAmazonawsDaxAmazondaxv3State {
             return;
         };
         self.events.retain(|event| event.date >= cutoff);
-    }
-
-    /// How long this service still owes a cluster its move back INTO SERVICE
-    /// (`creating`/`modifying` -> `available`, [`STATUS_SETTLE_DELAY`] after the call that
-    /// started it) at `now` — the longest remaining span among the clusters `named`, or
-    /// among every stored cluster when a read names none. `None` when it owes none of them
-    /// anything.
-    ///
-    /// That move is what makes a cluster, or the nodes a scaling call asked for, serve
-    /// requests at all — `ActiveNodes` counts the nodes "capable of serving requests"
-    /// (`Cluster$ActiveNodes`) — so it is the one a client blocks on, with a poller whose
-    /// interval is far longer than the span this emulator compresses the transition into.
-    /// [`crate::ops::describe_clusters`] answers once this is no longer owed, so the first
-    /// poll a client sends after the call observes the settled cluster rather than waiting
-    /// out its whole polling interval for a transition already a fraction of a second away.
-    /// A cluster being deleted is reported as it stands — "If the cluster is in the DELETING
-    /// state, only cluster level information will be displayed" (`DescribeClusters`) — it has
-    /// already served requests, so nothing is gated on it.
-    pub fn in_service_owed(&self, named: &[String], now: SystemTime) -> Option<Duration> {
-        self.clusters
-            .iter()
-            .filter(|(name, _)| named.is_empty() || named.contains(name))
-            .filter(|(_, cluster)| {
-                cluster.status == CLUSTER_CREATING || cluster.status == CLUSTER_MODIFYING
-            })
-            .filter_map(|(_, cluster)| cluster.settles_at?.duration_since(now).ok())
-            .filter(|left| !left.is_zero())
-            .max()
     }
 
     /// Apply every cluster status move the clock has already made due as of `now`:

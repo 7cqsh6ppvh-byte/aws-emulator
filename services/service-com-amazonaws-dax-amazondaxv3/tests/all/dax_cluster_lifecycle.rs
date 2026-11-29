@@ -196,27 +196,23 @@ async fn the_cluster_lifecycle_round_trips_through_persisted_state() {
         "node ids must be distinct, got {created_nodes:?}"
     );
 
-    // 3. The first DescribeClusters after the create answers once the move into service
-    //    the emulator owes the cluster has fallen due, so the read reports the settled
-    //    cluster rather than charging the caller a polling interval for it (the rule
-    //    `crate::dax_replication_factor_round_trip` spans).
+    // 3. A DescribeClusters taken straight after the create reports the cluster AS IT
+    //    STANDS: still coming up, with the cluster-level figures reported and node-level
+    //    detail withheld ("If the cluster is in the CREATING state, only cluster level
+    //    information will be displayed until all of the nodes are successfully
+    //    provisioned") — the rule `crate::dax_transient_status_is_readable` spans.
     let (status, described) = call(&router, "DescribeClusters", json!({})).await;
     assert_eq!(status, 200, "DescribeClusters: got {described:?}");
-    let settled = &described["Clusters"][0];
+    let coming_up = &described["Clusters"][0];
     assert_eq!(
-        settled["TotalNodes"],
+        coming_up["TotalNodes"],
         json!(3),
-        "TotalNodes is cluster-level and stays reported, got {settled:?}"
+        "TotalNodes is cluster-level and stays reported, got {coming_up:?}"
     );
     assert_eq!(
-        settled["Status"],
-        json!(state::CLUSTER_AVAILABLE),
-        "the first read after the create reports the settled cluster, got {settled:?}"
-    );
-    assert_eq!(
-        node_ids(settled),
-        created_nodes,
-        "the settled cluster reports the stored nodes, got {settled:?}"
+        coming_up["Status"],
+        json!(state::CLUSTER_CREATING),
+        "a read inside the create's span reports the cluster coming up, got {coming_up:?}"
     );
 
     // 4. The clock settles it: available, with every node and its endpoint.

@@ -9,12 +9,11 @@
 //!
 //! It reports; the only thing it writes is the cluster status move the CLOCK has
 //! already made due (`crate::state::ComAmazonawsDaxAmazondaxv3State::settle_due`), which
-//! was owed at the same instant whether or not anybody called. A read that lands INSIDE
-//! the span a cluster is still owed its move into service over answers once that move has
-//! fallen due — never later than one `crate::state::STATUS_SETTLE_DELAY`, and never by
-//! settling anything early — so the client polling this operation after a create or a
-//! scaling call observes the end state instead of waiting out its whole polling interval
-//! (`crate::state::ComAmazonawsDaxAmazondaxv3State::in_service_owed`).
+//! was owed at the same instant whether or not anybody called. It waits for nothing: a
+//! read that lands INSIDE the span a cluster is still owed its move into service over
+//! answers with the cluster as it stands at that instant — the non-terminal status the
+//! call that started the move answered with — which is how a client discovers a
+//! transition at all, and what makes the state faults such a status causes reachable.
 //!
 //! ## Shape of an operation
 //!
@@ -167,7 +166,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::store(&*self.engine, Self::NAME)?;
-        let mut now = ::std::time::SystemTime::now();
+        let now = ::std::time::SystemTime::now();
 
         // "The value for MaxResults must be between 20 and 100" (`MaxResults`).
         if let Some(max_results) = input.max_results {
@@ -205,20 +204,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|name| name.to_lowercase())
             .collect();
 
-        // How much of its move INTO SERVICE a cluster this read reports is still owed when
-        // this poll lands (`crate::state::ComAmazonawsDaxAmazondaxv3State::in_service_owed`).
-        // The store guard is dropped with the block, so nothing is held while this request
-        // waits below.
-        let owed = {
-            let mut store = state.lock();
-            store.settle_due(now);
-            store.in_service_owed(&requested, now)
-        };
-        if let Some(left) = owed {
-            ::tokio::time::sleep(left.min(crate::state::STATUS_SETTLE_DELAY)).await;
-            now = ::std::time::SystemTime::now();
-        }
-
+        // The clusters are reported AS THEY STAND at this instant: the only move made
+        // first is one the clock had already made due by `now`, which was owed whether or
+        // not anybody called ([`crate::state::ComAmazonawsDaxAmazondaxv3State::settle_due`]).
+        // A move that is still owed is left owed — this read waits for nothing — so a
+        // cluster inside its span is reported in the non-terminal status it is in.
         let mut store = state.lock();
         store.settle_due(now);
 

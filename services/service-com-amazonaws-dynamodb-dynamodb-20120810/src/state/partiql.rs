@@ -4545,97 +4545,107 @@ pub const OVERLAPPING_RANGE_KEY_MESSAGE: &str =
 /// ([`OVERLAPPING_RANGE_KEY_MESSAGE`]) rather than planning one of the branches and
 /// filtering the rest, which would report rows from a plan the service never ran.
 ///
-/// What NARROWS a range is a key condition on the range key, which is the question
-/// [`narrows_range_key`] asks: a branch whose only mention of the range key is in a form
-/// no key condition takes — a negation, an inequality, a function over the value — asks
-/// for no range of its own and is a FILTER over whatever the clause reads, so a clause
-/// carrying one is served as the union of its branches.
+/// `partition_key` is therefore the key a branch pins to BE a read of its own, and a caller
+/// that cannot report a union at all — a batch read, which reports at most one item per
+/// statement — names NONE: every branch of its clause has to be served by the one read it
+/// gets.
 ///
-/// The walk is an explicit WORKLIST over the tree, the way [`pinned_equalities`] and
-/// [`predicate_attributes`] walk it, so how deeply a clause nests is not a function of
-/// this walk's own memory.
+/// What NARROWS a range is a KEY CONDITION on the range key — the forms `Query` accepts for
+/// a sort key: "sortKeyName = :sortkeyval", "sortKeyName < :sortkeyval", "<=", ">", ">=",
+/// "sortKeyName BETWEEN :sortkeyval1 AND :sortkeyval2" and
+/// "begins_with ( sortKeyName, :sortkeyval )"
+/// (`smithy_query(query="doc",shape="QueryInput",member="KeyConditionExpression")`). A branch
+/// whose only mention of the range key is in a form no key condition takes — a negation, an
+/// inequality (`<>`), a membership test, `contains`, an existence or type question, a
+/// comparison of its SIZE — asks for no range of its own and is a FILTER over whatever the
+/// clause reads, so a clause carrying one is served as the union of its branches.
+///
+/// The walk is a single LINEAR pass over the tree: the nodes are collected into a flat
+/// arena in pre-order (children after their parent, so one reverse sweep answers every
+/// node after its own children), each node's two facts — whether it pins the partition key
+/// and whether it narrows the range key — are computed ONCE, and the disjunctions are then
+/// judged from their branches' facts. No subtree is re-walked per enclosing `Any`, and
+/// nothing recurses on how deeply a clause nests, so a clause's own shape cannot drive
+/// superlinear work here.
 pub fn overlapping_range_key_conditions(
     predicate: &Predicate,
     sort_key: &str,
     partition_key: Option<&str>,
 ) -> bool {
-    let mut pending = vec![predicate];
-    while let Some(predicate) = pending.pop() {
-        match predicate {
-            Predicate::Any(branches) => {
-                if !branches_are_their_own_reads(branches, partition_key)
-                    && branches
-                        .iter()
-                        .any(|branch| narrows_range_key(branch, sort_key))
-                {
-                    return true;
-                }
-                pending.extend(branches.iter());
-            }
-            Predicate::All(branches) => pending.extend(branches.iter()),
-            Predicate::Not(inner) => pending.push(inner.as_ref()),
-            _ => {}
-        }
-    }
-    false
-}
-
-/// Whether every branch of one disjunction states the partition-key equality that makes it a
-/// read of its own, so the disjunction is served as the union of those reads.
-///
-/// A branch that pins `partition_key` by equality addresses one partition of the source,
-/// which is a read the plan can serve on its own; a branch that pins none would have to be
-/// served by whatever read its neighbours are served by, which is what makes the ranges they
-/// state overlap. A source with no partition key to pin — and a clause stating no
-/// disjunction at all — has no such union to be served as.
-fn branches_are_their_own_reads(branches: &[Predicate], partition_key: Option<&str>) -> bool {
-    let Some(partition_key) = partition_key else {
-        return false;
-    };
-    branches
-        .iter()
-        .all(|branch| pinned_equalities(branch).contains_key(partition_key))
-}
-
-/// Whether `predicate` states a KEY CONDITION on `sort_key` — a condition that narrows
-/// the range of keys a read walks.
-///
-/// The forms a key condition takes on a sort key are the ones `Query` accepts for it:
-/// "sortKeyName = :sortkeyval", "sortKeyName < :sortkeyval", "<=", ">", ">=",
-/// "sortKeyName BETWEEN :sortkeyval1 AND :sortkeyval2" and
-/// "begins_with ( sortKeyName, :sortkeyval )"
-/// (`smithy_query(query="doc",shape="QueryInput",member="KeyConditionExpression")`).
-/// Every other condition on the attribute — `<>`, a negation of any of the forms above,
-/// `IN`, `contains`, an `IS NULL` / `IS MISSING` / `attribute_exists` question, or a
-/// comparison of its SIZE — states no contiguous range of keys at all: it is decided per
-/// item, like a condition on any non-key attribute.
-///
-/// A condition nested under a `NOT` is therefore invisible here: negating a range states
-/// the complement, which is no one range either.
-fn narrows_range_key(predicate: &Predicate, sort_key: &str) -> bool {
     let names_sort_key = |operand: &PredicateOperand| {
         matches!(operand, PredicateOperand::Path(path) if path.attribute() == sort_key)
     };
-    let mut pending = vec![predicate];
-    while let Some(predicate) = pending.pop() {
-        match predicate {
-            Predicate::All(branches) | Predicate::Any(branches) => {
-                pending.extend(branches.iter());
-            }
-            // Nothing a negation covers is a range of its own.
-            Predicate::Not(_) => {}
-            Predicate::Compare(left, op, right)
-                if !matches!(op, CompareOp::NotEqual)
-                    && (names_sort_key(left) || names_sort_key(right)) =>
-            {
-                return true;
-            }
-            Predicate::Between(value, _, _) if names_sort_key(value) => return true,
-            Predicate::BeginsWith(path, _) if path.attribute() == sort_key => return true,
-            _ => {}
+
+    // The tree as a flat arena: each entry is a node with the index of its first child and
+    // how many children it has, which are contiguous because they are pushed together.
+    let mut nodes: Vec<(&Predicate, usize, usize)> = vec![(predicate, 0, 0)];
+    let mut at = 0;
+    while at < nodes.len() {
+        let children: &[Predicate] = match nodes[at].0 {
+            Predicate::All(branches) | Predicate::Any(branches) => branches.as_slice(),
+            Predicate::Not(inner) => ::std::slice::from_ref(inner.as_ref()),
+            _ => &[],
+        };
+        let first = nodes.len();
+        for child in children {
+            nodes.push((child, 0, 0));
         }
+        nodes[at].1 = first;
+        nodes[at].2 = children.len();
+        at += 1;
     }
-    false
+
+    // One reverse sweep: a node's children all sit after it, so each node's facts are
+    // answered once, from facts already answered.
+    //
+    // `pins` is what [`pinned_equalities`] would report for that node — an equality on the
+    // partition key the top-level conjunction REQUIRES, so it descends through `All` and
+    // through nothing else. `narrows` is whether the node states a key condition on the
+    // range key, which a disjunction states as much as a conjunction does, and which a
+    // negation states not at all.
+    let mut pins = vec![false; nodes.len()];
+    let mut narrows = vec![false; nodes.len()];
+    for index in (0..nodes.len()).rev() {
+        let (predicate, first, count) = nodes[index];
+        let mut children = first..first + count;
+        pins[index] = match predicate {
+            Predicate::All(_) => children.clone().any(|child| pins[child]),
+            Predicate::Compare(left, CompareOp::Equal, right) => {
+                partition_key.is_some_and(|partition_key| {
+                    equality(left, right)
+                        .is_some_and(|(attribute, _)| attribute == partition_key)
+                })
+            }
+            _ => false,
+        };
+        narrows[index] = match predicate {
+            Predicate::All(_) | Predicate::Any(_) => children.any(|child| narrows[child]),
+            // Nothing a negation covers is a range of its own.
+            Predicate::Not(_) => false,
+            Predicate::Compare(left, op, right) => {
+                !matches!(op, CompareOp::NotEqual)
+                    && (names_sort_key(left) || names_sort_key(right))
+            }
+            Predicate::Between(value, _, _) => names_sort_key(value),
+            Predicate::BeginsWith(path, _) => path.attribute() == sort_key,
+            _ => false,
+        };
+    }
+
+    // A disjunction whose every branch pins the partition key is served as the union of
+    // those reads — each branch addresses a partition of its own — while every other one has
+    // to be served by ONE read, and a branch of it that narrows the range key is what makes
+    // the ranges that read would have to walk overlap. A source with no partition key to pin
+    // has no such union to be served as either.
+    nodes
+        .iter()
+        .filter(|(predicate, _, _)| matches!(predicate, Predicate::Any(_)))
+        .any(|(_, first, count)| {
+            let mut children = *first..*first + *count;
+            let branches_are_their_own_reads =
+                partition_key.is_some() && children.clone().all(|child| pins[child]);
+            !branches_are_their_own_reads && children.any(|child| narrows[child])
+        })
 }
 
 /// Hold every attribute a statement's `WHERE` clause pins BY EQUALITY to the type the
