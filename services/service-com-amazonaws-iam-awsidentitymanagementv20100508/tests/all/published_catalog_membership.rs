@@ -203,6 +203,54 @@ const PUBLISHED_MEMBERS: &[(&str, &str, &str, &str)] = &[
         "UpdateDate",
         "2019-09-26T22:14:29Z",
     ),
+    (
+        "/service-role/",
+        "RDSCloudHsmAuthorizationRole",
+        "PolicyId",
+        "ANPAIWKFXRLQG2ROKKXLE",
+    ),
+    (
+        "/service-role/",
+        "AmazonSNSRole",
+        "PolicyId",
+        "ANPAJK5GQB7CIK7KHY2GA",
+    ),
+    (
+        "/service-role/",
+        "AmazonSNSRole",
+        "CreateDate",
+        "2015-02-06T18:41:30Z",
+    ),
+    (
+        "/service-role/",
+        "AmazonSNSRole",
+        "UpdateDate",
+        "2015-02-06T18:41:30Z",
+    ),
+    (
+        "/service-role/",
+        "AmazonEC2ContainerServiceforEC2Role",
+        "PolicyId",
+        "ANPAJLYJCVHC7TQHCSQDS",
+    ),
+    (
+        "/service-role/",
+        "AmazonEC2ContainerServiceforEC2Role",
+        "DefaultVersionId",
+        "v10",
+    ),
+    (
+        "/service-role/",
+        "AmazonEC2ContainerServiceforEC2Role",
+        "UpdateDate",
+        "2026-02-12T17:59:52Z",
+    ),
+    (
+        "/service-role/",
+        "AmazonElasticTranscoderRole",
+        "CreateDate",
+        "2015-02-06T18:41:26Z",
+    ),
 ];
 
 /// The ARN AWS publishes a managed policy under: `arn:aws:iam::aws:policy<path><name>`.

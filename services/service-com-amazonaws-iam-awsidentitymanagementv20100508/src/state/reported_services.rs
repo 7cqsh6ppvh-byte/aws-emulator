@@ -131,10 +131,18 @@ pub const PUBLISHED_SERVICES: &[PublishedService] = &[
     PublishedService::new("apptest", "AWS Mainframe Modernization Application Testing"),
     PublishedService::new("aps", "Amazon Managed Service for Prometheus"),
     // Application Recovery Controller is published under two prefixes, one per capability,
-    // each under its own name.
-    PublishedService::new("arc-region-switch", "AWS ARC - Region switch"),
-    PublishedService::new("arc-zonal-shift", "AWS ARC - Zonal Shift"),
-    PublishedService::new("arsenal", "Application Discovery Arsenal"),
+    // each under the name last-accessed data publishes for that prefix — one abbreviating the
+    // product, one spelling it out.
+    PublishedService::new("arc-region-switch", "Amazon ARC Region switch"),
+    PublishedService::new(
+        "arc-zonal-shift",
+        "Amazon Application Recovery Controller - Zonal Shift",
+    ),
+    // The prefix the Application Discovery Service AGENT's own calls are published under,
+    // which last-accessed data reports no entry for — the service itself is reported under
+    // its own prefix (`discovery`) — so a policy can name an action of it and a report
+    // enumerates nothing for it.
+    PublishedService::unreported("arsenal", "Application Discovery Arsenal"),
     PublishedService::new("artifact", "AWS Artifact"),
     PublishedService::new("athena", "Amazon Athena"),
     PublishedService::new("auditmanager", "AWS Audit Manager"),
