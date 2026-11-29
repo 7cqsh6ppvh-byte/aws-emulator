@@ -64,10 +64,10 @@ impl Resp {
 /// Open a plaintext RESP session on the address the control plane published.
 ///
 /// The assertion is what pins the endpoint to this machine: the core binds its listeners
-/// on the operator-chosen interface, loopback by default, so the address a cache publishes
-/// is this machine's own loopback address — and that is the address dialled. The nodes of one
-/// group are told apart by the PORT each of their own sockets answers on, which is what
-/// [`crate::cluster_mode_slot_routing`] asserts over a partitioned group's shards.
+/// on the operator-chosen interface, loopback by default, so a cache in no VPC of the account
+/// — published at the address its own socket answers on — is published at this machine's own
+/// loopback address, and that is the address dialled. A cache placed in a VPC of the account is
+/// reachable only from inside it and is reached through [`open_in_vpc`] instead.
 pub(crate) async fn open(case: &str, address: &str, port: &str) -> Session {
     assert_eq!(
         address, "127.0.0.1",
@@ -95,10 +95,10 @@ pub(crate) async fn open_tls(case: &str, address: &str, port: &str) -> Session {
 /// account, as a client INSIDE that VPC reaches it.
 ///
 /// Such a cache is reachable only from inside that VPC, and each of its NODES is published at an
-/// endpoint of its own — the interface the core bound that node's socket on, carrying that
-/// socket's own port ([`crate::published_cache_endpoint_is_dialable`]) — so the vantage point
-/// the endpoint is reachable from is inside the VPC, and the connection is opened through the
-/// register of the data planes this emulator serves
+/// endpoint of its own — that node's own address in the loopback block its socket is dialable
+/// on, carrying that socket's own port ([`crate::vpc_node_addresses_and_interface_release`]) — so
+/// the vantage point the endpoint is reachable from is inside the VPC, and the connection is
+/// opened through the register of the data planes this emulator serves
 /// ([`service_common::dialable_data_planes`]), exactly as the code of a function attached to
 /// that VPC opens one.
 ///

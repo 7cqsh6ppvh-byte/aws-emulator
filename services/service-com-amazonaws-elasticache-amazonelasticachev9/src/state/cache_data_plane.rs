@@ -37,12 +37,13 @@
 //! ACCEPTED at. A cache in no VPC of the account is published at the address its socket answers
 //! on, which a client of this machine dials. A cache placed in a cache subnet group runs in the
 //! account's VPC and is reachable only from INSIDE it, and each of its nodes is reached there
-//! at an endpoint of its own — so each node is published with the port of its OWN socket, at
-//! its own address on the interface the core bound where that socket's bind accepts a
-//! connection there, and otherwise at the address that socket IS bound on
-//! ([`own_node_address`]): a group of N nodes publishes N endpoints a client really reaches N
-//! different backends at, instead of one endpoint wearing every shard's name or an address no
-//! connection is accepted at.
+//! at an endpoint of its own — so each of its nodes is published with the port of its OWN
+//! socket at its OWN address in the loopback block that socket is dialable on
+//! ([`own_node_address`]), which is an address that node's own server is recorded as answering
+//! at for the clients a VPC-only endpoint has (the code this emulator runs inside that VPC,
+//! [`::service_common::dialable_data_planes`]): a group of N nodes publishes N endpoints a
+//! client really reaches N different backends at, instead of one endpoint wearing every shard's
+//! name or an address no connection is accepted at.
 //!
 //! The same RESP server also answers the connections an IN-PROCESS client of this emulator
 //! opens to the published address ([`::service_common::dialable_data_planes`]): a cache
@@ -906,15 +907,12 @@ fn group_member<'store>(
 /// `in_vpc` says whether the cache was placed in a VPC of the account (a cache subnet group).
 /// Such a cache is reachable only from INSIDE that VPC, and each of its nodes is reached at an
 /// endpoint of its own — so what the control plane publishes for it carries the port the core
-/// assigned that node's socket, at that node's OWN spelling of the interface this emulator's
-/// listeners are bound on where that socket's bind accepts a connection there, and otherwise
-/// at the address the socket IS bound on ([`own_node_address`]). Both are recorded in the
-/// register above, which resolves a spelling of the interface by its PORT
+/// assigned that node's socket, at that node's OWN address in the loopback block the socket is
+/// dialable on ([`own_node_address`]). Both that address and the socket's own are recorded in
+/// the register above, which also resolves a spelling of the interface by its PORT
 /// (`service_common::dialable_data_planes`), so a client inside the VPC that dials what it was
-/// told reaches THIS node's own RESP server — whether it dials through that register or over a
-/// socket of this machine, because the address it was told is one the socket accepts. A cache
-/// in no VPC of the account is published at the address its socket answers on, which is the
-/// address a client of this machine dials.
+/// told reaches THIS node's own RESP server. A cache in no VPC of the account is published at
+/// the address its socket answers on, which is the address a client of this machine dials.
 pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<super::ComAmazonawsElasticacheAmazonelasticachev9State>,
@@ -995,7 +993,7 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
     // reaching this node, and the address the node is PUBLISHED at is one of them
     // ([`own_node_address`]), never a third one no connection would be accepted at.
     let published = in_vpc
-        .then(|| own_node_address(&listener.host(), &host, port))
+        .then(|| own_node_address(&host, port))
         .flatten()
         .filter(|address| *address != host);
     let in_vpc_authority = published.as_deref().and_then(|address| {
@@ -1031,29 +1029,26 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
 /// port the core assigned that socket.
 ///
 /// A cache placed in the account's VPC is reachable only from inside that VPC, and each of its
-/// nodes is reached at an endpoint of its own — on AWS the address of the interface that node
-/// holds in the VPC. This emulator's listeners are all bound on the one interface the operator
-/// chose, so a node cannot be given a socket of its own on an address of its own; what it is
-/// given instead, WHERE its own socket would accept a connection there, is its own address out
-/// of the `127.0.0.0/8` block RFC 1122 reserves for host loopback, derived from its own port so
-/// that it is unique per node and the same on every read.
+/// nodes is reached there at an endpoint of its own — on AWS the address of the interface that
+/// node holds in the VPC, so the N nodes of a cache resolve to N different backends. This
+/// emulator's listeners are all bound on the one interface the operator chose, so a node cannot
+/// be given a socket of its own on an address of its own; what it is given instead is its own
+/// address out of the `127.0.0.0/8` block RFC 1122 reserves for host loopback, derived from its
+/// own port so that it is unique per node and the same on every read.
 ///
-/// `bound` is the address the CORE bound this node's socket on, as the core reports it
-/// (`emulator_server::ResourceListener::host`), and `host` the address that socket is dialable
-/// at. A socket bound on ONE address accepts a connection addressed to THAT address and to no
-/// other: a connection to a second spelling of the same interface is refused by the host, so
-/// such an address is not one this cache answers at and is not published for it — the node is
-/// published at the address its own socket is bound on, carrying its own port, which is what
-/// keeps one node's endpoint apart from another's. Only an UNSPECIFIED bind (`0.0.0.0`, `::`)
-/// accepts every local address of the interface, and that is what makes a per-node spelling of
-/// it an address the node really answers at: `None` for every other bind, and for a dialable
-/// address outside the IPv4 loopback block, where this emulator has no such second address of
-/// that same interface and family to publish.
-fn own_node_address(bound: &str, host: &str, port: i32) -> Option<String> {
-    let bound: ::std::net::IpAddr = bound.trim_matches(['[', ']']).parse().ok()?;
-    if !bound.is_unspecified() {
-        return None;
-    }
+/// That address is one a connection to THIS node is accepted at, because this node's own plane
+/// is recorded as answering there: [`open_cache_data_plane`] records the RESP server under the
+/// address the control plane publishes for it as well as under the socket's own
+/// ([`::service_common::dialable_data_planes`]), and the client of a VPC-only cache endpoint is
+/// code this emulator itself runs inside that VPC, which opens its connections through that
+/// register. A socket of the host reaches it as well wherever the core's bind takes every local
+/// address of the interface (`0.0.0.0`, `::`).
+///
+/// `host` is the address that socket is dialable at: `None` for one outside the IPv4 loopback
+/// block — a routable bind, or an IPv6 one — where this emulator has no second address of that
+/// same interface and family to give a node, so the node keeps the address its own socket
+/// answers on and is told apart from its siblings by its port alone.
+fn own_node_address(host: &str, port: i32) -> Option<String> {
     let dialable: ::std::net::IpAddr = host.trim_matches(['[', ']']).parse().ok()?;
     if !matches!(dialable, ::std::net::IpAddr::V4(address) if address.is_loopback()) {
         return None;
@@ -1456,44 +1451,38 @@ mod tests {
     use super::*;
 
     /// RULE: a node of a cache placed in the account's VPC is published at an address of its
-    /// own in the IPv4 loopback block ONLY where its own socket would accept a connection
-    /// there — a bind that takes every local address of the interface — unique per node and
-    /// the same on every read; at none at all for a socket bound on ONE address, which accepts
-    /// a connection at that address and at no other, or where the dialable address is outside
-    /// that block.
+    /// own in the IPv4 loopback block — unique per node and the same on every read — wherever
+    /// its socket is dialable in that block, whichever address of it the core bound; at none
+    /// at all where the dialable address is outside that block, because this emulator then
+    /// holds no second address of that same interface and family to give the node.
     ///
-    /// The rows span what the reading generalises over: which bind the core made (the IPv4
-    /// wildcard, the IPv6 wildcard, the loopback address it binds by default, another loopback
-    /// address, a routable one, and a value that is no address at all), two ports of one such
-    /// interface, and whether the address the socket is dialable at is in the IPv4 loopback
-    /// block.
+    /// The rows span what the reading generalises over: WHICH address the socket is dialable at
+    /// (the loopback address the core binds by default, another address of that block, an IPv6
+    /// loopback one, a routable one, and a value that is no address at all) and WHICH port the
+    /// core assigned it, including two ports whose high byte differs.
     #[test]
-    fn a_node_is_published_at_its_own_address_only_where_its_socket_accepts_one_there() {
-        let rows: &[(&str, &str, &str, i32, Option<&str>)] = &[
-            // A wildcard bind takes a connection to every local address of the interface, so
-            // the node's own spelling of the loopback block is an address it answers at.
-            ("a wildcard bind", "0.0.0.0", "127.0.0.1", 38189, Some("127.0.149.45")),
-            ("another port of that same bind", "0.0.0.0", "127.0.0.1", 38190, Some("127.0.149.46")),
-            ("a port in another high byte", "0.0.0.0", "127.0.0.1", 1024, Some("127.0.4.0")),
-            // Bound on ONE address: no second spelling of the interface is accepted there, so
-            // the node keeps the address its own socket is bound on.
-            ("the interface the core binds by default", "127.0.0.1", "127.0.0.1", 38189, None),
-            ("another address of the same block", "127.0.0.5", "127.0.0.5", 40000, None),
-            ("an IPv6 loopback bind", "::1", "[::1]", 38189, None),
-            ("a routable bind", "10.4.1.9", "10.4.1.9", 38189, None),
-            // The IPv6 wildcard is dialable at an address of another family, for which this
-            // emulator has no second address of that same interface to publish.
-            ("an IPv6 wildcard bind", "::", "[::1]", 38189, None),
-            ("a bind that is no address at all", "localhost", "localhost", 38189, None),
+    fn a_node_is_published_at_its_own_address_wherever_its_socket_is_dialable_on_loopback() {
+        let rows: &[(&str, &str, i32, Option<&str>)] = &[
+            // Dialable in the loopback block: the node's own spelling of it, carrying its own
+            // port, which is the address this node's own plane is recorded as answering at.
+            ("the interface the core binds by default", "127.0.0.1", 38189, Some("127.0.149.45")),
+            ("another port of that same interface", "127.0.0.1", 38190, Some("127.0.149.46")),
+            ("a port in another high byte", "127.0.0.1", 1024, Some("127.0.4.0")),
+            ("another address of the same block", "127.0.0.5", 40000, Some("127.0.156.64")),
+            // Dialable outside the IPv4 loopback block: no second address of that interface and
+            // family, so the node keeps the one its socket answers on.
+            ("an IPv6 loopback address", "[::1]", 38191, None),
+            ("a routable address", "10.4.1.9", 38192, None),
+            ("a value that is no address at all", "localhost", 38193, None),
         ];
         let mut published: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for (case, bound, host, port, expected) in rows {
-            let address = own_node_address(bound, host, *port);
+        for (case, host, port, expected) in rows {
+            let address = own_node_address(host, *port);
             assert_eq!(
                 address.as_deref(),
                 *expected,
-                "case {case:?}: expected {expected:?} for a socket bound on {bound} and \
-                 dialable at {host}:{port}, got {address:?}"
+                "case {case:?}: expected {expected:?} for a socket dialable at {host}:{port}, \
+                 got {address:?}"
             );
             if let Some(address) = address {
                 assert!(

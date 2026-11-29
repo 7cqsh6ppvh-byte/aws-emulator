@@ -41,7 +41,12 @@ use crate::cache_data_plane::{command, node_endpoint, open, open_in_vpc, Resp};
 use crate::harness::{params, poll_until, Emulator, Reply, REGION};
 
 /// The node type every cache in this suite runs on.
-const NODE_TYPE: &str = "cache.t3.micro";
+///
+/// `pub(crate)` with the table and the helpers below for the reason the rest of this crate's
+/// harness is: [`crate::vpc_node_address_fan_out`] asserts the OTHER half of rule 1 over the same
+/// set of caches — that each node's published address reaches that node and no other — and a
+/// second copy of this table would be a second thing to keep correct.
+pub(crate) const NODE_TYPE: &str = "cache.t3.micro";
 
 /// The `CacheNodeId` of the one node a cache this emulator serves RESP for runs.
 const FIRST_NODE: &str = "0001";
@@ -55,22 +60,22 @@ use service_com_amazonaws_elasticache_amazonelasticachev9::state::ec2_cache_node
 };
 
 /// One row: the cache to stand up, and the shape its placement has to produce.
-struct Row {
-    case: &'static str,
+pub(crate) struct Row {
+    pub(crate) case: &'static str,
     /// The `ReplicationGroupId`, or the `CacheClusterId` for a row that creates a standalone
     /// cluster instead.
-    id: &'static str,
+    pub(crate) id: &'static str,
     /// Whether `id` names a replication group; `false` creates a cache cluster.
-    group: bool,
+    pub(crate) group: bool,
     /// What the create sends beside the identity and the node type.
-    extra: &'static [(&'static str, &'static str)],
+    pub(crate) extra: &'static [(&'static str, &'static str)],
     /// Whether the cache is placed in the suite's cache subnet group.
-    placed: bool,
+    pub(crate) placed: bool,
     /// How many member nodes the cache must end up with.
-    nodes: usize,
+    pub(crate) nodes: usize,
 }
 
-const ROWS: &[Row] = &[
+pub(crate) const ROWS: &[Row] = &[
     Row {
         case: "three node groups, one node each",
         id: "vpc-shards-three",
@@ -127,10 +132,10 @@ const ROWS: &[Row] = &[
 ];
 
 /// The cache subnet group every placed row sits in.
-const SUBNET_GROUP: &str = "vpc-node-address-subnets";
+pub(crate) const SUBNET_GROUP: &str = "vpc-node-address-subnets";
 
 /// Create the cache of `row` and look again until it reports itself settled.
-async fn available_cache(emulator: &Emulator, row: &Row) -> Reply {
+pub(crate) async fn available_cache(emulator: &Emulator, row: &Row) -> Reply {
     let (action, report, status_path) = match row.group {
         true => (
             "CreateReplicationGroup",
@@ -182,7 +187,7 @@ async fn available_cache(emulator: &Emulator, row: &Row) -> Reply {
 }
 
 /// The member cache clusters of `row`'s cache, in the order the control plane reports them.
-fn members_of(row: &Row, reply: &Reply) -> Vec<String> {
+pub(crate) fn members_of(row: &Row, reply: &Reply) -> Vec<String> {
     match row.group {
         true => reply
             .all("NodeGroupMember/CacheClusterId")
