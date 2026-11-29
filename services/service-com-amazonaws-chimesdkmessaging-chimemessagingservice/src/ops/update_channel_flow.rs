@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateChannelFlow
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateChannelFlow`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateChannelFlow::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! `UpdateChannelFlow` rewrites the attributes of a channel flow this service holds: the
+//! `Name` and the `Processors` the request declares REPLACE the stored ones, so every
+//! reader of the flow — `DescribeChannelFlow` and `ListChannelFlows` — reports what this
+//! call wrote. The processors are resolved before anything is written, exactly as
+//! `CreateChannelFlow` resolves them (see [`crate::state::unmodelled_processor_value`] and
+//! [`crate::state::unresolvable_processor_lambdas`]), because they are the same declaration
+//! of the same resource.
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +158,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateChannelFlow` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateChannelFlowErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateChannelFlow"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateChannelFlowErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the channel store is unavailable".to_string()),
+            })
+        })?;
+
+        // The processors a channel flow carries are declared the same way by the two
+        // operations that write them, so they are read the same way: the modelled value
+        // catalogs first, which needs nothing but the request.
+        if let Some(reason) = crate::state::unmodelled_processor_value(&input.processors) {
+            return Err(bad_request(reason));
+        }
+
+        // An ARN this service holds no channel flow for names an app instance scope it
+        // cannot resolve for the caller, which is the terminal client refusal this
+        // operation models for it — answered BEFORE any Lambda is resolved, because there
+        // is no resource to write whatever the processors say. The guard is a temporary:
+        // nothing is awaited while it is held.
+        if !state
+            .lock()
+            .channel_flows
+            .contains_key(&input.channel_flow_arn)
+        {
+            return Err(forbidden(crate::state::UNRESOLVABLE_APP_INSTANCE));
+        }
+
+        // A processor whose Lambda function cannot be resolved is refused and NOTHING is
+        // written, so an accepted update never leaves the flow pointing at a function that
+        // cannot process its messages. Resolved before the store is locked: the lock is
+        // not held across an await.
+        if let Some(message) =
+            crate::state::unresolvable_processor_lambdas(ctx, &input.processors).await
+        {
+            return Err(bad_request(message.to_string()));
+        }
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+        // Resolved again under the write lock: the flow can have been deleted while the
+        // processors above were being resolved, and a deleted channel flow is not written
+        // back by an update.
+        let Some(channel_flow) = store.channel_flows.get_mut(&input.channel_flow_arn) else {
+            return Err(forbidden(crate::state::UNRESOLVABLE_APP_INSTANCE));
+        };
+
+        // Both attributes are `@required`, so an accepted update states the flow's name
+        // and its WHOLE processor list: each replaces what the flow held, in the order the
+        // request declared them. The flow's ARN, the app instance it belongs to and the
+        // time it was created are not an update's to change.
+        channel_flow.name = input.name;
+        channel_flow.processors = input.processors;
+        channel_flow.last_updated_millis = now;
+
+        Ok(UpdateChannelFlowOutput {
+            channel_flow_arn: Some(channel_flow.arn.clone()),
+        })
     }
+}
+
+/// Refuse the request with this service's own client-input error, HTTP 400.
+fn bad_request(message: String) -> UpdateChannelFlowError {
+    UpdateChannelFlowErrorModeled::BadRequestException(BadRequestException {
+        code: Some("BadRequest".to_string()),
+        message: Some(message),
+    })
+    .into()
+}
+
+/// Refuse the request with the modelled 403 and the sentence the refusal owes: a
+/// `ChannelFlowArn` this service cannot resolve names a scope the caller cannot reach,
+/// which is the only terminal client error this operation declares for a channel flow it
+/// will not write — it models no `NotFoundException`, exactly as `DescribeChannelFlow` and
+/// `DeleteChannelFlow` do not.
+fn forbidden(message: &str) -> UpdateChannelFlowError {
+    UpdateChannelFlowErrorModeled::ForbiddenException(ForbiddenException {
+        code: Some("Forbidden".to_string()),
+        message: Some(message.to_string()),
+    })
+    .into()
 }

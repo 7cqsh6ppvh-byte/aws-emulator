@@ -9,6 +9,9 @@
 //! * each operation computes its answer from the SAME persisted channel-flow store: what
 //!   `CreateChannelFlow` wrote is what `DescribeChannelFlow` and `ListChannelFlows`
 //!   report, and what `DeleteChannelFlow` removed is gone for both;
+//! * `UpdateChannelFlow` REPLACES the attributes of the flow its `ChannelFlowArn` names —
+//!   its `Name` and its whole `Processors` list — so both readers report what the update
+//!   wrote and neither a second flow nor a changed `CreatedTimestamp` comes out of it;
 //! * a channel carries at most ONE channel flow, so `AssociateChannelFlow` REPLACES the
 //!   association the channel held and every reader agrees about the one it carries now —
 //!   `DescribeChannel`'s `ChannelFlowArn` and the channels
@@ -233,6 +236,17 @@ impl Emulator {
             "GET",
             &format!("/channel-flows/{}", encode(channel_flow_arn)),
             None,
+        )
+        .await
+    }
+
+    /// `UpdateChannelFlow`: the flow is addressed by its ARN in the path
+    /// (`PUT /channel-flows/{ChannelFlowArn}`), with the attributes in the body.
+    async fn update_channel_flow(&self, channel_flow_arn: &str, request: &Value) -> Reply {
+        self.call(
+            "PUT",
+            &format!("/channel-flows/{}", encode(channel_flow_arn)),
+            Some(request),
         )
         .await
     }
@@ -852,6 +866,324 @@ async fn a_processor_outside_the_modelled_value_sets_is_refused() {
         Some(0),
         "case \"after four refused creates\": expected an empty store, got {:?}",
         listed.body
+    );
+}
+
+// ---------------------------------------------------------------------------
+// UpdateChannelFlow
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn updating_a_channel_flow_replaces_what_every_reader_reports() {
+    let emulator = Emulator::new();
+    let arn = emulator
+        .channel_flow(APP_INSTANCE, "original", "token-update")
+        .await;
+    let created = emulator.describe_channel_flow(&arn).await;
+    let created_timestamp = created.body["ChannelFlow"]["CreatedTimestamp"].clone();
+    assert!(
+        created_timestamp.is_number(),
+        "case \"the created flow\": expected a CreatedTimestamp to compare against, got {:?}",
+        created.body
+    );
+
+    // (case, the Name the update declares, the processors it declares)
+    //
+    // The rows span what the rule generalises over rather than re-running one recorded
+    // request: the modelled `ProcessorList len 1..3` at both ends, every `FallbackAction`
+    // wire value, every `ChannelFlowExecutionOrder` inside its modelled `range 1..3`, a
+    // processor list REORDERED rather than resized, another Lambda function, and `Name` at
+    // both ends of its modelled `NonEmptyResourceName len 1..256`. Each row is applied to
+    // the flow the previous row left behind, so an update has to replace the stored
+    // attributes rather than merge into them.
+    let other_lambda = "arn:aws:lambda:eu-west-1:210987654321:function:another-processor:$LATEST";
+    let mut rows: Vec<(String, String, Vec<Value>)> = vec![
+        (
+            "three processors, the longest list the model allows".to_string(),
+            "renamed-to-three".to_string(),
+            vec![
+                processor("first", 1, "ABORT", "ASYNC", PROCESSOR_LAMBDA),
+                processor("second", 2, "CONTINUE", "ASYNC", PROCESSOR_LAMBDA),
+                processor("third", 3, "ABORT", "ASYNC", other_lambda),
+            ],
+        ),
+        (
+            "the same three processors in another order".to_string(),
+            "reordered".to_string(),
+            vec![
+                processor("third", 1, "ABORT", "ASYNC", other_lambda),
+                processor("second", 2, "CONTINUE", "ASYNC", PROCESSOR_LAMBDA),
+                processor("first", 3, "ABORT", "ASYNC", PROCESSOR_LAMBDA),
+            ],
+        ),
+        (
+            "back down to one processor, the shortest list the model allows".to_string(),
+            "shrunk".to_string(),
+            vec![processor("only", 1, "CONTINUE", "ASYNC", other_lambda)],
+        ),
+        (
+            "a Name of one character, the shortest the model allows".to_string(),
+            "n".to_string(),
+            vec![processor("only", 1, "ABORT", "ASYNC", PROCESSOR_LAMBDA)],
+        ),
+        (
+            "a Name of 256 characters, the longest the model allows".to_string(),
+            "n".repeat(256),
+            vec![processor("only", 1, "ABORT", "ASYNC", PROCESSOR_LAMBDA)],
+        ),
+    ];
+    for action in FALLBACK_ACTIONS {
+        for invocation in INVOCATION_TYPES {
+            rows.push((
+                format!("two processors with FallbackAction {action} / {invocation}"),
+                format!("pair-{action}-{invocation}"),
+                vec![
+                    processor("lead", 1, action, invocation, PROCESSOR_LAMBDA),
+                    processor("follow", 2, action, invocation, other_lambda),
+                ],
+            ));
+        }
+    }
+
+    for (case, name, processors) in rows {
+        let request = json!({ "Name": name, "Processors": processors });
+        let updated = emulator.update_channel_flow(&arn, &request).await;
+        assert_eq!(
+            updated.status, 200,
+            "case {case:?}: expected HTTP 200 from UpdateChannelFlow, got {} ({:?})",
+            updated.status, updated.body
+        );
+        assert_eq!(
+            updated.body["ChannelFlowArn"].as_str(),
+            Some(arn.as_str()),
+            "case {case:?}: expected the updated flow's own ARN back, got {:?}",
+            updated.body["ChannelFlowArn"]
+        );
+
+        // The update is persisted, so the reader of one channel flow reports it.
+        let described = emulator.describe_channel_flow(&arn).await;
+        assert_eq!(
+            described.status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeChannelFlow, got {} ({:?})",
+            described.status, described.body
+        );
+        let flow = &described.body["ChannelFlow"];
+        assert_eq!(
+            flow["Name"].as_str(),
+            Some(name.as_str()),
+            "case {case:?}: expected the Name the update declared, got {:?}",
+            flow["Name"]
+        );
+        assert_eq!(
+            flow["Processors"],
+            request["Processors"],
+            "case {case:?}: expected exactly the processors the update declared, in order, \
+             got {:?}",
+            flow["Processors"]
+        );
+        assert_eq!(
+            flow["ChannelFlowArn"].as_str(),
+            Some(arn.as_str()),
+            "case {case:?}: an update does not move the flow's ARN, got {:?}",
+            flow["ChannelFlowArn"]
+        );
+        // What the update does NOT touch: the flow was created once, and that instant is
+        // not an update's to rewrite, while the last write is never before it.
+        assert_eq!(
+            flow["CreatedTimestamp"], created_timestamp,
+            "case {case:?}: expected the CreatedTimestamp the create wrote ({created_timestamp:?}), got {:?}",
+            flow["CreatedTimestamp"]
+        );
+        let last_updated = flow["LastUpdatedTimestamp"].as_f64();
+        assert!(
+            last_updated.is_some_and(|updated| updated >= created_timestamp.as_f64().unwrap_or(0.0)),
+            "case {case:?}: expected a LastUpdatedTimestamp at or after the CreatedTimestamp \
+             {created_timestamp:?}, got {:?}",
+            flow["LastUpdatedTimestamp"]
+        );
+
+        // And the LISTING reads the same record: the update rewrote the one flow rather
+        // than minting a second one beside it.
+        let listed = emulator
+            .list_channel_flows(&[("app-instance-arn", APP_INSTANCE.to_string())])
+            .await;
+        let flows = listed.body["ChannelFlows"].as_array().cloned();
+        assert_eq!(
+            flows.as_ref().map(Vec::len),
+            Some(1),
+            "case {case:?}: expected the one updated channel flow in the listing, got {:?}",
+            listed.body
+        );
+        let summary = &flows.expect("one listed channel flow")[0];
+        assert_eq!(
+            (summary["ChannelFlowArn"].as_str(), summary["Name"].as_str()),
+            (Some(arn.as_str()), Some(name.as_str())),
+            "case {case:?}: expected the listing to report the updated flow, got {summary:?}"
+        );
+        assert_eq!(
+            summary["Processors"],
+            request["Processors"],
+            "case {case:?}: expected the listing to report the updated processors, got {:?}",
+            summary["Processors"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_update_naming_no_stored_channel_flow_is_forbidden() {
+    let emulator = Emulator::new();
+    let live = emulator
+        .channel_flow(APP_INSTANCE, "live-flow", "token-live")
+        .await;
+    let deleted = emulator
+        .channel_flow(APP_INSTANCE, "doomed-flow", "token-doomed")
+        .await;
+    let gone = emulator.delete_channel_flow(&deleted).await;
+    assert_eq!(
+        gone.status, 204,
+        "case \"DeleteChannelFlow\": expected HTTP 204, got {} ({:?})",
+        gone.status, gone.body
+    );
+
+    // (case, the ChannelFlowArn the update names) — the same six shapes of unresolvable
+    // ARN the readers are refused for, because an update is a write of a flow this store
+    // has to resolve first.
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "a channel flow id nothing created",
+            format!("{APP_INSTANCE}/channel-flow/never-created"),
+        ),
+        (
+            "a channel flow under another app instance",
+            format!("{OTHER_APP_INSTANCE}/channel-flow/never-created"),
+        ),
+        ("a channel flow that was deleted", deleted.clone()),
+        (
+            "a channel's ARN rather than a channel flow's",
+            format!("{APP_INSTANCE}/channel/abc123"),
+        ),
+        (
+            "the live flow's id under another account",
+            live.replace("111122223333", "444455556666"),
+        ),
+        (
+            "the live flow's id in another region",
+            live.replace("us-east-1", "eu-west-1"),
+        ),
+    ];
+
+    for (case, arn) in rows {
+        let reply = emulator
+            .update_channel_flow(
+                &arn,
+                &json!({
+                    "Name": "renamed",
+                    "Processors": [processor("p", 1, "ABORT", "ASYNC", PROCESSOR_LAMBDA)],
+                }),
+            )
+            .await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (403, "Forbidden"),
+            "case {case:?} ({arn}): expected the modelled ForbiddenException — HTTP 403 with \
+             Code \"Forbidden\" — got {} {:?} ({:?})",
+            reply.status,
+            reply.code(),
+            reply.body
+        );
+        assert_eq!(
+            reply.message(),
+            UNRESOLVABLE_APP_INSTANCE,
+            "case {case:?}: expected the Message AWS words this refusal with, got {:?}",
+            reply.message()
+        );
+        assert_eq!(
+            reply.error_shape(),
+            "ForbiddenException",
+            "case {case:?}: expected x-amzn-errortype to name ForbiddenException, got {:?}",
+            reply.error_type
+        );
+    }
+
+    // A refused update created nothing: the two flows this case minted are still the only
+    // ones, one of them deleted.
+    let listed = emulator
+        .list_channel_flows(&[("app-instance-arn", APP_INSTANCE.to_string())])
+        .await;
+    let arns: Vec<&str> = listed.body["ChannelFlows"]
+        .as_array()
+        .map(|flows| {
+            flows
+                .iter()
+                .filter_map(|flow| flow["ChannelFlowArn"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        arns,
+        vec![live.as_str()],
+        "case \"after six refused updates\": expected only the live channel flow, got {:?}",
+        listed.body
+    );
+}
+
+#[tokio::test]
+async fn an_update_whose_processors_are_refused_leaves_the_flow_as_it_was() {
+    let emulator = Emulator::new();
+    let arn = emulator
+        .channel_flow(APP_INSTANCE, "untouched", "token-refused")
+        .await;
+    let before = emulator.describe_channel_flow(&arn).await;
+
+    // (case, the processor the update declares) — one row per member whose value set the
+    // model declares, each with a value outside it, exactly as the CREATE of the same
+    // processors is refused.
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "a FallbackAction the model does not declare",
+            processor("p", 1, "MAYBE", "ASYNC", PROCESSOR_LAMBDA),
+        ),
+        (
+            "an InvocationType the model does not declare",
+            processor("p", 1, "ABORT", "SYNC", PROCESSOR_LAMBDA),
+        ),
+        (
+            "an ExecutionOrder past the modelled range",
+            processor("p", 4, "ABORT", "ASYNC", PROCESSOR_LAMBDA),
+        ),
+        (
+            "a ResourceArn that is not a Lambda function ARN",
+            processor(
+                "p",
+                1,
+                "ABORT",
+                "ASYNC",
+                "arn:aws:sqs:us-east-1:111122223333:queue/not-a-function",
+            ),
+        ),
+    ];
+
+    for (case, processor) in rows {
+        let reply = emulator
+            .update_channel_flow(
+                &arn,
+                &json!({ "Name": "rewritten", "Processors": [processor] }),
+            )
+            .await;
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: expected HTTP 400 and nothing written, got {} ({:?})",
+            reply.status, reply.body
+        );
+    }
+
+    // Nothing above reached the store: a refused update is not a partial one.
+    let after = emulator.describe_channel_flow(&arn).await;
+    assert_eq!(
+        after.body["ChannelFlow"], before.body["ChannelFlow"],
+        "case \"after four refused updates\": expected the channel flow the create wrote \
+         ({:?}), got {:?}",
+        before.body["ChannelFlow"], after.body["ChannelFlow"]
     );
 }
 

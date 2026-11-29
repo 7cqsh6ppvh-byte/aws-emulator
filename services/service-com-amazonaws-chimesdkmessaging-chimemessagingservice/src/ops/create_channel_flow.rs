@@ -198,21 +198,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `FallbackAction` and `InvocationType` are modelled as enums but arrive as
         // strings, so the values the model declares are checked here — as `CreateChannel`
-        // checks `Mode` and `Privacy`.
-        for processor in &input.processors {
-            if !FALLBACK_ACTION_VALUES.contains(&processor.fallback_action.as_str()) {
-                return Err(bad_request(format!(
-                    "Processors[{}].FallbackAction must be one of {FALLBACK_ACTION_VALUES:?}; got {:?}",
-                    processor.name, processor.fallback_action
-                )));
-            }
-            let invocation_type = &processor.configuration.lambda.invocation_type;
-            if !INVOCATION_TYPE_VALUES.contains(&invocation_type.as_str()) {
-                return Err(bad_request(format!(
-                    "Processors[{}].Configuration.Lambda.InvocationType must be one of {INVOCATION_TYPE_VALUES:?}; got {invocation_type:?}",
-                    processor.name
-                )));
-            }
+        // checks `Mode` and `Privacy`. `UpdateChannelFlow` reads the same rule from the
+        // same place, so the two writes of a channel flow's processors agree.
+        if let Some(reason) = crate::state::unmodelled_processor_value(&input.processors) {
+            return Err(bad_request(reason));
         }
 
         let idempotency_key = (
@@ -241,20 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created rather than when a message arrives — so a flow whose processor cannot be
         // resolved is refused and NOTHING is written. Resolved before the store is locked:
         // the lock is not held across an await.
-        for processor in &input.processors {
-            let resource_arn = &processor.configuration.lambda.resource_arn;
-            if let Some(reason) =
-                crate::state::unresolvable_processor_lambda(ctx, resource_arn).await
-            {
-                ::tracing::info!(
-                    processor = %processor.name,
-                    %resource_arn,
-                    %reason,
-                    "refusing CreateChannelFlow: a processor's Lambda function could not be \
-                     resolved"
-                );
-                return Err(bad_request(UNINVOKABLE_PROCESSOR_LAMBDA.to_string()));
-            }
+        if let Some(message) =
+            crate::state::unresolvable_processor_lambdas(ctx, &input.processors).await
+        {
+            return Err(bad_request(message.to_string()));
         }
 
         let now = crate::state::now_millis();
@@ -336,16 +315,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// `ChimeArn`'s modelled maximum length, which the derived channel flow ARN must respect.
 const CHIME_ARN_MAX_LENGTH: usize = 1600;
-
-/// What the service states when a processor's Lambda function cannot be invoked.
-///
-/// The REQUIREMENT for this refusal is the modelled `BadRequestException` — HTTP 400 with
-/// `Code` `BadRequest` — and the sentence is the one Amazon Chime SDK Messaging itself
-/// returns for it (observed in the AWS wire recording this behaviour was implemented
-/// against). It names no value from the request, so it is the same sentence for every
-/// caller; which processor it was is logged instead.
-const UNINVOKABLE_PROCESSOR_LAMBDA: &str =
-    "One or more resource Arn provided in the request are invalid as lambda function cannot be invoked";
 
 /// Refuse the request with this service's own client-input error, HTTP 400.
 fn bad_request(message: String) -> CreateChannelFlowError {

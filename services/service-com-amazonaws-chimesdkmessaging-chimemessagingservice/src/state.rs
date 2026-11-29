@@ -36,7 +36,8 @@ use crate::ops::types::{
     ChannelFlowSummary, ChannelMembership, ChannelMembershipSummary, ChannelMessage,
     ChannelMessageStatusStructure, ChannelMessageSummary, ChannelModerator,
     ChannelModeratorSummary, ChannelSummary, ElasticChannelConfiguration, ExpirationSettings,
-    Identity, MessageAttributeValue, Processor, Target,
+    Identity, MessageAttributeValue, Processor, Target, FALLBACK_ACTION_VALUES,
+    INVOCATION_TYPE_VALUES,
 };
 
 /// How many `CreateChannel` idempotency records this emulator keeps.
@@ -1380,13 +1381,81 @@ pub fn identity_names<Eng: Send + Sync + 'static>(
 /// `service_common::arn::region_of` matches a processor's ARN against.
 const LAMBDA_ARN_VENDOR: &str = "lambda";
 
-/// Why `CreateChannelFlow` must refuse a processor whose Lambda function this emulator
+/// What the service states when a processor's Lambda function cannot be invoked.
+///
+/// The REQUIREMENT for this refusal is the modelled `BadRequestException` — HTTP 400 with
+/// `Code` `BadRequest` — and the sentence is the one Amazon Chime SDK Messaging itself
+/// returns for it (observed in the AWS wire recording this behaviour was implemented
+/// against). It names no value from the request, so it is the same sentence for every
+/// caller; which processor it was is logged instead.
+///
+/// Read by `CreateChannelFlow` and `UpdateChannelFlow` — the two operations that declare a
+/// channel flow's processors — so the two sides of one rule cannot drift.
+pub const UNINVOKABLE_PROCESSOR_LAMBDA: &str =
+    "One or more resource Arn provided in the request are invalid as lambda function cannot be invoked";
+
+/// Why a channel flow cannot carry these processors as declared, or `None` when every one
+/// of them names only values the model declares.
+///
+/// `FallbackAction` and `InvocationType` are modelled as enums but arrive as plain strings,
+/// so the catalog the model declares for each is checked here rather than by the boundary
+/// validator — the same reading `CreateChannel` applies to `Mode` and `Privacy`. Both
+/// operations that declare a channel flow's processors (`CreateChannelFlow` and
+/// `UpdateChannelFlow`) refuse on this with the modelled `BadRequestException`, so the two
+/// writes of one resource accept exactly the same processor lists.
+pub fn unmodelled_processor_value(processors: &[Processor]) -> Option<String> {
+    for processor in processors {
+        if !FALLBACK_ACTION_VALUES.contains(&processor.fallback_action.as_str()) {
+            return Some(format!(
+                "Processors[{}].FallbackAction must be one of {FALLBACK_ACTION_VALUES:?}; got {:?}",
+                processor.name, processor.fallback_action
+            ));
+        }
+        let invocation_type = &processor.configuration.lambda.invocation_type;
+        if !INVOCATION_TYPE_VALUES.contains(&invocation_type.as_str()) {
+            return Some(format!(
+                "Processors[{}].Configuration.Lambda.InvocationType must be one of {INVOCATION_TYPE_VALUES:?}; got {invocation_type:?}",
+                processor.name
+            ));
+        }
+    }
+    None
+}
+
+/// Why a channel flow's processors cannot be stored because one of their Lambda functions
+/// cannot be resolved, or `None` when the flow may be written.
+///
+/// The per-processor reading is [`unresolvable_processor_lambda`]; this walks the list a
+/// request declares, logs which processor failed and hands back the ONE sentence the
+/// refusal carries, so `CreateChannelFlow` and `UpdateChannelFlow` resolve the same
+/// processors the same way. Nothing is written when it answers `Some`.
+pub async fn unresolvable_processor_lambdas(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    processors: &[Processor],
+) -> Option<&'static str> {
+    for processor in processors {
+        let resource_arn = &processor.configuration.lambda.resource_arn;
+        if let Some(reason) = unresolvable_processor_lambda(ctx, resource_arn).await {
+            ::tracing::info!(
+                processor = %processor.name,
+                %resource_arn,
+                %reason,
+                "refusing the channel flow write: a processor's Lambda function could not \
+                 be resolved"
+            );
+            return Some(UNINVOKABLE_PROCESSOR_LAMBDA);
+        }
+    }
+    None
+}
+
+/// Why a channel flow write must refuse a processor whose Lambda function this emulator
 /// cannot resolve, or `None` when the channel flow may be written.
 ///
 /// A channel flow's processors ARE Lambda functions: Amazon Chime SDK Messaging resolves
-/// `Processor.Configuration.Lambda.ResourceArn` when the flow is created — not when a
-/// message is processed — and refuses the request, persisting nothing, when that function
-/// cannot be invoked. Lambda is reached the way any emulated service reaches another:
+/// `Processor.Configuration.Lambda.ResourceArn` when the flow's processors are declared —
+/// not when a message is processed — and refuses the request, persisting nothing, when that
+/// function cannot be invoked. Lambda is reached the way any emulated service reaches another:
 /// through the in-process callback
 /// ([`smithy_server_runtime::OperationContext::callback`]), so this crate names no other
 /// service crate.
