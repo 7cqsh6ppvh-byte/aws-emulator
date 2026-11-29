@@ -1850,15 +1850,15 @@ pub fn data_node_count_refusal(cluster: Option<&ClusterConfig>) -> Option<Valida
 }
 
 /// The numbers of Availability Zones a zone-aware cluster's data nodes are spread across,
-/// as words, for the sentences the refusals below state:
+/// as words, for the sentence the refusal below states:
 /// `ZoneAwarenessConfig$AvailabilityZoneCount` publishes "valid values are `2` and `3`", and
 /// the service names the count in words rather than in digits where it says how many nodes
 /// such a deployment takes.
 ///
-/// Each entry carries the count, that count as a word, and the STEP the node count of a
-/// deployment in that many zones goes up in — the requirement a count BETWEEN two steps
-/// breaks ([`zone_awareness_refusal`]), which the service words separately from the FLOOR a
-/// count below one node per zone breaks.
+/// Each entry carries the count, that count as a word, and the MULTIPLE the node count of a
+/// deployment in that many zones has to be — the ONE requirement a count that does not
+/// divide by the zone count breaks ([`zone_awareness_refusal`]), whether that count is
+/// below the zone count or above it.
 const ZONE_COUNT_WORDS: [(i32, &str, &str); 2] =
     [(2, "two", "an even number of"), (3, "three", "a multiple of three")];
 
@@ -1929,15 +1929,14 @@ pub fn zone_count_refusal(cluster: Option<&ClusterConfig>) -> Option<ValidationE
 ///
 /// `ClusterConfig$ZoneAwarenessEnabled` "indicates whether multiple Availability Zones are
 /// enabled", and the service spreads the cluster's data nodes EVENLY across those zones
-/// ([`super::nodes_per_zone`]) — so a zone-aware cluster runs at least ONE data node in each
-/// of its zones and a whole number of them per zone, and one that does not describes a
+/// ([`super::nodes_per_zone`]) — so a zone-aware cluster's data-node count has to be a
+/// whole MULTIPLE of the number of zones it is placed in, and one that is not describes a
 /// deployment the service cannot provision. The request is refused rather than stored,
-/// stating the requirement the count breaks, which the service words as TWO requirements:
-/// a count below one node per zone misses the FLOOR such a deployment has (a minimum of as
-/// many data nodes as it has zones), and a count at or above that floor which does not
-/// divide by the zone count is off the STEP it goes up in ([`ZONE_COUNT_WORDS`]). Either
-/// sentence names the zone count in words, as the service states it, and interpolates
-/// nothing of the request.
+/// stating that ONE requirement — the multiple the count has to be for the number of zones
+/// asked for ([`ZONE_COUNT_WORDS`]) — for every count that does not divide, the counts
+/// below the zone count included: a count of one node over two zones is not an even number
+/// of nodes any more than three is. The sentence names the zone count in words, as the
+/// service states it, and interpolates nothing of the request.
 ///
 /// `InstanceCount` is "number of data nodes in the cluster", so it is the count judged.
 /// `None` for a cluster that asks for no zone awareness (one zone holds any number of
@@ -1957,16 +1956,9 @@ pub fn zone_awareness_refusal(cluster: Option<&ClusterConfig>) -> Option<Validat
     if nodes > 0 && nodes % zones == 0 {
         return None;
     }
-    let (_, zones_word, step) = ZONE_COUNT_WORDS
+    let (_, zones_word, requirement) = ZONE_COUNT_WORDS
         .into_iter()
         .find(|(count, _, _)| *count == zones)?;
-    // Which of the two requirements this count breaks: the floor, for a deployment asked
-    // for with fewer data nodes than it has zones, and otherwise the step.
-    let requirement = if nodes < zones {
-        format!("a minimum of {zones_word}")
-    } else {
-        step.to_string()
-    };
     Some(ValidationException {
         message: Some(format!(
             "You must choose {requirement} data nodes for a {zones_word} Availability Zone \

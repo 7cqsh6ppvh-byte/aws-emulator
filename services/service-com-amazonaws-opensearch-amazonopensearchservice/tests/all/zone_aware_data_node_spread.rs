@@ -13,18 +13,19 @@
 //! Availability Zones are enabled" and `ClusterConfig$InstanceCount` is the "number of data
 //! nodes in the cluster" (`smithy_query(query="shape",shape="ClusterConfig")`), with
 //! `ZoneAwarenessConfig$AvailabilityZoneCount` publishing "valid values are `2` and `3`" —
-//! so a zone-aware cluster runs at least one data node in EACH of its zones and a WHOLE
-//! NUMBER of them per zone, and one that does not is refused with the modelled
-//! `ValidationException` (HTTP 400) stating the requirement the count breaks: the FLOOR,
-//! for a count below one node per zone (a minimum of as many data nodes as zones), and
-//! otherwise the STEP such a deployment's node count goes up in — except for a cluster
-//! asking for a standby zone, which is held to the requirement that deployment is published
-//! with, stating the rule and interpolating nothing.
+//! so a zone-aware cluster's data-node count has to be a whole MULTIPLE of the number of
+//! zones it is placed in, and one that is not is refused with the modelled
+//! `ValidationException` (HTTP 400) stating that ONE requirement for the zone count asked
+//! for, named in words: an even number of nodes over two zones, a multiple of three over
+//! three. A count BELOW the zone count breaks the same requirement as one above it and is
+//! stated in the same sentence — except for a cluster asking for a standby zone, which is
+//! held to the requirement that deployment is published with, stating the rule and
+//! interpolating nothing.
 //!
 //! So the assertions span a SET of inputs rather than one: both supported zone counts, named
-//! and defaulted, at counts below one node per zone and off the step, with and without a
-//! standby zone. The counts that DO divide are created and read back for each zone count, so
-//! the refusal belongs to the spread and not to zone awareness itself, and the update path is
+//! and defaulted, at counts below the zone count and above it, with and without a standby
+//! zone. The counts that DO divide are created and read back for each zone count, so the
+//! refusal belongs to the spread and not to zone awareness itself, and the update path is
 //! held to the same rules with the stored cluster left alone.
 
 use serde_json::{json, Value};
@@ -49,16 +50,16 @@ fn domain_name(prefix: &str, row: usize) -> String {
     format!("{prefix}-{row}")
 }
 
-/// The clusters whose data-node count the spread rules refuse, each with the sentence the
+/// The clusters whose data-node count the spread rule refuses, each with the sentence the
 /// requirement it breaks is stated in.
 ///
 /// Spans both supported zone counts (named, and the smaller one left to the service's
-/// default), counts below one node per zone and counts off the step — the two requirements
-/// the service words separately — and a standby deployment, whose own published requirement
-/// states the rule rather than the zone count.
+/// default), counts below the zone count and counts above it that do not divide by it — one
+/// requirement, stated in one sentence for all of them — and a standby deployment, whose own
+/// published requirement states the rule rather than the zone count.
 fn refused_clusters() -> Vec<(&'static str, Value, String)> {
-    // The two sentences: `requirement` is the floor one deployment's count broke ("a minimum
-    // of <zones>") or the step it is off ("an even number of" / "a multiple of three").
+    // The sentence: `requirement` is the multiple a deployment in that many zones has to run
+    // ("an even number of" over two zones, "a multiple of three" over three), named in words.
     let sentence = |requirement: &str, zones_word: &str| {
         format!(
             "You must choose {requirement} data nodes for a {zones_word} Availability Zone \
@@ -83,37 +84,42 @@ fn refused_clusters() -> Vec<(&'static str, Value, String)> {
     };
     vec![
         (
-            "two named zones, one node — below one node per zone",
+            "two named zones, one node — below the zone count",
             two_zones(1),
-            sentence("a minimum of two", "two"),
+            sentence("an even number of", "two"),
         ),
         (
-            "two named zones, three nodes — off the step",
+            "two named zones, three nodes — above it, not a multiple",
             two_zones(3),
             sentence("an even number of", "two"),
         ),
         (
-            "two named zones, nine nodes — off the step",
+            "two named zones, nine nodes — above it, not a multiple",
             two_zones(9),
             sentence("an even number of", "two"),
         ),
         (
-            "three zones, one node — below one node per zone",
+            "three zones, one node — below the zone count",
             three_zones(1),
-            sentence("a minimum of three", "three"),
+            sentence("a multiple of three", "three"),
         ),
         (
-            "three zones, two nodes — below one node per zone",
+            "three zones, two nodes — below the zone count",
             three_zones(2),
-            sentence("a minimum of three", "three"),
+            sentence("a multiple of three", "three"),
         ),
         (
-            "three zones, four nodes — off the step",
+            "three zones, four nodes — above it, not a multiple",
             three_zones(4),
             sentence("a multiple of three", "three"),
         ),
         (
-            "three zones, eight nodes — off the step",
+            "three zones, five nodes — above it, not a multiple",
+            three_zones(5),
+            sentence("a multiple of three", "three"),
+        ),
+        (
+            "three zones, eight nodes — above it, not a multiple",
             three_zones(8),
             sentence("a multiple of three", "three"),
         ),
@@ -124,7 +130,7 @@ fn refused_clusters() -> Vec<(&'static str, Value, String)> {
                 "InstanceCount": 1,
                 "ZoneAwarenessEnabled": true,
             }),
-            sentence("a minimum of two", "two"),
+            sentence("an even number of", "two"),
         ),
         (
             "zone awareness with no zone count named, seven nodes",
@@ -262,6 +268,47 @@ async fn a_spread_outside_the_rules_is_refused_on_create() {
     }
 }
 
+/// The counts a zone-aware deployment of `zones` zones is refused at, among the smallest
+/// ones a caller can ask for: every count from one up to twice the zone count which is not
+/// a whole multiple of it — the counts BELOW the zone count among them.
+fn counts_that_do_not_divide(zones: i64) -> Vec<i64> {
+    (1..=zones * 2 + 1).filter(|n| n % zones != 0).collect()
+}
+
+#[tokio::test]
+async fn one_sentence_states_the_requirement_whatever_the_count() {
+    let emulator = Emulator::new();
+
+    // The requirement each supported zone count is published with, in the words the service
+    // names the count in. The zone counts are the published values of
+    // `ZoneAwarenessConfig$AvailabilityZoneCount` ("valid values are `2` and `3`").
+    for (zones, requirement, zones_word) in [
+        (2, "an even number of", "two"),
+        (3, "a multiple of three", "three"),
+    ] {
+        let expected = format!(
+            "You must choose {requirement} data nodes for a {zones_word} Availability Zone \
+             deployment"
+        );
+        for nodes in counts_that_do_not_divide(zones) {
+            let name = format!("spread-one-{zones}-{nodes}");
+            let case = format!("CreateDomain({name}, {nodes} nodes over {zones} zones)");
+            let answer = emulator
+                .create(json!({
+                    "DomainName": name,
+                    "ClusterConfig": {
+                        "InstanceType": INSTANCE_TYPE,
+                        "InstanceCount": nodes,
+                        "ZoneAwarenessEnabled": true,
+                        "ZoneAwarenessConfig": { "AvailabilityZoneCount": zones },
+                    },
+                }))
+                .await;
+            assert_refused(&answer, &case, &expected);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_spread_that_divides_is_created_and_reads_back() {
     let emulator = Emulator::new();
@@ -307,8 +354,8 @@ async fn an_update_is_held_to_the_same_rules_and_keeps_the_stored_cluster() {
         // judged on the MERGED record, which keeps the zone count the domain already
         // carries, so such a row would be judged against that stored count rather than
         // against the service's default. The rows that name their zone count state the
-        // whole placement the update would leave behind, and each of the sentences this
-        // class states is represented among them.
+        // whole placement the update would leave behind, and the sentence each supported
+        // zone count states is represented among them.
         .filter(|(_, cluster, _)| cluster.get("ZoneAwarenessConfig").is_some())
         .enumerate()
     {
