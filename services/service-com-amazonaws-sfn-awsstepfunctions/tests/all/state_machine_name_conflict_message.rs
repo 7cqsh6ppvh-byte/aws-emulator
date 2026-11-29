@@ -14,6 +14,12 @@
 //! is the one the store holds for the name, not a sentence summarising the rule and not
 //! a value echoed back from the request.
 //!
+//! What the repeat differs in has to be the state machine's own CONFIGURATION for that
+//! to be the answer: a repeat differing only in the version it asks for is told which
+//! publish state the name is already held under instead
+//! (`tests/all/state_machine_publish_state_conflict.rs` owns that rule), so every row
+//! here asks for the same version the stored record carries.
+//!
 //! The sentence is spelled LITERALLY here rather than read from the service's constants,
 //! so a reworded constant fails as well as a varying one.
 //!
@@ -47,9 +53,9 @@ async fn the_name_conflict_quotes_the_state_machines_arn() {
 
     // Rows differ along the NAME (length and the punctuation `Name`'s pattern allows)
     // and along which member of the configuration the repeat changes — the definition,
-    // the workflow type, a tracing configuration, a logging configuration, or a
-    // published version — because the rule is about the refusal's wording rather than
-    // about any one member of the create.
+    // the workflow type, a tracing configuration, a logging configuration, or two of
+    // them at once — because the rule is about the refusal's wording rather than about
+    // any one member of the create.
     let cases: Vec<(&str, &str, Value)> = vec![
         (
             "a different definition",
@@ -85,9 +91,13 @@ async fn the_name_conflict_quotes_the_state_machines_arn() {
             }),
         ),
         (
-            "a published version the stored machine never had",
-            "conflict-publish",
-            json!({ "definition": HELLO_DEFINITION, "roleArn": ROLE_ARN, "publish": true }),
+            "two members of the configuration at once",
+            "conflict-two-members",
+            json!({
+                "definition": OTHER_DEFINITION,
+                "roleArn": ROLE_ARN,
+                "tracingConfiguration": { "enabled": true },
+            }),
         ),
     ];
 
@@ -145,7 +155,14 @@ async fn the_quoted_arn_is_the_stored_state_machines_own() {
             emulator,
             case,
             "CreateStateMachine",
-            &json!({ "name": name, "definition": OTHER_DEFINITION, "roleArn": ROLE_ARN }),
+            // The repeat asks for a published version too, so what differs is the
+            // definition and not the version the create asks for.
+            &json!({
+                "name": name,
+                "definition": OTHER_DEFINITION,
+                "roleArn": ROLE_ARN,
+                "publish": true,
+            }),
         )
         .await;
         let expected = format!("State Machine Already Exists: '{arn}'");

@@ -299,10 +299,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let not_found = || {
             DescribeStateMachineErrorModeled::StateMachineDoesNotExist(StateMachineDoesNotExist {
                 message: Some(crate::state::resource_error_message(
-                    // This operation REPORTS the resource the ARN refers to, so a
-                    // version-qualified ARN that resolves to nothing is a version that
-                    // does not exist rather than a state machine that does not exist.
-                    crate::state::absent_state_machine_condition(&parsed),
+                    // One condition for every form of the ARN, stated with the ARN as
+                    // submitted: a version-qualified ARN the store holds no version for
+                    // is the state machine answering for nothing
+                    // ([`crate::state::STATE_MACHINE_DOES_NOT_EXIST`]).
+                    crate::state::STATE_MACHINE_DOES_NOT_EXIST,
                     &input.state_machine_arn,
                 )),
             })

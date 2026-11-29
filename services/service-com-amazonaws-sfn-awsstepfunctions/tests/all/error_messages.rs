@@ -262,22 +262,23 @@ async fn a_client_error_names_its_condition_and_the_request_value() {
             "StateMachineAlreadyExists",
             format!("State Machine Already Exists: '{conflicting}'"),
         ),
-        // A version-qualified ARN the store holds no version for is about the
-        // VERSION: the condition names the version, whatever the operation then
-        // does with the reference.
+        // A version-qualified ARN the store holds no version for is reached THROUGH the
+        // state machine's own ARN, so the condition is the state machine's: the service
+        // words no separate condition for a qualifier, and the reported value is the ARN
+        // exactly as submitted.
         (
             "StartExecution through a version number never published",
             "StartExecution",
             json!({ "stateMachineArn": absent_version, "input": "{}" }),
             "StateMachineDoesNotExist",
-            format!("State Machine Version Does Not Exist: '{absent_version}'"),
+            format!("State Machine Does Not Exist: '{absent_version}'"),
         ),
         (
-            "ListExecutions scoped to a version number never published",
-            "ListExecutions",
+            "DescribeStateMachine of a version number never published",
+            "DescribeStateMachine",
             json!({ "stateMachineArn": absent_version }),
             "StateMachineDoesNotExist",
-            format!("State Machine Version Does Not Exist: '{absent_version}'"),
+            format!("State Machine Does Not Exist: '{absent_version}'"),
         ),
     ];
 

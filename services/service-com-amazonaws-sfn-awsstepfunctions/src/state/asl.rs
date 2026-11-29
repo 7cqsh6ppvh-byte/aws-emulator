@@ -2252,9 +2252,10 @@ struct ParallelPlan<'a> {
 /// The name the ONE state `TestState` tests is declared under while it is judged.
 ///
 /// A `definition` that carries the state alone gives it no name, and every diagnostic
-/// the walk words names the state it was found in, so the state is judged under this
-/// one.
-const SINGLE_STATE_NAME: &str = "TheStateUnderTest";
+/// the walk words names the state it was found in and locates it inside the definition
+/// it was declared in, so the state is judged under this one — and the refusal reports
+/// those words as they stand ([`validate_single_state_with`]), with this name in them.
+const SINGLE_STATE_NAME: &str = "StateName";
 
 /// Why `definition` is not the definition of a SINGLE state this service accepts, or
 /// `Ok` when it is — what `TestState` takes when it names no `stateName`, since it
@@ -2275,12 +2276,28 @@ const SINGLE_STATE_NAME: &str = "TheStateUnderTest";
 ///   transition is declared as the machine's terminal state.
 ///
 /// Nothing else about the state is altered, and the `Err` is what the service reports
-/// about THAT state: a required member the supplied object does not carry is named on
-/// its own ([`missing_field_message`]), and every other diagnostic is stated without
-/// the name and the JSON pointer the enclosing machine was declared under, neither of
-/// which the request carries ([`about_the_single_state`]).
-pub fn validate_single_state(definition: &str) -> Result<(), String> {
+/// about THAT state ([`SingleStateRejection`]): a required member the supplied object
+/// does not carry is named on its own ([`missing_field_message`]), and every other
+/// diagnostic is the subject the walk worded for the state under the name it was
+/// declared under ([`SINGLE_STATE_NAME`]).
+pub fn validate_single_state(definition: &str) -> Result<(), SingleStateRejection> {
     validate_single_state_with(definition, BTreeSet::new())
+}
+
+/// Why the definition of a SINGLE state is not one this service accepts.
+///
+/// The two are reported DIFFERENTLY, which is why they are told apart here rather than
+/// by the caller reading the text: a member the request's own object does not carry is
+/// one sentence about that member, and every other defect is a diagnostic of the state
+/// as the schema walk words it — which the caller states in the envelope every
+/// definition diagnostic of this service is stated in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SingleStateRejection {
+    /// A member the language requires of a state of this type, named on its own
+    /// ([`missing_field_message`]).
+    MissingField(String),
+    /// One diagnostic of the schema walk, as a subject ([`Diagnostic::stated`]).
+    Diagnostic(String),
 }
 
 /// [`validate_single_state`] with `given` already in scope for the state under test:
@@ -2291,25 +2308,27 @@ pub fn validate_single_state(definition: &str) -> Result<(), String> {
 pub fn validate_single_state_with(
     definition: &str,
     given: BTreeSet<String>,
-) -> Result<(), String> {
+) -> Result<(), SingleStateRejection> {
     let Ok(state) = serde_json::from_str::<Value>(definition) else {
         // A definition that is not JSON at all is refused in the same words whichever
         // form it was sent in, by the walk that words every other definition refusal.
-        return match validate(definition) {
-            Err(why) => Err(why),
-            Ok(()) => Err(error(
+        return Err(SingleStateRejection::Diagnostic(match validate(definition) {
+            Err(why) => why,
+            Ok(()) => error(
                 INVALID_JSON_DESCRIPTION,
                 None,
                 "the definition is not valid JSON",
             )
-            .stated()),
-        };
+            .stated(),
+        }));
     };
     // The definition IS the state, so a member the language requires of a state is
     // missing from the object the REQUEST sent: it is reported as that member, and
     // nothing is said about a state machine the request does not carry.
     if let Some(member) = missing_required_member(&state) {
-        return Err(missing_field_message(&member));
+        return Err(SingleStateRejection::MissingField(missing_field_message(
+            &member,
+        )));
     }
     let mut judged = state.clone();
     if let Some(object) = judged.as_object_mut() {
@@ -2346,7 +2365,12 @@ pub fn validate_single_state_with(
         &mut found,
     );
     match found.diagnostics.iter().find(|found| found.is_error()) {
-        Some(found) => Err(about_the_single_state(found)),
+        // The diagnostic AS THE WALK WORDED IT: the code, the detail and the position
+        // inside the machine the state was declared in ([`Diagnostic::stated`]) — the
+        // same subject a definition carrying that state under that name is refused
+        // with, so a client parses a refusal of one state and a refusal of a whole
+        // definition the same way, down to the `/States/<name>` position.
+        Some(found) => Err(SingleStateRejection::Diagnostic(found.stated())),
         None => Ok(()),
     }
 }
@@ -2385,33 +2409,11 @@ fn missing_field_message(member: &str) -> String {
 /// Where the WRAPPED walk judges the state the request supplied: the position of the
 /// one state the machine built around it declares.
 ///
-/// Read both by the diagnostic that reports back about that state and by the member
-/// order the request's own document is read with, so the two cannot disagree about
-/// where the state sits.
+/// Read both by the member order the request's own document is read with and by the
+/// diagnostic that reports back about that state, which states that position as it
+/// stands ([`validate_single_state_with`]).
 fn inside_the_single_state() -> String {
     format!("/States/{SINGLE_STATE_NAME}")
-}
-
-/// What a diagnostic of the WRAPPED walk says about the state the request supplied.
-///
-/// The lone state is judged by declaring it as the one state of a state machine, so
-/// each diagnostic names the state under that declared name and locates it inside that
-/// machine. Neither is in the request, so the name is reported as the state under test
-/// and the location is read back to the state's own member — `None` where it was the
-/// state itself.
-fn about_the_single_state(found: &Diagnostic) -> String {
-    let declared = format!("state '{SINGLE_STATE_NAME}'");
-    let message = found.message.replace(&declared, SINGLE_STATE_LABEL);
-    let inside = inside_the_single_state();
-    let member = found
-        .location
-        .as_deref()
-        .and_then(|location| location.strip_prefix(inside.as_str()))
-        .filter(|member| !member.is_empty());
-    match member {
-        Some(member) => format!("{}: {message} at {member}", found.code),
-        None => format!("{}: {message}", found.code),
-    }
 }
 
 // ---------------------------------------------------------------------------

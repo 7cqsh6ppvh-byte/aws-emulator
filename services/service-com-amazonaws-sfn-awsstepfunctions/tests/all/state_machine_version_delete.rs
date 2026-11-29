@@ -108,10 +108,10 @@ async fn assert_describes(emulator: &Emulator, case: &str, version_arn: &str) {
 
 /// Assert that `version_arn` names no record any more.
 ///
-/// The refusal names the resource the ARN referred to: a version-qualified ARN the
-/// store holds nothing for is the VERSION condition. RECORDED text, spelled out here
-/// rather than imported from the handler's constant, so an edit to that constant
-/// cannot keep this test green.
+/// A version is reached through the state machine's own ARN, so an ARN the store holds
+/// nothing for is the state machine's own condition, stated with the ARN as submitted.
+/// RECORDED text, spelled out here rather than imported from the handler's constant, so
+/// an edit to that constant cannot keep this test green.
 async fn assert_absent(emulator: &Emulator, case: &str, version_arn: &str) {
     let (status, body) = describe(emulator, version_arn).await;
     let code = error_code(&body);
@@ -122,8 +122,8 @@ async fn assert_absent(emulator: &Emulator, case: &str, version_arn: &str) {
     );
     assert_eq!(
         body.get("message").and_then(Value::as_str),
-        Some(format!("State Machine Version Does Not Exist: '{version_arn}'").as_str()),
-        "case {case:?}: the refusal must name the version condition, got {body:?}"
+        Some(format!("State Machine Does Not Exist: '{version_arn}'").as_str()),
+        "case {case:?}: the refusal must name the state machine condition, got {body:?}"
     );
 }
 
@@ -376,15 +376,15 @@ async fn an_alias_only_blocks_the_versions_of_its_own_state_machine() {
 // What a deleted version's ARN then answers
 // ---------------------------------------------------------------------------
 
-/// A resource-absent refusal names the resource the request's ARN REFERS to: the version
-/// condition for a version-qualified ARN the store holds no version under — for a read of
-/// it and for a start of an execution through it alike — and the state machine's own
-/// condition for an unqualified ARN that names nothing.
+/// A resource-absent refusal states ONE condition, whatever the ARN is qualified with:
+/// the state machine's own — for a read of a deleted version, for a start of an
+/// execution through it, and for an unqualified ARN that names nothing alike — with the
+/// ARN exactly as submitted.
 ///
 /// The rows vary along the operation doing the resolving and along the ARN's form,
 /// which is what the rule generalises over.
 #[tokio::test]
-async fn an_absent_version_is_reported_as_a_version() {
+async fn an_absent_version_is_reported_as_the_state_machine() {
     let emulator = Emulator::new();
     let machine = machine_with_versions(&emulator, "conditions", 1).await;
     let version_arn = format!("{machine}:1");
@@ -398,19 +398,19 @@ async fn an_absent_version_is_reported_as_a_version() {
             "DescribeStateMachine on the deleted version",
             "DescribeStateMachine",
             json!({ "stateMachineArn": &version_arn }),
-            format!("State Machine Version Does Not Exist: '{version_arn}'"),
+            format!("State Machine Does Not Exist: '{version_arn}'"),
         ),
         (
             "StartExecution on the deleted version",
             "StartExecution",
             json!({ "stateMachineArn": &version_arn, "name": "after-the-delete" }),
-            format!("State Machine Version Does Not Exist: '{version_arn}'"),
+            format!("State Machine Does Not Exist: '{version_arn}'"),
         ),
         (
             "DescribeStateMachine on a number never published",
             "DescribeStateMachine",
             json!({ "stateMachineArn": format!("{machine}:9") }),
-            format!("State Machine Version Does Not Exist: '{machine}:9'"),
+            format!("State Machine Does Not Exist: '{machine}:9'"),
         ),
         (
             "DescribeStateMachine on an unqualified ARN that names nothing",
@@ -442,22 +442,20 @@ async fn an_absent_version_is_reported_as_a_version() {
         );
     }
 
-    // `ListExecutions` scoped to a version ARN the store holds no version under reports
-    // the same condition every other operation does for that reference: the VERSION's,
-    // with the ARN as submitted.
-    let (status, answered) = emulator
-        .call("ListExecutions", &json!({ "stateMachineArn": &version_arn }))
+    // `ListExecutions` is the one reading of such an ARN that is not about the record it
+    // resolves to: it reports the executions ATTRIBUTED to the version, which a deleted
+    // version has none of here, so the answer is an empty page rather than a refusal
+    // (`tests/all/qualified_state_machine_arn_conditions.rs` owns that rule).
+    let answered = emulator
+        .ok("ListExecutions", &json!({ "stateMachineArn": &version_arn }))
         .await;
-    let code = error_code(&answered);
     assert_eq!(
-        (status, code.as_str()),
-        (400, "StateMachineDoesNotExist"),
-        "a deleted version lists no executions, got {status} {code} with body {answered:?}"
-    );
-    assert_eq!(
-        answered.get("message").and_then(Value::as_str),
-        Some(format!("State Machine Version Does Not Exist: '{version_arn}'").as_str()),
-        "the listing is about the version the ARN named, got {answered:?}"
+        answered
+            .get("executions")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(0),
+        "a deleted version nothing ran through lists no executions, got {answered:?}"
     );
 }
 

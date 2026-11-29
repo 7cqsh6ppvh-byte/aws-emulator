@@ -6,18 +6,16 @@
 //!
 //! The rules under test:
 //!
-//! 1. the refusal names the resource the ARN REFERS to, whatever the ASYNCHRONOUS
-//!    operation then does with it: an ARN qualified with a VERSION number the store
-//!    holds no version under states the version's condition — for a read of it, for an
-//!    asynchronous start of an execution through it and for a listing scoped to it —
-//!    while an ALIAS qualifier keeps the state machine's condition, an alias being a
-//!    route to a version rather than a resource of its own. The ARN is stated exactly
-//!    as submitted. The SYNCHRONOUS start is the one operation that states the state
-//!    machine's own condition for every form of the reference
-//!    (`tests/all/sync_start_absent_reference_condition.rs` owns that rule);
-//! 2. `ListExecutions` reports such a reference as a refusal — never as an empty page,
-//!    which would make a version that never existed indistinguishable from one that
-//!    ran nothing;
+//! 1. an operation addressed by a state machine ARN the store answers for with nothing
+//!    states ONE condition, whatever the ARN is qualified with: a version and an alias
+//!    are reached through the state machine's own ARN, so the refusal is the state
+//!    machine answering for nothing — `State Machine Does Not Exist: '<the ARN as
+//!    submitted>'`, with no separate wording for a qualifier;
+//! 2. a LISTING is the one reading of such an ARN that is not about the record it
+//!    resolves to: it reports the executions ATTRIBUTED to the reference, so a version
+//!    or alias the store holds nothing for answers an empty page rather than a refusal
+//!    — while an ARN whose STATE MACHINE the store holds nothing for is refused under
+//!    rule 1, qualified or not;
 //! 3. `PublishStateMachineVersion` publishes "a version from the current revision of a
 //!    state machine", which neither a version nor an alias is: such an ARN is a defect
 //!    in the request, reported as `InvalidArn` naming the qualifier suffix.
@@ -34,7 +32,6 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
     resource_error_message, unexpected_qualifier_message, STATE_MACHINE_DOES_NOT_EXIST,
-    STATE_MACHINE_VERSION_DOES_NOT_EXIST,
 };
 
 use crate::state_machine_lifecycle::{
@@ -64,35 +61,24 @@ async fn machine_with_dangling_references(emulator: &Emulator) -> (String, Strin
     (machine, deleted, never_published, never_created)
 }
 
-/// An ASYNCHRONOUS start through a dangling reference reports the condition of the
-/// resource the ARN refers to: the VERSION's for a version-qualified ARN, the state
-/// machine's for an alias-qualified one.
+/// An ASYNCHRONOUS start through a dangling reference states the state machine's own
+/// condition, with the ARN exactly as submitted — the same sentence whichever kind of
+/// qualifier the ARN carried.
 #[tokio::test]
-async fn a_start_through_a_dangling_reference_names_the_resource_the_arn_refers_to() {
+async fn a_start_through_a_dangling_reference_states_one_condition() {
     let emulator = Emulator::new();
     let (_machine, deleted, never_published, never_created) =
         machine_with_dangling_references(&emulator).await;
 
-    // The rows differ along the qualifier's kind — which decides WHICH resource the ARN
-    // referred to — and along which start operation reads it.
+    // The rows differ along the qualifier's kind — a version that was deleted, a version
+    // number nothing ever published, an alias name nothing was created under — which is
+    // what the one condition has to hold across.
     let references = [
-        (
-            "a version whose version was deleted",
-            &deleted,
-            STATE_MACHINE_VERSION_DOES_NOT_EXIST,
-        ),
-        (
-            "a version number never published",
-            &never_published,
-            STATE_MACHINE_VERSION_DOES_NOT_EXIST,
-        ),
-        (
-            "an alias name no alias was created under",
-            &never_created,
-            STATE_MACHINE_DOES_NOT_EXIST,
-        ),
+        ("a version whose version was deleted", &deleted),
+        ("a version number never published", &never_published),
+        ("an alias name no alias was created under", &never_created),
     ];
-    for (case, arn, condition) in references {
+    for (case, arn) in references {
         let operation = "StartExecution";
         let request = json!({ "stateMachineArn": arn, "input": "{}" });
         let (status, body) = emulator.call(operation, &request).await;
@@ -103,7 +89,7 @@ async fn a_start_through_a_dangling_reference_names_the_resource_the_arn_refers_
             "case {case:?} / {operation}: expected 400 StateMachineDoesNotExist, got {status} \
              {code} with body {body:?}"
         );
-        let expected = resource_error_message(condition, arn);
+        let expected = resource_error_message(STATE_MACHINE_DOES_NOT_EXIST, arn);
         assert_eq!(
             body.get("message").and_then(Value::as_str),
             Some(expected.as_str()),
@@ -112,35 +98,21 @@ async fn a_start_through_a_dangling_reference_names_the_resource_the_arn_refers_
     }
 }
 
-/// A READ of the resource the ARN refers to reports THAT resource's condition: a
-/// version-qualified ARN is about the version.
+/// A READ of such a reference states the same one condition: the store answers for the
+/// ARN with nothing, which is the state machine answering for nothing.
 #[tokio::test]
-async fn a_read_of_a_dangling_version_names_the_version() {
+async fn a_read_of_a_dangling_reference_states_one_condition() {
     let emulator = Emulator::new();
     let (_machine, deleted, never_published, never_created) =
         machine_with_dangling_references(&emulator).await;
 
-    // The rows differ along the qualifier's kind, which is what decides WHICH resource
-    // the read was about: a version number names a version, while an alias is a route
-    // to one rather than a resource the read asked for.
+    // The rows differ along the qualifier's kind again, and the condition does not.
     let cases = [
-        (
-            "a version whose version was deleted",
-            &deleted,
-            STATE_MACHINE_VERSION_DOES_NOT_EXIST,
-        ),
-        (
-            "a version number never published",
-            &never_published,
-            STATE_MACHINE_VERSION_DOES_NOT_EXIST,
-        ),
-        (
-            "an alias name no alias was created under",
-            &never_created,
-            STATE_MACHINE_DOES_NOT_EXIST,
-        ),
+        ("a version whose version was deleted", &deleted),
+        ("a version number never published", &never_published),
+        ("an alias name no alias was created under", &never_created),
     ];
-    for (case, arn, condition) in cases {
+    for (case, arn) in cases {
         let (status, body) = emulator
             .call("DescribeStateMachine", &json!({ "stateMachineArn": arn }))
             .await;
@@ -151,7 +123,7 @@ async fn a_read_of_a_dangling_version_names_the_version() {
             "case {case:?}: expected 400 StateMachineDoesNotExist, got {status} {code} with body \
              {body:?}"
         );
-        let expected = resource_error_message(condition, arn);
+        let expected = resource_error_message(STATE_MACHINE_DOES_NOT_EXIST, arn);
         assert_eq!(
             body.get("message").and_then(Value::as_str),
             Some(expected.as_str()),
@@ -160,17 +132,17 @@ async fn a_read_of_a_dangling_version_names_the_version() {
     }
 }
 
-/// `ListExecutions` is about the state machine whose executions it lists, so a
-/// qualifier it holds no version or alias under is reported as that state machine: an
-/// empty page would make a version that never existed indistinguishable from one that
-/// ran nothing.
+/// `ListExecutions` scoped to a qualified ARN reports the executions attributed to that
+/// reference: a reference the store holds nothing for has none, which is an empty page
+/// and not a refusal. An ARN whose STATE MACHINE the store holds nothing for is still
+/// refused, qualified or not.
 #[tokio::test]
-async fn listing_a_dangling_reference_is_refused_too() {
+async fn listing_a_dangling_reference_answers_an_empty_page() {
     let emulator = Emulator::new();
     let (machine, deleted, never_published, never_created) =
         machine_with_dangling_references(&emulator).await;
-    // One execution of the state machine itself, so the refusals below are the
-    // REFERENCE resolving to nothing rather than the state machine having nothing.
+    // One execution of the state machine itself, so the empty pages below are the
+    // REFERENCE scoping the listing rather than the state machine having nothing.
     emulator
         .ok(
             "StartExecution",
@@ -189,35 +161,35 @@ async fn listing_a_dangling_reference_is_refused_too() {
         "the state machine's own listing must report its execution, got {listed:?}"
     );
 
-    // The rows differ along the qualifier's kind — which decides which resource the
-    // reference named — and along whether the state machine behind the ARN is one the
-    // store holds at all.
+    // The rows differ along the qualifier's kind, which is what the empty page has to
+    // hold across: nothing was ever started through any of these references.
+    for (case, arn) in [
+        ("a version whose version was deleted", &deleted),
+        ("a version number never published", &never_published),
+        ("an alias name no alias was created under", &never_created),
+    ] {
+        let answered = emulator
+            .ok("ListExecutions", &json!({ "stateMachineArn": arn }))
+            .await;
+        assert_eq!(
+            answered
+                .get("executions")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(0),
+            "case {case:?}: expected an empty page, got {answered:?}"
+        );
+    }
+
+    // And the state machine itself answering for nothing, which IS the refusal — read
+    // through an unqualified ARN and through a qualified one, so the rule is the state
+    // machine's rather than the qualifier's.
     let absent = format!("{machine}-never-created");
-    for (case, arn, condition) in [
-        (
-            "a version whose version was deleted",
-            deleted,
-            STATE_MACHINE_VERSION_DOES_NOT_EXIST,
-        ),
-        (
-            "a version number never published",
-            never_published,
-            STATE_MACHINE_VERSION_DOES_NOT_EXIST,
-        ),
-        (
-            "an alias name no alias was created under",
-            never_created,
-            STATE_MACHINE_DOES_NOT_EXIST,
-        ),
-        (
-            "an unqualified ARN that names nothing",
-            absent.clone(),
-            STATE_MACHINE_DOES_NOT_EXIST,
-        ),
+    for (case, arn) in [
+        ("an unqualified ARN that names nothing", absent.clone()),
         (
             "a version of a state machine that names nothing",
             format!("{absent}:1"),
-            STATE_MACHINE_VERSION_DOES_NOT_EXIST,
         ),
     ] {
         let (status, body) = emulator
@@ -230,7 +202,7 @@ async fn listing_a_dangling_reference_is_refused_too() {
             "case {case:?}: expected 400 StateMachineDoesNotExist, got {status} {code} with body \
              {body:?}"
         );
-        let expected = resource_error_message(condition, &arn);
+        let expected = resource_error_message(STATE_MACHINE_DOES_NOT_EXIST, &arn);
         assert_eq!(
             body.get("message").and_then(Value::as_str),
             Some(expected.as_str()),

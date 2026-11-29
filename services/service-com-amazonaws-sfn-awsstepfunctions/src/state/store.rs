@@ -2262,6 +2262,28 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         })
     }
 
+    /// Whether the state machine the ARN `arn` names has execution DATA included in what
+    /// it reports — its logging configuration's `includeExecutionData`.
+    ///
+    /// The ONE place that question is answered, so the callers that ask it cannot
+    /// diverge: the walk asks it through a closure over the engine
+    /// ([`super::logged_execution_data`]) and the poll of a parked job asks it under the
+    /// lock it already holds. "Determines whether execution data is included in your
+    /// log": what turns on it is whether a document the execution carries is part of
+    /// something the SERVICE writes about that execution
+    /// ([`super::integration::jobs::RunAJob::outcome_of`]).
+    ///
+    /// A state machine that configures no logging at all includes no execution data,
+    /// which is the member's own default; a qualified ARN — a version's or an alias's —
+    /// names the state machine it belongs to, whose configuration is the one in force,
+    /// so the ARN is read the way this service's own front door reads such an ARN.
+    pub fn logs_execution_data(&self, arn: &str) -> bool {
+        self.state_machines
+            .get(crate::service::request_conditions::unqualified_arn(arn))
+            .and_then(|machine| machine.logging_configuration.as_ref())
+            .is_some_and(|configuration| configuration.include_execution_data)
+    }
+
     /// The version one alias routes an execution to, drawn in proportion to the
     /// weights of its routing configuration, or `None` when the store holds no
     /// such alias.

@@ -146,6 +146,64 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// What a repeat create that differs from the stored state machine ONLY in the version
+/// it asked for says: which of the two publish states the name is already held under,
+/// or that the description of the published version differs.
+///
+/// RECORDED text, and each sentence is FIXED: the refusal names the condition
+/// ([`crate::state::STATE_MACHINE_ALREADY_EXISTS`]) and then the reason the repeat was
+/// not the same request, with no value of the request or of the stored record
+/// interpolated into it — where a repeat differing in the state machine's own
+/// configuration states the ARN of the record holding the name
+/// ([`crate::state::resource_error_message`]).
+///
+/// A caller cannot act on a bare name collision: told the name is held WITH a published
+/// version it knows to stop asking for one, told it is held WITHOUT one it knows to call
+/// `PublishStateMachineVersion` instead — which is why the sentence for that state names
+/// that operation.
+const ALREADY_CREATED_WITH_A_VERSION: &str =
+    "This state machine was already created with a published version.";
+
+/// The mirror of it: the name is held by a state machine that published nothing, so the
+/// version this repeat asks for is published by the operation that publishes one.
+const ALREADY_CREATED_WITHOUT_A_VERSION: &str =
+    "This state machine was already created without a published version. Please use \
+     PublishStateMachineVersion to publish a version.";
+
+/// And for two creates that both publish: the version is already published, under
+/// another description than this repeat describes it with.
+const ALREADY_CREATED_WITH_ANOTHER_DESCRIPTION: &str =
+    "This state machine was already created with a published version using a different \
+     description.";
+
+/// Why a repeat create under a name already in use is not the same request, as the
+/// refusal states it: the publish state or the version description the stored record
+/// carries, where they are what differ, and `None` where the difference is in the state
+/// machine's own configuration.
+///
+/// The name is held by ONE record, and what the caller has to do about the collision
+/// depends on what collided: a repeat that asks for another publish state, or for
+/// another description of the version it publishes, is told which state the name is
+/// already held under — everything else is a different state machine under a name in
+/// use, which the ARN of the record holding it states.
+fn version_mismatch(
+    stored_publish: bool,
+    stored_description: Option<&str>,
+    asked_publish: bool,
+    asked_description: Option<&str>,
+) -> Option<&'static str> {
+    match (stored_publish, asked_publish) {
+        (true, false) => Some(ALREADY_CREATED_WITH_A_VERSION),
+        (false, true) => Some(ALREADY_CREATED_WITHOUT_A_VERSION),
+        // Both published a version: the version itself is the same snapshot, so what
+        // can differ about it is the description it was published under.
+        (true, true) if stored_description != asked_description => {
+            Some(ALREADY_CREATED_WITH_ANOTHER_DESCRIPTION)
+        }
+        _ => None,
+    }
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -477,10 +535,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 machine.is_deleting(),
                 machine.fingerprint(),
                 machine.published_version_arn.clone(),
+                machine.publish,
+                machine.version_description.clone(),
             )
         });
-        if let Some((existing_arn, creation_date, deleting, existing_fingerprint, version_arn)) =
-            existing
+        if let Some((
+            existing_arn,
+            creation_date,
+            deleting,
+            existing_fingerprint,
+            version_arn,
+            existing_publish,
+            existing_description,
+        )) = existing
         {
             if deleting {
                 return Err(CreateStateMachineErrorModeled::StateMachineDeleting(
@@ -508,14 +575,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             return Err(CreateStateMachineErrorModeled::StateMachineAlreadyExists(
                 StateMachineAlreadyExists {
-                    // The condition-and-value envelope every refusal about a resource
-                    // the request named is stated in: the condition, then the ARN of
-                    // the state machine already holding the name, read off the record
-                    // the create collided with.
-                    message: Some(crate::state::resource_error_message(
-                        crate::state::STATE_MACHINE_ALREADY_EXISTS,
-                        &existing_arn,
-                    )),
+                    // WHICH collision this is, in the one envelope every refusal about
+                    // a resource the request named is stated in: a repeat that asks for
+                    // another publish state, or for another description of the version
+                    // it publishes, is told that state ([`version_mismatch`]), because
+                    // the name is already held under it and nothing about the ARN says
+                    // so. Every other repeat is a different state machine under a name
+                    // in use, and states the ARN of the record holding the name, read
+                    // off the record the create collided with.
+                    message: Some(match version_mismatch(
+                        existing_publish,
+                        existing_description.as_deref(),
+                        input.publish,
+                        input.version_description.as_deref(),
+                    ) {
+                        Some(reason) => {
+                            format!("{}: {reason}", crate::state::STATE_MACHINE_ALREADY_EXISTS)
+                        }
+                        None => crate::state::resource_error_message(
+                            crate::state::STATE_MACHINE_ALREADY_EXISTS,
+                            &existing_arn,
+                        ),
+                    }),
                 },
             )
             .into());

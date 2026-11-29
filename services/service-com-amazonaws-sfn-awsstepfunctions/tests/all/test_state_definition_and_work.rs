@@ -262,7 +262,10 @@ async fn a_jsonata_expression_that_does_not_parse_is_refused_as_an_invalid_defin
             }),
             named: false,
             reached: None,
-            location: "/Output",
+            // A state sent alone is judged as the one state of a state machine, under
+            // the name `TestState` declares it as, so the subject places the defect
+            // inside that machine exactly as a whole definition's would.
+            location: "/States/StateName/Output",
             diagnostic: "Unexpected end of expression",
         },
         UnparsedCase {
@@ -342,15 +345,11 @@ async fn a_jsonata_expression_that_does_not_parse_is_refused_as_an_invalid_defin
              {body:?}"
         );
         let stated = subject(INVALID_JSONATA_EXPRESSION, case.diagnostic, case.location);
-        // A definition sent WITH a `stateName` is a state machine definition and is
-        // refused in the envelope every state machine definition of this service is
-        // refused in; one sent alone "accepts the definition of a single state", which
-        // is refused in its own terms — the subject, with no state machine named around
-        // it.
-        let expected = match case.named {
-            true => invalid_definition_message(&stated),
-            false => stated,
-        };
+        // Both forms are refused in the envelope every state machine definition of this
+        // service is refused in: a definition sent WITH a `stateName` is one, and one
+        // sent alone is judged as the single state of one — so the subject, its position
+        // included, is read the same way whichever form the request carried.
+        let expected = invalid_definition_message(&stated);
         assert_eq!(
             body.get("message").and_then(Value::as_str),
             Some(expected.as_str()),

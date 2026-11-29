@@ -127,7 +127,7 @@ use ::service_common::iam_authorization::{self as iam, Decision};
 
 use super::integration::{
     access_requests, Activities, Addressing, Api, Call, Denied, ExpressMachines, Failed, Handovers,
-    MapRuns, RoleGate, SdkClient, TASK_FAILED_ERROR,
+    LoggedExecutionData, MapRuns, RoleGate, SdkClient, TASK_FAILED_ERROR,
 };
 
 /// The GLOBAL service principal Step Functions assumes a state machine's execution
@@ -614,6 +614,12 @@ pub struct Acting {
     /// EXPRESS workflow type ([`super::express_machines::express_machines`]), which is
     /// what decides how such a task RUNS its child.
     pub express_machines: Option<ExpressMachines>,
+    /// What answers whether the state machine this walk runs has execution DATA
+    /// included in what it reports
+    /// ([`super::logged_execution_data::logged_execution_data`]), which is what decides
+    /// whether a cause the SERVICE writes about one of the walk's jobs carries the
+    /// documents that job's own report carried.
+    pub logged_data: Option<LoggedExecutionData>,
     /// What answers WHERE one of the walk's calls is addressed, for a call whose target is
     /// named by a value that carries no Region of its own
     /// ([`super::target_addressing::addressing`]).
@@ -638,6 +644,7 @@ impl ::std::fmt::Debug for Acting {
             .field("map_runs", &self.map_runs.is_some())
             .field("activities", &self.activities.is_some())
             .field("express_machines", &self.express_machines.is_some())
+            .field("logged_data", &self.logged_data.is_some())
             .field("addressing", &self.addressing.is_some())
             .field("signing", &self.signing.is_some())
             .field("task_roles", &self.task_roles.is_some())
@@ -709,6 +716,7 @@ pub fn acting<Eng: Send + Sync + 'static>(
         map_runs: None,
         activities: super::activity_resources::activities(engine),
         express_machines: super::express_machines::express_machines(engine),
+        logged_data: super::logged_execution_data::logged_execution_data(engine),
         addressing: Some(super::target_addressing::addressing(engine, region)),
         signing,
         // And what serves a `Task` state that names a role of its OWN, resolved per call

@@ -260,57 +260,64 @@ fn value_at(document: &Value, path: &[&str]) -> Value {
 fn a_sync_task_reports_the_document_the_service_carries_the_job_in() {
     for entry in RUN_A_JOB {
         // The pattern's second revision parses the job's own JSON text in place, so
-        // both revisions are a row: the unwrapping is the same either way.
+        // both revisions are a row: the unwrapping is the same either way. And so is
+        // whether the state machine includes execution data in what it reports: the
+        // answers below carry no document of the job's own, so the cause is the whole
+        // report under either setting — which is the rule the data members are the only
+        // exception to.
         for parsed_output in [false, true] {
-            for (status, finished_work) in entry
-                .succeeded
-                .iter()
-                .map(|status| (status, true))
-                .chain(entry.failed.iter().map(|status| (status, false)))
-            {
-                let label = format!(
-                    "{} reporting {status} with parsed_output={parsed_output}",
-                    entry.starts
-                );
-                let answer = describe_answer(entry, status);
-                let expected = value_at(&answer, entry.reports_at);
-                let outcome = entry
-                    .outcome_of(&answer, parsed_output)
-                    .unwrap_or_else(|| panic!("case {label:?}: {status} must end the job"));
-                let reported = match (outcome, finished_work) {
-                    (Ok(result), true) => (result, expected.clone()),
-                    // A failure's cause IS that same document, written in the
-                    // convention a service integration's result is read in
-                    // ([`task_result`]), because `cause` is a string a `Catch` reads.
-                    (Err(cause), false) => (
-                        serde_json::from_str::<Value>(&cause).unwrap_or_else(|_| {
-                            panic!(
-                                "case {label:?}: the cause must be the job's document, got \
-                                 {cause:?}"
-                            )
-                        }),
-                        task_result(&expected),
-                    ),
-                    (outcome, _) => panic!(
-                        "case {label:?}: {status} must end the task the way the catalogue says, \
-                         got {outcome:?}"
-                    ),
-                };
-                let (reported, expected) = reported;
-                assert_eq!(
-                    reported, expected,
-                    "case {label:?}: expected the document the answer carries the job in, got \
-                     {reported:?}"
-                );
-                // And the job's own members are at the TOP level of what the task
-                // reports, which is what a `ResultPath` or a `Catch` of such a task
-                // addresses.
-                assert_eq!(
-                    reported.get("Marker").and_then(Value::as_str),
-                    Some(BESIDE_THE_STATUS),
-                    "case {label:?}: the job's own members must be at the top level of the \
-                     reported document, got {reported:?}"
-                );
+            for execution_data in [false, true] {
+                for (status, finished_work) in entry
+                    .succeeded
+                    .iter()
+                    .map(|status| (status, true))
+                    .chain(entry.failed.iter().map(|status| (status, false)))
+                {
+                    let label = format!(
+                        "{} reporting {status} with parsed_output={parsed_output} and \
+                         execution_data={execution_data}",
+                        entry.starts
+                    );
+                    let answer = describe_answer(entry, status);
+                    let expected = value_at(&answer, entry.reports_at);
+                    let outcome = entry
+                        .outcome_of(&answer, parsed_output, execution_data)
+                        .unwrap_or_else(|| panic!("case {label:?}: {status} must end the job"));
+                    let reported = match (outcome, finished_work) {
+                        (Ok(result), true) => (result, expected.clone()),
+                        // A failure's cause IS that same document, written in the
+                        // convention a service integration's result is read in
+                        // ([`task_result`]), because `cause` is a string a `Catch` reads.
+                        (Err(cause), false) => (
+                            serde_json::from_str::<Value>(&cause).unwrap_or_else(|_| {
+                                panic!(
+                                    "case {label:?}: the cause must be the job's document, got \
+                                     {cause:?}"
+                                )
+                            }),
+                            task_result(&expected),
+                        ),
+                        (outcome, _) => panic!(
+                            "case {label:?}: {status} must end the task the way the catalogue \
+                             says, got {outcome:?}"
+                        ),
+                    };
+                    let (reported, expected) = reported;
+                    assert_eq!(
+                        reported, expected,
+                        "case {label:?}: expected the document the answer carries the job in, got \
+                         {reported:?}"
+                    );
+                    // And the job's own members are at the TOP level of what the task
+                    // reports, which is what a `ResultPath` or a `Catch` of such a task
+                    // addresses.
+                    assert_eq!(
+                        reported.get("Marker").and_then(Value::as_str),
+                        Some(BESIDE_THE_STATUS),
+                        "case {label:?}: the job's own members must be at the top level of the \
+                         reported document, got {reported:?}"
+                    );
+                }
             }
         }
     }

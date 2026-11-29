@@ -1868,6 +1868,18 @@ pub type Activities = ::std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
 /// ([`super::express_machines`]), so the walk knows nothing of either and only asks.
 pub type ExpressMachines = ::std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// Whether the STATE MACHINE an ARN names has execution DATA included in what it
+/// reports — its logging configuration's `includeExecutionData` — for the walk that has
+/// to write a document of the service's own about one of its jobs.
+///
+/// "Determines whether execution data is included in your log": the cause the service
+/// GENERATES for a failed run-a-job child carries the child's own input exactly where
+/// that configuration asks for execution data ([`jobs::RunAJob::outcome_of`]). The
+/// configurations live in this service's own store and are reached through the engine
+/// the operation holds ([`super::logged_execution_data`]), so the walk knows nothing of
+/// either and only asks.
+pub type LoggedExecutionData = ::std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// The Map Run a Distributed Map state of the execution being walked is ALREADY
 /// running, for a walk that CONTINUES an attempt rather than beginning one.
 ///
@@ -2214,6 +2226,20 @@ pub trait Tasks: Send + Sync {
     /// not, for a walk with no store to ask — which is evidence of nothing, so the
     /// pattern is performed exactly as it was before.
     fn express_child(&self, _arn: &str) -> bool {
+        false
+    }
+
+    /// Whether the state machine `arn` names has execution DATA included in what it
+    /// reports — its logging configuration's `includeExecutionData`
+    /// ([`LoggedExecutionData`]).
+    ///
+    /// Asked where the service GENERATES a document of its own about one of the walk's
+    /// jobs: the cause a failed run-a-job child's task reports carries the child's own
+    /// input exactly where that configuration asks for execution data
+    /// ([`jobs::RunAJob::outcome_of`]). The default answers that it does not, for a walk
+    /// with no store to ask — which carries no execution data into a cause the service
+    /// wrote, exactly as a state machine configured for none does.
+    fn logs_execution_data(&self, _arn: &str) -> bool {
         false
     }
 }
@@ -3073,6 +3099,10 @@ struct Dispatcher {
     /// EXPRESS workflow type ([`ExpressMachines`]); `None` for a walk with no store to
     /// ask.
     express_machines: Option<ExpressMachines>,
+    /// What answers whether the state machine this walk runs has execution DATA included
+    /// in what it reports ([`LoggedExecutionData`]); `None` for a walk with no store to
+    /// ask, which carries none into a cause the service writes.
+    logged_data: Option<LoggedExecutionData>,
     /// What decides a call a `Task` state asked to be made under a role of its OWN
     /// ([`super::task_authorization::TaskRoles`]); `None` for a walk with no execution
     /// role to assume such a role from.
@@ -3345,6 +3375,12 @@ impl Tasks for Dispatcher {
             .as_ref()
             .is_some_and(|express| express(arn))
     }
+
+    fn logs_execution_data(&self, arn: &str) -> bool {
+        self.logged_data
+            .as_ref()
+            .is_some_and(|included| included(arn))
+    }
 }
 
 /// Run `work` — one interpretation of a definition — on a blocking thread, serving
@@ -3428,6 +3464,7 @@ where
     let resumed_map_runs = acting.map_runs;
     let known_activities = acting.activities;
     let express_machines = acting.express_machines;
+    let logged_data = acting.logged_data;
     // WHERE each of this walk's calls is addressed, for a call whose target is named by a
     // value that carries no Region of its own ([`super::target_addressing`]).
     let addressing = acting.addressing;
@@ -3450,6 +3487,7 @@ where
             map_runs: resumed_map_runs,
             activities: known_activities,
             express_machines,
+            logged_data,
             task_roles,
         };
         work(&dispatcher)

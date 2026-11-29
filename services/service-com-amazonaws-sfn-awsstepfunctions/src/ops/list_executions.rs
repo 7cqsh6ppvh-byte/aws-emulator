@@ -140,6 +140,23 @@ const MISSING_EXECUTION_FILTER: &str = "Must provide a StateMachine ARN or MapRu
 const REDRIVE_FILTER_WITH_STATE_MACHINE: &str =
     "RedriveFilter cannot be applied to ListExecutions call with StateMachine ARN";
 
+/// What this operation answers a request that scopes a listing to a state machine and
+/// asks for the executions a Map Run has yet to redrive.
+///
+/// RECORDED-shaped sentence, worded exactly as [`REDRIVE_FILTER_WITH_STATE_MACHINE`] is
+/// for the same shape of rule: `statusFilter`'s own documentation states it — "If you
+/// provide a PENDING_REDRIVE statusFilter, you must specify mapRunArn [...] If you
+/// provide a stateMachineArn and a PENDING_REDRIVE statusFilter, the API returns a
+/// validation exception" — because `PENDING_REDRIVE` is a status only a CHILD workflow
+/// execution of a Map Run carries. The sentence names the status it is about and the two
+/// members that cannot hold together, with nothing read from the request.
+const PENDING_REDRIVE_WITH_STATE_MACHINE: &str =
+    "StatusFilter of PENDING_REDRIVE cannot be applied to ListExecutions call with \
+     StateMachine ARN";
+
+/// The `statusFilter` value only a Map Run's child workflow executions reach.
+const PENDING_REDRIVE_STATUS: &str = "PENDING_REDRIVE";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -363,6 +380,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "If you provide a stateMachineArn and a PENDING_REDRIVE statusFilter, the API
+        // returns a validation exception": `PENDING_REDRIVE` is the status of a CHILD
+        // workflow execution its Map Run has yet to redrive, so it selects nothing a
+        // state machine's own listing reports. Judged on the REQUEST beside the rule
+        // above, so the refusal is the same whatever the ARN names.
+        if input.status_filter.as_deref() == Some(PENDING_REDRIVE_STATUS) {
+            return Err(ListExecutionsErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(PENDING_REDRIVE_WITH_STATE_MACHINE.to_string()),
+                    reason: None,
+                },
+            )
+            .into());
+        }
+
         let Some(offset) = crate::state::page_offset(&page_token_key, input.next_token.as_deref())
         else {
             return Err(ListExecutionsErrorModeled::InvalidToken(InvalidToken {
@@ -393,24 +425,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stateMachineArn parameter": a qualified ARN is resolved to the state
         // machine that owns it, and the version or alias it named is what this list
         // is then SCOPED to.
-        let Some(reference) = store.read_state_machine_reference(state_machine_arn, &parsed) else {
-            return Err(ListExecutionsErrorModeled::StateMachineDoesNotExist(
-                StateMachineDoesNotExist {
-                    message: Some(crate::state::resource_error_message(
-                        // The condition the refusal states is the one of the
-                        // resource the ARN REFERS to: a version-qualified ARN this
-                        // state machine holds no version under is reported as that
-                        // VERSION, an alias-qualified one as the state machine the
-                        // alias would have routed to
-                        // ([`crate::state::absent_state_machine_condition`]) — and
-                        // never as an empty page, which would make a version that
-                        // never existed indistinguishable from one that ran nothing.
-                        crate::state::absent_state_machine_condition(&parsed),
-                        state_machine_arn,
-                    )),
-                },
-            )
-            .into());
+        let reference = match store.read_state_machine_reference(state_machine_arn, &parsed) {
+            Some(reference) => reference,
+            // A QUALIFIED ARN the store holds no record for still names a SCOPE of the
+            // state machine it is an ARN of, so the listing answers for that scope: the
+            // executions attributed to that version or alias, which is an empty page for
+            // one that was never created and the executions it started for one that has
+            // since been deleted. An execution is attributed to the reference it was
+            // STARTED through ([`crate::state::Execution`]), and that attribution outlives
+            // the version or alias — so a report of it cannot depend on the reference
+            // still being there.
+            None => match scoped_to_qualifier(state_machine_arn, &parsed) {
+                Some(scope) => scope,
+                None => {
+                    return Err(ListExecutionsErrorModeled::StateMachineDoesNotExist(
+                        StateMachineDoesNotExist {
+                            message: Some(crate::state::resource_error_message(
+                                crate::state::STATE_MACHINE_DOES_NOT_EXIST,
+                                state_machine_arn,
+                            )),
+                        },
+                    )
+                    .into())
+                }
+            },
         };
         let Some(machine) = store.state_machines.get(&reference.state_machine_arn) else {
             return Err(ListExecutionsErrorModeled::StateMachineDoesNotExist(
@@ -474,6 +512,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token,
         })
     }
+}
+
+/// What the state machine ARN `arn` SCOPES a listing to when the store answers for the
+/// version or alias it names with nothing, or `None` for an ARN that names no such
+/// scope.
+///
+/// A listing is the one reading of such an ARN that is not about the record it resolves
+/// to: what it reports is the set of executions ATTRIBUTED to the reference, which a
+/// version or an alias that was never created is empty of and a deleted one still holds
+/// — so the scope is read off the ARN itself, under the state machine whose ARN it
+/// qualifies. The same reading [`crate::state::ComAmazonawsSfnAwsstepfunctionsState::read_state_machine_reference`]
+/// takes decides which of the two the qualifier names: digits alone are a version
+/// number and any other qualifier is an alias name.
+///
+/// `None` for an ARN that carries no qualifier, and for a map-run LABELED ARN, whose
+/// trailing field names a Distributed Map state inside a state machine rather than a
+/// reference to one: neither names a scope the state machine could hold executions
+/// under, so an ARN the store answers for with nothing is the state machine answering
+/// for nothing.
+fn scoped_to_qualifier(
+    arn: &str,
+    parsed: &crate::state::StateMachineArn,
+) -> Option<crate::state::StateMachineReference> {
+    let qualifier = parsed
+        .qualifier
+        .as_deref()
+        .filter(|_| parsed.label().is_none())?;
+    let state_machine_arn = crate::service::request_conditions::unqualified_arn(arn).to_string();
+    let version = crate::state::qualifier_version(qualifier).is_some();
+    Some(crate::state::StateMachineReference {
+        state_machine_arn,
+        version_arn: version.then(|| arn.to_string()),
+        alias_arn: (!version).then(|| arn.to_string()),
+    })
 }
 
 /// One listed execution.

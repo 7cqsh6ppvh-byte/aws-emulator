@@ -18,10 +18,10 @@
 //! behind the ARN exists, and the workflow TYPE behind it — the condition is the same
 //! one every time.
 //!
-//! The ASYNCHRONOUS start keeps the condition of the resource its ARN refers to
+//! The ASYNCHRONOUS start states that same one condition
 //! (`tests/all/qualified_state_machine_arn_conditions.rs` owns that rule); the last
-//! assertion here drives one dangling reference through both starts so the two
-//! wordings are pinned against each other.
+//! assertion here drives one dangling reference through both starts so the two are
+//! pinned to the same sentence.
 //!
 //! The harness (`Emulator`, `create_machine`, `error_code`, `string`) is the one
 //! `state_machine_lifecycle` builds; `tests/all/main.rs` is this binary's crate root,
@@ -30,7 +30,7 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
-    resource_error_message, STATE_MACHINE_DOES_NOT_EXIST, STATE_MACHINE_VERSION_DOES_NOT_EXIST,
+    resource_error_message, STATE_MACHINE_DOES_NOT_EXIST,
 };
 
 use crate::state_machine_lifecycle::{
@@ -183,10 +183,10 @@ async fn the_references_a_sync_start_can_run_are_still_run() {
     }
 }
 
-/// The two starts word the SAME dangling version differently: the synchronous one
-/// states the state machine's condition, the asynchronous one the version's.
+/// The two starts word the SAME dangling version the same way: one condition, stated
+/// with the ARN as submitted, whichever start read it.
 #[tokio::test]
-async fn the_two_starts_word_the_same_dangling_version_differently() {
+async fn the_two_starts_word_the_same_dangling_version_the_same_way() {
     let emulator = Emulator::new();
     let express = express_machine(&emulator, "sync-versus-async").await;
     let dangling = format!("{express}:9");
@@ -205,7 +205,6 @@ async fn the_two_starts_word_the_same_dangling_version_differently() {
             &json!({ "stateMachineArn": &dangling, "input": "{}" }),
         )
         .await;
-    let expected = resource_error_message(STATE_MACHINE_VERSION_DOES_NOT_EXIST, &dangling);
     assert_eq!(
         (status, body.get("message").and_then(Value::as_str)),
         (400, Some(expected.as_str())),

@@ -687,11 +687,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(invalid_definition),
             None => {
                 asl::validate_single_state_with(&input.definition, given).map_err(
-                    |about_the_state| {
-                        TestStateErrorModeled::InvalidDefinition(InvalidDefinition {
-                            message: Some(about_the_state),
-                        })
-                        .into()
+                    |about_the_state| match about_the_state {
+                        // One diagnostic of the state under test, stated in the
+                        // envelope every definition diagnostic of this service is
+                        // stated in: the state is judged as the one state of a state
+                        // machine, so what is reported about it is a subject of that
+                        // definition, position included.
+                        asl::SingleStateRejection::Diagnostic(subject) => {
+                            invalid_definition(subject)
+                        }
+                        // A member the state object does not carry at all is the
+                        // request's own object missing it: one sentence about that
+                        // member, with no definition around it to place it in.
+                        asl::SingleStateRejection::MissingField(sentence) => {
+                            invalid_definition_sentence(&sentence)
+                        }
                     },
                 )
             }
