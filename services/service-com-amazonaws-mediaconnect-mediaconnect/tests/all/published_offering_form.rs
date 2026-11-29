@@ -17,15 +17,17 @@
 //!   catalogue publishes, and the entries are a price list rather than one rate multiplied
 //!   by each bandwidth.
 //!
-//! The entries themselves are data — the published rate and catalogue id of each tier — so
-//! two cases below pin a spread of those tiers as a client reads them, through the listing
-//! and through DescribeOffering, and one asserts the discount a savings plan IS: the rate
-//! per Mbps falls at every larger tier.
+//! The entries themselves are data — which tiers the Region's price list holds, and the
+//! published rate and catalogue id of each — so the cases below pin that price list as a
+//! client reads it, through the listing and through DescribeOffering, assert that the
+//! catalogue holds those entries and no others, and assert the discount a savings plan IS:
+//! the rate per Mbps falls at every larger tier.
 //!
 //! The cases vary what the rule generalises over: every entry of the catalogue (not one
-//! tier), the Region the request is signed for, and whether the entry is reached through
-//! the listing or through DescribeOffering. The entries themselves are read from the
-//! service, so a change to the catalogue is covered by these cases without editing them.
+//! tier), the Region the request is signed for, whether the entry is reached through the
+//! listing or through DescribeOffering, and whether the catalogue id is one the price list
+//! assigns. The entries the form cases read are taken from the service, so a change to the
+//! catalogue is covered by them without editing them.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
 //! door uses.
@@ -237,23 +239,179 @@ struct PublishedTier {
     offering_id: &'static str,
 }
 
-/// Rows from the reservation price list this service publishes
+/// The reservation price list this service publishes, in full
 /// (`service_com_amazonaws_mediaconnect_mediaconnect::state::OFFERING_CATALOGUE`, the
-/// catalogue ListOfferings reports and DescribeOffering resolves): the tiers at both ends of
-/// the list and three from the middle of it, so what is pinned here is the published rate
-/// and id of a tier rather than one entry.
+/// catalogue ListOfferings reports and DescribeOffering resolves): every tier a Region offers
+/// outbound bandwidth at, with the catalogue id that names it and the per-hour rate it is
+/// quoted at.
 ///
 /// Nothing about a row is derivable from another: the rate is not a multiple of the
 /// bandwidth, and the id is not an encoding of it — which is exactly why the catalogue is
-/// data and these values are written down.
+/// data and these values are written down. The MEMBERSHIP is data in the same way, so this
+/// list is the whole of it rather than a sample: an entry beside these is one the service
+/// publishes and AWS does not.
+///
+/// Ascending by the bandwidth a row reserves, which is not the order the ids sort in.
 const PUBLISHED_TIERS: &[PublishedTier] = &[
     PublishedTier { reserved_bitrate: 50, price_per_unit: "1.161", offering_id: "80246697" },
     PublishedTier { reserved_bitrate: 150, price_per_unit: "2.834", offering_id: "80248601" },
-    PublishedTier { reserved_bitrate: 300, price_per_unit: "4.313", offering_id: "80249315" },
-    PublishedTier { reserved_bitrate: 500, price_per_unit: "5.879", offering_id: "80249719" },
-    PublishedTier { reserved_bitrate: 1_000, price_per_unit: "8.949", offering_id: "80249820" },
+    PublishedTier { reserved_bitrate: 500, price_per_unit: "6.474", offering_id: "80248603" },
     PublishedTier { reserved_bitrate: 1_500, price_per_unit: "11.444", offering_id: "80248314" },
 ];
+
+/// Every offering the service publishes for `region` as the DEFAULT page of the listing
+/// reports it, with that page's `NextToken`: the request names no `MaxResults`, so this is
+/// what a client that does not page sees.
+async fn default_page(emulator: &Emulator, region: &str) -> (Vec<Value>, Option<String>) {
+    let (status, code, body) = emulator
+        .send_signed_for(region, "GET", "/v1/offerings", None)
+        .await;
+    assert_eq!(
+        (status, code.as_deref()),
+        (200, None),
+        "region {region:?}: listing expected 200, got {status} {code:?}: {body}"
+    );
+    (
+        body["offerings"].as_array().cloned().unwrap_or_default(),
+        body["nextToken"].as_str().map(ToString::to_string),
+    )
+}
+
+/// One listed entry read the way a client reads a price list off the catalogue: the bandwidth
+/// it reserves, the catalogue id that names it and the rate it is quoted at.
+fn tier_of(offering: &Value) -> (i64, String, String) {
+    (
+        offering["resourceSpecification"]["reservedBitrate"]
+            .as_i64()
+            .unwrap_or_default(),
+        offering["offeringArn"]
+            .as_str()
+            .unwrap_or_default()
+            .rsplit(':')
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+        offering["pricePerUnit"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
+/// Catalogue ids of the published form that the price list does not assign: for every row,
+/// the ids either side of its id and one a hundred on from it, minus any id the price list
+/// does assign.
+///
+/// They are what a fabricated catalogue hands out — an id of the right shape, naming an entry
+/// nothing published — so each one must resolve nothing.
+fn unassigned_catalogue_ids() -> Vec<String> {
+    let published: Vec<&str> = PUBLISHED_TIERS
+        .iter()
+        .map(|tier| tier.offering_id)
+        .collect();
+    let mut unassigned: Vec<String> = Vec::new();
+    for tier in PUBLISHED_TIERS {
+        let id: u64 = tier
+            .offering_id
+            .parse()
+            .unwrap_or_else(|_| panic!("a catalogue id is numeric, got {:?}", tier.offering_id));
+        for candidate in [id - 1, id + 1, id + 100] {
+            let candidate = candidate.to_string();
+            if !published.contains(&candidate.as_str()) && !unassigned.contains(&candidate) {
+                unassigned.push(candidate);
+            }
+        }
+    }
+    unassigned
+}
+
+/// The catalogue's MEMBERSHIP is published data, not a ladder the service may extend: it
+/// publishes every row of the Region's price list, under that row's own catalogue id and
+/// rate, and nothing besides.
+///
+/// So: the same set comes back in every Region (only the ARNs' Region segment differs), a
+/// client that does not page sees all of it — the list is shorter than the documented default
+/// page of ten results, so there is no `NextToken` to follow — and a catalogue id of the
+/// published form that the price list does not assign resolves no offering, through the
+/// listing or through DescribeOffering.
+#[tokio::test]
+async fn the_published_catalogue_is_exactly_the_regions_price_list() {
+    let emulator = Emulator::new();
+
+    // The price list, as a set, with the rows ordered by the catalogue id that names them —
+    // which is the order the listing pages in.
+    let mut expected: Vec<(i64, String, String)> = PUBLISHED_TIERS
+        .iter()
+        .map(|tier| {
+            (
+                tier.reserved_bitrate,
+                tier.offering_id.to_string(),
+                tier.price_per_unit.to_string(),
+            )
+        })
+        .collect();
+    expected.sort_by(|left, right| left.1.cmp(&right.1));
+
+    for region in REGIONS {
+        let (offerings, next_token) = default_page(&emulator, region).await;
+        assert_eq!(
+            (offerings.len(), next_token.as_deref()),
+            (PUBLISHED_TIERS.len(), None),
+            "region {region:?}: the whole price list fits one default page and nothing follows \
+             it, got {offerings:?} and {next_token:?}"
+        );
+        let listed: Vec<(i64, String, String)> = offerings.iter().map(tier_of).collect();
+        assert_eq!(
+            listed, expected,
+            "region {region:?}: the catalogue is the Region's price list, in catalogue-id \
+             order, got {offerings:?}"
+        );
+
+        // Each row resolves under its own id in this Region, with the terms the price list
+        // quotes: the id is the whole of an offering's identity to a client.
+        for (bitrate, offering_id, price_per_unit) in &expected {
+            let case = format!("the {bitrate} Mbps tier in {region}");
+            let arn = mc::offering_arn(region, &mc::offering_resource_fragment(offering_id));
+            let (status, code, body) = emulator
+                .send_signed_for(region, "GET", &format!("/v1/offerings/{arn}"), None)
+                .await;
+            assert_eq!(
+                (status, code.as_deref()),
+                (200, None),
+                "case {case:?}: the published id resolves, got {status} {code:?}: {body}"
+            );
+            assert_eq!(
+                tier_of(&body["offering"]),
+                (*bitrate, offering_id.clone(), price_per_unit.clone()),
+                "case {case:?}: the described entry carries the published terms, got {body}"
+            );
+        }
+    }
+
+    // An id of the published form that the price list does not assign is published by
+    // nobody: it is in no listing, and it describes no offering.
+    let (offerings, _) = default_page(&emulator, REGION).await;
+    let listed_ids: Vec<String> = offerings
+        .iter()
+        .map(|offering| tier_of(offering).1)
+        .collect();
+    for offering_id in unassigned_catalogue_ids() {
+        let case = format!("the unassigned catalogue id {offering_id}");
+        assert!(
+            !listed_ids.contains(&offering_id),
+            "case {case:?}: the listing publishes only the price list, got {listed_ids:?}"
+        );
+        let arn = mc::offering_arn(REGION, &mc::offering_resource_fragment(&offering_id));
+        let (status, code, body) = emulator
+            .send("GET", &format!("/v1/offerings/{arn}"), None)
+            .await;
+        assert_eq!(
+            (status, code.as_deref()),
+            (404, Some("NotFoundException")),
+            "case {case:?}: expected 404 NotFoundException, got {status} {code:?}: {body}"
+        );
+    }
+}
 
 /// Each tier of the price list is quoted the rate the catalogue publishes for it, under the
 /// catalogue id that names it — through the listing and through DescribeOffering alike, with

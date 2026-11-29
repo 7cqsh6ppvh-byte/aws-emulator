@@ -86,8 +86,14 @@ pub struct PublishedOffering {
 /// ([`PRICE_UNITS_HOURLY`]) in US dollars ([`CURRENCY_CODE_USD`]). The catalogue is
 /// therefore a PRICE LIST held as data: a quoted rate and a catalogue id per tier, the same
 /// list for every account in the Region, which is why a client may pin a tier's id and the
-/// rate it is quoted. The tiers are the increments outbound bandwidth is reserved in: 50
-/// Mbps steps to 500 Mbps, then 1 Gbps and 1.5 Gbps.
+/// rate it is quoted.
+///
+/// Its MEMBERSHIP is published data too, not a ladder this service may extend: the entries
+/// below are the tiers of outbound bandwidth the price list offers — 50, 150 and 500 Mbps,
+/// then 1.5 Gbps — each under the catalogue id and the per-hour rate it is published at, and
+/// nothing else is offered. An entry this service made up would be an ARN a client reads
+/// from a listing, pins and hands back, and a rate its cost arithmetic reads, that the
+/// service it emulates never published.
 ///
 /// Ordered by offering id, which is the order [`published_offerings`] reports the entries
 /// in and the order a `NextToken` resumes at.
@@ -95,15 +101,7 @@ pub const OFFERING_CATALOGUE: &[PublishedOffering] = &[
     PublishedOffering { offering_id: "80246697", reserved_bitrate: 50, price_per_hour: 1_161 },
     PublishedOffering { offering_id: "80248314", reserved_bitrate: 1_500, price_per_hour: 11_444 },
     PublishedOffering { offering_id: "80248601", reserved_bitrate: 150, price_per_hour: 2_834 },
-    PublishedOffering { offering_id: "80249012", reserved_bitrate: 100, price_per_hour: 2_039 },
-    PublishedOffering { offering_id: "80249113", reserved_bitrate: 200, price_per_hour: 3_374 },
-    PublishedOffering { offering_id: "80249214", reserved_bitrate: 250, price_per_hour: 3_863 },
-    PublishedOffering { offering_id: "80249315", reserved_bitrate: 300, price_per_hour: 4_313 },
-    PublishedOffering { offering_id: "80249416", reserved_bitrate: 350, price_per_hour: 4_737 },
-    PublishedOffering { offering_id: "80249517", reserved_bitrate: 400, price_per_hour: 5_136 },
-    PublishedOffering { offering_id: "80249618", reserved_bitrate: 450, price_per_hour: 5_516 },
-    PublishedOffering { offering_id: "80249719", reserved_bitrate: 500, price_per_hour: 5_879 },
-    PublishedOffering { offering_id: "80249820", reserved_bitrate: 1_000, price_per_hour: 8_949 },
+    PublishedOffering { offering_id: "80248603", reserved_bitrate: 500, price_per_hour: 6_474 },
 ];
 
 /// `Offering$PricePerUnit` for a price held in thousandths of a dollar

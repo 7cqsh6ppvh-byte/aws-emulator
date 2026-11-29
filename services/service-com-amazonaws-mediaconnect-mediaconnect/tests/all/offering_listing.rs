@@ -527,7 +527,9 @@ async fn the_clock_makes_the_account_eligible_again_at_the_reservations_end() {
 
 /// ListOfferings pages the catalogue: whatever `MaxResults` is, the pages partition every
 /// published offering exactly once, in one stable order, and only the last page omits
-/// `NextToken`. With no `MaxResults` the page holds the documented default of ten.
+/// `NextToken`. With no `MaxResults` the page holds at most the documented default of ten —
+/// so a catalogue that fits in one default page is reported in one page carrying no token,
+/// and a larger one resumes at the eleventh entry's ARN.
 #[tokio::test]
 async fn list_pages_every_published_offering_exactly_once() {
     let emulator = Emulator::new();
@@ -535,25 +537,26 @@ async fn list_pages_every_published_offering_exactly_once() {
     let (_, _, all) = list_offerings(&emulator, "?maxResults=1000").await;
     let expected = listed_arns(&all);
     assert!(
-        expected.len() > 10,
-        "the catalogue is larger than the default page, so the default is observable, got \
-         {expected:?}"
+        !expected.is_empty(),
+        "the catalogue is not empty, so paging it is observable, got {expected:?}"
     );
 
     // "If MaxResults is not included in the request, the service defaults to pagination
     // with a maximum of 10 results per page"
     // (`smithy_query(query="doc",shape="ListOfferingsRequest",member="MaxResults")`).
+    const DEFAULT_PAGE: usize = 10;
     let (status, _, default_page) = list_offerings(&emulator, "").await;
     assert_eq!(status, 200, "the default page expected 200, got {status}");
+    let first_default = expected.len().min(DEFAULT_PAGE);
     assert_eq!(
         listed_arns(&default_page),
-        expected[..10].to_vec(),
-        "the default page holds the first ten published offerings, got {default_page}"
+        expected[..first_default].to_vec(),
+        "the default page holds the first {first_default} published offerings, got {default_page}"
     );
     assert_eq!(
         default_page["nextToken"].as_str(),
-        Some(expected[10].as_str()),
-        "the default page carries the ARN the next page resumes at, got {default_page}"
+        expected.get(DEFAULT_PAGE).map(String::as_str),
+        "the default page carries a token only when the catalogue outruns it, got {default_page}"
     );
 
     // The page size spans the modelled `MaxResults` range (1..1000): a page smaller than
@@ -594,7 +597,11 @@ async fn list_pages_every_published_offering_exactly_once() {
     }
 
     // The token is the ARN the listing RESUMES AT, so a page resumed from it starts there.
-    let (_, _, first_page) = list_offerings(&emulator, "?maxResults=3").await;
+    // One entry short of the whole catalogue is the largest page that still carries a token,
+    // whatever the catalogue holds.
+    let short_page = expected.len().saturating_sub(1).max(1);
+    let (_, _, first_page) =
+        list_offerings(&emulator, &format!("?maxResults={short_page}")).await;
     let token = first_page["nextToken"]
         .as_str()
         .expect("a page smaller than the catalogue carries a token")
@@ -608,7 +615,7 @@ async fn list_pages_every_published_offering_exactly_once() {
     );
     assert_eq!(
         listed_arns(&resumed),
-        expected[3..].to_vec(),
+        expected[short_page..].to_vec(),
         "the listing resumes at the key the token names, got {resumed}"
     );
 }
