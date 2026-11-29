@@ -18,14 +18,16 @@
 //! asserted is the rule and not one request.
 //!
 //! RULE 2 — the `Item` member of the `ItemResponse` a transactional read reports per slot is
-//! decided by the one rule every read of this service reports an item by: it is there for a
-//! key that HELD an item, carrying the map the projection came to — "an empty Map" where
-//! "the requested item has no projected attributes" — and is left out only where the item
-//! "could not be retrieved" at all, which leaves the `ItemResponse` with nothing in it
-//! (`TransactGetItems$Responses`). The rows span the slot outcome, the form of a projection
-//! that comes to nothing, the position of such a slot, and both readers that answer in that
-//! envelope (`TransactGetItems` and the PartiQL read transaction), each read beside the
-//! single-item `GetItem` that reports the same fact in its own `Item` member.
+//! decided by the PAIRS that slot's read came to: an `ItemResponse` carries "a Map of the
+//! name-value pairs that are the projected attributes of the requested item", and "if the
+//! requested item has no projected attributes, the corresponding ItemResponse object is an
+//! empty Map" (`TransactGetItems$Responses`) — so the optional member is there only for a
+//! slot that came to at least one pair, and a key that held no item and a projection that
+//! named no location of the item it found alike leave the `ItemResponse` with nothing in it.
+//! The rows span the slot outcome, the form of a projection that comes to nothing, the
+//! position of such a slot, and both readers that answer in that envelope
+//! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
+//! `GetItem`, whose own `Item` member states instead whether the key held an item at all.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -237,13 +239,23 @@ async fn a_key_the_schema_does_not_admit_cancels_the_transaction_over_every_slot
 }
 
 /// One row of RULE 2: the slot outcome, the key it addresses, the attributes it projects,
-/// and the `Item` member every reader of it must report (`None` where the member must be
-/// absent altogether).
+/// and the `Item` member the SINGLE-ITEM reader of it reports (`None` where that member must
+/// be absent altogether, which for `GetItem` is a key holding no item).
 struct Slot {
     case: &'static str,
     partition: &'static str,
     projection: &'static str,
     reported: Option<Value>,
+}
+
+impl Slot {
+    /// The `Item` member the readers that answer in an `ItemResponse` report for this slot:
+    /// the pairs the read came to, and nothing at all where it came to none.
+    fn in_envelope(&self) -> Option<Value> {
+        self.reported
+            .clone()
+            .filter(|pairs| pairs.as_object().is_some_and(|pairs| !pairs.is_empty()))
+    }
 }
 
 /// The rows, over the three outcomes a slot can have and the forms a projection that comes
@@ -305,7 +317,7 @@ async fn seeded() -> MultiServiceRouter {
 }
 
 #[tokio::test]
-async fn a_transactional_slot_reports_the_item_member_every_read_reports() {
+async fn a_transactional_slot_reports_the_item_member_its_pairs_decide() {
     let router = seeded().await;
 
     for slot in slots() {
@@ -348,24 +360,24 @@ async fn a_transactional_slot_reports_the_item_member_every_read_reports() {
             ("TransactGetItems", &transacted),
             ("ExecuteTransaction", &partiql),
         ] {
+            let envelope = slot.in_envelope();
             assert_eq!(
                 answered["Responses"][0].get("Item").cloned(),
-                slot.reported,
-                "case {:?} ({reader}): expected Item {:?}, got {answered}",
-                slot.case,
-                slot.reported
+                envelope,
+                "case {:?} ({reader}): expected Item {envelope:?}, got {answered}",
+                slot.case
             );
-            // An `ItemResponse` carries that one member and nothing else, so a slot whose
-            // key held no item is the object with nothing in it.
+            // An `ItemResponse` carries that one member and nothing else, so a slot that
+            // came to no pair is the object with nothing in it.
             assert_eq!(
                 answered["Responses"][0]
                     .as_object()
                     .map(serde_json::Map::len),
-                Some(usize::from(slot.reported.is_some())),
+                Some(usize::from(envelope.is_some())),
                 "case {:?} ({reader}): expected {} member(s) in the ItemResponse, got \
                  {answered}",
                 slot.case,
-                usize::from(slot.reported.is_some())
+                usize::from(envelope.is_some())
             );
         }
     }
@@ -410,9 +422,9 @@ async fn each_slot_of_a_transactional_read_reports_its_own_member() {
             );
             assert_eq!(
                 answered["Responses"][at].get("Item").cloned(),
-                slot.reported,
+                slot.in_envelope(),
                 "case {case:?}: expected Item {:?} at {at}, got {answered}",
-                slot.reported
+                slot.in_envelope()
             );
             assert_eq!(
                 answered["Responses"][other]["Item"],

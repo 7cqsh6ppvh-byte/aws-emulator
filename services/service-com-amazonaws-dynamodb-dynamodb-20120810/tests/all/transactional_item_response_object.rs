@@ -4,15 +4,16 @@
 //! way, driven end to end over the wire.
 //!
 //! RULE under test: whether an `ItemResponse` carries an `Item` is a fact of that STRUCTURE —
-//! "if a requested item could not be retrieved, the corresponding ItemResponse object is
-//! Null, or if the requested item has no projected attributes, the corresponding ItemResponse
-//! object is an empty Map" (`TransactGetItems$Responses`;
+//! "Each ItemResponse object contains a Map of the name-value pairs that are the projected
+//! attributes of the requested item [...] or if the requested item has no projected
+//! attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`;
 //! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` member and
 //! nothing else) — so it cannot depend on WHICH reader built it. `TransactGetItems` narrowing
 //! a get with a `ProjectionExpression` and `ExecuteTransaction` narrowing a `SELECT` with the
 //! same attribute list therefore report the same object for the same item: the object with
-//! nothing in it where the key held no item, and the `Item` member the read projected to
-//! otherwise, the empty map included.
+//! nothing in it wherever the read came to no pair, and the `Item` member the read projected
+//! to otherwise.
 //!
 //! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
 //! pair and the position of such a get among its neighbours by
@@ -67,13 +68,13 @@ fn rows() -> Vec<Row> {
             case: "none of the named attributes",
             attributes: "absent",
             partition: "seed",
-            response: json!({"Item": {}}),
+            response: json!({}),
         },
         Row {
             case: "none of two named attributes",
             attributes: "absent, vanished",
             partition: "seed",
-            response: json!({"Item": {}}),
+            response: json!({}),
         },
         Row {
             case: "an attribute of a key that holds no item",

@@ -3,16 +3,17 @@
 //! Testing whether a key holds an item through a PROJECTING transactional read, driven end
 //! to end over the wire.
 //!
-//! RULE under test: the `Item` member of an `ItemResponse` is carried whenever the read
-//! resolved an item — holding what the projection named of it, which is the empty map where
-//! it named nothing — and is absent only where the key held no item at all
+//! RULE under test: the `Item` member of an `ItemResponse` is carried exactly where the read
+//! came to at least one name-value pair, so it is absent both for a key that held no item and
+//! for an item whose projection named nothing of it
 //! (`smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
-//! else, and "if a requested item could not be retrieved, the corresponding ItemResponse
-//! object is Null, or if the requested item has no projected attributes, the corresponding
-//! ItemResponse object is an empty Map", `TransactGetItems$Responses`). The member is
-//! therefore the wire answer to "does this key hold an item", which is what a client reading
-//! before it writes asks: a row that exists without the projected attribute must not read as
-//! a row that is not there.
+//! else, and "Each ItemResponse object contains a Map of the name-value pairs that are the
+//! projected attributes of the requested item [...] or if the requested item has no projected
+//! attributes, the corresponding ItemResponse object is an empty Map",
+//! `TransactGetItems$Responses`). The member is therefore the wire answer to "was there
+//! anything to return for this slot", and a client asking "does this key hold an item" must
+//! ask for a pair every stored item carries — `SELECT *`, or a key attribute — which still
+//! tells a sparse row from a row that is not there.
 //!
 //! The rows span the three answers the shape has — an item carrying the projected attribute,
 //! an item carrying none of it, and a key holding no item — over what varies between them:
@@ -105,7 +106,7 @@ async fn responses(router: &MultiServiceRouter, statements: Vec<Value>) -> Value
 }
 
 #[tokio::test]
-async fn a_projecting_read_transaction_tells_a_sparse_item_from_an_absent_key() {
+async fn a_projecting_read_transaction_reports_the_member_only_where_a_pair_was_read() {
     let router = seeded().await;
 
     // Each row: the table, the projection, and the three answers it must earn — for the item
@@ -142,9 +143,9 @@ async fn a_projecting_read_transaction_tells_a_sparse_item_from_an_absent_key() 
         .await;
         assert_eq!(
             answered,
-            json!([{"Item": carried}, {"Item": {}}, {}]),
-            "case {case:?}: expected the hit, the sparse item and the absent key told apart, \
-             got {answered}"
+            json!([{"Item": carried}, {}, {}]),
+            "case {case:?}: expected the hit to carry its pairs and both reads that came to \
+             none to carry nothing, got {answered}"
         );
     }
 
@@ -161,13 +162,13 @@ async fn a_projecting_read_transaction_tells_a_sparse_item_from_an_absent_key() 
     .await;
     assert_eq!(
         answered,
-        json!([{}, {"Item": {}}, {"Item": {"attr": {"S": "v1"}}}]),
+        json!([{}, {}, {"Item": {"attr": {"S": "v1"}}}]),
         "the slots are answered in the order the statements were sent, got {answered}"
     );
 
-    // `SELECT *` over the same keys reports the whole item for both stored rows, so what the
-    // empty `Item` above states is the PROJECTION coming to nothing and not a row that is
-    // missing anything.
+    // `SELECT *` over the same keys reports the whole item for both stored rows, so the
+    // sparse row and the key that holds nothing ARE told apart by a read that asks for a
+    // pair every stored item carries.
     let answered = responses(
         &router,
         vec![
@@ -196,8 +197,8 @@ async fn the_probe_reads_leave_the_store_as_it_was() {
     )
     .await;
     // A read that came to no projected pair still read an item that is there, and read-only:
-    // the key the empty `Item` was reported for still holds exactly what was stored, and the
-    // key that held nothing still holds nothing.
+    // the key whose slot reported nothing still holds exactly what was stored, and the key
+    // that held nothing still holds nothing.
     let read = ok(
         &router,
         "GetItem",

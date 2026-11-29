@@ -3,14 +3,13 @@
 //! What ONE element of a transactional read reports, driven end to end.
 //!
 //! RULE under test: an `ItemResponse` carries the PROJECTED ATTRIBUTES of the item its `Get`
-//! FOUND in the one `Item` member it has, and states the absence of any such attribute as the
-//! empty map — "if a requested item could not be retrieved, the corresponding ItemResponse
-//! object is Null, or if the requested item has no projected attributes, the corresponding
-//! ItemResponse object is an empty Map" (`TransactGetItems$Responses`). So the member is
-//! there for every key that HELD an item, carrying the map the projection came to, and only a
-//! key that held none reports the `ItemResponse` with nothing in it — the same rule the reads
-//! with an `Item` member of their own report that member by, so a client testing for it reads
-//! "the item is there" rather than "there are attributes here".
+//! FOUND in the one OPTIONAL `Item` member it has, so the PAIRS the get came to decide the
+//! member — "Each ItemResponse object contains a Map of the name-value pairs that are the
+//! projected attributes of the requested item [...] or if the requested item has no projected
+//! attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`). So the member is there only for a get that came to at
+//! least one pair, and a get that came to none reports the `ItemResponse` with nothing in it,
+//! whether its key held no item or its projection named no location of the item it found.
 //!
 //! The rows differ along what the rule generalises over:
 //!
@@ -83,9 +82,9 @@ fn get(partition: &str, expression: &str, names: Value) -> Value {
     json!({"Get": element})
 }
 
-/// One row: the case, the element, and the `Item` the element must report — the empty map
-/// where the get found an item its projection named nothing of, and `None` where the
-/// `ItemResponse` must be the empty object, which is where its key held no item at all.
+/// One row: the case, the element, and the `Item` the element must report — `None` where the
+/// `ItemResponse` must be the empty object, which is wherever the get came to no pair at
+/// all: a projection that named nothing of the item it found, and a key that held no item.
 struct Row {
     case: &'static str,
     element: Value,
@@ -98,32 +97,32 @@ fn rows() -> Vec<Row> {
         Row {
             case: "an attribute the item does not hold",
             element: get("seed", "absent", Value::Null),
-            reported: Some(json!({})),
+            reported: None,
         },
         Row {
             case: "that attribute behind an alias",
             element: get("seed", "#a", json!({"#a": "absent"})),
-            reported: Some(json!({})),
+            reported: None,
         },
         Row {
             case: "a path into a map that holds nothing there",
             element: get("seed", "doc.gap", Value::Null),
-            reported: Some(json!({})),
+            reported: None,
         },
         Row {
             case: "a path past the end of a stored list",
             element: get("seed", "parts[9]", Value::Null),
-            reported: Some(json!({})),
+            reported: None,
         },
         Row {
             case: "a path through a scalar, which holds no member",
             element: get("seed", "note.gap", Value::Null),
-            reported: Some(json!({})),
+            reported: None,
         },
         Row {
             case: "several paths that all name nothing",
             element: get("seed", "absent, doc.gap, parts[9]", Value::Null),
-            reported: Some(json!({})),
+            reported: None,
         },
         Row {
             case: "a key that holds no item",
@@ -164,7 +163,7 @@ fn response_at(answered: &Value, at: usize) -> Value {
 }
 
 #[tokio::test]
-async fn an_item_response_carries_an_item_for_every_key_that_held_one() {
+async fn an_item_response_carries_an_item_for_every_get_that_came_to_a_pair() {
     let router = seeded().await;
 
     for row in rows() {
@@ -188,8 +187,8 @@ async fn an_item_response_carries_an_item_for_every_key_that_held_one() {
             row.case,
             row.reported
         );
-        // The empty ItemResponse is the answer to the one fact that leaves a get with no
-        // item to project: a key that held none.
+        // The empty ItemResponse is the answer to a get that came to no pair, however it
+        // came to none.
         let expected_members = usize::from(row.reported.is_some());
         assert_eq!(
             response.as_object().map(serde_json::Map::len),

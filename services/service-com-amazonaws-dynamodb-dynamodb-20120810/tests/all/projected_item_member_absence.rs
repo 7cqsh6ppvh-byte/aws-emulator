@@ -9,14 +9,13 @@
 //! was applied to reports the map with nothing in it that it projected to, and only a key
 //! holding no item reports no member at all.
 //!
-//! A TRANSACTIONAL read hands its item back in the one `Item` member of an `ItemResponse`,
-//! which is the same member under another shape — "a Map of the name-value pairs that are
-//! the projected attributes of the requested item", where "if a requested item could not be
-//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
-//! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) — so it reports exactly what the single-item reader
-//! reports: the empty map for a projection that matched nothing, and no member at all for a
-//! key that holds no item, which leaves the `ItemResponse` with nothing in it.
+//! A TRANSACTIONAL read hands its item back in the one OPTIONAL `Item` member of an
+//! `ItemResponse`, where the PAIRS the read came to decide the member instead — an
+//! `ItemResponse` is "a Map of the name-value pairs that are the projected attributes of the
+//! requested item" and "if the requested item has no projected attributes, the corresponding
+//! ItemResponse object is an empty Map" (`TransactGetItems$Responses`) — so there the member
+//! is carried only where the read came to at least one pair, and both a key that holds no
+//! item and a projection that matched nothing leave the `ItemResponse` with nothing in it.
 //!
 //! The rows span what the rule generalises over: the FORM of the projection that matched
 //! nothing (an attribute the item does not hold, that attribute reached through an alias, a
@@ -277,7 +276,7 @@ async fn the_legacy_projection_member_reports_that_item_the_same_way() {
 }
 
 #[tokio::test]
-async fn an_element_of_a_transactional_read_reports_the_member_the_single_item_read_does() {
+async fn an_element_of_a_transactional_read_reports_the_member_its_pairs_decide() {
     let router = seeded().await;
 
     for row in rows() {
@@ -289,11 +288,14 @@ async fn an_element_of_a_transactional_read_reports_the_member_the_single_item_r
             row.case
         );
         let reported = read["Responses"][0].get("Item").cloned();
-        // The `Item` member of an `ItemResponse` is decided by the rule the single-item
-        // reader decides its own member by: the key that HELD an item reports the map its
-        // projection came to, the empty map included, and only a key that held none leaves
-        // the object with nothing in it.
-        let expected = row.reported.clone();
+        // The `Item` member of an `ItemResponse` is decided by the PAIRS the element came
+        // to: the single-item reader's map wherever it holds one, and nothing at all where
+        // it came to none — a key that held no item and a projection that matched no
+        // location of the item it found alike.
+        let expected = row
+            .reported
+            .clone()
+            .filter(|pairs| pairs.as_object().is_some_and(|pairs| !pairs.is_empty()));
         assert_eq!(
             reported, expected,
             "case {:?} (TransactGetItems): expected {expected:?}, got {read}",
@@ -302,7 +304,7 @@ async fn an_element_of_a_transactional_read_reports_the_member_the_single_item_r
         assert_eq!(
             read["Responses"][0].as_object().map(serde_json::Map::len),
             Some(usize::from(expected.is_some())),
-            "case {:?} (TransactGetItems): a get whose key held no item answers the empty \
+            "case {:?} (TransactGetItems): an element that came to no pair answers the empty \
              ItemResponse, got {read}",
             row.case
         );

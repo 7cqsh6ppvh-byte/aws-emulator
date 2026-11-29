@@ -4,13 +4,12 @@
 //! read transaction answer the same element the same way, driven end to end over the wire.
 //!
 //! RULE under test: what an `ItemResponse` states is a fact of that SHAPE — it carries one
-//! optional `Item` and nothing else, so "if a requested item could not be retrieved, the
-//! corresponding ItemResponse object is Null, or if the requested item has no projected
-//! attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) — and NOT a fact of either operation that reports one. So
-//! for one stored item and one projection, `TransactGetItems` and `ExecuteTransaction` report
-//! the same `Responses` entry: the same `Item` map where the key held an item, the empty map
-//! included, and the same object with nothing in it where it held none.
+//! optional `Item` and nothing else, so the PAIRS the element came to decide the member: "if
+//! the requested item has no projected attributes, the corresponding ItemResponse object is
+//! an empty Map" (`TransactGetItems$Responses`) — and NOT a fact of either operation that
+//! reports one. So for one stored item and one projection, `TransactGetItems` and
+//! `ExecuteTransaction` report the same `Responses` entry: the same `Item` map where the
+//! element came to a pair, and the same object with nothing in it where it came to none.
 //!
 //! Each half is pinned on its own beside this file — `transactional_item_response_presence`
 //! over every reason a GET comes to no pair and every position such a get can take, and
@@ -95,7 +94,7 @@ async fn both_readers_report_the_same_item_response_for_the_same_element() {
             "a projection naming an attribute the item does not hold",
             "seed",
             "absent",
-            json!([{"Item": {}}]),
+            json!([{}]),
         ),
         (
             "a key the table holds no item for",

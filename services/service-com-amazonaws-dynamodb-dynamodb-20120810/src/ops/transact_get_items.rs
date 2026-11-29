@@ -3,13 +3,13 @@
 //! @op TransactGetItems
 //! IMPLEMENTED: reports one `ItemResponse` per `TransactItems` entry, in request order,
 //! each carrying the projected attributes of the stored item behind that `Get`'s `Key` —
-//! "if a requested item could not be retrieved, the corresponding ItemResponse object is
-//! Null, or if the requested item has no projected attributes, the corresponding
-//! ItemResponse object is an empty Map". Its `Item` member is therefore decided exactly as
-//! every other read of this service decides the member it hands an item back in: a key that
-//! HELD an item reports it, as the empty map where the projection matched no location of
-//! it, and a key that held none reports the `ItemResponse` with nothing in it
-//! ([`crate::state::reported_item`]).
+//! "Each ItemResponse object contains a Map of the name-value pairs that are the projected
+//! attributes of the requested item [...] or if the requested item has no projected
+//! attributes, the corresponding ItemResponse object is an empty Map". Its OPTIONAL `Item`
+//! member is therefore decided by the PAIRS the read came to: a read that came to at least
+//! one pair reports them, and a read that came to none — a key that held no item, or a
+//! projection that named no location of the item it found — reports the `ItemResponse` with
+//! nothing in it ([`crate::state::item_response_item`]).
 //!
 //! The items are read against the SAME stored items `GetItem` reads, so a transactional
 //! read sees what any earlier write left. An unknown — or not yet `ACTIVE` — table is
@@ -372,15 +372,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "ProjectionExpression - One or more attributes of the specified item to
             // retrieve from the table. [...] If no attribute names are specified, then
             // all attributes of the specified item are returned" (`Get`): what this
-            // element asked for of the item it found. The `Item` member of the
-            // `ItemResponse` it reports is decided by the one rule every read of this
-            // service reports an item by — the member is there for the key that held one,
-            // carrying "an empty Map" where "the requested item has no projected
-            // attributes", and the object is left empty where the item "could not be
-            // retrieved" (`TransactGetItems$Responses`)
-            // ([`crate::state::reported_item`]).
+            // element asked for of the item it found. What the `ItemResponse` it reports
+            // carries is decided by the PAIRS the read came to: "Each ItemResponse object
+            // contains a Map of the name-value pairs that are the projected attributes of
+            // the requested item", and where "the requested item has no projected
+            // attributes, the corresponding ItemResponse object is an empty Map"
+            // (`TransactGetItems$Responses`) — so the optional member is there only for a
+            // read that came to at least one pair, and a key that held no item and a
+            // projection that named no location of the item it found both report the
+            // object with nothing in it ([`crate::state::item_response_item`]).
             responses.push(ItemResponse {
-                item: crate::state::reported_item(item, projected.as_deref()),
+                item: crate::state::item_response_item(crate::state::reported_item(
+                    item,
+                    projected.as_deref(),
+                )),
             });
         }
 
