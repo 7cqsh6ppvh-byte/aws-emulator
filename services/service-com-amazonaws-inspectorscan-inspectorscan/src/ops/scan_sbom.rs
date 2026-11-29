@@ -571,6 +571,13 @@ struct ScannedComponent {
     /// ref the report carries for it and the one every `affects[].ref` naming
     /// it resolves to.
     bom_ref: String,
+    /// The entry's 1-based position in the walk of the submitted component
+    /// tree, which is the position [`Self::bom_ref`] spells. Kept as the NUMBER
+    /// it is so every per-component list of one report is sequenced by the
+    /// report's own component order: comparing the refs as strings would order
+    /// the tenth component before the second, since a decimal position carried
+    /// in a string sorts byte-lexicographically.
+    position: usize,
     /// The purl ecosystem (`npm`, `maven`, …), empty when the entry carries no
     /// `purl` and so names no ecosystem.
     package_type: String,
@@ -1117,6 +1124,7 @@ fn resolve_component_tree(
 
         out.push(ScannedComponent {
             bom_ref: bom_ref.clone(),
+            position: *next_ref,
             package_type,
             package_name,
             version,
@@ -2216,15 +2224,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 }
             }
-            // Deterministic order, so a repeat of this `@idempotent` scan
-            // reports the identical set in the identical sequence: by the
-            // affected component's ref, then by vulnerability id.
+            // The report's own order, which is also deterministic, so a repeat
+            // of this `@idempotent` scan reports the identical set in the
+            // identical sequence: by the affected component's POSITION in the
+            // document walk — the sequence every other per-component list of
+            // the same report is in — then by vulnerability id. The position is
+            // compared as the number it is, not as the decimal spelled in the
+            // component's ref, so the tenth component's finding follows the
+            // second's.
             findings.sort_by(|a, b| {
-                (&a.component.bom_ref, &a.advisory.cve_id)
-                    .cmp(&(&b.component.bom_ref, &b.advisory.cve_id))
+                (a.component.position, &a.advisory.cve_id)
+                    .cmp(&(b.component.position, &b.advisory.cve_id))
             });
             findings.dedup_by(|a, b| {
-                a.component.bom_ref == b.component.bom_ref
+                a.component.position == b.component.position
                     && a.advisory.cve_id == b.advisory.cve_id
             });
 
