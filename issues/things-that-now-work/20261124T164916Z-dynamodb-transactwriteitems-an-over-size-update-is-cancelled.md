@@ -62,3 +62,32 @@ The 409600 figure, the 22-byte floor and the 20-byte offset are the limit rules;
 4. Repeat steps 2-3 against us-west-2 and us-east-1.
 5. Short-key ceiling: with a 1-byte partition key ('k' = '3'), PutItem {k:'3', v:'start'}; a standalone UpdateItem whose value makes the item total 409600 bytes is refused ValidationException 'Item size to update has exceeded the maximum allowed size', and the identical statement through TransactWriteItems Update must be refused the same way, leaving v='start'. The accepted control is the same shape at total 409580 (409600 minus the 22-byte floor plus the 2 preexisting key bytes), which must succeed through both APIs.
 6. Re-replay the three check ids in trace_ids.
+
+## Resolution
+
+Closed by DRIFT, then PINNED. The reconciliation this report asks for landed on mainline after
+the commit it was filed against (`9d6dbef`): WHO answers for a crossing of the item-size quota
+on the transactional `Update` path follows WHICH ceiling the update path held the request to
+(`crossed_the_item_quota` over `state::charged_beyond_the_item` in
+`services/service-com-amazonaws-dynamodb-dynamodb-20120810/`). An update is weighed over the
+bytes the item it leaves STORES plus what the request's own shape costs — the part of the item
+its clauses leave alone charged at a floor however few bytes it holds, the frame each further
+clause states — so a request charged something of its own was held to a ceiling UNDER the quota
+that no stored item can lift, and crossing it refuses the CALL with the validation class and
+the update path's sentence; a request charged nothing of its own was held to the quota's own
+count, where a crossing is the item having become too large and the transaction is CANCELLED.
+All three of this report's checks drive the first of those two (a short partition key, so the
+part the change leaves alone sits under the floor) and replay `fixed`, while the wire fixture
+and the behavioural check that pull the other way drive the second.
+
+The report's own wording of the rule — "the item an Update ASKS for ... that cannot fit in an
+item at all refuses the CALL" — is a claim the recordings refine: a check whose stored item is
+small and whose payload is what carries the result past the ceiling is CANCELLED where the key
+portion fills the floor, so what decides who answers is the ceiling the request was held to and
+not the size of the payload on its own.
+
+No handler change was needed, so the fix this report carries is the suite that pins the rule
+against regression over the dimensions no existing suite drove:
+`tests/all/transactional_update_ceiling_answerer.rs` drives both ceilings in two Regions, for a
+key that holds an item and a key that holds none, from both sides of each boundary, and beside
+the single-item `UpdateItem` of the same statement.

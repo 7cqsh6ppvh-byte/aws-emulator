@@ -1409,7 +1409,10 @@ fn refused_key(refusal: crate::state::KeyRefusal) -> ElementRefusal {
 ///   write rather than to retry the transaction.
 ///
 /// The sentence is the same either way, because the quota is the same quota; what this
-/// decides is only who answers for it.
+/// decides is only who answers for it. Nothing else moves it — not the Region the call is
+/// signed for, and not whether the addressed key holds an item at all
+/// (`tests/all/transactional_update_ceiling_answerer.rs` drives both ceilings over those two,
+/// beside the single-item `UpdateItem` of the same statement).
 fn crossed_the_item_quota(charged_beyond_the_item: bool) -> ElementRefusal {
     if charged_beyond_the_item {
         return ElementRefusal::Call(crate::scaffolded::Scaffolded::validation(
