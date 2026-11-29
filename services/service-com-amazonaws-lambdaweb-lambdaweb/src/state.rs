@@ -417,7 +417,7 @@ impl WebFunction {
     /// (`RevisionState`), so a revision that is still building, or whose build failed,
     /// is not one the mode follows. `None` for a function no revision of which has
     /// built, which leaves the mode nothing to move an endpoint onto.
-    fn newest_built_revision(&self) -> Option<&Revision> {
+    pub fn newest_built_revision(&self) -> Option<&Revision> {
         self.revisions
             .values()
             .filter(|revision| revision.state == RevisionState::Active)
@@ -439,16 +439,31 @@ impl WebFunction {
     /// moved onto ([`Endpoint::auto_deployed_revision_id`]), so a routing a caller set on
     /// the endpoint afterwards stands until a NEWER revision becomes the one the mode
     /// follows, rather than being overwritten by the next reader of the endpoint.
+    ///
+    /// An endpoint the newest revision cannot be SERVED on is left where it is for the
+    /// same reason a revision that has not built leaves every endpoint where it is: a
+    /// revision pinned to a network connector is served only on a
+    /// [`ENDPOINT_TYPE_HOME_REGION`] endpoint ([`connector_endpoint_type_violation`]), so
+    /// the mode never moves an endpoint of another type onto one.
     fn deploy_latest_revision(&mut self) {
-        let Some(newest) = self
-            .newest_built_revision()
-            .map(|revision| (revision.revision_id.clone(), revision.built_at()))
+        let Some(newest) = self.newest_built_revision().map(|revision| {
+            (
+                revision.revision_id.clone(),
+                revision.built_at(),
+                revision_network_connector(revision).map(str::to_string),
+            )
+        })
         else {
             return;
         };
-        let (revision_id, became_ready) = newest;
+        let (revision_id, became_ready, connector_arn) = newest;
         for endpoint in self.endpoints.values_mut() {
             if endpoint.auto_deployment_mode != AUTO_DEPLOYMENT_MODE_LATEST_REVISION {
+                continue;
+            }
+            if connector_endpoint_type_violation(&endpoint.endpoint_type, connector_arn.as_deref())
+                .is_some()
+            {
                 continue;
             }
             let already_deployed =

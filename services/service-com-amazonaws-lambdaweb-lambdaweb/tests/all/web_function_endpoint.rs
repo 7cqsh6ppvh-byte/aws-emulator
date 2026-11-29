@@ -31,7 +31,7 @@ use service_com_amazonaws_lambdaweb_lambdaweb::state::{
 };
 
 use super::absent_function_message::absent_function_message;
-use super::endpoint_data_plane::{forbidden_page, REQUEST_ID_HEADER};
+use super::endpoint_data_plane::{forbidden_page, poll_until_revision_active, REQUEST_ID_HEADER};
 use super::web_function_lifecycle::{
     build_config, expected_arn, percent_encoded, role_arn, Emulator, Reply,
 };
@@ -820,51 +820,18 @@ async fn create_endpoint(emulator: &Emulator, function_name: &str, body: Value) 
 }
 
 /// `POST /web-functions/{functionName}/revisions`, for a row that needs a second
-/// revision to split traffic across.
+/// revision to split traffic across: the minimal revision configuration, through the
+/// one helper that drives that route ([`add_revision`]).
 async fn create_revision(emulator: &Emulator, function_name: &str) -> String {
-    let created = emulator
-        .send(
-            "POST",
-            &format!("/web-functions/{function_name}/revisions"),
-            REGION,
-            Some(initial_revision(function_name)),
-        )
-        .await;
-    assert_eq!(
-        created.status, 202,
-        "CreateWebFunctionRevision {function_name}: expected 202, got {} with {:?}",
-        created.status, created.body
-    );
-    created
-        .string("revisionId")
-        .unwrap_or_else(|| panic!("the revision create reports a revisionId, got {:?}", created.body))
+    add_revision(emulator, function_name, initial_revision(function_name)).await
 }
 
 /// A web function with one revision and NO endpoint — what
-/// `CreateWebFunctionEndpoint` adds one to — and that revision's `revisionId`.
+/// `CreateWebFunctionEndpoint` adds one to — and that revision's `revisionId`: the
+/// minimal revision configuration, through the one helper that drives that route
+/// ([`function_with`]).
 async fn function_with_a_revision(emulator: &Emulator, function_name: &str) -> String {
-    let created = emulator
-        .send(
-            "PUT",
-            "/web-functions",
-            REGION,
-            Some(json!({
-                "functionName": function_name,
-                "revisionConfig": initial_revision(function_name),
-            })),
-        )
-        .await;
-    assert_eq!(
-        created.status, 202,
-        "CreateWebFunction {function_name}: expected 202, got {} with {:?}",
-        created.status, created.body
-    );
-    created
-        .field("revision")
-        .and_then(|revision| revision.get("revisionId"))
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("the create reports its initial revision, got {:?}", created.body))
-        .to_string()
+    function_with(emulator, function_name, initial_revision(function_name)).await
 }
 
 /// Poll `GetWebFunctionEndpoint` until the endpoint reports `Active`, and report that
@@ -3647,6 +3614,590 @@ async fn a_next_token_of_the_endpoint_listing_has_to_be_one_this_service_minted(
         None,
         "case minted: nothing remains after the last endpoint, got {:?}",
         second.body
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The compatibility rule the connector member states: "Revisions that specify a
+// network connector support only HomeRegion endpoints, not MultiRegion or PerRegion"
+// (source: `smithy_query(query="shape", shape="ServiceConfig")`, member
+// `egressNetworkConnectorArn`). So an endpoint of any other type cannot serve such a
+// revision, whichever request pairs the two: the initial endpoint of a function
+// create, an endpoint added to a stored function, an update that routes an endpoint
+// onto one, or the auto-deployment mode that would move it there.
+// ---------------------------------------------------------------------------
+
+/// A fully qualified `egressNetworkConnectorArn`, in the form the member's modelled
+/// pattern fixes
+/// (`^arn:(aws[a-z-]*):lambda:[a-z0-9-]+:[0-9]{12}:network-connector:[a-zA-Z0-9_-]+:[0-9]+$`,
+/// source: `smithy_query(query="shape", shape="ServiceConfig")`) — including the
+/// version segment, which is what "pins the revision to that version".
+fn connector_arn(name: &str, version: u32) -> String {
+    format!(
+        "arn:aws:lambda:{REGION}:{account}:network-connector:{name}:{version}",
+        account = engine::EMULATOR_ACCOUNT_ID
+    )
+}
+
+/// A `revisionConfig` whose `serviceConfig` names `connector`, or names no connector at
+/// all when none is given.
+fn revision_with_connector(case: &str, connector: Option<&str>) -> Value {
+    let mut config = initial_revision(case);
+    if let Some(connector) = connector {
+        config["serviceConfig"]["egressNetworkConnectorArn"] = json!(connector);
+    }
+    config
+}
+
+/// The sentence this service refuses the unsupported pairing with, worded once here so
+/// every path below is held to the same message.
+fn connector_refusal(endpoint_type: &str, connector: &str) -> String {
+    format!(
+        "An endpoint of type {endpoint_type} can't serve a revision that specifies the network \
+         connector {connector}: revisions that specify a network connector support only \
+         HomeRegion endpoints."
+    )
+}
+
+/// `PUT /web-functions` with a function whose only revision is `revision_config`, and
+/// that revision's `revisionId`.
+async fn function_with(emulator: &Emulator, function_name: &str, revision_config: Value) -> String {
+    let created = emulator
+        .send(
+            "PUT",
+            "/web-functions",
+            REGION,
+            Some(json!({
+                "functionName": function_name,
+                "revisionConfig": revision_config,
+            })),
+        )
+        .await;
+    assert_eq!(
+        created.status, 202,
+        "CreateWebFunction {function_name}: expected 202, got {} with {:?}",
+        created.status, created.body
+    );
+    created
+        .field("revision")
+        .and_then(|revision| revision.get("revisionId"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("the create reports its initial revision, got {:?}", created.body))
+        .to_string()
+}
+
+/// `POST /web-functions/{functionName}/revisions` with `revision_config`, and the
+/// `revisionId` it minted.
+async fn add_revision(emulator: &Emulator, function_name: &str, revision_config: Value) -> String {
+    let created = emulator
+        .send(
+            "POST",
+            &format!("/web-functions/{function_name}/revisions"),
+            REGION,
+            Some(revision_config),
+        )
+        .await;
+    assert_eq!(
+        created.status, 202,
+        "CreateWebFunctionRevision {function_name}: expected 202, got {} with {:?}",
+        created.status, created.body
+    );
+    created
+        .string("revisionId")
+        .unwrap_or_else(|| panic!("the revision create reports a revisionId, got {:?}", created.body))
+}
+
+/// `GET /web-functions/{functionName}/revisions/{revisionId}`.
+async fn get_revision(emulator: &Emulator, function_name: &str, revision_id: &str) -> Reply {
+    emulator
+        .send(
+            "GET",
+            &format!("/web-functions/{function_name}/revisions/{revision_id}"),
+            REGION,
+            None,
+        )
+        .await
+}
+
+/// The revisions an endpoint object reports it serves, in the order it reported them.
+fn served_revision_ids(endpoint: &Value) -> Vec<String> {
+    member(endpoint, "revisionWeights")
+        .as_array()
+        .map(|weights| {
+            weights
+                .iter()
+                .map(|weight| {
+                    member(weight, "revisionId")
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `endpointConfig` / `CreateWebFunctionEndpoint` members a row asks for.
+fn connector_endpoint_body(
+    endpoint_name: &str,
+    endpoint_type: &str,
+    regions: Option<&[&str]>,
+) -> Value {
+    let mut body = json!({
+        "endpointName": endpoint_name,
+        "endpointType": endpoint_type,
+        "authType": "IamAuth",
+    });
+    if let Some(regions) = regions {
+        body["regions"] = json!(regions);
+    }
+    body
+}
+
+/// One row of the connector table: the endpoint the request asks for, whether the
+/// revision that endpoint would serve is pinned to a network connector, and whether the
+/// pairing is one the service serves.
+struct ConnectorCase {
+    case: &'static str,
+    endpoint_type: &'static str,
+    /// The `regions` member the endpoint needs, or `None` when its type takes none.
+    regions: Option<&'static [&'static str]>,
+    connector: bool,
+    accepted: bool,
+}
+
+/// The table: the rule generalises over the endpoint TYPE (every value of the modelled
+/// `EndpointType`: `HomeRegion`, `MultiRegion`, `PerRegion`) and over whether the
+/// revision names a connector, so the rows are that product — a revision without a
+/// connector is served by every type, and one with a connector only by `HomeRegion`.
+/// The Regions each row carries are what its own type's `regions` rule requires.
+fn connector_cases() -> Vec<ConnectorCase> {
+    vec![
+        ConnectorCase {
+            case: "home-region-with-connector",
+            endpoint_type: "HomeRegion",
+            regions: None,
+            connector: true,
+            accepted: true,
+        },
+        ConnectorCase {
+            case: "multi-region-with-connector",
+            endpoint_type: "MultiRegion",
+            regions: Some(&["eu-west-1"]),
+            connector: true,
+            accepted: false,
+        },
+        ConnectorCase {
+            case: "per-region-with-connector",
+            endpoint_type: "PerRegion",
+            regions: Some(&["eu-west-1", "ap-south-1"]),
+            connector: true,
+            accepted: false,
+        },
+        ConnectorCase {
+            case: "home-region-without-connector",
+            endpoint_type: "HomeRegion",
+            regions: None,
+            connector: false,
+            accepted: true,
+        },
+        ConnectorCase {
+            case: "multi-region-without-connector",
+            endpoint_type: "MultiRegion",
+            regions: Some(&["eu-west-1"]),
+            connector: false,
+            accepted: true,
+        },
+        ConnectorCase {
+            case: "per-region-without-connector",
+            endpoint_type: "PerRegion",
+            regions: Some(&["eu-west-1"]),
+            connector: false,
+            accepted: true,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_connector_revision_decides_the_initial_endpoints_type_on_the_function_create() {
+    for row in connector_cases() {
+        let emulator = Emulator::new();
+        let function_name = format!("cwf-{}", row.case);
+        let connector = connector_arn(&function_name, 3);
+        let pinned_to = if row.connector {
+            Some(connector.as_str())
+        } else {
+            None
+        };
+        let reply = emulator
+            .send(
+                "PUT",
+                "/web-functions",
+                REGION,
+                Some(json!({
+                    "functionName": function_name,
+                    "revisionConfig": revision_with_connector(&function_name, pinned_to),
+                    "endpointConfig": connector_endpoint_body("ep", row.endpoint_type, row.regions),
+                })),
+            )
+            .await;
+        if !row.accepted {
+            assert_eq!(
+                reply.status, 400,
+                "case {:?}: expected 400, got {} with {:?}",
+                row.case, reply.status, reply.body
+            );
+            assert_eq!(
+                reply.error(),
+                "ValidationException",
+                "case {:?}: expected ValidationException, got {:?}",
+                row.case,
+                reply.body
+            );
+            assert_eq!(
+                reply.string("message"),
+                Some(connector_refusal(row.endpoint_type, &connector)),
+                "case {:?}: the refusal states the rule, got {:?}",
+                row.case,
+                reply.body
+            );
+            let fetched = get_function(&emulator, &function_name).await;
+            assert_eq!(
+                fetched.status, 404,
+                "case {:?}: a refused create stores nothing, got {} with {:?}",
+                row.case, fetched.status, fetched.body
+            );
+            continue;
+        }
+        assert_eq!(
+            reply.status, 202,
+            "case {:?}: expected 202, got {} with {:?}",
+            row.case, reply.status, reply.body
+        );
+        // Read back through the implemented readers: the endpoint this create stored,
+        // and the revision it serves with the connector it was created with.
+        let endpoint = get_endpoint(&emulator, &function_name, "ep").await;
+        assert_eq!(
+            endpoint.status, 200,
+            "case {:?}: the accepted endpoint reads back, got {} with {:?}",
+            row.case, endpoint.status, endpoint.body
+        );
+        assert_eq!(
+            endpoint.string("endpointType"),
+            Some(row.endpoint_type.to_string()),
+            "case {:?}: the stored endpoint keeps its type, got {:?}",
+            row.case,
+            endpoint.body
+        );
+        let revision_id = member(&endpoint.body, "revisionWeights")
+            .as_array()
+            .and_then(|weights| weights.first().cloned())
+            .map(|weight| member(&weight, "revisionId"))
+            .and_then(|id| id.as_str().map(str::to_string))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the endpoint serves a revision, got {:?}",
+                    row.case, endpoint.body
+                )
+            });
+        let revision = get_revision(&emulator, &function_name, &revision_id).await;
+        assert_eq!(
+            revision.status, 200,
+            "case {:?}: the served revision reads back, got {} with {:?}",
+            row.case, revision.status, revision.body
+        );
+        let stored = revision
+            .field("serviceConfig")
+            .map(|config| member(config, "egressNetworkConnectorArn"))
+            .unwrap_or(Value::Null);
+        let expected = pinned_to.map_or(Value::Null, |arn| json!(arn));
+        assert_eq!(
+            stored, expected,
+            "case {:?}: the stored revision reports the connector it was created with, got {:?}",
+            row.case, revision.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_connector_revision_decides_the_type_of_an_endpoint_added_to_a_stored_function() {
+    for row in connector_cases() {
+        // `revisionWeights` is optional on this path: an endpoint created without one
+        // serves the function's newest revision, so the rule has to be decided on the
+        // revisions the endpoint ends up serving either way.
+        for names_weights in [false, true] {
+            let emulator = Emulator::new();
+            let function_name = format!("cwe-{}", row.case);
+            let connector = connector_arn(&function_name, 7);
+            let pinned_to = if row.connector {
+                Some(connector.as_str())
+            } else {
+                None
+            };
+            let revision_id = function_with(
+                &emulator,
+                &function_name,
+                revision_with_connector(&function_name, pinned_to),
+            )
+            .await;
+            let mut body = connector_endpoint_body("added", row.endpoint_type, row.regions);
+            if names_weights {
+                body["revisionWeights"] = json!([{ "revisionId": revision_id, "weight": 100 }]);
+            }
+            let reply = create_endpoint(&emulator, &function_name, body).await;
+            let case = format!("{} weights-named={names_weights}", row.case);
+            if !row.accepted {
+                assert_eq!(
+                    reply.status, 400,
+                    "case {case:?}: expected 400, got {} with {:?}",
+                    reply.status, reply.body
+                );
+                assert_eq!(
+                    reply.error(),
+                    "ValidationException",
+                    "case {case:?}: expected ValidationException, got {:?}",
+                    reply.body
+                );
+                assert_eq!(
+                    reply.string("message"),
+                    Some(connector_refusal(row.endpoint_type, &connector)),
+                    "case {case:?}: the refusal states the rule, got {:?}",
+                    reply.body
+                );
+                let fetched = get_endpoint(&emulator, &function_name, "added").await;
+                assert_eq!(
+                    fetched.status, 404,
+                    "case {case:?}: a refused create stores no endpoint, got {} with {:?}",
+                    fetched.status, fetched.body
+                );
+                // The function itself is untouched by the refusal.
+                let function = get_function(&emulator, &function_name).await;
+                assert_eq!(
+                    function.status, 200,
+                    "case {case:?}: the function the create was refused on stays, got {} with {:?}",
+                    function.status, function.body
+                );
+                continue;
+            }
+            assert_eq!(
+                reply.status, 202,
+                "case {case:?}: expected 202, got {} with {:?}",
+                reply.status, reply.body
+            );
+            let fetched = get_endpoint(&emulator, &function_name, "added").await;
+            assert_eq!(
+                fetched.status, 200,
+                "case {case:?}: the accepted endpoint reads back, got {} with {:?}",
+                fetched.status, fetched.body
+            );
+            assert_eq!(
+                served_revision_ids(&fetched.body),
+                vec![revision_id.clone()],
+                "case {case:?}: the endpoint serves the function's revision, got {:?}",
+                fetched.body
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_update_cannot_route_an_endpoint_onto_a_revision_its_type_cannot_serve() {
+    let emulator = Emulator::new();
+    let function_name = "ep-update-connector";
+    // Two revisions of one function: one every endpoint type can serve, and a newer one
+    // pinned to a network connector that only a `HomeRegion` endpoint can.
+    let plain = function_with(
+        &emulator,
+        function_name,
+        revision_with_connector(function_name, None),
+    )
+    .await;
+    let connector = connector_arn(function_name, 1);
+    let pinned = add_revision(
+        &emulator,
+        function_name,
+        revision_with_connector(function_name, Some(&connector)),
+    )
+    .await;
+
+    // One endpoint of every modelled type, each serving the revision every type can.
+    let endpoints: Vec<(&str, &str, Option<&[&str]>)> = vec![
+        ("home", "HomeRegion", None),
+        ("edge", "MultiRegion", Some(&["eu-west-1"])),
+        ("per", "PerRegion", Some(&["eu-west-1"])),
+    ];
+    for (endpoint_name, endpoint_type, regions) in &endpoints {
+        let mut body = connector_endpoint_body(endpoint_name, endpoint_type, *regions);
+        body["revisionWeights"] = json!([{ "revisionId": plain, "weight": 100 }]);
+        let created = create_endpoint(&emulator, function_name, body).await;
+        assert_eq!(
+            created.status, 202,
+            "case {endpoint_name:?}: the baseline endpoint must be created, got {} with {:?}",
+            created.status, created.body
+        );
+    }
+
+    // Routing each of them onto the connector revision: the `HomeRegion` one serves it,
+    // the other two cannot, and a refused update leaves the endpoint on the revision it
+    // was serving.
+    for (endpoint_name, endpoint_type, _) in &endpoints {
+        let accepted = *endpoint_type == "HomeRegion";
+        let reply = update_endpoint(
+            &emulator,
+            function_name,
+            endpoint_name,
+            json!({ "revisionWeights": [{ "revisionId": pinned, "weight": 100 }] }),
+        )
+        .await;
+        if accepted {
+            assert_eq!(
+                reply.status, 202,
+                "case {endpoint_name:?}: expected 202, got {} with {:?}",
+                reply.status, reply.body
+            );
+            let fetched = get_endpoint(&emulator, function_name, endpoint_name).await;
+            assert_eq!(
+                served_revision_ids(&fetched.body),
+                vec![pinned.clone()],
+                "case {endpoint_name:?}: the endpoint serves the revision it was routed onto, \
+                 got {:?}",
+                fetched.body
+            );
+            continue;
+        }
+        assert_eq!(
+            reply.status, 400,
+            "case {endpoint_name:?}: expected 400, got {} with {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error(),
+            "ValidationException",
+            "case {endpoint_name:?}: expected ValidationException, got {:?}",
+            reply.body
+        );
+        assert_eq!(
+            reply.string("message"),
+            Some(connector_refusal(endpoint_type, &connector)),
+            "case {endpoint_name:?}: the refusal states the rule, got {:?}",
+            reply.body
+        );
+        let fetched = get_endpoint(&emulator, function_name, endpoint_name).await;
+        assert_eq!(
+            served_revision_ids(&fetched.body),
+            vec![plain.clone()],
+            "case {endpoint_name:?}: a refused update changes nothing, got {:?}",
+            fetched.body
+        );
+    }
+
+    // The same rule decides a switch INTO the auto-deployment mode, which would move the
+    // endpoint onto the newest revision — the connector one.
+    poll_until_revision_active(&emulator, function_name, &pinned).await;
+    for (endpoint_name, endpoint_type, _) in &endpoints {
+        let reply = update_endpoint(
+            &emulator,
+            function_name,
+            endpoint_name,
+            json!({ "autoDeploymentMode": "LatestRevision" }),
+        )
+        .await;
+        if *endpoint_type == "HomeRegion" {
+            assert_eq!(
+                reply.status, 202,
+                "case {endpoint_name:?}: expected 202, got {} with {:?}",
+                reply.status, reply.body
+            );
+            continue;
+        }
+        assert_eq!(
+            reply.status, 400,
+            "case {endpoint_name:?}: expected 400, got {} with {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.string("message"),
+            Some(connector_refusal(endpoint_type, &connector)),
+            "case {endpoint_name:?}: the refusal states the rule, got {:?}",
+            reply.body
+        );
+        let fetched = get_endpoint(&emulator, function_name, endpoint_name).await;
+        assert_eq!(
+            fetched.string("autoDeploymentMode"),
+            Some("Disabled".to_string()),
+            "case {endpoint_name:?}: a refused update changes nothing, got {:?}",
+            fetched.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_auto_deployment_mode_never_moves_an_endpoint_onto_a_revision_it_cannot_serve() {
+    let emulator = Emulator::new();
+    let function_name = "auto-deploy-connector";
+    let plain = function_with(
+        &emulator,
+        function_name,
+        revision_with_connector(function_name, None),
+    )
+    .await;
+    // Two endpoints serving that revision, both in the mode that "automatically serves
+    // the newest revision": one `HomeRegion`, one `MultiRegion`.
+    let endpoints: Vec<(&str, &str, Option<&[&str]>)> = vec![
+        ("home", "HomeRegion", None),
+        ("edge", "MultiRegion", Some(&["eu-west-1"])),
+    ];
+    for (endpoint_name, endpoint_type, regions) in &endpoints {
+        let mut body = connector_endpoint_body(endpoint_name, endpoint_type, *regions);
+        body["autoDeploymentMode"] = json!("LatestRevision");
+        body["revisionWeights"] = json!([{ "revisionId": plain, "weight": 100 }]);
+        let created = create_endpoint(&emulator, function_name, body).await;
+        assert_eq!(
+            created.status, 202,
+            "case {endpoint_name:?}: the baseline endpoint must be created, got {} with {:?}",
+            created.status, created.body
+        );
+    }
+
+    // A newer revision, pinned to a network connector.
+    let connector = connector_arn(function_name, 4);
+    let pinned = add_revision(
+        &emulator,
+        function_name,
+        revision_with_connector(function_name, Some(&connector)),
+    )
+    .await;
+    // Once it has built, the `HomeRegion` endpoint serves it — the mode's own rule —
+    // which is the read that proves the switch has been materialised for this function.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let read = get_endpoint(&emulator, function_name, "home").await;
+        if served_revision_ids(&read.body) == vec![pinned.clone()] {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case home: the auto-deployment mode never moved the endpoint onto {pinned}, last \
+             read {:?}",
+            read.body
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // The `MultiRegion` endpoint cannot serve that revision, so the mode left it where
+    // it was rather than routing its traffic onto one it may not carry.
+    let edge = get_endpoint(&emulator, function_name, "edge").await;
+    assert_eq!(
+        served_revision_ids(&edge.body),
+        vec![plain.clone()],
+        "case edge: an endpoint whose type cannot serve the newest revision keeps serving what \
+         it was serving, got {:?}",
+        edge.body
+    );
+    assert_eq!(
+        edge.string("autoDeploymentMode"),
+        Some("LatestRevision".to_string()),
+        "case edge: the endpoint keeps the mode it was created in, got {:?}",
+        edge.body
     );
 }
 

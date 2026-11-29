@@ -723,7 +723,11 @@ async fn the_code_an_address_runs_is_the_revision_the_endpoint_routes_to() {
 /// The build settles on the CLOCK, so this waits for the condition rather than for a
 /// duration: it looks again until it holds, or until a deadline far longer than the service's
 /// own span has passed.
-async fn poll_until_revision_active(emulator: &Emulator, name: &str, revision_id: &str) {
+pub(crate) async fn poll_until_revision_active(
+    emulator: &Emulator,
+    name: &str,
+    revision_id: &str,
+) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let read = emulator

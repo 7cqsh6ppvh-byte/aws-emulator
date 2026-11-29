@@ -9,7 +9,9 @@
 //! `endpointConfig` is served here: the initial endpoint is created in the endpoint
 //! slice of this service's state alongside the function, so the endpoint readers of
 //! the same service report it. A configuration that breaks one of the rules the
-//! model cannot express (the `endpointName` naming rule, the `regions` rule) is
+//! model cannot express (the `endpointName` naming rule, the `regions` rule, and the
+//! rule that only a `HomeRegion` endpoint serves a revision pinned to a network
+//! connector — see [`crate::state::connector_endpoint_type_violation`]) is
 //! refused as a `ValidationException` before anything is stored — as is a
 //! `revisionConfig.kmsKeyArn` naming a key KMS would not encrypt the initial revision
 //! under (see [`crate::state::revision_key`]).
@@ -285,6 +287,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &config.endpoint_type,
                 config.regions.as_deref(),
                 &region,
+            ) {
+                return Err(CreateWebFunctionErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
+            // The initial endpoint serves the initial revision, so the rule pairing an
+            // endpoint's TYPE with the network connector the revision it serves is pinned
+            // to is decided here, on the revision this very request carries.
+            if let Some(message) = crate::state::connector_endpoint_type_violation(
+                &config.endpoint_type,
+                input
+                    .revision_config
+                    .as_ref()
+                    .and_then(|revision| {
+                        crate::state::configured_network_connector(&revision.service_config)
+                    }),
             ) {
                 return Err(CreateWebFunctionErrorModeled::ValidationException(
                     ValidationException { message },

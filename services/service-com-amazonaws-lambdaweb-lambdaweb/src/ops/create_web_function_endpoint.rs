@@ -409,6 +409,15 @@ fn decide(
     ) {
         return Err(validation(message));
     }
+    // The third such rule, decided on the revisions this endpoint would SERVE rather
+    // than on the endpoint configuration alone: a revision pinned to a network connector
+    // is served only on a `HomeRegion` endpoint.
+    if let Some(message) = crate::state::connector_endpoint_type_violation(
+        &input.endpoint_type,
+        crate::state::served_network_connector(function, &revision_weights),
+    ) {
+        return Err(validation(message));
+    }
     Ok((revision_weights, region))
 }
 

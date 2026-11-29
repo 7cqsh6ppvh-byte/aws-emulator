@@ -13,7 +13,9 @@
 //! the function's newest revision is not ready to serve traffic
 //! ([`crate::state::latest_revision_switch_conflict`]) and, where it is accepted, routes
 //! the endpoint onto that revision — the switch that mode owes is taken where the mode
-//! is written, exactly as a create in that mode takes it. An update that leaves the mode
+//! is written, exactly as a create in that mode takes it. Routing an endpoint onto a
+//! revision its TYPE cannot serve is refused
+//! ([`crate::state::connector_endpoint_type_violation`]). An update that leaves the mode
 //! as it stands stores the `revisionWeights` it names instead, whichever mode the
 //! endpoint is in — and those weights are held to the same rule the switch is, so a
 //! weight naming a revision whose build failed is refused with the same conflict
@@ -285,6 +287,36 @@ fn refuse_requested_weights(
     })
 }
 
+/// Why `endpoint` cannot be routed onto the revisions this request would have it serve,
+/// or `None` when it can: the rule pairing an endpoint's TYPE with the network connector
+/// a revision it serves is pinned to
+/// ([`crate::state::connector_endpoint_type_violation`]), applied to the revisions the
+/// request NAMES and, when it switches the endpoint into the auto-deployment mode, to the
+/// revision that mode would move it onto — the newest one that has BUILT
+/// ([`crate::state::WebFunction::newest_built_revision`]), which is the same revision the
+/// write itself routes the endpoint onto.
+fn refuse_unservable_revisions(
+    function: &crate::state::WebFunction,
+    endpoint: &crate::state::Endpoint,
+    input: &UpdateWebFunctionEndpointInput,
+) -> Result<(), UpdateWebFunctionEndpointError> {
+    let mut connector = input
+        .revision_weights
+        .as_deref()
+        .and_then(|requested| crate::state::served_network_connector(function, requested));
+    if connector.is_none()
+        && switches_to_latest_revision(endpoint, input.auto_deployment_mode.as_deref())
+    {
+        connector = function
+            .newest_built_revision()
+            .and_then(crate::state::revision_network_connector);
+    }
+    match crate::state::connector_endpoint_type_violation(&endpoint.endpoint_type, connector) {
+        Some(message) => Err(validation(message)),
+        None => Ok(()),
+    }
+}
+
 /// Whether this request SWITCHES `endpoint` into the auto-deployment mode — asks for
 /// [`crate::state::AUTO_DEPLOYMENT_MODE_LATEST_REVISION`] on an endpoint that is not in
 /// it already. An endpoint that is in that mode is serving what the mode already chose,
@@ -363,6 +395,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let function = require_function(&store, &function_name, &input.function_name)?;
             let endpoint = require_endpoint(function, &endpoint_name, &input.endpoint_name)?;
             refuse_requested_weights(function, input.revision_weights.as_deref())?;
+            refuse_unservable_revisions(function, endpoint, &input)?;
             // Switching the endpoint onto the newest revision is only a change the
             // service can make while that revision is ready to serve traffic. Where the
             // request does NOT take that switch, the `revisionWeights` it names are the

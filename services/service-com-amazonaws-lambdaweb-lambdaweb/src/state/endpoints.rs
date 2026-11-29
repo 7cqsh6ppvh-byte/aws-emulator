@@ -15,8 +15,8 @@ use std::time::SystemTime;
 
 use crate::ops::types::{
     Filter, FunctionEndpointSummary, RegionalEndpoint, RevisionWeight, ScalingConfig,
-    ThrottleConfig, AUTH_TYPE_VALUES, AUTO_DEPLOYMENT_MODE_VALUES, ENDPOINT_STATE_VALUES,
-    ENDPOINT_TYPE_VALUES, ENDPOINT_UPDATE_STATUS_VALUES,
+    ServiceConfig, ThrottleConfig, AUTH_TYPE_VALUES, AUTO_DEPLOYMENT_MODE_VALUES,
+    ENDPOINT_STATE_VALUES, ENDPOINT_TYPE_VALUES, ENDPOINT_UPDATE_STATUS_VALUES,
 };
 
 use super::{
@@ -735,8 +735,10 @@ pub fn endpoint_filters(filters: &[Filter]) -> Result<Vec<EndpointFilter<'_>>, S
 /// Why `config` is not an endpoint this service can create in `home_region`, or
 /// `None` when it is. The caller answers `Some` with a `ValidationException`.
 ///
-/// Two rules the model cannot express and the boundary validator therefore cannot
-/// enforce:
+/// Two of the rules the model cannot express and the boundary validator therefore
+/// cannot enforce — the two that are decided by the endpoint configuration alone (the
+/// third, which pairs the endpoint's type with the revisions it serves, is
+/// [`connector_endpoint_type_violation`]):
 ///
 /// * the `endpointName` naming rule its member documentation states, and
 /// * the `regions` rule: "Required when the endpoint type is `MultiRegion` or
@@ -780,6 +782,67 @@ pub fn endpoint_config_violation(
         ));
     }
     None
+}
+
+/// The network connector a revision CONFIGURATION names, if it names one: the member a
+/// create carries before any revision is stored.
+///
+/// The one place the member is read off a `ServiceConfig`, so a request's configuration
+/// and a stored revision ([`revision_network_connector`]) are read alike.
+pub fn configured_network_connector(service_config: &ServiceConfig) -> Option<&str> {
+    service_config.egress_network_connector_arn.as_deref()
+}
+
+/// The network connector a revision pins itself to, if it names one: the
+/// `serviceConfig.egressNetworkConnectorArn` the revision was created with.
+pub fn revision_network_connector(revision: &super::Revision) -> Option<&str> {
+    configured_network_connector(&revision.service_config)
+}
+
+/// The network connector named by one of the revisions `weights` routes traffic to, if
+/// any of them names one — the value the endpoint-type rule below is decided on.
+///
+/// A weight naming no stored revision names nothing, and is refused in its own right by
+/// [`revision_weight_problem`], so it carries no connector here.
+pub fn served_network_connector<'function>(
+    function: &'function WebFunction,
+    weights: &[RevisionWeight],
+) -> Option<&'function str> {
+    weights.iter().find_map(|weight| {
+        function
+            .revisions
+            .get(&weight.revision_id)
+            .and_then(revision_network_connector)
+    })
+}
+
+/// Why an endpoint of `endpoint_type` cannot serve a revision pinned to
+/// `connector_arn`, or `None` when it can.
+///
+/// The third rule the model cannot express, stated by the connector member itself:
+/// "Revisions that specify a network connector support only `HomeRegion` endpoints,
+/// not `MultiRegion` or `PerRegion`." (source: `smithy_query(query="doc",
+/// shape="ServiceConfig", member="egressNetworkConnectorArn")`). An endpoint of any
+/// other type therefore cannot serve such a revision, whichever request pairs the two —
+/// the initial endpoint of a function create, an endpoint create, or an endpoint update
+/// that routes traffic onto one.
+///
+/// `connector_arn` is the connector the revision in question names, or `None` for a
+/// revision that names none: a revision without a connector is served by every endpoint
+/// type.
+pub fn connector_endpoint_type_violation(
+    endpoint_type: &str,
+    connector_arn: Option<&str>,
+) -> Option<String> {
+    let connector_arn = connector_arn?;
+    if endpoint_type == ENDPOINT_TYPE_HOME_REGION {
+        return None;
+    }
+    Some(format!(
+        "An endpoint of type {endpoint_type} can't serve a revision that specifies the network \
+         connector {connector_arn}: revisions that specify a network connector support only \
+         {ENDPOINT_TYPE_HOME_REGION} endpoints."
+    ))
 }
 
 /// The Regions an endpoint of `endpoint_type` serves, and the domain each of them
