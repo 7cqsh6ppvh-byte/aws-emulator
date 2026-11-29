@@ -32,12 +32,14 @@ use super::domain_lifecycle::{
     error_code, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
 };
 use super::index_registry::{
-    created_index, delete_domain, get, reported_schema, stored_names, wide_schema,
+    created_index, delete_domain, get, index_serving_domain, reported_schema, stored_names,
+    wide_schema,
 };
 
 /// `DeleteIndex`: `DELETE /opensearch/domain/{DomainName}/index/{IndexName}`
-/// (`smithy_query(query="operation",operation="DeleteIndex")`).
-async fn delete(emulator: &Emulator, domain: &str, index: &str) -> Answer {
+/// (`smithy_query(query="operation",operation="DeleteIndex")`). A sibling suite drives the
+/// same path, rather than growing a second copy of it.
+pub(crate) async fn delete(emulator: &Emulator, domain: &str, index: &str) -> Answer {
     emulator
         .call(
             "DELETE",
@@ -115,8 +117,8 @@ fn delete_rows() -> Vec<Row> {
 #[tokio::test]
 async fn a_delete_removes_exactly_the_named_index_and_reports_deleted() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "delete-domain").await;
-    created_domain(&emulator, "keeper-domain").await;
+    index_serving_domain(&emulator, "delete-domain").await;
+    index_serving_domain(&emulator, "keeper-domain").await;
 
     let rows = delete_rows();
     // Both domains hold the whole table, so each delete has siblings beside it and a
@@ -212,7 +214,7 @@ async fn deleting_in_any_order_leaves_exactly_the_indexes_not_deleted() {
 
     for order in orders {
         let emulator = Emulator::new();
-        created_domain(&emulator, "order-domain").await;
+        index_serving_domain(&emulator, "order-domain").await;
         for name in trio {
             created_index(
                 &emulator,
@@ -246,7 +248,7 @@ async fn deleting_in_any_order_leaves_exactly_the_indexes_not_deleted() {
 #[tokio::test]
 async fn a_name_a_delete_freed_can_be_created_again() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "recreate-domain").await;
+    index_serving_domain(&emulator, "recreate-domain").await;
 
     // The name is the index's identity within its domain, so once the delete released
     // it a fresh create may take it — and what the second create persisted is what
@@ -287,7 +289,7 @@ async fn a_name_a_delete_freed_can_be_created_again() {
 #[tokio::test]
 async fn a_delete_is_refused_where_there_is_no_index_to_remove() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "refusal-domain").await;
+    index_serving_domain(&emulator, "refusal-domain").await;
     created_domain(&emulator, "released-domain").await;
     let released = delete_domain(&emulator, "released-domain").await;
     assert_eq!(

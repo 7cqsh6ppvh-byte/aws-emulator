@@ -185,10 +185,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(GetIndexErrorModeled::AccessDeniedException)?;
 
-        // A pure read: the stored record is projected onto the response and nothing
-        // about it changes, so the next caller sees what this one saw.
-        let store = state.lock();
-        let domain = store.domains.get(&input.domain_name).ok_or_else(|| {
+        // A read of the stored record, which is projected onto the response: nothing about
+        // the index changes, so the next caller sees what this one saw. `settled_mut` first
+        // materialises whatever the clock already owed the DOMAIN — the provisioning or the
+        // configuration change that has fallen due — which this call neither starts nor
+        // changes, and which is what the cluster gate below is then judged against.
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let domain = store.settled_mut(&input.domain_name, now).ok_or_else(|| {
             GetIndexErrorModeled::ResourceNotFoundException(crate::state::domain_not_found(
                 &input.domain_name,
             ))
@@ -200,6 +204,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::index_management_refusal`]).
         if let Some(refusal) = crate::state::index_management_refusal(domain) {
             return Err(GetIndexErrorModeled::ValidationException(refusal).into());
+        }
+
+        // And whether its CLUSTER is up to answer: the schema this call reports is held on
+        // that cluster, so a domain whose nodes are still being provisioned has nothing that
+        // could be read — the condition `DependencyFailureException` states, "unable to
+        // fetch details about the resource". The same gate the three writers run, in the
+        // same place ([`crate::state::index_cluster_refusal`]).
+        if let Some(refusal) = crate::state::index_cluster_refusal(domain) {
+            return Err(GetIndexErrorModeled::DependencyFailureException(refusal).into());
         }
         // The domain exists; the name it carries names no index OF it. An index is a
         // resource of its own, so that is the modelled missing-resource refusal, in

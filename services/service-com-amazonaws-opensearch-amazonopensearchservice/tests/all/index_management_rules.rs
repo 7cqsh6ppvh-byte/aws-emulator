@@ -44,9 +44,10 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     INTERNAL_SERVICE_ERROR, MAPPING_FIELD_TYPES,
 };
 
-use super::data_source_registry::created_domain;
 use super::domain_lifecycle::{error_code, settled_domain, string_member, Emulator, PREFIX};
-use super::index_registry::{create as create_index, created_index, get as get_index};
+use super::index_registry::{
+    create as create_index, created_index, get as get_index, index_serving_domain,
+};
 use super::index_schema_updates::{read_schema, update as update_index, updated_index};
 
 /// `DeleteIndex`: `DELETE /opensearch/domain/{DomainName}/index/{IndexName}`, the fourth
@@ -74,7 +75,7 @@ struct ReadRow {
 #[tokio::test]
 async fn a_read_reports_one_indexs_schema_keyed_by_its_name() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "keyed-reads").await;
+    index_serving_domain(&emulator, "keyed-reads").await;
 
     // The rows differ along the sections the schema carries, the JSON value types in it and
     // the name's own character classes and length — not along one recorded index.
@@ -176,7 +177,7 @@ struct RefusedRow {
 #[tokio::test]
 async fn an_update_refuses_a_settings_section_and_a_mapping_the_engine_cannot_build() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "update-rules").await;
+    index_serving_domain(&emulator, "update-rules").await;
     let created = json!({
         "mappings": { "properties": { "title": { "type": "text" } } },
         "settings": { "index": { "number_of_shards": 1 } }
@@ -763,7 +764,7 @@ fn assert_dependency_failure(answer: &super::domain_lifecycle::Answer, case: &st
 async fn a_create_defining_a_component_under_a_non_ascii_name_is_refused_and_creates_nothing() {
     let emulator = Emulator::new();
     let domain = "analysis-names";
-    created_domain(&emulator, domain).await;
+    index_serving_domain(&emulator, domain).await;
 
     for (kind_index, kind) in component_kinds().into_iter().enumerate() {
         for (script_index, (script, name)) in NON_ASCII_NAMES.iter().enumerate() {
@@ -829,7 +830,7 @@ async fn a_create_defining_a_component_under_a_non_ascii_name_is_refused_and_cre
 async fn an_update_defining_a_component_under_a_non_ascii_name_is_refused_and_writes_nothing() {
     let emulator = Emulator::new();
     let domain = "analysis-name-updates";
-    created_domain(&emulator, domain).await;
+    index_serving_domain(&emulator, domain).await;
 
     let index = "analysis-name-updates-index";
     let stored = json!({

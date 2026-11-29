@@ -33,8 +33,20 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::INDEX_STATU
 
 use super::data_source_registry::created_domain;
 use super::domain_lifecycle::{
-    error_code, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
+    error_code, settled_domain, string_member, Answer, Emulator, PREFIX,
+    RECORDED_NOT_FOUND_STATUS,
 };
+
+/// `CreateDomain` for `name`, and then the wait a client makes before it drives the index
+/// API at all: those operations are served by the domain's own CLUSTER, so a domain whose
+/// nodes are still being provisioned answers every one of them the modelled dependency
+/// failure whatever the request carries — the rule [`super::index_cluster_dependency`]
+/// asserts. The ONE preparation the suites that drive those operations make, rather than a
+/// copy of it per suite.
+pub(crate) async fn index_serving_domain(emulator: &Emulator, name: &str) {
+    created_domain(emulator, name).await;
+    settled_domain(emulator, name).await;
+}
 
 /// `CreateIndex`: `POST /opensearch/domain/{DomainName}/index`. A sibling suite drives
 /// the same path for the creates it refuses, rather than growing a second copy of it.
@@ -210,8 +222,8 @@ fn create_rows() -> Vec<Row> {
 #[tokio::test]
 async fn every_created_index_is_read_back_with_the_schema_it_was_created_with() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "catalog-domain").await;
-    created_domain(&emulator, "other-domain").await;
+    index_serving_domain(&emulator, "catalog-domain").await;
+    index_serving_domain(&emulator, "other-domain").await;
 
     let rows = create_rows();
     for row in &rows {
@@ -272,7 +284,7 @@ async fn every_created_index_is_read_back_with_the_schema_it_was_created_with() 
 #[tokio::test]
 async fn an_index_name_is_accepted_exactly_where_the_modelled_constraint_allows_it() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "name-rules").await;
+    index_serving_domain(&emulator, "name-rules").await;
 
     // `IndexName` is `@length(min: 1, max: 255)` with pattern
     // `^(?!\.\.?$)[^_ ,:"+/*\\|?#><A-Z-][^ ,:"+/*\\|?#><A-Z]*$`
@@ -367,7 +379,7 @@ async fn an_index_name_is_accepted_exactly_where_the_modelled_constraint_allows_
 #[tokio::test]
 async fn a_schema_that_is_not_a_json_object_is_refused_and_persists_nothing() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "schema-rules").await;
+    index_serving_domain(&emulator, "schema-rules").await;
 
     // `IndexSchema` is the document "defining index mappings, settings, and semantic
     // enrichment configuration" — a set of named sections. One row per other JSON
@@ -422,7 +434,7 @@ async fn a_schema_that_is_not_a_json_object_is_refused_and_persists_nothing() {
 #[tokio::test]
 async fn a_create_on_a_name_the_domain_holds_is_refused_and_leaves_the_schema_as_it_was() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "already-exists").await;
+    index_serving_domain(&emulator, "already-exists").await;
 
     // Every row of the create table, so the rule holds over the whole class rather
     // than on one name: the second create is refused and the stored schema is the
@@ -470,7 +482,7 @@ async fn a_create_on_a_name_the_domain_holds_is_refused_and_leaves_the_schema_as
 #[tokio::test]
 async fn both_operations_refuse_a_domain_or_an_index_the_store_does_not_hold() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "held-domain").await;
+    index_serving_domain(&emulator, "held-domain").await;
     created_domain(&emulator, "released-domain").await;
     let released = delete_domain(&emulator, "released-domain").await;
     assert_eq!(

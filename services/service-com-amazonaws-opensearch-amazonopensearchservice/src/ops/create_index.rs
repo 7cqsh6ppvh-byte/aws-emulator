@@ -226,6 +226,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateIndexErrorModeled::ValidationException(refusal).into());
         }
 
+        // And whether its CLUSTER is up to serve it: the index this call mints is created on
+        // that cluster, so a domain whose nodes are still being provisioned has nothing that
+        // could take the create. The same gate `UpdateIndex`, `GetIndex` and `DeleteIndex`
+        // run, in the same place — after the version gate above and before any rule about
+        // the request's own schema document ([`crate::state::index_cluster_refusal`]).
+        if let Some(refusal) = crate::state::index_cluster_refusal(domain) {
+            return Err(CreateIndexErrorModeled::DependencyFailureException(refusal).into());
+        }
+
         // The schema is a set of named sections, so a document carrying a scalar or
         // an array instead is refused rather than persisted as this index's schema.
         // `IndexSchema` is a modelled document, so this is the service's own rule about

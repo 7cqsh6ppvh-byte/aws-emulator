@@ -37,7 +37,7 @@ use super::control_plane_refusal_wording::message;
 use super::data_source_registry::created_domain;
 use super::domain_lifecycle::{error_code, Answer, Emulator};
 use super::domain_maintenance::{start as start_maintenance, MAINTENANCE_TYPES};
-use super::index_registry::{create as create_index, stored_names};
+use super::index_registry::{create as create_index, index_serving_domain, stored_names};
 use super::index_schema_updates::update as update_index;
 use super::insight_address_resolution::RESOURCE_NOT_FOUND;
 use super::insight_details::{describe_insight, domain_entity, guid, raise_on_domain, record};
@@ -100,7 +100,7 @@ fn assert_refused_by_its_own_rule(answer: &Answer, case: &str, sentence: &str) {
 async fn an_absent_domain_is_refused_before_an_index_write_judges_its_document() {
     let emulator = Emulator::new();
     let held = "index-precedence";
-    created_domain(&emulator, held).await;
+    index_serving_domain(&emulator, held).await;
     let malformed = "IndexSchema must be a JSON object of index schema sections.";
 
     for (shape, schema) in malformed_schemas() {

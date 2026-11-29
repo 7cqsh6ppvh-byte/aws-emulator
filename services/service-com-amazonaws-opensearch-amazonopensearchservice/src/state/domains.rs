@@ -459,15 +459,19 @@ impl Domain {
     /// every descriptor of the domain — and the one a delete records applies no
     /// configuration at all.
     pub fn begin_change(&mut self, status: &str, properties: &[&str], now: SystemTime) {
-        self.processing = true;
-        self.processing_status = status.to_string();
-        self.processing_until = Some(now + DOMAIN_WORK);
         let mut properties: Vec<String> =
             properties.iter().map(|option| option.to_string()).collect();
         properties.sort();
         properties.dedup();
-        let completes_at = self.processing_until;
+        // Whether the service applies this change by DEPLOYING the running cluster anew,
+        // which decides both the stages it publishes and the window it is given: such a
+        // deployment is what a client watches stage by stage, so it is owed the longer span
+        // ([`domain_work_span`]).
         let deploys = self.cluster_is_up() && !properties.is_empty();
+        self.processing = true;
+        self.processing_status = status.to_string();
+        self.processing_until = Some(now + domain_work_span(deploys));
+        let completes_at = self.processing_until;
         let stages = match (deploys, completes_at) {
             (true, Some(due)) => stage_plan(now, due),
             _ => Vec::new(),
@@ -720,7 +724,11 @@ impl Domain {
             perform_check_only,
             advanced_options,
             started_at: now,
-            completes_at: now + DOMAIN_WORK,
+            // An upgrade the service PERFORMS is applied by deploying the running cluster
+            // anew, so it is owed the same window as the change it starts below — read
+            // through the one statement of that choice, so the run and the change can never
+            // be owed different instants. A check performs nothing and deploys nothing.
+            completes_at: now + domain_work_span(!perform_check_only && self.cluster_is_up()),
             applied: false,
         };
         if !perform_check_only {

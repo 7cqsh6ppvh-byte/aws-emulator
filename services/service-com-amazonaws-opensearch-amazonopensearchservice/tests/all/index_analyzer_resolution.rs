@@ -28,9 +28,10 @@ use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::BUILT_IN_ANALYZERS;
 
 use super::control_plane_refusal_wording::message;
-use super::data_source_registry::created_domain;
 use super::domain_lifecycle::{error_code, Emulator, RECORDED_NOT_FOUND_STATUS};
-use super::index_registry::{create as create_index, created_index, get as get_index, stored_names};
+use super::index_registry::{
+    create as create_index, created_index, get as get_index, index_serving_domain, stored_names,
+};
 use super::index_schema_updates::{read_schema, update, updated_index};
 
 /// The status `GetIndex` answers for a name that names no index of a domain the store
@@ -281,7 +282,7 @@ fn update_rows() -> Vec<Row> {
 #[tokio::test]
 async fn an_update_is_served_exactly_where_the_analyzer_its_mappings_name_resolves() {
     let emulator = Emulator::new();
-    created_domain(&emulator, DOMAIN).await;
+    index_serving_domain(&emulator, DOMAIN).await;
 
     for (at, row) in update_rows().iter().enumerate() {
         let index = format!("analyzer-row-{at}");
@@ -351,7 +352,7 @@ async fn an_update_is_served_exactly_where_the_analyzer_its_mappings_name_resolv
 #[tokio::test]
 async fn every_published_built_in_analyzer_resolves_and_a_name_outside_the_catalog_does_not() {
     let emulator = Emulator::new();
-    created_domain(&emulator, DOMAIN).await;
+    index_serving_domain(&emulator, DOMAIN).await;
     created_index(
         &emulator,
         DOMAIN,
@@ -476,7 +477,7 @@ fn create_rows() -> Vec<CreateRow> {
 #[tokio::test]
 async fn a_create_naming_an_analyzer_nothing_configures_is_refused_and_persists_no_index() {
     let emulator = Emulator::new();
-    created_domain(&emulator, DOMAIN).await;
+    index_serving_domain(&emulator, DOMAIN).await;
 
     for (at, row) in create_rows().iter().enumerate() {
         let index = format!("create-row-{at}");
@@ -551,8 +552,8 @@ async fn a_create_naming_an_analyzer_nothing_configures_is_refused_and_persists_
 #[tokio::test]
 async fn an_analyzer_is_configured_for_the_index_whose_settings_define_it_and_for_no_other() {
     let emulator = Emulator::new();
-    created_domain(&emulator, DOMAIN).await;
-    created_domain(&emulator, "other-domain").await;
+    index_serving_domain(&emulator, DOMAIN).await;
+    index_serving_domain(&emulator, "other-domain").await;
 
     let defining = json!({
         "settings": {

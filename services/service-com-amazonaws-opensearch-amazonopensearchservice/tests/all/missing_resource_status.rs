@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 
 use super::control_plane_refusal_wording::message;
 use super::domain_lifecycle::{
-    create_baseline, create_index_serving_baseline, error_code, Answer, Emulator, PREFIX,
-    RECORDED_NOT_FOUND_STATUS,
+    create_baseline, create_index_serving_baseline, error_code, settled_domain, Answer, Emulator,
+    PREFIX, RECORDED_NOT_FOUND_STATUS,
 };
 use super::insight_details::guid;
 
@@ -333,9 +333,11 @@ async fn every_kind_of_resource_this_account_does_not_hold_is_answered_on_one_st
     // a held domain carries is a missing resource too, so what moves the status is the
     // error shape and not which half of the address resolved.
     let held = "status-index-domain";
-    // The index operations are served by a domain whose engine offers them, so the rows
-    // below reach the index lookup rather than that software-version gate.
+    // The index operations are served by a domain whose engine offers them and whose cluster
+    // is up, so the rows below reach the index lookup rather than the software-version gate
+    // or the dependency the cluster is.
     create_index_serving_baseline(&emulator, held).await;
+    settled_domain(&emulator, held).await;
     for (method, operation) in [("GET", "GetIndex"), ("DELETE", "DeleteIndex")] {
         let answer = emulator
             .call(
@@ -352,9 +354,11 @@ async fn every_kind_of_resource_this_account_does_not_hold_is_answered_on_one_st
 async fn a_refusal_carrying_another_modelled_shape_keeps_the_status_the_model_gives_it() {
     let emulator = Emulator::new();
     let held = "status-other-shapes";
-    // The index operations are served by a domain whose engine offers them, so the
-    // already-exists row below reaches the index registry rather than a version gate.
+    // The index operations are served by a domain whose engine offers them and whose cluster
+    // is up, so the already-exists row below reaches the index registry rather than a version
+    // gate or the dependency the cluster is.
     create_index_serving_baseline(&emulator, held).await;
+    settled_domain(&emulator, held).await;
     let held_index = "status-other-index";
     super::index_registry::created_index(
         &emulator,

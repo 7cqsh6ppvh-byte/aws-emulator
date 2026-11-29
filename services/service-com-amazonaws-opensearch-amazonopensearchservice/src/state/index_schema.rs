@@ -7,6 +7,9 @@
 //!   ([`index_management_refusal`]) — they configure an index's mappings, settings and
 //!   semantic enrichment on the domain's own engine, so a domain running an engine that has
 //!   none of that cannot serve them;
+//! * whether that domain's CLUSTER is up to serve them yet ([`index_cluster_refusal`]) — an
+//!   index lives on the cluster, so a domain whose nodes are still being provisioned is
+//!   answered the dependency failure the condition is rather than a verdict on the request;
 //! * whether the `IndexSchema` a write carries is a LEGAL index schema
 //!   ([`index_schema_violation`]) — the document is a modelled `document`, so what its
 //!   sections, its field mappings and its settings have to look like is the service's own
@@ -94,6 +97,28 @@ pub fn index_management_unavailable() -> ValidationException {
 /// a missing index for it would send a caller to create one it could not then manage.
 pub fn index_management_refusal(domain: &Domain) -> Option<ValidationException> {
     (!serves_index_management(&domain.engine_version)).then(index_management_unavailable)
+}
+
+/// The refusal an index-management operation answers a domain whose CLUSTER is not up yet
+/// with, or `None` for a domain whose cluster is.
+///
+/// An index lives on the domain's own cluster: these operations write and read its mappings,
+/// its settings and its semantic enrichment THERE, so a domain whose nodes are still being
+/// provisioned ([`Domain::cluster_is_up`]) has nothing that could take the call. That is a
+/// failure of the dependency the call is served by rather than a verdict on the request, so
+/// it is answered with the service's dependency sentence ([`domain_unavailable`]) on
+/// `DependencyFailureException` — a condition that passes, which is why a caller may retry
+/// it, as against a `ValidationException` a caller must never retry.
+///
+/// Judged from the DOMAIN alone, so it is answered AFTER the software-version gate
+/// ([`index_management_refusal`]) — which is a statement about the domain's engine, true
+/// however long the caller waits — and BEFORE any rule about the request's own document or
+/// about the index it names: a call the cluster never took examined no schema, so a caller
+/// is told the domain could not serve it rather than told something about a document nothing
+/// read. The ONE statement of the rule all four index-management operations apply.
+#[must_use]
+pub fn index_cluster_refusal(domain: &Domain) -> Option<DependencyFailureException> {
+    (!domain.cluster_is_up()).then(domain_unavailable)
 }
 
 // ---------------------------------------------------------------------------

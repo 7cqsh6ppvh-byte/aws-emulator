@@ -25,11 +25,10 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::INDEX_STATUS_UPDATED;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts;
 
-use super::data_source_registry::created_domain;
 use super::domain_lifecycle::{
     error_code, string_member, Answer, Emulator, DEFAULT_ACCESS_KEY_ID, PREFIX,
 };
-use super::index_registry::{created_index, stored_names};
+use super::index_registry::{created_index, index_serving_domain, stored_names};
 
 /// The role every session below is assumed from.
 const ROLE: &str = "opensearch-index-reader";
@@ -72,7 +71,7 @@ pub(crate) struct Fixture {
 impl Fixture {
     pub(crate) async fn new() -> Self {
         let emulator = Emulator::new();
-        created_domain(&emulator, DOMAIN).await;
+        index_serving_domain(&emulator, DOMAIN).await;
         created_index(&emulator, DOMAIN, INDEX, &created_schema(), "fixture").await;
         let described = emulator.describe(DOMAIN).await;
         assert_eq!(

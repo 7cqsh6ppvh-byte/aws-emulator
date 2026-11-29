@@ -48,6 +48,12 @@ const DELIVERY_DEADLINE: Duration = Duration::from_secs(10);
 /// How often the destination is polled while waiting for a delivery.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
+/// How long a domain's own provisioning is waited for before the case fails: generous, since
+/// a case that needs a served domain is not testing how long the owning service takes over
+/// it — it waits for the condition, and this is only the point at which waiting is called a
+/// failure.
+const DOMAIN_DEADLINE: Duration = Duration::from_secs(120);
+
 /// The folder a document the domain did not index is written under, when the backup
 /// configures no `ErrorOutputPrefix` of its own: "with `AmazonOpenSearchService-failed/`
 /// appended to the key prefix" (`S3BackupMode`).
@@ -88,8 +94,49 @@ async fn create_domain(emulator: &Emulator, name: &str, access_policies: Option<
         .to_string()
 }
 
+/// Wait until `name`'s cluster is up — the condition a client polls `DescribeDomain` for
+/// before it drives the index API, which the owning service serves from that cluster and
+/// refuses with its dependency failure while the nodes are still being provisioned
+/// (`service-com-amazonaws-opensearch-amazonopensearchservice`'s
+/// `state::index_cluster_refusal`).
+///
+/// Polls the CONDITION rather than sleeping for the owning service's provisioning span, so a
+/// case that needs a served domain cannot depend on how fast the host runs. The delivery path
+/// itself needs no such wait: it writes through the domain's own data plane.
+async fn settled_domain(emulator: &Emulator, name: &str) {
+    let deadline = Instant::now() + DOMAIN_DEADLINE;
+    loop {
+        let answer = emulator
+            .signed("es", "GET", &format!("/2021-01-01/opensearch/domain/{name}"), &[])
+            .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "describe domain {name}: got {}",
+            String::from_utf8_lossy(&answer.body)
+        );
+        let answered: Value = serde_json::from_slice(&answer.body).expect("the answer is JSON");
+        let status = &answered["DomainStatus"];
+        if status["Created"].as_bool() == Some(true)
+            && status["Processing"].as_bool() == Some(false)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "describe domain {name}: the domain never reported its cluster up, last read \
+             {status:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// Create an index on `domain` carrying `schema`.
+///
+/// Waits for the domain's cluster first ([`settled_domain`]): the owning service serves the
+/// index API from that cluster, so this is the call sequence a client makes.
 async fn create_index(emulator: &Emulator, domain: &str, index: &str, schema: Value) {
+    settled_domain(emulator, domain).await;
     let answer = emulator
         .signed(
             "es",

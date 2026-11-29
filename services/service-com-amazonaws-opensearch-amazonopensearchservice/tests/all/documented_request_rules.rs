@@ -42,7 +42,8 @@ use super::application_deletion::delete_application;
 use super::control_plane_refusal_wording::message;
 use super::data_source_attachments::{application, attach};
 use super::domain_lifecycle::{
-    error_code, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS, REGION,
+    error_code, settled_domain, string_member, Answer, Emulator, PREFIX,
+    RECORDED_NOT_FOUND_STATUS, REGION,
 };
 use super::index_registry::create as create_index;
 use super::saved_object_migrations::{
@@ -850,6 +851,9 @@ async fn index_settings_past_the_bound_on_what_they_define_are_refused() {
         &emulator.create(json!({ "DomainName": domain })).await,
         "CreateDomain(the definition bound)",
     );
+    // The index API is served by the domain's own cluster, so the rows below are driven
+    // against a domain whose nodes are up.
+    settled_domain(&emulator, domain).await;
 
     // One row at the bound and one past it, so what the rows differ along is the count the
     // bound is about rather than the shape of any definition.
@@ -920,6 +924,9 @@ async fn index_settings_whose_analyzer_cannot_be_built_are_refused() {
         &emulator.create(json!({ "DomainName": domain })).await,
         "CreateDomain(the analyzer rows)",
     );
+    // The index API is served by the domain's own cluster, so the rows below are driven
+    // against a domain whose nodes are up.
+    settled_domain(&emulator, domain).await;
 
     // Rows differ along WHICH component of the chain nothing registers — the analyzer type
     // itself, the tokenizer, a token filter, a character filter — and along the FORM each is

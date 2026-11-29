@@ -817,14 +817,50 @@ pub const PROVISIONING: Duration = Duration::from_millis(500);
 /// `UpdateDomainConfig` started, an engine version upgrade, and a service software
 /// deployment.
 ///
-/// Longer than [`PROVISIONING`] because of what this window is FOR: a domain with
-/// work in flight ([`Domain::work_in_flight`]) refuses the calls that would report
-/// its nodes or start further work on it, and that refusal is what serializes a
-/// client's own work — it issues a change, is told one is in progress, and waits. The
-/// window therefore has to stay open for as long as a client takes to make its next
-/// call and read the answer, which a span of a few hundred milliseconds does not.
-/// OpenSearch Service takes many minutes.
+/// Longer than [`PROVISIONING`] because of what this window is FOR: a domain with work in
+/// flight ([`Domain::work_in_flight`]) refuses the calls that would report its nodes or
+/// start further work on it, and that refusal is what serializes a client's own work — it
+/// issues a change, is told one is in progress, and waits. The window therefore has to stay
+/// open for as long as a client takes to make its next call and read the answer, which a
+/// span of a few hundred milliseconds does not. OpenSearch Service takes many minutes.
+///
+/// Work the service applies by DEPLOYING the running cluster anew has its own, longer
+/// window ([`CLUSTER_DEPLOYMENT`]), because such a change publishes stages a client watches
+/// advance.
 pub const DOMAIN_WORK: Duration = Duration::from_secs(3);
+
+/// How long work the service applies to a RUNNING cluster takes before the clock owes its
+/// outcome: the deployment an `UpdateDomainConfig` of a provisioned domain starts, and the
+/// one an engine version upgrade of it starts.
+///
+/// Longer than [`DOMAIN_WORK`] because of what such a change publishes: the STAGES of that
+/// deployment ([`stage_plan`]), "the specific stages that the domain is going through to
+/// perform the configuration change", which a client watches advance by polling
+/// `DescribeDomainChangeProgress`. Those stages are reachable only while the change is in
+/// flight, so the window has to outlast the gap between two of that client's own calls — a
+/// client of a service that takes minutes samples seconds apart, and the recorded one samples
+/// a configuration change every 4 s — or its first poll reads the change in flight and its
+/// next already reads it complete, whatever the stages did in between. Work that publishes no
+/// stage (the provisioning a create starts, which has no cluster to deploy anew, a delete, a
+/// service software deployment) keeps the shorter span. OpenSearch Service takes many minutes
+/// over either.
+pub const CLUSTER_DEPLOYMENT: Duration = Duration::from_secs(5);
+
+/// The span the clock owes work on a domain that is being started now: the longer
+/// [`CLUSTER_DEPLOYMENT`] where the service applies it by deploying the running cluster anew
+/// — the work that publishes the stages a client watches — and [`DOMAIN_WORK`] where it
+/// publishes none.
+///
+/// ONE statement of the choice, so the record of a change and the domain's own `Processing`
+/// window can never be owed different instants.
+#[must_use]
+pub fn domain_work_span(deploys: bool) -> Duration {
+    if deploys {
+        CLUSTER_DEPLOYMENT
+    } else {
+        DOMAIN_WORK
+    }
+}
 
 /// How long a change to one domain's package associations takes before the clock owes
 /// its outcome: an association stays `ASSOCIATING` for this long before it owes the

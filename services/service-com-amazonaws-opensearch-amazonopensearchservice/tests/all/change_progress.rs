@@ -60,7 +60,11 @@ async fn progress(emulator: &Emulator, name: &str, change_id: Option<&str>) -> A
 }
 
 /// The `ChangeProgressStatus` of an accepted progress call.
-async fn progress_status(emulator: &Emulator, name: &str, change_id: Option<&str>) -> Value {
+pub(crate) async fn progress_status(
+    emulator: &Emulator,
+    name: &str,
+    change_id: Option<&str>,
+) -> Value {
     let answer = progress(emulator, name, change_id).await;
     assert_eq!(
         answer.status, 200,

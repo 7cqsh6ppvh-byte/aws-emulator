@@ -221,6 +221,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateIndexErrorModeled::ValidationException(refusal).into());
         }
 
+        // And whether the domain's CLUSTER is up to serve it: the mappings this update
+        // merges are written on that cluster, so a domain whose nodes are still being
+        // provisioned has nothing that could take the write. Judged here — after the gate
+        // above, which is a statement about the domain's engine, and before every rule about
+        // the request's own schema document below — so a call the cluster never took is
+        // answered as the dependency failure it is and a caller may retry it, rather than
+        // being told something about a document nothing read
+        // ([`crate::state::index_cluster_refusal`]).
+        if let Some(refusal) = crate::state::index_cluster_refusal(domain) {
+            return Err(UpdateIndexErrorModeled::DependencyFailureException(refusal).into());
+        }
+
         // The schema is a set of named sections, so a document carrying a scalar or
         // an array instead names no change to make and is refused rather than
         // becoming this index's schema. `IndexSchema` is a modelled document, so this

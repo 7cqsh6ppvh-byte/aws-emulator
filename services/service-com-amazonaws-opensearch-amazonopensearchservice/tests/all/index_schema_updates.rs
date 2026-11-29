@@ -37,11 +37,13 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     self, INDEX_SCHEMA_MAX_DEPTH, INDEX_SCHEMA_QUOTA, INDEX_STATUS_UPDATED,
 };
 
-use super::data_source_registry::created_domain;
 use super::domain_lifecycle::{
     error_code, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
 };
-use super::index_registry::{create as create_index_call, created_index, get as get_index, stored_names};
+use super::index_registry::{
+    create as create_index_call, created_index, get as get_index, index_serving_domain,
+    stored_names,
+};
 
 /// `UpdateIndex`: `PUT /opensearch/domain/{DomainName}/index/{IndexName}`. A sibling
 /// suite drives the same path, rather than growing a second copy of it.
@@ -349,7 +351,7 @@ fn merge_rows() -> Vec<MergeRow> {
 #[tokio::test]
 async fn every_update_writes_what_it_names_and_leaves_the_rest_of_the_schema_alone() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "schema-updates").await;
+    index_serving_domain(&emulator, "schema-updates").await;
 
     // One index per row, plus one index nobody updates: an update touches the index
     // it names and no other.
@@ -584,7 +586,7 @@ fn type_rows() -> Vec<TypeRow> {
 #[tokio::test]
 async fn an_update_that_would_re_type_a_mapped_field_is_refused_and_changes_nothing() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "settled-types").await;
+    index_serving_domain(&emulator, "settled-types").await;
 
     for (number, row) in type_rows().into_iter().enumerate() {
         let index = format!("row-{number}");
@@ -651,7 +653,7 @@ const RACES: [(&str, &[&str]); 3] = [
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_updates_mapping_one_field_leave_exactly_one_winner() {
     let emulator = Arc::new(Emulator::new());
-    created_domain(&emulator, "raced-schema").await;
+    index_serving_domain(&emulator, "raced-schema").await;
 
     for (case, types) in RACES {
         let index = format!("raced-{}", types.len());
@@ -737,7 +739,7 @@ async fn concurrent_updates_mapping_one_field_leave_exactly_one_winner() {
 #[tokio::test]
 async fn an_update_that_would_grow_one_schema_past_the_emulators_own_bound_is_refused() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "schema-bound").await;
+    index_serving_domain(&emulator, "schema-bound").await;
 
     // An update merges onto the stored document, so what the bound governs is the
     // MERGED schema: a document inside the bound is stored, and the update that
@@ -863,7 +865,7 @@ fn nested_schema(depth: usize) -> Value {
 #[tokio::test]
 async fn a_schema_nesting_past_the_emulators_own_depth_bound_is_refused() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "schema-depth").await;
+    index_serving_domain(&emulator, "schema-depth").await;
     let created = json!({ "mappings": { "properties": { "title": { "type": "text" } } } });
     created_index(&emulator, "schema-depth", "deep", &created, "at the start").await;
 
@@ -1013,7 +1015,7 @@ fn the_schema_conversions_round_trip_at_any_nesting() {
 #[tokio::test]
 async fn an_update_refuses_what_the_store_does_not_hold_and_a_malformed_request() {
     let emulator = Emulator::new();
-    created_domain(&emulator, "update-refusals").await;
+    index_serving_domain(&emulator, "update-refusals").await;
     created_index(
         &emulator,
         "update-refusals",

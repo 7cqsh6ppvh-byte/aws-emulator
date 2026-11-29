@@ -205,6 +205,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(DeleteIndexErrorModeled::ValidationException(refusal).into());
         }
 
+        // And whether its CLUSTER is up to serve it: the index this call removes lives on
+        // that cluster, so a domain whose nodes are still being provisioned has nothing that
+        // could take the removal. The same gate the other three index-management operations
+        // run, in the same place — after the version gate above and before the index the
+        // request names is looked up ([`crate::state::index_cluster_refusal`]).
+        if let Some(refusal) = crate::state::index_cluster_refusal(domain) {
+            return Err(DeleteIndexErrorModeled::DependencyFailureException(refusal).into());
+        }
+
         // The domain exists; the name it carries names no index OF it. A delete
         // removes an existing resource, so a name the domain does not hold is the
         // modelled missing-resource refusal rather than a success — which is also
