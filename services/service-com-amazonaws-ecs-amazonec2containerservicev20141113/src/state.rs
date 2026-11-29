@@ -497,6 +497,11 @@ pub use task_reachability::*;
 mod container_filesystem;
 pub use container_filesystem::*;
 
+/// The utilities a container's program ALLOCATES and MOVES bytes with — the copy, and the two
+/// that set a file's size.
+mod container_byte_copy;
+pub use container_byte_copy::*;
+
 /// WHERE a mounted volume's files live: each task-definition volume resolved to the storage
 /// it is backed by — an Amazon EFS file system's own files for an `efsVolumeConfiguration`
 /// volume, and storage of this store for the rest.
@@ -4947,6 +4952,11 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// [`container_runtime`]). An entry exists only while the container's program is being
     /// run, so the map is the set of containers that are really executing.
     container_runs: HashMap<String, ContainerRun>,
+    /// The ROOM the writable layers of those runs share: how many bytes they hold between them
+    /// right now, which is what bounds the layers of the whole store rather than each of them
+    /// alone (see [`container_filesystem::MAX_CONTAINER_LAYER_STORE_BYTES`]). Each layer is
+    /// minted into it and gives its share back when the run holding it is forgotten.
+    container_layer_room: ContainerLayerRoom,
     /// The FILES of every task-definition volume this store holds storage for — the volumes
     /// that are not another service's file system (see [`container_volumes`]). Keyed by what
     /// the volume's own configuration says its data belongs to, so two containers mounting one

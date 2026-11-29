@@ -315,14 +315,16 @@ pub struct GuestDisks {
 
 /// What one run has done to the devices it can address: what it LEFT on them, how many bytes its
 /// copies have moved so far — which is what the run's own budget is spent from
-/// ([`MAX_GUEST_RUN_TRANSFER_BYTES`]) — and how many more bytes the STORE has room to hold for its
-/// volumes ([`MAX_GUEST_DATA_BYTES`]).
+/// ([`MAX_GUEST_RUN_TRANSFER_BYTES`]) — how many bytes that budget IS, and how many more bytes the
+/// STORE has room to hold for its volumes ([`MAX_GUEST_DATA_BYTES`]).
 #[derive(Debug, Default)]
 struct DiskActivity {
     /// What the run left on the volumes.
     written: GuestDiskWrites,
     /// The bytes its copies have moved, read and written together.
     moved: usize,
+    /// The bytes its copies may move in TOTAL ([`GuestDisks::with_transfer_budget`]).
+    budget: usize,
     /// The bytes the store has room to hold for these volumes.
     room: usize,
 }
@@ -342,9 +344,27 @@ impl GuestDisks {
                     io: BTreeMap::new(),
                 },
                 moved: 0,
+                budget: MAX_GUEST_RUN_TRANSFER_BYTES,
                 room: MAX_VOLUME_GUEST_BYTES,
             })),
         }
+    }
+
+    /// The same devices, with `budget` as the bytes this run's copies may move in TOTAL rather
+    /// than the whole of [`MAX_GUEST_RUN_TRANSFER_BYTES`].
+    ///
+    /// What a caller holding ONE of these for a whole run states when that run is to move LESS
+    /// than a guest's: the budget is where every copy's allowance comes from
+    /// ([`Self::allowance`]) and what each one is charged against ([`Self::charge`]), so a caller
+    /// that keeps one of these across the commands of a run bounds the PRODUCT of its commands
+    /// and the bytes each may move, rather than each factor alone.
+    #[must_use]
+    pub fn with_transfer_budget(self, budget: usize) -> Self {
+        {
+            let mut held = self.held();
+            held.budget = budget;
+        }
+        self
     }
 
     /// The same devices, with `room` as the bytes the STORE has room to hold for them
@@ -378,15 +398,24 @@ impl GuestDisks {
     }
 
     /// How many bytes a copy of this run may still move: what one copy may move at most, less what
-    /// the run has already spent of its own budget.
-    fn allowance(&self) -> usize {
-        MAX_GUEST_RUN_TRANSFER_BYTES
-            .saturating_sub(self.held().moved)
+    /// the run has already spent of its own budget ([`MAX_GUEST_RUN_TRANSFER_BYTES`], or the
+    /// smaller one the caller holding this stated — [`Self::with_transfer_budget`]).
+    ///
+    /// Reachable from outside this crate because the budget is the CALLER's to hold: a session
+    /// that keeps one of these for a whole run asks what is left of it before allocating anything
+    /// of its own.
+    #[must_use]
+    pub fn allowance(&self) -> usize {
+        let held = self.held();
+        held.budget
+            .saturating_sub(held.moved)
             .min(MAX_VOLUME_TRANSFER_BYTES)
     }
 
-    /// Charge `bytes` against that budget, which is what a copy that moved them spends.
-    fn charge(&self, bytes: usize) {
+    /// Charge `bytes` against that budget, which is what a copy that moved them spends — and what
+    /// any OTHER allocation of the same run spends, for a caller whose session performs more than
+    /// the copy.
+    pub fn charge(&self, bytes: usize) {
         let mut held = self.held();
         held.moved = held.moved.saturating_add(bytes);
     }
@@ -581,6 +610,36 @@ impl ::service_common::posix_shell_volume::FileWrites for StorageWrites {
     fn removed(&self, path: &str) {
         let _ = path;
     }
+}
+
+/// ONE copy ([`COPY_PROGRAM`]) performed over the FILES of a session that addresses no block
+/// device at all, charged against `budget` — the ONE record of what that session's run has
+/// already moved — and `None` for an invocation this copy performs nothing of: an operand it does
+/// not read, a size it cannot read, or a flag value it does not know.
+///
+/// The same reading of the utility a guest's own copies take ([`Transfer`]): the operands it
+/// reads, the character devices it copies FROM ([`ZERO_DEVICE`], [`RANDOM_DEVICES`]) and the ones
+/// it copies TO ([`NULL_DEVICE`]), the bytes it moves into the session's own files, and the
+/// transfer report it writes to standard error.
+///
+/// It is reachable from outside this crate because the same utility is what a CONTAINER's program
+/// moves bytes with, over that container's own filesystem rather than over a machine's: one
+/// reading of the copy in this workspace rather than two. `budget` is what bounds it there as it
+/// bounds a guest's: it is held for the whole RUN and charged by every copy, so the bytes one
+/// run's commands can make this process materialise are bounded by it however many commands the
+/// run performs ([`GuestDisks::with_transfer_budget`], [`GuestDisks::allowance`]) — passing a
+/// freshly minted one per invocation would bound each copy and not their product. What a copy
+/// LEAVES is bounded a second time by the tree it writes into, which refuses a write past its own
+/// ceiling and makes the copy a short one.
+#[must_use]
+pub fn copy_over_files(
+    budget: &GuestDisks,
+    arguments: &[String],
+    standard_input: Option<&str>,
+    files: &mut dyn ProgramFiles,
+) -> Option<ProgramStreams> {
+    let transfer = Transfer::of(arguments)?;
+    Some(transfer.performed(budget, standard_input, files))
 }
 
 /// The programs a guest performs block I/O with, for a session that runs a program of that guest.
@@ -1080,15 +1139,23 @@ fn stdout_lines(data: &[u8]) -> Vec<String> {
 /// The size `value` states, as `dd` reads one: a number of bytes, with the multiplier its suffix
 /// names ("BYTES may be followed by the following multiplicative suffixes", `dd(1)`) — which is
 /// also how it reads a number of BLOCKS.
-fn block_bytes(value: &str) -> Option<usize> {
+///
+/// Reachable from outside this crate because it is the ONE reading of those suffixes this
+/// workspace has: the utilities that SIZE a file take the same table ("SIZE ... may be followed
+/// by one of the following multiplicative suffixes", `truncate(1)`), so a session that performs
+/// them reads a size with this rather than with a second copy of it. The two tables are written
+/// here as their union, `B` and the upper-case decimal spellings included.
+#[must_use]
+pub fn block_bytes(value: &str) -> Option<usize> {
     let digits = value.trim_end_matches(|character: char| !character.is_ascii_digit());
     let suffix = value.get(digits.len()..)?;
     let count: usize = digits.parse().ok()?;
     let multiplier: usize = match suffix {
         "" | "c" => 1,
+        "B" => 1,
         "w" => 2,
         "b" => 512,
-        "kB" => 1_000,
+        "kB" | "KB" => 1_000,
         "K" | "k" | "KiB" => 1024,
         "MB" => 1_000_000,
         "M" | "m" | "MiB" => 1024 * 1024,

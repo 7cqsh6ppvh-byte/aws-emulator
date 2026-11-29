@@ -56,6 +56,7 @@
 //! probe runs over, whose work is the agent's rather than the container's — counts into a
 //! reading of its own that nothing samples.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::MountedFileSystem;
@@ -70,9 +71,19 @@ use super::container_consumption::ContainerConsumption;
 /// not a modelled quota (a task's `ephemeralStorage` is sized in gibibytes): the layer is this
 /// process's memory, so what a container's program may leave in it is bounded here. A volume
 /// mounted into the container is bounded by whoever holds the volume instead.
+///
+/// The BYTE ceiling is stated for what a container's program really allocates: a program
+/// routinely writes a BALLAST — one file of a stated size, written so the container occupies the
+/// memory or the storage a workload under test occupies ([`super::container_byte_copy`]) — and
+/// the size such a file takes is mebibytes, not kibibytes. So it is the same figure the one
+/// other in-process guest filesystem of this workspace holds for its caller-written bytes
+/// (`::service_com_amazonaws_ec2_amazonec2::state::MAX_VOLUME_GUEST_BYTES`): an allocation a
+/// real container's filesystem has room for is performed rather than refused for a ceiling below
+/// it, and one past this is the short write a filesystem with no room answers
+/// ([`FileError::NoSpace`]).
 pub const CONTAINER_LAYER_LIMITS: VolumeLimits = VolumeLimits {
     files: 256,
-    bytes: 256 * 1024,
+    bytes: 64 * 1024 * 1024,
     path_bytes: 4096,
     directories: 256,
     device_lines: 0,
@@ -103,6 +114,32 @@ pub const DEFAULT_WORKING_DIRECTORY: &str = ROOT;
 /// a listing reports for the files it creates.
 const DEFAULT_OWNER: &str = "root";
 
+/// How many bytes the writable layers of EVERY container this store holds may come to AT ONCE.
+///
+/// THIS NUMBER IS THE EMULATOR'S, and it is the bound on the PRODUCT the per-layer ceiling above
+/// leaves open: one layer is held per container run, so without it the bytes a caller's task
+/// definitions could make this process hold would be the number of runs times that ceiling. It is
+/// the same figure the one other in-process guest filesystem of this workspace keeps for every
+/// caller-written byte it holds at once
+/// (`::service_com_amazonaws_ec2_amazonec2::state::guest_disk_io::MAX_GUEST_DATA_BYTES`), under
+/// the same arrangement: a per-record ceiling for what ONE of them may hold, and this for all of
+/// them together. A write that would take the layers past it does not happen and is reported as
+/// the [`FileRefusal::NoSpace`] a filesystem with no room answers, and the room a container's
+/// layer took comes back when the run holding it is forgotten ([`ContainerLayer::release`]).
+pub const MAX_CONTAINER_LAYER_STORE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The ROOM the writable layers of one store SHARE ([`MAX_CONTAINER_LAYER_STORE_BYTES`]): how
+/// many bytes those layers hold between them right now.
+///
+/// Held by the store and cloned into every layer it mints ([`ContainerLayer::in_room`]), so each
+/// layer can ask what the others are already holding before it grows. A layer minted outside a
+/// store ([`ContainerLayer::new`]) has a room of its own and is bounded by its own ceiling alone.
+#[derive(Debug, Clone, Default)]
+pub struct ContainerLayerRoom {
+    /// The bytes every layer sharing this room holds, as each of them last accounted for it.
+    held: Arc<AtomicU64>,
+}
+
 /// A handle onto the writable layer of ONE container, shared by every session that runs
 /// inside that container: the container's own program, and the health-check probes the agent
 /// runs in it ([`super::container_health`]). A container has one filesystem, so a file the
@@ -111,6 +148,12 @@ const DEFAULT_OWNER: &str = "root";
 #[derive(Debug, Clone)]
 pub struct ContainerLayer {
     files: Arc<Mutex<ShellVolume>>,
+    /// The room this layer shares with the other layers of the same store
+    /// ([`ContainerLayerRoom`]).
+    room: ContainerLayerRoom,
+    /// How many bytes of that room this layer last accounted for, so what the OTHERS hold can be
+    /// read off the room without walking them.
+    counted: Arc<AtomicU64>,
 }
 
 impl Default for ContainerLayer {
@@ -121,13 +164,23 @@ impl Default for ContainerLayer {
 
 impl ContainerLayer {
     /// The layer of a container nothing has run in yet: the null device every container has,
-    /// and nothing else.
+    /// and nothing else — sharing its room with nothing, which is what a layer minted outside a
+    /// store does ([`Self::in_room`] is what a store's own containers get).
     #[must_use]
     pub fn new() -> Self {
+        Self::in_room(&ContainerLayerRoom::default())
+    }
+
+    /// The layer of such a container, sharing `room` with every other layer of the same store
+    /// ([`MAX_CONTAINER_LAYER_STORE_BYTES`]).
+    #[must_use]
+    pub fn in_room(room: &ContainerLayerRoom) -> Self {
         let mut layer = ShellVolume::new(CONTAINER_LAYER_LIMITS);
         layer.add_discarding_device(NULL_DEVICE);
         Self {
             files: Arc::new(Mutex::new(layer)),
+            room: room.clone(),
+            counted: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -147,6 +200,37 @@ impl ContainerLayer {
             .stored_files()
             .map(|(_, contents)| u64::try_from(contents.len()).unwrap_or(u64::MAX))
             .sum()
+    }
+
+    /// Whether this layer coming to hold `would_hold` bytes leaves the layers of the store
+    /// inside the room they share ([`MAX_CONTAINER_LAYER_STORE_BYTES`]).
+    fn admits(&self, would_hold: u64) -> bool {
+        let others = self
+            .room
+            .held
+            .load(Ordering::Acquire)
+            .saturating_sub(self.counted.load(Ordering::Acquire));
+        others.saturating_add(would_hold) <= MAX_CONTAINER_LAYER_STORE_BYTES
+    }
+
+    /// Bring this layer's share of that room up to date with what it holds now, which is what
+    /// every write and every removal leaves it at.
+    fn account(&self) {
+        let now = self.held_bytes();
+        let was = self.counted.swap(now, Ordering::AcqRel);
+        if now >= was {
+            self.room.held.fetch_add(now - was, Ordering::AcqRel);
+        } else {
+            self.room.held.fetch_sub(was - now, Ordering::AcqRel);
+        }
+    }
+
+    /// Give this layer's share of the room back: the container it belonged to is gone, so the
+    /// bytes it held are not held by anything any more
+    /// ([`super::container_runtime`] forgets a run when its task is).
+    pub(super) fn release(&self) {
+        let was = self.counted.swap(0, Ordering::AcqRel);
+        self.room.held.fetch_sub(was, Ordering::AcqRel);
     }
 }
 
@@ -486,6 +570,26 @@ impl ContainerFilesystem {
             }
         }
     }
+
+    /// Whether writing `text` at `path` on the container's own LAYER leaves the layers of this
+    /// store inside the room they share ([`MAX_CONTAINER_LAYER_STORE_BYTES`]): what the layer
+    /// holds now, less what the file being replaced holds (a write that APPENDS replaces
+    /// nothing), plus the bytes being written.
+    fn layer_admits(&self, path: &str, text: &str, append: bool) -> bool {
+        let replaced = if append {
+            0
+        } else {
+            self.in_tree(path, |files, path| files.read(path))
+                .flatten()
+                .map_or(0, |held| u64::try_from(held.len()).unwrap_or(u64::MAX))
+        };
+        let would_hold = self
+            .layer
+            .held_bytes()
+            .saturating_sub(replaced)
+            .saturating_add(u64::try_from(text.len()).unwrap_or(u64::MAX));
+        self.layer.admits(would_hold)
+    }
 }
 
 /// The container's filesystem AS A SESSION REACHES IT
@@ -542,7 +646,15 @@ impl ShellFiles for ContainerFilesystem {
                 self.make_directories(&parent)?;
             }
         }
+        if located.mount.is_none() && !self.layer_admits(path, text, append) {
+            // The layers of this store hold as much as they may between them
+            // ([`MAX_CONTAINER_LAYER_STORE_BYTES`]), which is a filesystem with no room left.
+            return Err(FileRefusal::NoSpace);
+        }
         let wrote = self.in_writable_tree(path, |files, path| files.write(path, text, append))?;
+        if located.mount.is_none() {
+            self.layer.account();
+        }
         if wrote {
             // The bytes a write really stored, counted into the container's run; a write that
             // did not happen moved none.
@@ -579,6 +691,9 @@ impl ShellFiles for ContainerFilesystem {
         }
         let removed = self.in_writable_tree(path, |files, path| files.remove_file(path))?;
         if removed {
+            // What the layer no longer holds is room its store's other layers may use
+            // ([`MAX_CONTAINER_LAYER_STORE_BYTES`]).
+            self.layer.account();
             Ok(())
         } else {
             Err(FileRefusal::NotFound)
@@ -671,5 +786,72 @@ struct Located {
     mount: Option<usize>,
     /// The path inside that store.
     path: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl ContainerLayerRoom {
+        /// How many bytes the layers sharing this room hold between them, for a test that
+        /// follows the accounting.
+        fn held_bytes(&self) -> u64 {
+            self.held.load(Ordering::Acquire)
+        }
+    }
+
+    /// RULE: what a container's layer holds counts into the ROOM the layers of its store share,
+    /// whichever layer wrote it — and a layer that is released gives its share back, so the
+    /// bound is on the layers together and not on each of them alone.
+    #[test]
+    fn a_layer_s_bytes_count_into_the_room_its_store_s_layers_share() {
+        let room = ContainerLayerRoom::default();
+        let first = ContainerLayer::in_room(&room);
+        let second = ContainerLayer::in_room(&room);
+        assert_eq!(
+            room.held_bytes(),
+            0,
+            "a store whose containers have written nothing holds nothing"
+        );
+        // (case, the layer written to, the bytes written there, what the room holds afterwards)
+        let mut files = ContainerFilesystem::on_layer(first.clone(), None, Vec::new());
+        files
+            .write("/held", "0123456789", false)
+            .expect("the write was performed");
+        assert_eq!(
+            room.held_bytes(),
+            10,
+            "expected the first layer's bytes in the room, got {}",
+            room.held_bytes()
+        );
+        let mut others = ContainerFilesystem::on_layer(second.clone(), None, Vec::new());
+        others
+            .write("/held", "01234", false)
+            .expect("the write was performed");
+        assert_eq!(
+            room.held_bytes(),
+            15,
+            "expected both layers' bytes in the room, got {}",
+            room.held_bytes()
+        );
+        // A file the program removes is room the other layers may use again.
+        others
+            .remove_file("/held")
+            .expect("the removal was performed");
+        assert_eq!(
+            room.held_bytes(),
+            10,
+            "expected the removed bytes back, got {}",
+            room.held_bytes()
+        );
+        // ... and so is the whole of a layer whose run is forgotten.
+        first.release();
+        assert_eq!(
+            room.held_bytes(),
+            0,
+            "expected a released layer to give its whole share back, got {}",
+            room.held_bytes()
+        );
+    }
 }
 

@@ -35,7 +35,8 @@
 //!
 //! What this module does instead is narrower than a shell by construction, and it is not an
 //! implementation of the shell LANGUAGE: it PERFORMS a fixed catalog of utilities
-//! ([`BUILT_IN_COMMANDS`], [`FILE_COMMANDS`] and the text filters of
+//! ([`BUILT_IN_COMMANDS`], [`FILE_COMMANDS`], the utilities that allocate and move BYTES in the
+//! container's filesystem ([`super::container_byte_copy`]) and the text filters of
 //! [`::service_common::posix_shell_text_filters`]) over the real grammar's tree, and every
 //! other command, and every command FORM and expansion it does not perform, fails closed with
 //! the status a shell answers for a command it cannot run ([`EXIT_COMMAND_NOT_FOUND`]). There
@@ -1063,6 +1064,11 @@ pub struct ContainerShell {
     /// makes the outcome [`ContainerOutcome::Exited`] with
     /// [`OUT_OF_MEMORY_KILL_STATUS`] and the detail [`OUT_OF_MEMORY_KILLED_REASON`].
     memory_killed: bool,
+    /// What this RUN has allocated through the utilities that move bytes into the container's
+    /// filesystem, and what it may still allocate
+    /// ([`super::container_byte_copy::ContainerAllocations`]). One record for the whole run, so
+    /// those bytes are bounded as a total rather than one command at a time.
+    allocations: container_byte_copy::ContainerAllocations,
 }
 
 impl ContainerShell {
@@ -1129,6 +1135,7 @@ impl ContainerShell {
             maintained_by_a_service: false,
             memory_limit: None,
             memory_killed: false,
+            allocations: container_byte_copy::ContainerAllocations::new(),
         }
     }
 
@@ -2607,6 +2614,8 @@ impl ContainerShell {
     ///
     /// A name outside [`BUILT_IN_COMMANDS`] is one of the commands that work over the
     /// container's FILESYSTEM ([`FILE_COMMANDS`], [`Self::run_file_command`]), one of the
+    /// utilities that ALLOCATE or MOVE bytes in it ([`super::container_byte_copy`],
+    /// [`Self::run_byte_allocation`]), one of the
     /// TEXT FILTERS that compute over one input
     /// ([`::service_common::posix_shell_text_filters`], [`Self::run_text_filter`]), or one of
     /// the SERVERS the container's image ships ([`super::container_servers`],
@@ -2665,6 +2674,12 @@ impl ContainerShell {
             }
             if ::service_common::posix_shell_text_filters::TEXT_FILTER_COMMANDS.contains(&name) {
                 return self.run_text_filter(name, arguments, redirections).await;
+            }
+            // The utilities that ALLOCATE and MOVE bytes in the container's own filesystem
+            // ([`super::container_byte_copy`]), which is where a program's effect lands exactly
+            // as a file command's does.
+            if container_byte_copy::allocates_bytes(name) {
+                return self.run_byte_allocation(name, arguments, redirections).await;
             }
             // A server the container's IMAGE ships, invoked the way that image's own command
             // invokes it: the command starts the server and then holds the container's program
@@ -3323,6 +3338,53 @@ impl ContainerShell {
                 return EXIT_FAILURE;
             }
             if outcome.succeeded {
+                EXIT_SUCCESS
+            } else {
+                EXIT_FAILURE
+            }
+        })
+    }
+
+    /// Perform one of the utilities that ALLOCATE or MOVE bytes in the container's filesystem
+    /// ([`super::container_byte_copy`]), and write what it produced through this session's own
+    /// streams.
+    ///
+    /// WHAT each of them does and SAYS is that module's reading of those utilities, performed
+    /// over this container's own filesystem; what this session adds is where the two streams go
+    /// and the standard input only it can resolve — the stream a copy that names no input file
+    /// reads. A form none of them performs is a command this container has no program for
+    /// ([`Self::declined`]), exactly as an unknown name is.
+    fn run_byte_allocation<'a>(
+        &'a mut self,
+        name: &'a str,
+        arguments: &'a [String],
+        redirections: &'a Redirections,
+    ) -> ShellFuture<'a, i32> {
+        Box::pin(async move {
+            let input = if container_byte_copy::reads_standard_input(name, arguments) {
+                match self.read_standard_input(name, redirections).await {
+                    Ok(input) => Some(input),
+                    Err(status) => return status,
+                }
+            } else {
+                None
+            };
+            let Some(moved) = container_byte_copy::moved_bytes(
+                &self.allocations,
+                name,
+                arguments,
+                input.as_deref(),
+                &mut self.filesystem,
+            ) else {
+                return self.declined();
+            };
+            if !moved.errors.is_empty() {
+                self.write_stderr(&moved.errors, redirections).await;
+            }
+            if !moved.output.is_empty() && !self.write_stdout(&moved.output, redirections).await {
+                return EXIT_FAILURE;
+            }
+            if moved.succeeded {
                 EXIT_SUCCESS
             } else {
                 EXIT_FAILURE

@@ -307,6 +307,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .collect();
         for arn in forgotten {
             if let Some(run) = self.container_runs.remove(&arn) {
+                // The bytes that container's layer held are held by nothing now, so the room
+                // the store's layers share has them back.
+                run.layer.release();
                 if let Some(handle) = run.handle {
                     handle.abort();
                 }
@@ -465,8 +468,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 let signals = Arc::new(ContainerSignals::new());
                 // The layer this container's filesystem is: minted once for the container and
                 // handed to every session that runs in it — the program's below, and each
-                // health-check probe's off the stored run.
-                let layer = ContainerLayer::new();
+                // health-check probe's off the stored run. It is minted into the room the
+                // layers of this store share, so what they hold between them is bounded
+                // ([`super::container_filesystem::MAX_CONTAINER_LAYER_STORE_BYTES`]).
+                let layer = ContainerLayer::in_room(&self.container_layer_room);
                 // Where the session performing this container's program accounts for what it
                 // consumes, minted once for the container and shared with the run the store
                 // holds ([`super::container_consumption`]).
