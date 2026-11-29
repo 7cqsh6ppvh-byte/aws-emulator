@@ -4,12 +4,13 @@
 //!
 //! An AMI alias publishes ONE value — the id of the image it names
 //! ([`super::published_amazon_linux`]) — but a service that recommends an image for its own
-//! workload publishes a HIERARCHY about it: the recommended ECS-optimized AMI and the
-//! recommended Bottlerocket build are each published as a path whose `image_id` leaf names
-//! the image and whose sibling leaves carry the facts a client reads beside it (the image's
-//! name and build version, the operating system it is built on, and the container-runtime
-//! versions it ships). A client reads the hierarchy, not one name: that is how an ECS
-//! container instance or a Bottlerocket node group picks an image without naming a
+//! workload publishes a HIERARCHY about it: the recommended ECS-optimized AMI, the
+//! recommended Bottlerocket build and the recommended Amazon EKS node image
+//! ([`super::published_eks_node_images`]) are each published as a path whose `image_id` leaf
+//! names the image and whose sibling leaves carry the facts a client reads beside it (the
+//! image's name and build version, the operating system it is built on, and the
+//! container-runtime versions it ships). A client reads the hierarchy, not one name: that is
+//! how an ECS container instance or a Bottlerocket node group picks an image without naming a
 //! per-Region id.
 //!
 //! ONE ROW PER PUBLISHED VARIANT. A service that recommends an image publishes a hierarchy
@@ -67,46 +68,46 @@ const IMAGE_NAME_LEAF: &str = "image_name";
 /// The leaf the schema version of a published hierarchy is carried under — the one member a
 /// manifest carries as a JSON NUMBER, a document's own version being a number in it while
 /// every other member is the string its own leaf publishes.
-const SCHEMA_VERSION_LEAF: &str = "schema_version";
+pub(super) const SCHEMA_VERSION_LEAF: &str = "schema_version";
 
 /// One published image-metadata hierarchy.
-struct ImageMetadataHierarchy {
+pub(super) struct ImageMetadataHierarchy {
     /// The path the hierarchy is published at.
-    path: &'static str,
+    pub(super) path: &'static str,
     /// The image the hierarchy describes, which the catalog publishes as a public AMI.
-    image: PublishedImage,
+    pub(super) image: PublishedImage,
     /// Whether it publishes the image's own name beside its id.
-    publishes_image_name: bool,
+    pub(super) publishes_image_name: bool,
     /// Whether the path itself resolves to the JSON manifest of everything published under
     /// it.
-    publishes_manifest: bool,
+    pub(super) publishes_manifest: bool,
     /// Every other leaf, as `(leaf, value)`: the facts published about the image that no
     /// image attribute holds.
-    facts: &'static [(&'static str, &'static str)],
+    pub(super) facts: &'static [(&'static str, &'static str)],
 }
 
 impl ImageMetadataHierarchy {
     /// The public parameter the hierarchy's image is published under.
-    fn image_id_parameter(&self) -> String {
+    pub(super) fn image_id_parameter(&self) -> String {
         format!("{}/{IMAGE_ID_LEAF}", self.path)
     }
 }
 
 /// The image one hierarchy describes, as the published catalog holds it: the facts
 /// [`published_amazon_image`] does not derive.
-struct PublishedImage {
+pub(super) struct PublishedImage {
     /// `Image$Name`, carrying the release the build is of.
-    name: &'static str,
+    pub(super) name: &'static str,
     /// `Image$Description`.
-    description: &'static str,
+    pub(super) description: &'static str,
     /// `Image$Architecture`.
-    architecture: &'static str,
+    pub(super) architecture: &'static str,
     /// `Image$CreationDate`, the instant the build was published.
-    creation_date: &'static str,
+    pub(super) creation_date: &'static str,
     /// `Image$BootMode`.
-    boot_mode: &'static str,
+    pub(super) boot_mode: &'static str,
     /// Whether the build requires IMDSv2 (`Image$ImdsSupport`).
-    requires_imdsv2: bool,
+    pub(super) requires_imdsv2: bool,
 }
 
 /// The release of the recommended ECS-optimized Amazon Linux 2 builds, which their names
@@ -219,7 +220,10 @@ const ECS_AL2023_ARM64_FACTS: &[(&str, &str)] = &ecs_optimized_facts(
 /// build, which is what that project publishes.
 const BOTTLEROCKET_FACTS: &[(&str, &str)] = &[("image_version", BOTTLEROCKET_VERSION)];
 
-/// Every image-metadata hierarchy the catalog publishes.
+/// Every image-metadata hierarchy the services that recommend a CONTAINER-HOST image
+/// publish; the node-image hierarchies Amazon EKS publishes are the table beside this one
+/// ([`super::published_eks_node_images`]), and [`published_image_metadata_hierarchies`] reads
+/// the two as one.
 ///
 /// The ECS-optimized rows are the variants Amazon ECS recommends a container-host image for —
 /// each Amazon Linux family, each architecture it is built for, and the accelerator builds
@@ -553,13 +557,28 @@ const PUBLISHED_IMAGE_METADATA: &[ImageMetadataHierarchy] = &[
     },
 ];
 
+/// Every image-metadata hierarchy published at this endpoint, read as one: the
+/// container-host hierarchies above and the node-image hierarchies Amazon EKS publishes
+/// ([`super::published_eks_node_images`], a table of its own because its grid is the node
+/// variants of every Kubernetes minor this catalog carries).
+///
+/// The ONE enumeration of the hierarchies, so the catalog's images
+/// ([`published_image_metadata_specs`]) and what Parameter Store resolves under them
+/// ([`ComAmazonawsEc2Amazonec2State::public_ssm_parameter_values`]) cannot be read from two
+/// different populations.
+pub(super) fn published_image_metadata_hierarchies(
+) -> impl Iterator<Item = &'static ImageMetadataHierarchy> {
+    PUBLISHED_IMAGE_METADATA
+        .iter()
+        .chain(super::published_eks_node_images::PUBLISHED_EKS_NODE_IMAGE_METADATA)
+}
+
 /// The images those hierarchies describe, as rows of the published catalog
 /// ([`super::published_image_specs`]): each carries the `image_id` leaf of its own hierarchy
 /// as its `Image$PublicSsmParameterName`, which is what makes the id a read reports an AMI of
 /// this catalog.
 pub fn published_image_metadata_specs() -> Vec<ImageSpec> {
-    PUBLISHED_IMAGE_METADATA
-        .iter()
+    published_image_metadata_hierarchies()
         .map(|hierarchy| ImageSpec {
             description: hierarchy.image.description.to_string(),
             boot_mode: Some(hierarchy.image.boot_mode.to_string()),
@@ -634,7 +653,7 @@ impl ComAmazonawsEc2Amazonec2State {
                 )
             })
             .collect();
-        for hierarchy in PUBLISHED_IMAGE_METADATA {
+        for hierarchy in published_image_metadata_hierarchies() {
             let Some((image_id, image)) = ids
                 .get(&hierarchy.image_id_parameter())
                 .and_then(|image_id| self.images.get(image_id).map(|image| (image_id, image)))

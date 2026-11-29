@@ -3300,6 +3300,13 @@ pub use published_distributions::*;
 /// below.
 mod published_image_metadata;
 pub use published_image_metadata::*;
+/// The node images Amazon EKS publishes a metadata hierarchy about — the EKS-optimized Amazon
+/// Linux 2023 builds a cluster's node group resolves its AMI from, one row per (Kubernetes
+/// minor, architecture, accelerator variant) — in a file of its own rather than as more rows
+/// of `published_image_metadata`, which projects them. Everything it declares is re-exported
+/// below.
+mod published_eks_node_images;
+pub use published_eks_node_images::*;
 mod import_image_tasks_and_verified_access;
 /// The export-image-task store: the status catalog `ExportImageTask$Status` publishes, the
 /// record `ExportImage` writes and `DescribeExportImageTasks` reports, and the ceilings that
