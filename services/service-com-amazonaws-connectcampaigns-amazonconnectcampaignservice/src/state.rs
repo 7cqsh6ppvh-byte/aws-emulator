@@ -1319,7 +1319,8 @@ pub enum DeleteInstanceConfigOutcome {
     Deleted,
     /// This service holds no configuration for that instance — nothing onboarded it, or
     /// its onboarding job has not finished — so there is none to delete: the modelled
-    /// `ResourceNotFoundException` (HTTP 404) carrying [`instance_config_absent_message`].
+    /// `ResourceNotFoundException` (HTTP 404) carrying
+    /// [`INSTANCE_NOT_ONBOARDED_MESSAGE`], the condition the delete reports.
     NoSuchConfig,
     /// The instance still owns at least one campaign, so its configuration stays: the
     /// modelled `InvalidStateException` (HTTP 409) carrying
@@ -1399,11 +1400,12 @@ pub fn onboarding_record_absent_message(connect_instance_id: &str) -> String {
 /// The CONFIGURATION is the resource that is missing here, not the instance and not the
 /// onboarding job — so the sentence names the configuration and the instance the request
 /// asked about, in the same shape as [`connect_instance_not_found_message`], which is
-/// how this service words a resource its request addresses by id. The one text the
-/// operations whose own resource IS that configuration share, so they cannot disagree
-/// about a request they both refuse; the operations whose own resource is the onboarding
-/// RECORD answer [`onboarding_record_absent_message`] instead, because each operation
-/// names the resource it was asked for.
+/// how this service words a resource its request addresses by id. The text of the
+/// operation that REPORTS a configuration, since each operation answers an outcome in the
+/// words recorded for THAT operation: the operations whose own resource is the onboarding
+/// RECORD answer [`onboarding_record_absent_message`], and the one that DELETES a
+/// configuration an instance has none of states the condition instead
+/// ([`INSTANCE_NOT_ONBOARDED_MESSAGE`]).
 pub fn instance_config_absent_message(connect_instance_id: &str) -> String {
     format!("ConnectInstanceConfig not found {connect_instance_id}.")
 }
@@ -1743,14 +1745,17 @@ pub use ::service_common::connect_instance_registry::ConnectInstanceRefusal;
 pub const INSTANCE_NOT_USABLE_MESSAGE: &str =
     ::service_common::connect_instance_registry::INSTANCE_NOT_USABLE_MESSAGE;
 
-/// What this service answers when the Amazon Connect instance a LISTING is filtered by is
-/// not one Campaigns can be used with: the same gate outcome
-/// ([`INSTANCE_NOT_USABLE_MESSAGE`]) as a create, worded as the listing words it.
+/// What this service states about an Amazon Connect instance that is not onboarded to
+/// Campaigns: the condition itself, as the operations whose refusal IS that condition
+/// report it — a listing filtered by such an instance (the gate outcome
+/// [`INSTANCE_NOT_USABLE_MESSAGE`] is for, worded as the listing words it) and the delete
+/// of a configuration an instance has none of.
 ///
 /// A FIXED service string — it names no instance and carries nothing from the request —
-/// so every refusal of this class reads the same. Each operation answers the one gate
-/// outcome in the words recorded for THAT operation, which is why the listing's sentence
-/// is its own rather than the create's.
+/// so every refusal of this class reads the same. Each operation answers an outcome in
+/// the words recorded for THAT operation, which is why the listing's sentence is its own
+/// rather than the create's, and why the operation that REPORTS a configuration answers a
+/// missing one with [`instance_config_absent_message`] instead.
 pub const INSTANCE_NOT_ONBOARDED_MESSAGE: &str = "Instance is not onboarded";
 
 /// What this service answers when the Amazon Connect instance registry — another

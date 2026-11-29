@@ -16,9 +16,10 @@
 //!   what those campaigns run on;
 //! * an instance that has no configuration at all — nothing onboarded it, or its
 //!   onboarding job has not finished — has none to delete: the modelled
-//!   `ResourceNotFoundException` (HTTP 404) carrying the sentence every operation whose
-//!   own resource IS that configuration answers
-//!   (`crate::state::instance_config_absent_message`).
+//!   `ResourceNotFoundException` (HTTP 404) carrying the sentence this service states
+//!   about an instance that is not onboarded
+//!   (`crate::state::INSTANCE_NOT_ONBOARDED_MESSAGE`), which is the condition this delete
+//!   reports and names nothing of the request.
 //!
 //! The accepted delete answers the modelled `Unit` output — no body — and leaves an audit
 //! record naming the instance, as its sibling instance mutators do.
@@ -224,9 +225,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Err(
                     DeleteConnectInstanceConfigErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {
-                            message: crate::state::instance_config_absent_message(
-                                &input.connect_instance_id,
-                            ),
+                            // There is no configuration to delete because the instance
+                            // holds no finished onboarding, so the refusal states that
+                            // condition in the one fixed sentence this service words it
+                            // with (`crate::state::INSTANCE_NOT_ONBOARDED_MESSAGE`) and
+                            // carries nothing of the request. The operation whose own
+                            // resource is the configuration it REPORTS
+                            // (`GetConnectInstanceConfig`) keeps its own sentence, since
+                            // each operation answers an outcome in the words recorded for
+                            // THAT operation.
+                            message: crate::state::INSTANCE_NOT_ONBOARDED_MESSAGE.to_string(),
                             x_amz_error_type: None,
                         },
                     )

@@ -20,14 +20,18 @@
 //! * DELETING the configuration is what ends an instance's onboarding: it is refused
 //!   while the instance still owns campaigns, in whatever state those campaigns are, and
 //!   once none is left the configuration is gone — so the instance reports no
-//!   configuration and can be onboarded again.
+//!   configuration and can be onboarded again;
+//! * an instance that has no configuration has none to DELETE: that refusal states the
+//!   condition — the instance is not onboarded — in fixed words carrying nothing of the
+//!   request, where the READ of a missing configuration names the configuration and the
+//!   id asked about, each operation answering in the words recorded for it.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaigns_amazonconnectcampaignservice::state::{
     instance_config_absent_message, service_linked_role_arn,
     ComAmazonawsConnectcampaignsAmazonconnectcampaignserviceState,
-    INSTANCE_STILL_HAS_CAMPAIGNS_MESSAGE, ONBOARDING_STATUS_IN_PROGRESS,
-    ONBOARDING_STATUS_SUCCEEDED,
+    INSTANCE_NOT_ONBOARDED_MESSAGE, INSTANCE_STILL_HAS_CAMPAIGNS_MESSAGE,
+    ONBOARDING_STATUS_IN_PROGRESS, ONBOARDING_STATUS_SUCCEEDED,
 };
 
 use super::common::{call, job_status, reach_the_due_instant, router, Answer, Harness, KEY_ARN};
@@ -41,6 +45,12 @@ const REGION: &str = "us-east-1";
 /// rather than read back out of the implementation, so this suite pins the wording
 /// itself; `{id}` is where the request's instance id goes.
 const CONFIG_ABSENT_WORDING: &str = "ConnectInstanceConfig not found {id}.";
+
+/// The sentence a request asking to DELETE the configuration of an instance that has none
+/// is refused with: the condition itself, carrying nothing from the request, so there is
+/// no place to fill. Written out here rather than read back out of the implementation, so
+/// this suite pins the wording itself.
+const NOT_ONBOARDED_WORDING: &str = "Instance is not onboarded";
 
 /// The sentence a request asking to delete the configuration of an instance that still
 /// owns campaigns is refused with. Written out here for the same reason as the one above;
@@ -541,6 +551,11 @@ fn the_config_wordings_are_the_ones_this_suite_pins() {
         "case \"the in-use wording\": expected {STILL_HAS_CAMPAIGNS_WORDING:?}, got \
          {INSTANCE_STILL_HAS_CAMPAIGNS_MESSAGE:?}"
     );
+    assert_eq!(
+        INSTANCE_NOT_ONBOARDED_MESSAGE, NOT_ONBOARDED_WORDING,
+        "case \"the not-onboarded wording\": expected {NOT_ONBOARDED_WORDING:?}, got \
+         {INSTANCE_NOT_ONBOARDED_MESSAGE:?}"
+    );
 }
 
 /// An instance that still owns campaigns keeps its configuration, whatever state those
@@ -690,7 +705,8 @@ async fn an_instance_that_still_owns_campaigns_keeps_its_config() {
 }
 
 /// An instance with no configuration has none to delete: the delete answers the same
-/// not-found class, and the same sentence, that the read of a configuration answers.
+/// not-found class the read of a missing configuration answers, and states the condition
+/// — the instance is not onboarded — in its own fixed words.
 #[tokio::test]
 async fn an_instance_with_no_config_has_none_to_delete() {
     let harness = router();
@@ -759,9 +775,8 @@ async fn an_instance_with_no_config_has_none_to_delete() {
         );
         assert_eq!(
             refused.message(),
-            worded(CONFIG_ABSENT_WORDING, &instance),
-            "case {case:?}: expected the config-absent wording around the id the request \
-             carried, got {}",
+            NOT_ONBOARDED_WORDING,
+            "case {case:?}: expected the not-onboarded wording, got {}",
             refused.body
         );
     }
@@ -801,7 +816,7 @@ async fn an_instance_with_no_config_has_none_to_delete() {
     let again = delete_config(&harness, in_progress).await;
     assert_eq!(
         (again.status, again.message().to_string()),
-        (404, worded(CONFIG_ABSENT_WORDING, in_progress)),
+        (404, NOT_ONBOARDED_WORDING.to_string()),
         "case \"delete the same config twice\": expected the second to be a 404, got {} {}",
         again.status,
         again.body

@@ -26,7 +26,8 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaigns_amazonconnectcampaignservice::state::{
     instance_config_absent_message, onboarding_record_absent_message,
-    INSTANCE_STILL_HAS_CAMPAIGNS_MESSAGE, ONBOARDING_STATUS_SUCCEEDED,
+    INSTANCE_NOT_ONBOARDED_MESSAGE, INSTANCE_STILL_HAS_CAMPAIGNS_MESSAGE,
+    ONBOARDING_STATUS_SUCCEEDED,
 };
 
 use super::common::{call, job_status, reach_the_due_instant, router, Answer, Harness};
@@ -371,7 +372,7 @@ async fn the_config_delete_is_gated_on_the_named_instances_own_campaigns() {
             again.message().to_string(),
             again.error_code.ends_with("ResourceNotFoundException")
         ),
-        (404, instance_config_absent_message(holder), true),
+        (404, INSTANCE_NOT_ONBOARDED_MESSAGE.to_string(), true),
         "case {case:?}: expected a second delete of the same config to be the not-found \
          refusal, got {} {:?} {}",
         again.status,
