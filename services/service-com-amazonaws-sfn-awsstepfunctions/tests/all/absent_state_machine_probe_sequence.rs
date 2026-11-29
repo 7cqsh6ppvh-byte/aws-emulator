@@ -33,6 +33,7 @@ use service_com_amazonaws_sfn_awsstepfunctions::service::wire::CLIENT_ERROR_STAT
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
     resource_error_message, resource_not_found_message, EXECUTION_DOES_NOT_EXIST,
     ROUTING_CONFIGURATION_VERSION_NOT_FOUND, STATE_MACHINE_DOES_NOT_EXIST,
+    STATE_MACHINE_VERSION_DOES_NOT_EXIST,
 };
 
 use crate::error_messages::poll_until_absent;
@@ -159,7 +160,7 @@ fn refused_probes(absent: &Absent) -> Vec<Refused> {
         execution,
     } = absent;
     let gone_machine = resource_error_message(STATE_MACHINE_DOES_NOT_EXIST, machine);
-    let gone_version = resource_error_message(STATE_MACHINE_DOES_NOT_EXIST, version);
+    let gone_version = resource_error_message(STATE_MACHINE_VERSION_DOES_NOT_EXIST, version);
     let gone_execution = resource_error_message(EXECUTION_DOES_NOT_EXIST, execution);
     vec![
         Refused {
@@ -179,9 +180,8 @@ fn refused_probes(absent: &Absent) -> Vec<Refused> {
             message: Some(gone_machine.clone()),
         },
         Refused {
-            // A version-qualified ARN is reached through the state machine's own ARN,
-            // so the condition stated is the state machine's — with the ARN the
-            // request submitted.
+            // This read is ABOUT the version the ARN names, so the condition stated is
+            // the version's own — with the ARN the request submitted.
             case: "a read of one of its versions",
             operation: "DescribeStateMachine",
             request: json!({ "stateMachineArn": version }),

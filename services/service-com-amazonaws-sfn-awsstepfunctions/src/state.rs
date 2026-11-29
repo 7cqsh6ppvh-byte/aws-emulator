@@ -2927,7 +2927,10 @@ pub fn version_limit_message(state_machine_name: &str) -> String {
 /// refusal through this, and none of them invents a sentence of its own. The
 /// quoted value is whatever the condition is ABOUT: usually an ARN, but the name
 /// the caller sent for `InvalidName`, and the definition diagnostic for
-/// `InvalidDefinition`.
+/// `InvalidDefinition`. One error SHAPE can name more than one condition, where the
+/// resource the operation is about differs ([`STATE_MACHINE_DOES_NOT_EXIST`] and
+/// [`STATE_MACHINE_VERSION_DOES_NOT_EXIST`] are both `StateMachineDoesNotExist`);
+/// the template does not change with it.
 ///
 /// Errors whose subject is NOT a value of the request keep their own wording:
 /// `StateMachineLimitExceeded`, `TooManyTags` and `ExecutionLimitExceeded`
@@ -2991,13 +2994,30 @@ pub fn stale_revision_message(requested: &str, current: Option<&str>) -> String 
 
 /// `StateMachineDoesNotExist`'s own name, as its message spells it. RECORDED text.
 ///
-/// What an operation states for EVERY form of the state machine ARN — unqualified, or
-/// qualified with a version number or an alias name: the refusal states this condition
-/// and then the ARN AS SUBMITTED ([`resource_error_message`]). A version and an alias
-/// are reached THROUGH the state machine's own ARN, so one the store answers for with
-/// nothing is the state machine answering for nothing; the service words no separate
-/// condition for a qualifier, so neither does this.
+/// What an operation states when the resource it could not reach is the STATE MACHINE:
+/// the refusal states this condition and then the ARN AS SUBMITTED
+/// ([`resource_error_message`]). An operation that resolves a qualified ARN in order to
+/// reach the state machine behind it — starting an execution through a version or an
+/// alias, listing the executions attributed to one — reaches it THROUGH the state
+/// machine's own ARN, so a reference the store answers for with nothing is the state
+/// machine answering for nothing and the refusal carries no separate wording for the
+/// qualifier (`sfn-start-sync-execution-nonexistent-version-and-alias` records
+/// `State Machine Does Not Exist: '<arn>:999'` for a version never published).
+///
+/// An operation whose SUBJECT is the version itself states the version's own condition
+/// instead ([`STATE_MACHINE_VERSION_DOES_NOT_EXIST`]).
 pub const STATE_MACHINE_DOES_NOT_EXIST: &str = "State Machine Does Not Exist";
+
+/// `StateMachineDoesNotExist`'s condition when the resource the request named is a state
+/// machine VERSION and the subject of the operation is that version. RECORDED text.
+///
+/// `DescribeStateMachine` "returns the details for a state machine version if the
+/// `stateMachineArn` you specify is a state machine version ARN" — the version IS the
+/// resource it reports on, not a route to the state machine behind it — so a version
+/// number the store holds no published version for is reported as the version answering
+/// for nothing, with the ARN as submitted ([`resource_error_message`]). The error SHAPE
+/// is the same `StateMachineDoesNotExist`; only the condition the message names differs.
+pub const STATE_MACHINE_VERSION_DOES_NOT_EXIST: &str = "State Machine Version Does Not Exist";
 
 /// `StateMachineDeleting`'s, for [`resource_error_message`]. RECORDED text: the
 /// service words this condition as a SENTENCE rather than as the words of the

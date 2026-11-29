@@ -296,32 +296,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // may make: it was due at the same instant whether or not anybody called.
         store.settle(crate::state::now());
 
-        let not_found = || {
+        let not_found = |condition: &str| {
             DescribeStateMachineErrorModeled::StateMachineDoesNotExist(StateMachineDoesNotExist {
                 message: Some(crate::state::resource_error_message(
-                    // One condition for every form of the ARN, stated with the ARN as
-                    // submitted: a version-qualified ARN the store holds no version for
-                    // is the state machine answering for nothing
-                    // ([`crate::state::STATE_MACHINE_DOES_NOT_EXIST`]).
-                    crate::state::STATE_MACHINE_DOES_NOT_EXIST,
+                    condition,
                     &input.state_machine_arn,
                 )),
             })
         };
+        let state_machine_absent = || not_found(crate::state::STATE_MACHINE_DOES_NOT_EXIST);
 
         // "This API action returns the details for a state machine version" when the
         // ARN is qualified with a version: a version is its own stored record, so it
         // is reported from that record and not from the state machine, whose
-        // configuration may have moved on since the version was published. A
-        // qualifier that is not a version names an ALIAS, which this operation does
+        // configuration may have moved on since the version was published. The version
+        // is therefore the SUBJECT of this read, and one the store holds no record for
+        // is reported as the version answering for nothing
+        // ([`crate::state::STATE_MACHINE_VERSION_DOES_NOT_EXIST`]) — whether the state
+        // machine it would have belonged to is still there or has itself been deleted.
+        // A qualifier that is not a version names an ALIAS, which this operation does
         // not resolve yet — reporting the version an alias points at is work this
-        // operation still owes — so no record here answers for one.
+        // operation still owes — so no record here answers for one, and the condition
+        // is the state machine's own.
         if let Some(qualifier) = parsed.qualifier.as_deref() {
             if crate::state::qualifier_version(qualifier).is_none() {
-                return Err(not_found().into());
+                return Err(state_machine_absent().into());
             }
             let Some(version) = store.state_machine_versions.get(&input.state_machine_arn) else {
-                return Err(not_found().into());
+                return Err(
+                    not_found(crate::state::STATE_MACHINE_VERSION_DOES_NOT_EXIST).into(),
+                );
             };
             // A version is a state machine too, so it is projected by exactly the
             // rules the unqualified record below is: the three configuration
@@ -367,14 +371,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // processor is written in ([`crate::state::map_run_identity`]).
         if let Some(label) = parsed.label() {
             let Some(parent) = store.state_machines.get(&read_arn) else {
-                return Err(not_found().into());
+                return Err(state_machine_absent().into());
             };
             let Some(child) = crate::state::map_run_identity::child_state_machine(
                 &parent.definition,
                 &parent.name,
                 label,
             ) else {
-                return Err(not_found().into());
+                return Err(state_machine_absent().into());
             };
             // Read OUT OF the definition this read reports, which is the child's.
             let variable_references =
@@ -415,7 +419,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let Some(machine) = store.state_machines.get(&input.state_machine_arn) else {
-            return Err(not_found().into());
+            return Err(state_machine_absent().into());
         };
 
         // `variableReferences` is read OUT OF the definition, so a metadata-only read —

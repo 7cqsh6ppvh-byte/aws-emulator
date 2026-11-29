@@ -108,10 +108,10 @@ async fn assert_describes(emulator: &Emulator, case: &str, version_arn: &str) {
 
 /// Assert that `version_arn` names no record any more.
 ///
-/// A version is reached through the state machine's own ARN, so an ARN the store holds
-/// nothing for is the state machine's own condition, stated with the ARN as submitted.
-/// RECORDED text, spelled out here rather than imported from the handler's constant, so
-/// an edit to that constant cannot keep this test green.
+/// The read is ABOUT the version the ARN names, so an ARN the store holds no version
+/// for is the version's own condition, stated with the ARN as submitted. RECORDED text,
+/// spelled out here rather than imported from the handler's constant, so an edit to that
+/// constant cannot keep this test green.
 async fn assert_absent(emulator: &Emulator, case: &str, version_arn: &str) {
     let (status, body) = describe(emulator, version_arn).await;
     let code = error_code(&body);
@@ -122,8 +122,8 @@ async fn assert_absent(emulator: &Emulator, case: &str, version_arn: &str) {
     );
     assert_eq!(
         body.get("message").and_then(Value::as_str),
-        Some(format!("State Machine Does Not Exist: '{version_arn}'").as_str()),
-        "case {case:?}: the refusal must name the state machine condition, got {body:?}"
+        Some(format!("State Machine Version Does Not Exist: '{version_arn}'").as_str()),
+        "case {case:?}: the refusal must name the version condition, got {body:?}"
     );
 }
 
@@ -376,15 +376,17 @@ async fn an_alias_only_blocks_the_versions_of_its_own_state_machine() {
 // What a deleted version's ARN then answers
 // ---------------------------------------------------------------------------
 
-/// A resource-absent refusal states ONE condition, whatever the ARN is qualified with:
-/// the state machine's own — for a read of a deleted version, for a start of an
-/// execution through it, and for an unqualified ARN that names nothing alike — with the
-/// ARN exactly as submitted.
+/// A resource-absent refusal names the resource the OPERATION is about: a read of a
+/// version-qualified ARN is about that version, so an absent version is reported as the
+/// version; a start of an execution resolves such an ARN to reach the state machine
+/// behind it, so it is reported as the state machine; and an unqualified ARN that names
+/// nothing is the state machine either way. Every form states the ARN exactly as
+/// submitted.
 ///
 /// The rows vary along the operation doing the resolving and along the ARN's form,
 /// which is what the rule generalises over.
 #[tokio::test]
-async fn an_absent_version_is_reported_as_the_state_machine() {
+async fn an_absent_version_is_reported_as_the_version_it_names() {
     let emulator = Emulator::new();
     let machine = machine_with_versions(&emulator, "conditions", 1).await;
     let version_arn = format!("{machine}:1");
@@ -398,7 +400,7 @@ async fn an_absent_version_is_reported_as_the_state_machine() {
             "DescribeStateMachine on the deleted version",
             "DescribeStateMachine",
             json!({ "stateMachineArn": &version_arn }),
-            format!("State Machine Does Not Exist: '{version_arn}'"),
+            format!("State Machine Version Does Not Exist: '{version_arn}'"),
         ),
         (
             "StartExecution on the deleted version",
@@ -410,7 +412,15 @@ async fn an_absent_version_is_reported_as_the_state_machine() {
             "DescribeStateMachine on a number never published",
             "DescribeStateMachine",
             json!({ "stateMachineArn": format!("{machine}:9") }),
-            format!("State Machine Does Not Exist: '{machine}:9'"),
+            format!("State Machine Version Does Not Exist: '{machine}:9'"),
+        ),
+        (
+            // A version of a state machine that itself names nothing: the read is
+            // still about the version the ARN names.
+            "DescribeStateMachine on a version of a state machine that names nothing",
+            "DescribeStateMachine",
+            json!({ "stateMachineArn": format!("{absent_machine}:1") }),
+            format!("State Machine Version Does Not Exist: '{absent_machine}:1'"),
         ),
         (
             "DescribeStateMachine on an unqualified ARN that names nothing",

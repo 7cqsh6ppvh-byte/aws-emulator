@@ -347,10 +347,10 @@ async fn a_batch_past_the_entry_maximum_quotes_the_entries_it_carried() {
     }
 }
 
-/// The clause for a list below the minimum the member admits states the member and the
-/// requirement alone: an EMPTY batch has no elements to render, so there is no value to quote.
+/// The clause for a list below the minimum the member admits QUOTES the list the request
+/// carried: an EMPTY batch renders `[]`, which is what the clause states.
 #[tokio::test]
-async fn a_batch_below_the_entry_minimum_states_no_value() {
+async fn a_batch_below_the_entry_minimum_quotes_the_empty_batch() {
     let emulator = Emulator::new();
     let name = "batch-entry-count-empty";
     emulator
@@ -376,7 +376,7 @@ async fn a_batch_below_the_entry_minimum_states_no_value() {
     assert_same_clause(
         "an empty batch",
         &error_message(&response),
-        "1 validation error detected: Value at 'records' failed to satisfy constraint: Member \
-         must have length greater than or equal to 1",
+        "1 validation error detected: Value '[]' at 'records' failed to satisfy constraint: \
+         Member must have length greater than or equal to 1",
     );
 }

@@ -6,11 +6,12 @@
 //!
 //! The rules under test:
 //!
-//! 1. an operation addressed by a state machine ARN the store answers for with nothing
-//!    states ONE condition, whatever the ARN is qualified with: a version and an alias
-//!    are reached through the state machine's own ARN, so the refusal is the state
-//!    machine answering for nothing — `State Machine Does Not Exist: '<the ARN as
-//!    submitted>'`, with no separate wording for a qualifier;
+//! 1. an operation that resolves a qualified ARN in order to reach the state machine
+//!    behind it — a start of an execution through a version or an alias — states the
+//!    state machine's own condition, `State Machine Does Not Exist: '<the ARN as
+//!    submitted>'`, with no separate wording for the qualifier; a READ of a version ARN
+//!    is about the version itself, so it states the version's own condition,
+//!    `State Machine Version Does Not Exist: '<the ARN as submitted>'`;
 //! 2. a LISTING is the one reading of such an ARN that is not about the record it
 //!    resolves to: it reports the executions ATTRIBUTED to the reference, so a version
 //!    or alias the store holds nothing for answers an empty page rather than a refusal
@@ -32,6 +33,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
     resource_error_message, unexpected_qualifier_message, STATE_MACHINE_DOES_NOT_EXIST,
+    STATE_MACHINE_VERSION_DOES_NOT_EXIST,
 };
 
 use crate::state_machine_lifecycle::{
@@ -98,21 +100,35 @@ async fn a_start_through_a_dangling_reference_states_one_condition() {
     }
 }
 
-/// A READ of such a reference states the same one condition: the store answers for the
-/// ARN with nothing, which is the state machine answering for nothing.
+/// A READ of such a reference is ABOUT the reference it names: a version-qualified ARN
+/// the store holds no version for is the VERSION answering for nothing, while an alias
+/// name no alias was created under is still the state machine's own condition — this
+/// operation resolves no alias, so the ARN reaches nothing but the state machine.
 #[tokio::test]
-async fn a_read_of_a_dangling_reference_states_one_condition() {
+async fn a_read_of_a_dangling_reference_names_the_reference() {
     let emulator = Emulator::new();
     let (_machine, deleted, never_published, never_created) =
         machine_with_dangling_references(&emulator).await;
 
-    // The rows differ along the qualifier's kind again, and the condition does not.
+    // The rows differ along the qualifier's kind, which is what decides the condition.
     let cases = [
-        ("a version whose version was deleted", &deleted),
-        ("a version number never published", &never_published),
-        ("an alias name no alias was created under", &never_created),
+        (
+            "a version whose version was deleted",
+            &deleted,
+            STATE_MACHINE_VERSION_DOES_NOT_EXIST,
+        ),
+        (
+            "a version number never published",
+            &never_published,
+            STATE_MACHINE_VERSION_DOES_NOT_EXIST,
+        ),
+        (
+            "an alias name no alias was created under",
+            &never_created,
+            STATE_MACHINE_DOES_NOT_EXIST,
+        ),
     ];
-    for (case, arn) in cases {
+    for (case, arn, condition) in cases {
         let (status, body) = emulator
             .call("DescribeStateMachine", &json!({ "stateMachineArn": arn }))
             .await;
@@ -123,7 +139,7 @@ async fn a_read_of_a_dangling_reference_states_one_condition() {
             "case {case:?}: expected 400 StateMachineDoesNotExist, got {status} {code} with body \
              {body:?}"
         );
-        let expected = resource_error_message(STATE_MACHINE_DOES_NOT_EXIST, arn);
+        let expected = resource_error_message(condition, arn);
         assert_eq!(
             body.get("message").and_then(Value::as_str),
             Some(expected.as_str()),
