@@ -45,31 +45,6 @@ pub struct CollectionGroupCapacityLimits {
     pub min_search_capacity_in_ocu: Option<f32>,
 }
 
-/// The `storageConfiguration` block every collection-group detail AND every row of the
-/// collection-group listing reports.
-///
-/// Reached by `CreateCollectionGroupDetail`, `CollectionGroupDetail` and
-/// `CollectionGroupSummary`, so it lives here rather than beside one operation.
-///
-/// **LOCAL MODEL ADDITION — re-apply after a model refresh.** Neither this shape nor the
-/// `storageConfiguration` member on those three shapes is in the Smithy model as
-/// shipped: the live OpenSearch Serverless API returns the block on every
-/// collection-group detail and on every listing row (recorded behaviour), and
-/// `smithy-model/com-amazonaws-opensearchserverless-opensearchserverless.json` carries
-/// every one of those additions locally, with the same note on the shape's own
-/// `documentation` trait, because this crate's response serializer can only emit MODELLED
-/// members. A refresh from upstream that still predates the member will drop them, and the
-/// details and the listing will silently stop reporting `storageConfiguration` — which the
-/// `collection_group_capacity` and `collection_group_listing` integration suites are what
-/// catch.
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.opensearchserverless#CollectionGroupStorageConfiguration"
-)]
-#[derive(Debug, Clone, Default)]
-pub struct CollectionGroupStorageConfiguration {
-    pub v2_enabled: Option<bool>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#LifecyclePolicyDetail")]
 #[derive(Debug, Clone, Default)]
 pub struct LifecyclePolicyDetail {
@@ -141,6 +116,117 @@ pub struct AccessPolicyDetail {
     pub last_modified_date: Option<i64>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#EncryptionConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct EncryptionConfig {
+    pub a_ws_owned_key: Option<bool>,
+    pub kms_key_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#IngestionJobSource")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionJobSource {
+    pub s3: IngestionJobS3Source,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#IngestionJobS3Source")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionJobS3Source {
+    pub bucket: Option<String>,
+    pub bucket_owner_account_id: Option<String>,
+    pub key_prefix: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#IngestionJobDetail")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionJobDetail {
+    pub ingestion_job_id: Option<String>,
+    pub arn: Option<String>,
+    pub collection_id: Option<String>,
+    pub ingestion_job_name: Option<String>,
+    pub index_name: Option<String>,
+    pub failure_index_name: Option<String>,
+    pub source: Option<IngestionJobSource>,
+    pub status: Option<String>,
+    pub state: Option<String>,
+    pub statistics: Option<IngestionStatistics>,
+    pub revision: Option<i64>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub failure_reasons: Option<Vec<IngestionFailureReason>>,
+    pub active_alerts: Option<Vec<IngestionAlert>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#IngestionStatistics")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionStatistics {
+    pub s3: Option<S3Statistics>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#S3Statistics")]
+#[derive(Debug, Clone, Default)]
+pub struct S3Statistics {
+    pub objects_discovered: Option<i64>,
+    pub objects_ingested: Option<i64>,
+    pub objects_failed: Option<i64>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#IngestionFailureReason")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionFailureReason {
+    pub code: Option<String>,
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#IngestionAlert")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionAlert {
+    pub code: Option<String>,
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#IngestionStreamSource")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionStreamSource {
+    pub s3: IngestionStreamS3Source,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#IngestionStreamS3Source")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionStreamS3Source {
+    pub sqs_arn: String,
+    pub buckets: Option<Vec<StreamBucketConfig>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#StreamBucketConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct StreamBucketConfig {
+    pub bucket: String,
+    pub bucket_owner_account_id: Option<String>,
+    pub initial_scan: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#IngestionStreamDetail")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionStreamDetail {
+    pub ingestion_stream_id: Option<String>,
+    pub arn: Option<String>,
+    pub collection_id: Option<String>,
+    pub ingestion_stream_name: Option<String>,
+    pub index_name: Option<String>,
+    pub failure_index_name: Option<String>,
+    pub source: Option<IngestionStreamSource>,
+    pub role_arn: Option<String>,
+    pub status: Option<String>,
+    pub state: Option<String>,
+    pub statistics: Option<IngestionStatistics>,
+    pub revision: Option<i64>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub failure_reasons: Option<Vec<IngestionFailureReason>>,
+    pub active_alerts: Option<Vec<IngestionAlert>>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#SamlConfigOptions")]
 #[derive(Debug, Clone, Default)]
 pub struct SamlConfigOptions {
@@ -209,6 +295,30 @@ pub const IAM_IDENTITY_CENTER_GROUP_ATTRIBUTE_VALUES: &[&str] = &["GroupId", "Gr
 
 /// The values `IamIdentityCenterUserAttribute` accepts on the wire.
 pub const IAM_IDENTITY_CENTER_USER_ATTRIBUTE_VALUES: &[&str] = &["Email", "UserId", "UserName"];
+
+
+/// The values `IngestionAlertCode` accepts on the wire.
+pub const INGESTION_ALERT_CODE_VALUES: &[&str] = &["DESTINATION_ACCESS_DENIED", "DESTINATION_RESOURCE_NOT_FOUND", "INTERNAL_SERVER_ERROR", "SOURCE_ACCESS_DENIED", "SOURCE_RESOURCE_NOT_FOUND"];
+
+
+/// The values `IngestionFailureCode` accepts on the wire.
+pub const INGESTION_FAILURE_CODE_VALUES: &[&str] = &["DESTINATION_ACCESS_DENIED", "DESTINATION_RESOURCE_NOT_FOUND", "INTERNAL_SERVER_ERROR", "SOURCE_ACCESS_DENIED", "SOURCE_RESOURCE_NOT_FOUND"];
+
+
+/// The values `IngestionJobStatus` accepts on the wire.
+pub const INGESTION_JOB_STATUS_VALUES: &[&str] = &["ACTIVE", "CANCELLED", "CANCELLING", "CANCEL_FAILED", "COMPLETED", "CREATE_FAILED", "CREATING", "FAILED"];
+
+
+/// The values `IngestionState` accepts on the wire.
+pub const INGESTION_STATE_VALUES: &[&str] = &["FAILED", "INGESTION_COMPLETE", "INGESTION_IN_PROGRESS", "SCANNING", "STARTING", "STOPPED"];
+
+
+/// The values `IngestionStreamStatus` accepts on the wire.
+pub const INGESTION_STREAM_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATE_FAILED", "CREATING", "DELETED", "DELETE_FAILED", "DELETING"];
+
+
+/// The values `InitialScan` accepts on the wire.
+pub const INITIAL_SCAN_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 
 /// The values `LifecyclePolicyType` accepts on the wire.

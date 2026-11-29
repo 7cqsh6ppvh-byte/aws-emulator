@@ -16,12 +16,17 @@
 //!
 //! So this module is the second half of [`crate::service::EmulatedService`]: the claim
 //! ([`claims_parts`], read by `Service::can_handle`) and the serving ([`serve`], reached
-//! from `Service::override_operation` for a request carrying a SigV4 credential — so the
-//! router verifies that credential before anything is served — and from
-//! `Service::override_routing_error` for one carrying none). It is also what the
+//! from `Service::override_operation` ALONE — every request this plane claims at the FRONT
+//! DOOR is named as an operation there, so the router verifies the SigV4 credential of each
+//! one before anything is served, and refuses the one that presents none, as AWS refuses an
+//! unsigned request to this plane). Nothing is served from
+//! `Service::override_routing_error`, the seam the router reaches BEFORE it authenticates.
+//! It is also what the
 //! collection's OWN published address answers with ([`serve_published`], the one decision
-//! behind the listener [`crate::state::collection_plane`] opens): every addressing goes
-//! through [`serve_collection`], so none of them can answer a different thing.
+//! behind the listener [`crate::state::collection_plane`] opens, where the credential a
+//! client presents is the collection's own `data` access policies' question rather than the
+//! router's — that listener is not behind the front door's authenticator): every addressing
+//! goes through [`serve_collection`], so none of them can answer a different thing.
 //!
 //! # What a request addresses
 //!
@@ -102,9 +107,6 @@ const DATA_PLANE_SEGMENTS: &[&str] = &[state::ARN_NAMESPACE, state::FIPS_ARN_NAM
 /// refused with the status the engine refuses an oversized request with, before anything
 /// is parsed.
 const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
-
-/// The scheme an AWS API call's credential is presented under.
-const SIGV4_SCHEME: &str = "AWS4-HMAC-SHA256";
 
 /// The header this service's own RPC protocol names an operation in, whose presence means
 /// a request is a CONTROL-plane call however it is addressed.
@@ -233,19 +235,6 @@ pub fn claims_request<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest)
     resolve(engine, &Addressed::of_request(req)).is_some()
 }
 
-/// Whether `req` presents a SigV4 credential, which is what decides whether the router
-/// verifies a signature before this plane serves it.
-pub fn carries_sigv4_credential(req: &RtRequest) -> bool {
-    req.headers().get("authorization").is_some_and(|value| {
-        value
-            .get(..SIGV4_SCHEME.len())
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case(SIGV4_SCHEME))
-    }) || req
-        .uri()
-        .split(['?', '&'])
-        .any(|parameter| parameter.starts_with("X-Amz-Signature="))
-}
-
 /// Which collection `addressed` addresses, and the path within its endpoint, or `None`
 /// when this data plane serves the request not at all.
 fn resolve<Eng: Send + Sync + 'static>(engine: &Eng, addressed: &Addressed) -> Option<Resolved> {
@@ -368,6 +357,13 @@ fn prefixed_addressing(path: &str) -> Option<(&str, &str)> {
 /// Answer a request this plane claimed at the FRONT DOOR, out of the records the control
 /// plane holds — the host-style and prefixed path-style addressings
 /// [`resolve`] reads.
+///
+/// Every request that reaches here was NAMED as an operation by
+/// `Service::override_operation`, whose `auth_schemes` declare this service's SigV4 scheme,
+/// so the router has already verified the credential it carries and refused the request that
+/// carried none: a caller reaching this function has presented a credential this emulator
+/// accepts. What is left to decide is what that caller MAY do, which is the collection's own
+/// `network` and `data` policies' question ([`authorization`]).
 pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtResponse {
     let received = Instant::now();
     let addressed = Addressed::of_request(req);

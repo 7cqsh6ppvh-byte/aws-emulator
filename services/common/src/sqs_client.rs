@@ -37,7 +37,8 @@ pub fn sqs_client(
 /// which is all the construction above reads out of one.
 ///
 /// Work a service owes the CLOCK rather than one request — a queued delivery drained by a
-/// background task — is handed a clone of the callback
+/// background task, or the notifications an OpenSearch Serverless ingestion stream takes in —
+/// is handed a clone of the callback
 /// ([`smithy_server_runtime::EmbeddedEmulator`], which is `Clone` and `'static`) and no
 /// context, exactly as the EventBridge and Amazon SNS clients beside this one are
 /// ([`super::eventbridge_client`], [`super::sns_client`]). One construction for both, so a

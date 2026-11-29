@@ -11,10 +11,10 @@
 //!
 //! 1. the listing reports the collection groups the account has stored, each as the STORED
 //!    record's own summary — the minted id, its ARN, its name, its creation instant, its
-//!    effective capacity limits, its generation, its storage configuration, and the number
+//!    effective capacity limits, its generation, and the number
 //!    of collections that name it, counted from the collections themselves — in one stable
-//!    order, and it carries no member `CollectionGroupSummary` does not model; the storage
-//!    configuration is a function of the group's own stored generation alone, so no write
+//!    order, and it carries no member `CollectionGroupSummary` does not model; the
+//!    generation is the one the create stored, so no write
 //!    this service offers after the create moves what a row reports;
 //! 2. the page `maxResults` and `nextToken` select is a window on that one order: a page
 //!    holds at most `maxResults` rows (20 when the request names none), a `nextToken`
@@ -36,7 +36,7 @@ use service_com_amazonaws_opensearchserverless_opensearchserverless::state::{
     SERVERLESS_GENERATION_CLASSIC, SERVERLESS_GENERATION_NEXTGEN,
 };
 
-use crate::collection_group_capacity::{expected_capacity_limits, expected_storage_configuration};
+use crate::collection_group_capacity::expected_capacity_limits;
 use crate::collection_group_lifecycle::{batch_get, create_group, detail_at};
 use crate::collection_lifecycle::{at, call, emulator, is_collection_id, text, ACCOUNT, CLIENT_ERROR};
 
@@ -60,7 +60,6 @@ const SHARED_MEMBERS: &[&str] = &[
     "capacityLimits",
     "generation",
     "numberOfCollections",
-    "storageConfiguration",
 ];
 
 /// One page of `ListCollectionGroups`: its summaries and the token that resumes after
@@ -297,11 +296,11 @@ async fn the_listing_reports_each_stored_group_as_its_own_summary() {
 }
 
 // ---------------------------------------------------------------------------
-// Rule 1, continued: a row's storageConfiguration follows the group's generation.
+// Rule 1, continued: a row's generation is the one its group stores.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn every_listing_row_reports_the_storage_configuration_of_its_group() {
+async fn every_listing_row_reports_the_generation_of_its_group() {
     let router = emulator();
 
     // `ServerlessGeneration` is `CLASSIC | NEXTGEN` (`smithy_query(query="shape",
@@ -324,10 +323,10 @@ async fn every_listing_row_reports_the_storage_configuration_of_its_group() {
         let detail = create_group(&router, "us-east-1", request).await;
         let generation = named.unwrap_or(SERVERLESS_GENERATION_CLASSIC).to_string();
         assert_eq!(
-            at(&detail, "storageConfiguration"),
-            &expected_storage_configuration(&generation),
-            "case the create of storage-group-{index:02} ({generation}): storageConfiguration \
-             must follow the stored generation, got {detail}"
+            text(&detail, "generation"),
+            generation,
+            "case the create of storage-group-{index:02} ({generation}): generation \
+             must be the stored one, got {detail}"
         );
         stored.push((text(&detail, "id"), generation));
     }
@@ -354,15 +353,15 @@ async fn every_listing_row_reports_the_storage_configuration_of_its_group() {
                 .cloned()
                 .unwrap_or(Value::Null);
             assert_eq!(
-                at(&row, "storageConfiguration"),
-                &expected_storage_configuration(generation),
-                "case {case}: expected v2Enabled to follow the stored generation, got {row}"
+                &text(&row, "generation"),
+                generation,
+                "case {case}: expected the row to report the stored generation, got {row}"
             );
             let read = detail_at(&batch_get(&router, "us-east-1", json!({ "ids": [id] })).await, 0);
             assert_eq!(
-                at(&row, "storageConfiguration"),
-                at(&read, "storageConfiguration"),
-                "case {case}: a listing row must report the group's storage mode exactly as a \
+                at(&row, "generation"),
+                at(&read, "generation"),
+                "case {case}: a listing row must report the group's generation exactly as a \
                  read of the same group does, got {row} beside {read}"
             );
         }
@@ -370,20 +369,14 @@ async fn every_listing_row_reports_the_storage_configuration_of_its_group() {
 }
 
 // ---------------------------------------------------------------------------
-// Rule 1, continued: the block a row reports is a function of the group's stored
-// generation alone, so no later write around the group moves it.
+// Rule 1, continued: the generation a row reports is the group's stored one, so no later
+// write around the group moves it.
 // ---------------------------------------------------------------------------
-
-/// The one member `CollectionGroupStorageConfiguration` models
-/// (`smithy_query(query="shape", shape="CollectionGroupStorageConfiguration")`), so a
-/// reported block carries this key and no other.
-const STORAGE_CONFIGURATION_MEMBERS: [&str; 1] = ["v2Enabled"];
 
 /// A write this service offers around a stored collection group. None of them carries a
 /// `generation` member — `UpdateCollectionGroup` takes `id`, `description`,
 /// `capacityLimits` and `clientToken` (`smithy_query(query="operation",
-/// operation="UpdateCollectionGroup")`) — so none of them may move the group's storage
-/// stack.
+/// operation="UpdateCollectionGroup")`) — so none of them may move the group's generation.
 #[derive(Debug, Clone, Copy)]
 enum WriteAfterCreate {
     /// Nothing written after the create: the base row of the table.
@@ -461,7 +454,7 @@ async fn rows_with_bound(
 }
 
 #[tokio::test]
-async fn no_write_after_the_create_moves_the_storage_configuration_a_row_reports() {
+async fn no_write_after_the_create_moves_the_generation_a_row_reports() {
     let router = emulator();
 
     // `ServerlessGeneration` is `CLASSIC | NEXTGEN` (`smithy_query(query="shape",
@@ -498,16 +491,16 @@ async fn no_write_after_the_create_moves_the_storage_configuration_a_row_reports
             let generation = requested.unwrap_or(SERVERLESS_GENERATION_CLASSIC).to_string();
             let case = format!("the create of {name} ({generation}, then {write:?})");
             assert_eq!(
-                at(&detail, "storageConfiguration"),
-                &expected_storage_configuration(&generation),
-                "case {case}: storageConfiguration must follow the stored generation, got {detail}"
+                text(&detail, "generation"),
+                generation,
+                "case {case}: generation must be the stored one, got {detail}"
             );
             write_after_create(&router, write, &text(&detail, "id"), &name).await;
             stored.push((text(&detail, "id"), generation, write));
         }
     }
 
-    // The table covers a group on each storage stack, so the expectations below are not
+    // The table covers a group on each generation, so the expectations below are not
     // all the same row.
     assert!(
         stored
@@ -519,8 +512,8 @@ async fn no_write_after_the_create_moves_the_storage_configuration_a_row_reports
         "case the table: it must cover a group on each storage stack, got {stored:?}"
     );
 
-    // After every one of those writes, each group's row still reports the block its own
-    // generation selects — wherever the paging puts the row — and never disagrees with a
+    // After every one of those writes, each group's row still reports the generation it
+    // was created with — wherever the paging puts the row — and never disagrees with a
     // read of the same group.
     for bound in [Some(1_i64), Some(4), Some(100), None] {
         let rows = rows_with_bound(&router, bound).await;
@@ -531,27 +524,15 @@ async fn no_write_after_the_create_moves_the_storage_configuration_a_row_reports
                 .find(|row| &text(row, "id") == id)
                 .cloned()
                 .unwrap_or(Value::Null);
-            assert!(
-                row.get("storageConfiguration").is_some(),
-                "case {case}: every listing row carries a storageConfiguration block, got {row}"
-            );
             assert_eq!(
-                at(&row, "storageConfiguration"),
-                &expected_storage_configuration(generation),
-                "case {case}: expected v2Enabled to follow the stored generation, got {row}"
-            );
-            let members: Vec<String> = at(&row, "storageConfiguration")
-                .as_object()
-                .map(|block| block.keys().cloned().collect())
-                .unwrap_or_default();
-            assert_eq!(
-                members, STORAGE_CONFIGURATION_MEMBERS,
-                "case {case}: the block carries exactly {STORAGE_CONFIGURATION_MEMBERS:?}, got {row}"
+                &text(&row, "generation"),
+                generation,
+                "case {case}: expected the row to report the stored generation, got {row}"
             );
             let read = detail_at(&batch_get(&router, "us-east-1", json!({ "ids": [id] })).await, 0);
             assert_eq!(
-                at(&row, "storageConfiguration"),
-                at(&read, "storageConfiguration"),
+                at(&row, "generation"),
+                at(&read, "generation"),
                 "case {case}: a listing row and a read of the same group cannot disagree, \
                  got {row} beside {read}"
             );

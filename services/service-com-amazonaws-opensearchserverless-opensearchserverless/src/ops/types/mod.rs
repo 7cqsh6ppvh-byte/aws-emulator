@@ -19,10 +19,13 @@ pub mod batch_get_collection_types;
 pub mod batch_get_effective_lifecycle_policy_types;
 pub mod batch_get_lifecycle_policy_types;
 pub mod batch_get_vpc_endpoint_types;
+pub mod cancel_ingestion_job_types;
 pub mod create_access_policy_types;
 pub mod create_collection_group_types;
 pub mod create_collection_types;
 pub mod create_index_types;
+pub mod create_ingestion_job_types;
+pub mod create_ingestion_stream_types;
 pub mod create_lifecycle_policy_types;
 pub mod create_security_config_types;
 pub mod create_security_policy_types;
@@ -31,6 +34,7 @@ pub mod delete_access_policy_types;
 pub mod delete_collection_group_types;
 pub mod delete_collection_types;
 pub mod delete_index_types;
+pub mod delete_ingestion_stream_types;
 pub mod delete_lifecycle_policy_types;
 pub mod delete_security_config_types;
 pub mod delete_security_policy_types;
@@ -38,12 +42,16 @@ pub mod delete_vpc_endpoint_types;
 pub mod get_access_policy_types;
 pub mod get_account_settings_types;
 pub mod get_index_types;
+pub mod get_ingestion_job_types;
+pub mod get_ingestion_stream_types;
 pub mod get_policies_stats_types;
 pub mod get_security_config_types;
 pub mod get_security_policy_types;
 pub mod list_access_policies_types;
 pub mod list_collection_groups_types;
 pub mod list_collections_types;
+pub mod list_ingestion_jobs_types;
+pub mod list_ingestion_streams_types;
 pub mod list_lifecycle_policies_types;
 pub mod list_security_configs_types;
 pub mod list_security_policies_types;
@@ -73,6 +81,8 @@ pub use batch_get_lifecycle_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_get_vpc_endpoint_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use cancel_ingestion_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_access_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_collection_group_types::*;
@@ -80,6 +90,10 @@ pub use create_collection_group_types::*;
 pub use create_collection_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_index_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_ingestion_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_ingestion_stream_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_lifecycle_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -97,6 +111,8 @@ pub use delete_collection_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_index_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_ingestion_stream_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_lifecycle_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_security_config_types::*;
@@ -111,6 +127,10 @@ pub use get_account_settings_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_index_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_ingestion_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_ingestion_stream_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_policies_stats_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_security_config_types::*;
@@ -122,6 +142,10 @@ pub use list_access_policies_types::*;
 pub use list_collection_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_collections_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_ingestion_jobs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_ingestion_streams_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_lifecycle_policies_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

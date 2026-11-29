@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A collection group's EFFECTIVE settings: the `capacityLimits` every detail reports and
-//! the `storageConfiguration` beside it, end to end over the wire.
+//! A collection group's EFFECTIVE settings: the `capacityLimits` every detail reports, end
+//! to end over the wire.
 //!
 //! The rule under test: a collection group always HAS effective capacity limits, so every
 //! detail shape that models `capacityLimits` reports them — each member the create request
 //! named, kept as given, plus the service default for each CEILING the request did not
-//! name — and reports a `storageConfiguration` whose `v2Enabled` is computed from the
-//! group's own stored `generation`. The create answer and every later read of the same
-//! group agree, because both are rendered by the stored record.
+//! name. The create answer and every later read of the same group agree, because both are
+//! rendered by the stored record.
 //!
 //! The tables below span what the rule generalises over: the shape of the requested
 //! `capacityLimits` (absent, empty, one member, each pair, all four), every
@@ -24,7 +23,6 @@ use serde_json::{json, Value};
 use service_com_amazonaws_opensearchserverless_opensearchserverless::state::{
     DEFAULT_COLLECTION_GROUP_MAX_INDEXING_CAPACITY_IN_OCU,
     DEFAULT_COLLECTION_GROUP_MAX_SEARCH_CAPACITY_IN_OCU, SERVERLESS_GENERATION_CLASSIC,
-    SERVERLESS_GENERATION_NEXTGEN,
 };
 
 use crate::collection_lifecycle::{at, call, call_in, emulator, text};
@@ -65,14 +63,8 @@ pub(crate) fn expected_capacity_limits(requested: &Value) -> Value {
     Value::Object(expected)
 }
 
-/// The `storageConfiguration` a group of `generation` must report, on a detail and on a
-/// row of the listing alike.
-pub(crate) fn expected_storage_configuration(generation: &str) -> Value {
-    json!({ "v2Enabled": generation == SERVERLESS_GENERATION_NEXTGEN })
-}
-
 #[tokio::test]
-async fn every_collection_group_reports_effective_capacity_limits_and_storage_configuration() {
+async fn every_collection_group_reports_effective_capacity_limits() {
     let router = emulator();
 
     // (case, the `capacityLimits` the request names, the `generation` it names,
@@ -184,11 +176,6 @@ async fn every_collection_group_reports_effective_capacity_limits_and_storage_co
             stored_generation,
             "case {case:?}: generation must be the stored one, got {detail}"
         );
-        assert_eq!(
-            at(&detail, "storageConfiguration"),
-            &expected_storage_configuration(stored_generation),
-            "case {case:?}: storageConfiguration must follow the stored generation, got {detail}"
-        );
 
         // The read path reports exactly what the create did, addressed either way.
         let id = text(&detail, "id");
@@ -205,13 +192,11 @@ async fn every_collection_group_reports_effective_capacity_limits_and_storage_co
                 .and_then(|details| details.first())
                 .cloned()
                 .unwrap_or(Value::Null);
-            for member in ["capacityLimits", "storageConfiguration"] {
-                assert_eq!(
-                    at(&read, member),
-                    at(&detail, member),
-                    "case {case}: {member} must be what the create reported, got {read}"
-                );
-            }
+            assert_eq!(
+                at(&read, "capacityLimits"),
+                at(&detail, "capacityLimits"),
+                "case {case}: capacityLimits must be what the create reported, got {read}"
+            );
         }
     }
 }
@@ -245,14 +230,6 @@ async fn the_defaulted_ceilings_are_the_ones_the_service_fills_in() {
         }),
         "case the recorded default: a create naming no capacityLimits must report the \
          service default ceilings and no floor, got {answer}"
-    );
-    assert_eq!(
-        at(
-            at(&answer, "createCollectionGroupDetail"),
-            "storageConfiguration"
-        ),
-        &json!({ "v2Enabled": false }),
-        "case the recorded default: a CLASSIC group must report v2Enabled false, got {answer}"
     );
     // And the constants the rest of this suite derives its expectations from are those
     // same numbers, so neither can drift from the other unnoticed.

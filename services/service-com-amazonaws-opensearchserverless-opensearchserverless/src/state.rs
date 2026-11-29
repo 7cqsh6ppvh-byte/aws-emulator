@@ -24,7 +24,7 @@ use crate::ops::types::{
     AccessPolicyDetail, AccessPolicySummary, AccountSettingsDetail, CapacityDetails, CapacityLimits,
     CollectionDetail,
     CollectionErrorDetail, CollectionGroupCapacityLimits, CollectionGroupDetail,
-    CollectionGroupErrorDetail, CollectionGroupStorageConfiguration, CollectionGroupSummary,
+    CollectionGroupErrorDetail, CollectionGroupSummary,
     CollectionSummary,
     CreateCollectionDetail, CreateCollectionGroupDetail, CreateVpcEndpointDetail, CurrentCapacity,
     DeleteCollectionDetail, DeleteVpcEndpointDetail, EffectiveLifecyclePolicyDetail, FipsEndpoints,
@@ -51,6 +51,12 @@ pub mod ec2_network;
 /// The documents of one index of a collection as the plane of another service bound to that
 /// index writes them, and the field mapping that index declares.
 pub mod index_documents;
+/// The ingestion resources of a collection — the one-time bulk ingestion JOB and the
+/// continuous ingestion STREAM — and the records every one of their handlers reads.
+pub mod ingestion;
+/// The work an accepted ingestion OWES: the Amazon S3 objects it lists, reads and indexes,
+/// and the Amazon SQS notifications a stream keeps taking in.
+pub mod ingestion_worker;
 /// What an index's stored schema becomes when a writer submits another one: the ONE merge
 /// both planes that write a schema go through.
 pub mod index_schema;
@@ -61,6 +67,7 @@ pub mod network_access;
 pub use announced_endpoints::AnnouncedEndpoints;
 pub use collection_plane::CollectionPlane;
 pub use index_schema::merged_index_schema;
+pub use ingestion::{IngestionCounters, IngestionJobRecord, IngestionStreamRecord};
 
 /// This service's ARN namespace, from the model's `aws.api#service` trait
 /// (`smithy_query(query="service_info")` -> `awsService.arnNamespace`). Also its SigV4
@@ -210,9 +217,7 @@ pub const MAX_SUBNET_IDS: usize = 6;
 /// model's.
 pub const SERVERLESS_GENERATION_CLASSIC: &str = "CLASSIC";
 
-/// `ServerlessGeneration$NEXTGEN`, the generation a caller opts into by naming it. It is
-/// the generation that runs on the next-generation (v2) storage stack, so it is what
-/// [`CollectionGroupRecord::storage_configuration`] reports `v2Enabled` from.
+/// `ServerlessGeneration$NEXTGEN`, the generation a caller opts into by naming it.
 pub const SERVERLESS_GENERATION_NEXTGEN: &str = "NEXTGEN";
 
 // The policy type values the per-type account-wide statistics counters are keyed by:
@@ -1124,6 +1129,7 @@ impl CollectionRecord {
             r#type: Some(self.kind.clone()),
             description: self.description.clone(),
             vector_options: self.vector_options.clone(),
+            kms_key_arn: Some(self.kms_key_arn.clone()),
             arn: Some(self.arn.clone()),
             created_date: Some(self.created_date),
             last_modified_date: Some(self.last_modified_date),
@@ -1177,7 +1183,6 @@ impl CollectionGroupRecord {
             created_date: Some(self.created_date),
             capacity_limits: Some(self.capacity_limits.clone()),
             generation: Some(self.generation.clone()),
-            storage_configuration: Some(self.storage_configuration()),
         }
     }
 
@@ -1197,7 +1202,6 @@ impl CollectionGroupRecord {
             current_capacity: self.current_capacity(),
             number_of_collections: Some(number_of_collections),
             generation: Some(self.generation.clone()),
-            storage_configuration: Some(self.storage_configuration()),
         }
     }
 
@@ -1207,12 +1211,10 @@ impl CollectionGroupRecord {
     /// differently from a read of the same group.
     ///
     /// `CollectionGroupSummary` models `id`, `arn`, `name`, `numberOfCollections`,
-    /// `createdDate`, `capacityLimits`, `generation` and `storageConfiguration`
+    /// `createdDate`, `capacityLimits` and `generation`
     /// (`smithy_query(query="shape", shape="CollectionGroupSummary")`), so the members
     /// only a detail carries — `standbyReplicas`, `description`, `tags`,
-    /// `currentCapacity` — are not in it. `storageConfiguration` comes from the very
-    /// [`Self::storage_configuration`] the details render, so a row of the listing reports
-    /// a group's storage mode exactly as a read of that group does.
+    /// `currentCapacity` — are not in it.
     pub fn summary(&self, number_of_collections: i32) -> CollectionGroupSummary {
         CollectionGroupSummary {
             id: Some(self.id.clone()),
@@ -1222,25 +1224,6 @@ impl CollectionGroupRecord {
             created_date: Some(self.created_date),
             capacity_limits: Some(self.capacity_limits.clone()),
             generation: Some(self.generation.clone()),
-            storage_configuration: Some(self.storage_configuration()),
-        }
-    }
-
-    /// The group's `storageConfiguration`, computed from the generation it stores.
-    ///
-    /// `v2Enabled` reports whether the group's data is held on the next-generation (v2)
-    /// storage stack, which is what [`SERVERLESS_GENERATION_NEXTGEN`] selects: a group's
-    /// `generation` is the only setting it carries that chooses a storage stack, so a
-    /// `NEXTGEN` group is `v2Enabled: true` and a `CLASSIC` one `false`. Reported on every
-    /// detail AND on every row of the listing, so a client can read the group's storage
-    /// mode off the create, a later read or an inventory sweep alike.
-    ///
-    /// Only the `CLASSIC` -> `false` half is backed by a recording; the `NEXTGEN` -> `true`
-    /// half is INFERRED from what the two generations are, and a later recording of a
-    /// `NEXTGEN` group is what would confirm or correct it.
-    fn storage_configuration(&self) -> CollectionGroupStorageConfiguration {
-        CollectionGroupStorageConfiguration {
-            v2_enabled: Some(self.generation == SERVERLESS_GENERATION_NEXTGEN),
         }
     }
 
@@ -3524,21 +3507,37 @@ pub struct ComAmazonawsOpensearchserverlessOpensearchserverlessState {
     pub vpc_endpoint_name_index: BTreeMap<String, String>,
     /// The data-plane listener each collection is PUBLISHED on, by `CollectionId` — the
     /// address its `collectionEndpoint` names ([`collection_plane`]).
-    ///
     /// Held beside the collections rather than on the record, because a live socket is
     /// neither `Clone` nor `Debug` and a record is both. Dropping an entry closes that
     /// collection's port, so [`Self::remove_collection`] is what stops a purged
     /// collection's address answering.
     pub collection_planes: BTreeMap<String, CollectionPlane>,
+    /// Ingestion streams by `IngestionStreamId`, which is their identity in this API
+    /// (`GetIngestionStream`/`DeleteIngestionStream` address them by it beside the collection
+    /// they belong to) — a `BTreeMap`, so `ListIngestionStreams` walks one deterministic
+    /// order a page token can resume.
+    pub ingestion_streams: BTreeMap<String, IngestionStreamRecord>,
+    /// Ingestion jobs by `IngestionJobId`, held exactly as the streams beside them are.
+    pub ingestion_jobs: BTreeMap<String, IngestionJobRecord>,
+    /// The task performing the ingestion each stream or job still owes, by that resource's
+    /// id — what keeps that work ABORTABLE rather than only cooperatively stoppable
+    /// ([`Self::register_ingestion_task`]).
+    ///
+    /// Held beside the records rather than on one, for the reason `collection_planes` is: a
+    /// live task handle is neither `Clone` nor anything a reader reports. Dropping an entry
+    /// is what stops a purged stream's or a cancelled job's ingestion.
+    pub ingestion_tasks: BTreeMap<String, ::tokio::task::JoinHandle<()>>,
 }
 
 impl ComAmazonawsOpensearchserverlessOpensearchserverlessState {
-    /// Apply every transition the clock has already made due, for a collection and for a
-    /// managed interface endpoint alike: a status the record settles into, and the PURGE of
-    /// one whose deletion was accepted. Call it before reading or writing either, so no
+    /// Apply every transition the clock has already made due, for a collection, for a
+    /// managed interface endpoint and for an ingestion resource alike: a status the record
+    /// settles into, and the PURGE of one whose deletion was accepted. Call it before reading
+    /// or writing any of them, so no
     /// caller observes a status the service has already moved on from. See
     /// [`CollectionRecord::settle`], [`CollectionRecord::begin_deletion`],
-    /// [`VpcEndpointRecord::settle`] and [`VpcEndpointRecord::begin_deletion`].
+    /// [`VpcEndpointRecord::settle`], [`VpcEndpointRecord::begin_deletion`] and
+    /// [`Self::purge_due_ingestion_streams`].
     pub fn settle_due_transitions(&mut self) {
         let now = Instant::now();
         for record in self.collections.values_mut() {
@@ -3567,6 +3566,7 @@ impl ComAmazonawsOpensearchserverlessOpensearchserverlessState {
         for id in purged {
             self.remove_vpc_endpoint(&id);
         }
+        self.purge_due_ingestion_streams(now, now_epoch_millis());
     }
 
     /// The collection whose ARN is `arn`, if one is stored under it.
@@ -3777,6 +3777,15 @@ impl ComAmazonawsOpensearchserverlessOpensearchserverlessState {
         self.mint_id()
     }
 
+    /// Mint a fresh `IngestionStreamId` or `IngestionJobId`. Both carry
+    /// `@length(min: 20, max: 64)` with `^[a-z0-9]+$`, which the [`ID_LEN`]-character
+    /// lowercase-alphanumeric id every other resource of this service is minted with
+    /// satisfies, so it is minted the same way and against the same stored ids; see
+    /// [`Self::mint_collection_id`].
+    pub fn mint_ingestion_id(&self) -> String {
+        self.mint_id()
+    }
+
     /// A drawn id no live resource of this service already carries, shared by every
     /// resource whose id shape is `^[a-z0-9]{3,40}$`.
     ///
@@ -3795,11 +3804,14 @@ impl ComAmazonawsOpensearchserverlessOpensearchserverlessState {
         drawn
     }
 
-    /// Whether a live collection or collection group is stored under `id`. Both resources
-    /// are checked, because both are addressed by an id of the one shape and a client maps
-    /// them by that id.
+    /// Whether a live resource addressed by an id of the one drawn shape is stored under
+    /// `id` — a collection, a collection group, an ingestion stream or an ingestion job. All
+    /// of them are checked, because a client maps them by that id.
     fn id_in_use(&self, id: &str) -> bool {
-        self.collections.contains_key(id) || self.collection_groups.contains_key(id)
+        self.collections.contains_key(id)
+            || self.collection_groups.contains_key(id)
+            || self.ingestion_streams.contains_key(id)
+            || self.ingestion_jobs.contains_key(id)
     }
 
     /// The collection `name` resolves to, if one is stored under it.

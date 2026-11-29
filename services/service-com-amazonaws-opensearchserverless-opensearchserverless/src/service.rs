@@ -78,9 +78,11 @@
 //! address it reports; the seams below keep the emulator's own FRONT DOOR serving a request
 //! addressed to a collection it HOLDS as well, so an address a caller was handed earlier,
 //! or one carried in a path, still resolves. [`can_handle`](Service::can_handle) claims such
-//! a request and [`collection_rest`] is what resolves and serves it: as an OPERATION for a
-//! request presenting a SigV4 credential, so the emulator verifies the signature, and from
-//! [`override_routing_error`](Service::override_routing_error) for one presenting none.
+//! a request and [`collection_rest`] is what resolves and serves it: as an OPERATION, which
+//! every request that plane claims is named as, so the emulator verifies the SigV4 credential
+//! of each one and refuses the one presenting none. Nothing is served from
+//! [`override_routing_error`](Service::override_routing_error), the seam the router reaches
+//! before it authenticates.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{envelope, Violation, ViolationKind};
@@ -352,7 +354,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     }
 }
 
-/// Every operation this service publishes (`smithy_query(query="list_operations")`, all 46
+/// Every operation this service publishes (`smithy_query(query="list_operations")`, all 54
 /// of them) behind [`authorization::Gated`].
 ///
 /// Authorization is a property of the request's identity, the action it names and the
@@ -405,9 +407,12 @@ fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutin
         batch_get_effective_lifecycle_policy::BatchGetEffectiveLifecyclePolicy,
         batch_get_lifecycle_policy::BatchGetLifecyclePolicy,
         batch_get_vpc_endpoint::BatchGetVpcEndpoint,
+        cancel_ingestion_job::CancelIngestionJob,
         create_access_policy::CreateAccessPolicy,
         create_collection_group::CreateCollectionGroup,
         create_index::CreateIndex,
+        create_ingestion_job::CreateIngestionJob,
+        create_ingestion_stream::CreateIngestionStream,
         create_lifecycle_policy::CreateLifecyclePolicy,
         create_security_config::CreateSecurityConfig,
         create_security_policy::CreateSecurityPolicy,
@@ -416,6 +421,7 @@ fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutin
         delete_collection::DeleteCollection,
         delete_collection_group::DeleteCollectionGroup,
         delete_index::DeleteIndex,
+        delete_ingestion_stream::DeleteIngestionStream,
         delete_lifecycle_policy::DeleteLifecyclePolicy,
         delete_security_config::DeleteSecurityConfig,
         delete_security_policy::DeleteSecurityPolicy,
@@ -423,11 +429,15 @@ fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutin
         get_access_policy::GetAccessPolicy,
         get_account_settings::GetAccountSettings,
         get_index::GetIndex,
+        get_ingestion_job::GetIngestionJob,
+        get_ingestion_stream::GetIngestionStream,
         get_policies_stats::GetPoliciesStats,
         get_security_config::GetSecurityConfig,
         get_security_policy::GetSecurityPolicy,
         list_access_policies::ListAccessPolicies,
         list_collection_groups::ListCollectionGroups,
+        list_ingestion_jobs::ListIngestionJobs,
+        list_ingestion_streams::ListIngestionStreams,
         list_lifecycle_policies::ListLifecyclePolicies,
         list_security_configs::ListSecurityConfigs,
         list_security_policies::ListSecurityPolicies,
@@ -453,20 +463,21 @@ fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutin
     table
 }
 
-/// The auth schemes a credentialed data-plane request is verified under.
+/// The auth schemes a data-plane request is verified under.
 ///
 /// SigV4 is the only scheme this service's model declares, and it is the one a client signs
-/// a request to a collection's endpoint with, so a data-plane request arrives either signed
-/// — which this names so the router's own authenticator verifies it — or unsigned, which
-/// the routing-error seam answers without the router authenticating anything.
+/// a request to a collection's endpoint with, so naming it here is what has the router verify
+/// the credential of EVERY request this plane claims — and refuse the one that presents none,
+/// as AWS refuses an unsigned request to this plane.
 const DATA_PLANE_AUTH_SCHEMES: &[&str] = &[::emulator_server::aws_credentials::SIGV4_SCHEME];
 
-/// The collection REST data plane for a request that PRESENTS a SigV4 credential.
+/// The collection REST data plane as the operation EVERY request it claims is named as.
 ///
 /// It holds the SAME shared engine the generated entry threads into every operation, and
-/// serves the request through exactly the function the routing-error seam uses
-/// ([`collection_rest::serve`]), so the credentialed and the anonymous path cannot diverge
-/// in what they serve — only in whether a signature was verified on the way in.
+/// serves the request through [`collection_rest::serve`]. Naming it as an operation is what
+/// puts the router's own authenticator in front of the plane: the router verifies a
+/// credential only for a request it names an operation for, so a request to an index, a
+/// document or a search is authenticated exactly as a control-plane call is.
 struct CredentialedDataPlane<Eng> {
     engine: Arc<Eng>,
 }
@@ -518,9 +529,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // endpoint host a collection this service holds published
             // ([`collection_rest::claims_parts`]). Such a request names no modelled
             // operation — its path is an OpenSearch REST path and it carries no RPC target
-            // — so an unsigned one could resolve no claimant at all, for the one address
-            // this service told the caller to send index, search and data-upload requests
-            // to.
+            // — so without this claim it could resolve no claimant at all, for the one
+            // address this service told the caller to send index, search and data-upload
+            // requests to. Claiming it is what lets `override_operation` name it as an
+            // operation, which is what has the router authenticate it.
             //
             // The claim is narrowed to a collection this service HOLDS, read from the one
             // shared store, rather than to a host or a path shape alone, so one request
@@ -542,14 +554,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // operation this service publishes is in that table; a key the model does not name
         // resolves to `None` here, so the router's routing-error path is untouched.
         //
-        // A data-plane request that PRESENTS a SigV4 credential is named as an operation
-        // first, so the router verifies that credential's signature before anything is
-        // served — the router authenticates only what it names an operation for. One
-        // carrying no credential is left unnamed on purpose: it is answered by
-        // `override_routing_error` below, which the router reaches before authentication.
-        if collection_rest::claims_request(&*self.engine, req)
-            && collection_rest::carries_sigv4_credential(req)
-        {
+        // EVERY request this collection data plane claims is named as an operation here,
+        // whether or not it presents a credential, so the ROUTER authenticates it before
+        // anything is served: the operation it names declares this service's SigV4 scheme
+        // ([`CredentialedDataPlane::auth_schemes`]), which is what makes an unsigned request
+        // to an index, a document or a search the router's own access denial rather than a
+        // served answer. AWS requires a SigV4-signed request on this plane, so a caller that
+        // presents none is refused by the front door instead of reaching the collection.
+        if collection_rest::claims_request(&*self.engine, req) {
             return Some(&self.credentialed_data_plane);
         }
         let key = self.entry.protocol().routing_key(req).ok()?;
@@ -588,13 +600,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
         //
-        // A request to a COLLECTION's own endpoint carrying no SigV4 credential is exactly
-        // that case by construction, so this is where it is served — BEFORE
-        // authentication, which is what lets a client carrying no AWS credential be
-        // answered at all rather than told its REST request named no RPC target.
-        if collection_rest::claims_request(&*self.engine, req) {
-            return Some(collection_rest::serve(&*self.engine, req));
-        }
+        // A COLLECTION's own data plane is NOT served from here: this seam is reached before
+        // authentication, and serving an index, a document or a search from it would answer a
+        // caller whose credential nothing had verified. Every request that plane claims is
+        // named as an operation in `override_operation` above instead, so the router
+        // authenticates it first.
+        let _ = req;
         None
     }
 

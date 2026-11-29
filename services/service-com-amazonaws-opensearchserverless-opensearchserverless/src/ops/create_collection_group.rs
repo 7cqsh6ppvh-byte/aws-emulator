@@ -7,8 +7,7 @@
 //! group's EFFECTIVE capacity limits — every member the request named plus the service
 //! default for each CEILING it omitted
 //! ([`crate::state::effective_capacity_limits`]) — so the create detail and every later
-//! read report the group's ceiling instead of nothing, and its `storageConfiguration` is
-//! computed from the generation the record stores. A second create for a name
+//! read report the group's ceiling instead of nothing. A second create for a name
 //! already taken is a `ConflictException`; capacity limits whose floor exceeds the ceiling
 //! the SAME REQUEST named are a `ValidationException`.
 //!

@@ -19,8 +19,8 @@
 //! absent, four Regions, tags including non-ASCII values, and id- as well as
 //! name-addressed reads.
 //!
-//! The effective `capacityLimits` and the `storageConfiguration` every detail reports have
-//! their own suite beside this one (`collection_group_capacity`), whose
+//! The effective `capacityLimits` every detail reports has its own suite beside this one
+//! (`collection_group_capacity`), whose
 //! [`expected_capacity_limits`] this suite reuses rather than restating the defaults.
 
 use serde_json::{json, Value};
@@ -246,7 +246,6 @@ async fn a_created_collection_group_round_trips_through_batch_get() {
                 "generation",
                 "description",
                 "capacityLimits",
-                "storageConfiguration",
                 "tags",
                 "createdDate",
             ] {

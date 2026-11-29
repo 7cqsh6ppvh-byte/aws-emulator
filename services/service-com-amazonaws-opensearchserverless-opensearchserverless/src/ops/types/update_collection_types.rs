@@ -18,6 +18,7 @@ pub struct UpdateCollectionInput {
     pub description: Option<String>,
     pub vector_options: Option<VectorOptions>,
     pub deletion_protection: Option<String>,
+    pub encryption_config: Option<EncryptionConfig>,
     pub client_token: Option<String>,
 }
 
@@ -36,6 +37,7 @@ pub struct UpdateCollectionDetail {
     pub r#type: Option<String>,
     pub description: Option<String>,
     pub vector_options: Option<VectorOptions>,
+    pub kms_key_arn: Option<String>,
     pub arn: Option<String>,
     pub created_date: Option<i64>,
     pub last_modified_date: Option<i64>,

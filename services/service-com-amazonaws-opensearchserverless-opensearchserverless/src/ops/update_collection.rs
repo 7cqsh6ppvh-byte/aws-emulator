@@ -2,11 +2,13 @@
 
 //! @op UpdateCollection
 //! IMPLEMENTED: applies the members the request names (`description`, `vectorOptions`,
-//! `deletionProtection`) to the `CollectionRecord` stored under the requested id and answers
+//! `deletionProtection`, `encryptionConfig`) to the `CollectionRecord` stored under the
+//! requested id and answers
 //! `updateCollectionDetail` from the stored record. A request that only rewrites what the
 //! record REMEMBERS (`description`, `deletionProtection`) lands inside the call and leaves
 //! the collection in the settled status it already had; one that RECONFIGURES the collection
-//! (`vectorOptions`, its vector-search acceleration) moves it to the non-terminal `UPDATING`
+//! (`vectorOptions`, its vector-search acceleration, or `encryptionConfig`, the key it is
+//! encrypted with) moves it to the non-terminal `UPDATING`
 //! status, from which it settles back to `ACTIVE` once the clock makes that due. A
 //! collection that is not `ACTIVE` (one being created, deleted, or already mid-update) is
 //! refused with `ConflictException`, which is what a second concurrent writer gets.
@@ -192,6 +194,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The key the request asks the collection to be encrypted with, if it asks for one:
+        // `EncryptionConfig` carries either a customer managed key's ARN or `aWSOwnedKey`,
+        // and a named ARN is what the collection reports from then on — the same precedence
+        // `CreateCollection` reads the pair in, so a create and an update cannot resolve one
+        // `encryptionConfig` to two different keys. A config naming NEITHER half states no
+        // encryption setting at all, which is the invalid input `ValidationException`
+        // describes rather than a member to drop on the floor.
+        let requested_key = input
+            .encryption_config
+            .as_ref()
+            .and_then(|config| config.kms_key_arn.clone());
+        let requested_aws_owned_key = input
+            .encryption_config
+            .as_ref()
+            .and_then(|config| config.a_ws_owned_key)
+            .unwrap_or_default();
+        if input.encryption_config.is_some() && requested_key.is_none() && !requested_aws_owned_key
+        {
+            return Err(UpdateCollectionErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(
+                        "encryptionConfig must name either aWSOwnedKey or kmsKeyArn".to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+        let requested_kms_key_arn = match requested_key {
+            Some(key) => Some(key),
+            None if requested_aws_owned_key => Some(crate::state::AWS_OWNED_KEY.to_string()),
+            None => None,
+        };
+
         let mut store = state.lock();
         store.settle_due_transitions();
 
@@ -241,14 +276,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let updated_at = crate::state::now_epoch_millis();
         // Whether this request changes what the collection RUNS or only what the stored
-        // record REMEMBERS about it. `vectorOptions` is the one member that reconfigures
+        // record REMEMBERS about it. `vectorOptions` is one member that reconfigures
         // the collection — it "specifies whether serverless vector acceleration is enabled
-        // for the collection" — so the service has work to do for it and reports the
-        // collection `UPDATING` until that work falls due. `description` and
+        // for the collection" — and `encryptionConfig` is the other, since re-keying a
+        // collection's data at rest is work the service does rather than a note in the
+        // record, so the collection reports `UPDATING` until that work falls due.
+        // `description` and
         // `deletionProtection` are control-plane metadata of the record itself, so such an
         // update is complete when the call answers and the collection keeps the settled
         // status it was in.
-        let reconfigures_collection = input.vector_options.is_some();
+        let reconfigures_collection =
+            input.vector_options.is_some() || requested_kms_key_arn.is_some();
         let Some(record) = store.collections.get_mut(&input.id) else {
             return Err(UpdateCollectionErrorModeled::ValidationException(
                 ValidationException {
@@ -267,6 +305,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(protection) = input.deletion_protection {
             record.deletion_protection = protection;
+        }
+        if let Some(key) = requested_kms_key_arn {
+            record.kms_key_arn = key;
         }
         if reconfigures_collection {
             record.begin_update(updated_at);

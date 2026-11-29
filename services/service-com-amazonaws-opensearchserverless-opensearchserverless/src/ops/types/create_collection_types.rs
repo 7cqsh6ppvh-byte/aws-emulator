@@ -26,13 +26,6 @@ pub struct CreateCollectionInput {
     pub client_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#EncryptionConfig")]
-#[derive(Debug, Clone, Default)]
-pub struct EncryptionConfig {
-    pub a_ws_owned_key: Option<bool>,
-    pub kms_key_arn: Option<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.opensearchserverless#CreateCollectionResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct CreateCollectionOutput {
