@@ -77,9 +77,11 @@ const FLOW_STILL_ASSOCIATED: &str = "Channel flow associated with a channel cann
 const FLOW_NOT_ASSOCIATED: &str =
     "Channel flow provided in the request is not associated with the channel.";
 /// The `Message` a `NextToken` this service cannot read a cursor out of is refused with,
-/// naming the operation it was presented to, as AWS words that refusal.
-const TOKEN_EXCEPTION: &str = "Pagination token exception in operation \
-     'ListChannelsAssociatedWithChannelFlow': decryption error";
+/// naming the operation it was presented to and WHY the token failed, as AWS words that
+/// refusal.
+fn token_exception(operation: &str, reason: &str) -> String {
+    format!("Pagination token exception in operation '{operation}': {reason}")
+}
 /// The `Message` an ARN this service holds no channel FLOW for is refused with.
 const UNRESOLVABLE_APP_INSTANCE: &str =
     "An invalid App Instance ARN was supplied for the input parameter.";
@@ -1259,14 +1261,17 @@ async fn the_associated_channel_listing_pages_every_channel_once() {
     }
 }
 
-/// RULE: a `NextToken` this service cannot read a cursor out of — one it did not issue, or
-/// one that no longer names a position in the view it was issued for — is refused with
-/// HTTP 400 `ValidationException` naming the operation it was presented to; a token the
-/// service DID issue resumes the listing.
+/// RULE: a `NextToken` this service cannot read a cursor out of is refused with HTTP 400
+/// `ValidationException` naming the operation it was presented to and the reason the token
+/// failed — a wrapper that does not decode, an envelope schema this service never issues,
+/// or a payload this store did not seal — while a token the service DID issue resumes the
+/// listing.
 ///
-/// The rows span the shapes such a token arrives in: text that is not this service's
-/// encoding at all, an odd-length one, a well-formed cursor naming something outside this
-/// view, and a real token cut short.
+/// The rows span the three failures, which are the three steps of unwrapping a token:
+/// text that is not the token encoding at all, a value too short to carry an envelope id,
+/// a value wrapped under another envelope schema, and a real token with its tail altered.
+/// A sealed cursor that names no position in the view it is presented to is the case that
+/// is NOT one of them, and closes the test.
 #[tokio::test]
 async fn a_next_token_this_service_did_not_issue_is_refused() {
     let emulator = Emulator::new();
@@ -1279,7 +1284,6 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
         emulator.associate_channel_flow(&channel, &flow).await;
         associated.push(channel);
     }
-    let outside = emulator.plain_channel("outside", "outside-token").await;
     associated.sort();
 
     // A token this service issued resumes the listing where the page before it ended.
@@ -1312,37 +1316,83 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
         second.body
     );
 
-    // (case, the token the request carries)
-    let rows: Vec<(&str, String)> = vec![
+    // An issued token with its last eight characters replaced: still base64 of the same
+    // length, so it decodes and carries this service's envelope, and only the sealed
+    // payload behind it fails.
+    let altered = format!("{}AAAAAAAA", &token[..token.len() - 8]);
+
+    // (case, the token the request carries, the reason the refusal must state)
+    let rows: Vec<(&str, String, String)> = vec![
         (
             "text that is not this service's token encoding",
             "not-a-token".to_string(),
-        ),
-        ("an odd-length token", "abc".to_string()),
-        (
-            "a well-formed cursor naming a channel outside this view",
-            hex::encode(outside.as_bytes()),
+            "decoding error; possible tampering detected".to_string(),
         ),
         (
-            "a token this service issued, cut short",
-            token[..token.len() - 2].to_string(),
+            "a token too short to carry an envelope id",
+            // base64 of the single byte 0x00, which is one byte short of an envelope id.
+            "AA==".to_string(),
+            "decoding error; possible tampering detected".to_string(),
+        ),
+        (
+            "a token wrapped under an envelope schema this service does not issue",
+            // base64 of the three bytes `zzz` (0x7a 0x7a 0x7a): the leading two read as
+            // the big-endian envelope id 0x7a7a = 31354.
+            "enp6".to_string(),
+            "invalid payload wrapping schema 31354".to_string(),
+        ),
+        (
+            "a token this service issued, with its tail altered",
+            altered,
+            "decryption error".to_string(),
         ),
     ];
 
-    for (case, token) in rows {
+    for (case, token, reason) in rows {
+        let expected = token_exception("ListChannelsAssociatedWithChannelFlow", &reason);
         let reply = emulator
             .list_associated_channels(&flow, &[("next-token", token.clone())])
             .await;
         assert_eq!(
             (reply.status, reply.error_shape(), reply.message()),
-            (400, "ValidationException", TOKEN_EXCEPTION),
+            (400, "ValidationException", expected.as_str()),
             "case {case:?} ({token}): expected HTTP 400 ValidationException \
-             {TOKEN_EXCEPTION:?}, got {} {:?} ({:?})",
+             {expected:?}, got {} {:?} ({:?})",
             reply.status,
             reply.error_type,
             reply.body
         );
     }
+
+    // A token this store DID seal, presented to ANOTHER view: it unwraps, so this is not
+    // one of the three failures above — the cursor simply names no position in the view
+    // the listing is walking, which is refused on the view with the modelled
+    // `BadRequestException` rather than reported as a payload that failed to open.
+    let other_flow = emulator
+        .channel_flow(APP_INSTANCE, "other-flow", "other-flow-token")
+        .await;
+    let other_channel = emulator.plain_channel("other-ch", "other-ch-token").await;
+    emulator
+        .associate_channel_flow(&other_channel, &other_flow)
+        .await;
+    let stale = emulator
+        .list_associated_channels(&other_flow, &[("next-token", token.clone())])
+        .await;
+    assert_eq!(
+        (stale.status, stale.error_shape()),
+        (400, "BadRequestException"),
+        "case \"a sealed cursor naming a channel outside this view\": expected HTTP 400 \
+         BadRequestException, got {} {:?} ({:?})",
+        stale.status,
+        stale.error_type,
+        stale.body
+    );
+    assert!(
+        !stale.message().starts_with("Pagination token exception"),
+        "case \"a sealed cursor naming a channel outside this view\": a token that unwrapped \
+         must not be reported as one that did not, got {:?}",
+        stale.message()
+    );
 }
 
 /// RULE: an association is written, removed and reported only for resources this service

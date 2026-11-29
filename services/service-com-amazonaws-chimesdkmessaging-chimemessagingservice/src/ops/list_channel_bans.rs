@@ -186,6 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = usize::try_from(requested).unwrap_or(0);
 
         let store = state.lock();
+        let token_key = store.page_token_key();
         // One gate: a channel ARN this service cannot resolve, a PRIVATE channel the
         // caller is not in and a caller BANNED from it are all the modelled
         // `ForbiddenException` — the only terminal client error this operation declares
@@ -204,9 +205,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let start = match input.next_token.as_deref() {
             None => 0,
             Some(token) => {
-                let cursor = crate::state::decode_next_token(token).ok_or_else(|| {
-                    bad_request("NextToken is not a token this service issued".to_string())
-                })?;
+                let cursor = crate::state::decode_next_token(token_key, token)
+                    .map_err(|refusal| unresolvable_next_token(Self::NAME, &refusal))?;
                 view.iter()
                     .position(|b| b.member_arn == cursor)
                     .ok_or_else(|| {
@@ -224,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let next_token = (start + page.len() < view.len())
             .then(|| {
                 page.last()
-                    .map(|b| crate::state::encode_next_token(&b.member_arn))
+                    .map(|b| crate::state::encode_next_token(token_key, &b.member_arn))
             })
             .flatten();
 
@@ -239,6 +239,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
 const MAX_RESULTS_MAX: i32 = 50;
+
+/// Refuse a `NextToken` this service cannot read a cursor out of, with the pagination-token
+/// refusal naming this operation and the reason the token failed
+/// ([`crate::state::pagination_token_exception`]).
+fn unresolvable_next_token(
+    operation: &str,
+    refusal: &crate::state::NextTokenRefusal,
+) -> ListChannelBansError {
+    crate::scaffolded::Scaffolded::validation(crate::state::pagination_token_exception(
+        operation, refusal,
+    ))
+}
 
 /// Refuse the request with this service's own client-input error, HTTP 400.
 fn bad_request(message: String) -> ListChannelBansError {

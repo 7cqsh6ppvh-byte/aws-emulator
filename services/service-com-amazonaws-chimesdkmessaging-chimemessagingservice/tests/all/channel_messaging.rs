@@ -27,7 +27,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_chimesdkmessaging_chimemessagingservice::state::{
     MAX_MESSAGES_PER_CHANNEL, MAX_MESSAGE_ATTRIBUTES, MAX_MESSAGE_ATTRIBUTE_VALUES,
-    MAX_MESSAGE_BYTES, MAX_MESSAGE_BYTES_PER_CHANNEL, MAX_STORED_CHANNELS,
+    MAX_MESSAGE_BYTES_PER_CHANNEL, MAX_STORED_CHANNELS,
 };
 use service_com_amazonaws_chimesdkmessaging_chimemessagingservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -38,6 +38,29 @@ const APP_INSTANCE: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai
 const OTHER_APP_INSTANCE: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai2";
 /// The `x-amz-chime-bearer` identity every request is made as.
 const BEARER: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai1/user/alice";
+
+/// How many UTF-8 BYTES of `Content` a message of `Type` `CONTROL` may carry: Amazon Chime
+/// SDK Messaging's published control-message size limit.
+///
+/// Stated here independently of the service's own constant, on purpose: the number is what
+/// the service owes its callers, so a suite that read it from the implementation could not
+/// tell a changed ceiling from an unchanged one.
+const MAX_CONTROL_MESSAGE_CONTENT_BYTES: usize = 30;
+/// How many UTF-8 BYTES of `Content` a message of `Type` `STANDARD` may carry — the
+/// published 4 KiB channel-message body, stated here for the reason above.
+const MAX_STANDARD_MESSAGE_CONTENT_BYTES: usize = 4096;
+/// The `Message` a `CONTROL` body past its ceiling is refused with, as AWS words it.
+const CONTROL_TOO_LARGE: &str = "Control Messages size limit exceeded.";
+/// The `Message` a `STANDARD` body past its ceiling is refused with, as AWS words it.
+const CHANNEL_TOO_LARGE: &str = "Channel Messages size limit exceeded.";
+/// How many bytes of `MessageAttributes` padding each value of a case that fills the
+/// channel's byte budget carries: `MessageAttributeStringValue`'s modelled maximum
+/// (`smithy_query(query="shape", shape="MessageAttributeStringValue")`: `len 1..512`).
+/// `Content` is capped by its type's ceiling, so the bulk of a large message has to ride
+/// on the member the model bounds by count rather than by total size.
+const PADDING_VALUE_BYTES: usize = 512;
+/// A three-byte UTF-8 character, so a case can be short in characters and long in bytes.
+const THREE_BYTE_CHAR: &str = "€";
 // The `Message` this service answers an authorization refusal with is stated ONCE for
 // this test binary, in `channel_membership.rs`, and read from there.
 use crate::channel_membership::INSUFFICIENT_ACCESS;
@@ -61,6 +84,18 @@ impl Reply {
             .get("__type")
             .and_then(Value::as_str)
             .unwrap_or("<no __type>")
+    }
+
+    /// The `Message` the answer carries.
+    ///
+    /// A modelled error shape of this service names the member `Message`; the framework's
+    /// own `ValidationException` names it `message`, so both spellings are read here.
+    fn message(&self) -> &str {
+        self.body
+            .get("Message")
+            .or_else(|| self.body.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("<no Message>")
     }
 }
 
@@ -1546,8 +1581,9 @@ async fn requests_outside_the_modelled_constraints_are_refused() {
         )
         .await;
 
-    // A token whose cursor decodes but names nothing in the view.
-    let stale_token = hex::encode(b"no-such-message-id");
+    // A token wrapped under an envelope schema this service does not issue: base64 of the
+    // three bytes `zzz`, whose leading two read as the envelope id 0x7a7a.
+    let foreign_envelope_token = "enp6".to_string();
 
     let refused = [
         (
@@ -1685,9 +1721,9 @@ async fn requests_outside_the_modelled_constraints_are_refused() {
                 .await,
         ),
         (
-            "a next-token naming a message that is not in the view",
+            "a next-token wrapped under an envelope schema this service never issues",
             emulator
-                .list_messages(&channel, &[("next-token", stale_token)])
+                .list_messages(&channel, &[("next-token", foreign_envelope_token)])
                 .await,
         ),
     ];
@@ -1867,21 +1903,31 @@ async fn a_channel_keeps_at_most_the_capped_number_of_messages() {
 }
 
 /// RULE: a channel keeps at most `MAX_MESSAGE_BYTES_PER_CHANNEL` of caller-supplied
-/// message bytes — `Content` carries no modelled maximum, so a count cap alone would
-/// bound nothing — and a message larger than `MAX_MESSAGE_BYTES` is refused outright
+/// message bytes — `MessageAttributes` bounds each value's length but neither the number
+/// of values nor the number of entries, so a count cap alone would bound nothing — and a
+/// message whose stored footprint is larger than `MAX_MESSAGE_BYTES` is refused outright
 /// rather than stored, so no retention path escapes the budget.
 #[tokio::test]
 async fn a_channel_keeps_at_most_the_capped_number_of_message_bytes() {
     let emulator = Emulator::new();
     let channel = emulator.channel(APP_INSTANCE, "big", "cap-bytes-chan").await;
 
-    // Each send carries the largest message the emulator accepts, and together they
-    // carry more than one whole per-channel budget.
-    let chunk = MAX_MESSAGE_BYTES;
+    // `Content` is capped by its message type's own byte ceiling, so the bulk of a large
+    // message rides in `MessageAttributes`, whose entry and value COUNTS the model leaves
+    // unbounded: each send below stores a content at the STANDARD ceiling plus one
+    // attribute filled with values at their modelled maximum length, and together they
+    // carry more than one whole per-channel budget. `chunk` counts only the caller's own
+    // bytes, so it is a LOWER bound on what each message is charged.
+    let padding = json!(vec!["p".repeat(PADDING_VALUE_BYTES); MAX_MESSAGE_ATTRIBUTE_VALUES]);
+    let chunk = MAX_STANDARD_MESSAGE_CONTENT_BYTES
+        + (MAX_MESSAGE_ATTRIBUTE_VALUES * PADDING_VALUE_BYTES);
     let sends = (MAX_MESSAGE_BYTES_PER_CHANNEL / chunk) + 4;
     let mut first_message_id = String::new();
     for n in 0..sends {
-        let content = format!("{n:08}{}", "x".repeat(chunk - 8));
+        let content = format!(
+            "{n:08}{}",
+            "x".repeat(MAX_STANDARD_MESSAGE_CONTENT_BYTES - 8)
+        );
         let reply = emulator
             .send_message(
                 &channel,
@@ -1889,13 +1935,14 @@ async fn a_channel_keeps_at_most_the_capped_number_of_message_bytes() {
                     "Content": content,
                     "Type": "STANDARD",
                     "Persistence": "PERSISTENT",
+                    "MessageAttributes": {"pad": {"StringValues": padding.clone()}},
                     "ClientRequestToken": format!("cap-bytes-{n}"),
                 }),
             )
             .await;
         assert_eq!(
             reply.status, 201,
-            "case big message {n}: a message at the accepted maximum must answer 201, got {} {:?}",
+            "case big message {n}: a message inside the accepted footprint must answer 201, got {} {:?}",
             reply.status, reply.body
         );
         if n == 0 {
@@ -1907,10 +1954,15 @@ async fn a_channel_keeps_at_most_the_capped_number_of_message_bytes() {
     }
 
     let kept = emulator.all_message_contents(&channel).await;
-    let kept_bytes: usize = kept.iter().map(String::len).sum();
+    // Each kept message carries at least `chunk` caller-supplied bytes, so the bound is
+    // stated in the unit the budget is stated in.
+    let kept_bytes = kept.len() * chunk;
     assert!(
         kept_bytes <= MAX_MESSAGE_BYTES_PER_CHANNEL,
-        "case {sends} x {chunk}-byte sends: the channel must keep at most {MAX_MESSAGE_BYTES_PER_CHANNEL} bytes, kept {kept_bytes}"
+        "case {sends} x {chunk}-byte sends: the channel must keep at most \
+         {MAX_MESSAGE_BYTES_PER_CHANNEL} caller-supplied bytes, kept {} messages carrying at \
+         least {kept_bytes}",
+        kept.len()
     );
     assert!(
         kept.len() < sends,
@@ -1930,16 +1982,23 @@ async fn a_channel_keeps_at_most_the_capped_number_of_message_bytes() {
         evicted.status, evicted.body
     );
 
-    // One byte past the accepted maximum is refused, and nothing is stored for it; the
-    // maximum itself is served, and is readable back in full.
+    // A message whose stored footprint is past the accepted maximum is refused, and
+    // nothing is stored for it; a message inside it is served, and the whole of the
+    // largest `Content` its type allows is readable back.
     let lone = emulator.channel(APP_INSTANCE, "lone", "cap-lone-chan").await;
     let oversized = emulator
         .send_message(
             &lone,
             &json!({
-                "Content": "y".repeat(MAX_MESSAGE_BYTES + 1),
+                "Content": "y",
                 "Type": "STANDARD",
                 "Persistence": "PERSISTENT",
+                // Four attributes filled with values at their modelled maximum: together
+                // they are past the whole per-message footprint, which the model's own
+                // lengths do not bound.
+                "MessageAttributes": (0..4)
+                    .map(|n| (format!("pad{n}"), json!({"StringValues": padding.clone()})))
+                    .collect::<serde_json::Map<String, Value>>(),
                 "ClientRequestToken": "cap-lone-over",
             }),
         )
@@ -1960,7 +2019,7 @@ async fn a_channel_keeps_at_most_the_capped_number_of_message_bytes() {
         "case one byte past the accepted maximum: nothing may be stored for a refused send"
     );
 
-    let at_maximum = "z".repeat(MAX_MESSAGE_BYTES);
+    let at_maximum = "z".repeat(MAX_STANDARD_MESSAGE_CONTENT_BYTES);
     let accepted = emulator
         .send_message(
             &lone,
@@ -1974,7 +2033,7 @@ async fn a_channel_keeps_at_most_the_capped_number_of_message_bytes() {
         .await;
     assert_eq!(
         accepted.status, 201,
-        "case exactly the accepted maximum: SendChannelMessage must answer 201, got {} {:?}",
+        "case exactly the largest accepted Content: SendChannelMessage must answer 201, got {} {:?}",
         accepted.status, accepted.body
     );
     let message_id = accepted.body["MessageId"]
@@ -1983,12 +2042,243 @@ async fn a_channel_keeps_at_most_the_capped_number_of_message_bytes() {
     let got = emulator.get_message(&lone, message_id).await;
     assert_eq!(
         got.status, 200,
-        "case exactly the accepted maximum: GetChannelMessage must answer 200, got {} {:?}",
+        "case exactly the largest accepted Content: GetChannelMessage must answer 200, got {} {:?}",
         got.status, got.body
     );
     assert_eq!(
         got.body["ChannelMessage"]["Content"].as_str().map(str::len),
         Some(at_maximum.len()),
-        "case exactly the accepted maximum: the whole Content must be readable back"
+        "case exactly the largest accepted Content: the whole Content must be readable back"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// SendChannelMessage / UpdateChannelMessage — the Content size ceilings
+// ---------------------------------------------------------------------------
+
+/// One row of the content-ceiling table: a body and what the service owes it.
+#[derive(Debug)]
+struct ContentCase {
+    label: &'static str,
+    kind: &'static str,
+    content: String,
+    /// The sentence the refusal owes, or `None` when the body is inside its ceiling.
+    refusal: Option<&'static str>,
+}
+
+/// RULE: a channel message's `Content` is capped by its `Type`, counted in UTF-8 BYTES —
+/// `MAX_CONTROL_MESSAGE_CONTENT_BYTES` for a CONTROL message and
+/// `MAX_STANDARD_MESSAGE_CONTENT_BYTES` for a STANDARD one — and a body past its type's
+/// ceiling is refused with HTTP 400 `BadRequestException` carrying that ceiling's fixed
+/// sentence, with nothing stored; a body exactly AT the ceiling is accepted and readable
+/// back.
+///
+/// The rows span both message types, each ceiling and one byte past it, and ASCII against
+/// multi-byte text: the multi-byte rows are SHORT in characters and long in bytes, so a
+/// ceiling counted in characters cannot pass them.
+#[tokio::test]
+async fn message_content_is_capped_in_utf8_bytes_by_message_type() {
+    let emulator = Emulator::new();
+    let channel = emulator
+        .channel(APP_INSTANCE, "ceilings", "ceiling-chan")
+        .await;
+
+    // How many three-byte characters fit inside each ceiling, and the first count past it.
+    let control_chars = MAX_CONTROL_MESSAGE_CONTENT_BYTES / THREE_BYTE_CHAR.len();
+    let standard_chars = MAX_STANDARD_MESSAGE_CONTENT_BYTES / THREE_BYTE_CHAR.len();
+    let cases = vec![
+        ContentCase {
+            label: "a one-character CONTROL body",
+            kind: "CONTROL",
+            content: "x".to_string(),
+            refusal: None,
+        },
+        ContentCase {
+            label: "a CONTROL body of ASCII exactly at the ceiling",
+            kind: "CONTROL",
+            content: "c".repeat(MAX_CONTROL_MESSAGE_CONTENT_BYTES),
+            refusal: None,
+        },
+        ContentCase {
+            label: "a CONTROL body one ASCII byte past the ceiling",
+            kind: "CONTROL",
+            content: "c".repeat(MAX_CONTROL_MESSAGE_CONTENT_BYTES + 1),
+            refusal: Some(CONTROL_TOO_LARGE),
+        },
+        ContentCase {
+            label: "a CONTROL body of three-byte characters exactly at the ceiling",
+            kind: "CONTROL",
+            content: THREE_BYTE_CHAR.repeat(control_chars),
+            refusal: None,
+        },
+        ContentCase {
+            label: "a CONTROL body of three-byte characters past the ceiling in bytes \
+                    while still short of it in characters",
+            kind: "CONTROL",
+            content: THREE_BYTE_CHAR.repeat(control_chars + 1),
+            refusal: Some(CONTROL_TOO_LARGE),
+        },
+        ContentCase {
+            label: "a short STANDARD body",
+            kind: "STANDARD",
+            content: "hello".to_string(),
+            refusal: None,
+        },
+        ContentCase {
+            label: "a STANDARD body of ASCII exactly at the ceiling",
+            kind: "STANDARD",
+            content: "s".repeat(MAX_STANDARD_MESSAGE_CONTENT_BYTES),
+            refusal: None,
+        },
+        ContentCase {
+            label: "a STANDARD body one ASCII byte past the ceiling",
+            kind: "STANDARD",
+            content: "s".repeat(MAX_STANDARD_MESSAGE_CONTENT_BYTES + 1),
+            refusal: Some(CHANNEL_TOO_LARGE),
+        },
+        ContentCase {
+            label: "a STANDARD body of three-byte characters filling the ceiling exactly",
+            kind: "STANDARD",
+            content: format!(
+                "{}{}",
+                THREE_BYTE_CHAR.repeat(standard_chars),
+                "s".repeat(MAX_STANDARD_MESSAGE_CONTENT_BYTES % THREE_BYTE_CHAR.len())
+            ),
+            refusal: None,
+        },
+        ContentCase {
+            label: "a STANDARD body of three-byte characters past the ceiling in bytes \
+                    while still short of it in characters",
+            kind: "STANDARD",
+            content: THREE_BYTE_CHAR.repeat(standard_chars + 1),
+            refusal: Some(CHANNEL_TOO_LARGE),
+        },
+    ];
+
+    // Only the accepted bodies may appear in the channel's history, in send order.
+    let mut stored: Vec<String> = Vec::new();
+    for (index, case) in cases.iter().enumerate() {
+        let reply = emulator
+            .send_message(
+                &channel,
+                &json!({
+                    "Content": case.content,
+                    "Type": case.kind,
+                    "Persistence": "PERSISTENT",
+                    "ClientRequestToken": format!("ceiling-{index}"),
+                }),
+            )
+            .await;
+        match case.refusal {
+            None => {
+                assert_eq!(
+                    (reply.status, reply.error_code()),
+                    (201, "<no __type>"),
+                    "case {:?} ({} bytes, {} characters): expected HTTP 201, got {} {:?}",
+                    case.label,
+                    case.content.len(),
+                    case.content.chars().count(),
+                    reply.status,
+                    reply.body
+                );
+                stored.push(case.content.clone());
+            }
+            Some(refusal) => {
+                assert_eq!(
+                    (reply.status, reply.error_code(), reply.message()),
+                    (400, "BadRequestException", refusal),
+                    "case {:?} ({} bytes, {} characters): expected HTTP 400 \
+                     BadRequestException {refusal:?}, got {} {:?}",
+                    case.label,
+                    case.content.len(),
+                    case.content.chars().count(),
+                    reply.status,
+                    reply.body
+                );
+            }
+        }
+    }
+
+    let history = emulator.all_message_contents(&channel).await;
+    assert_eq!(
+        history, stored,
+        "case \"the channel's history after every row\": only the accepted bodies may be \
+         stored, got {} messages",
+        history.len()
+    );
+
+    // The same ceiling holds for an EDIT, against the type the message was sent as: the
+    // edited content is what the channel keeps.
+    let sent = emulator
+        .send_message(
+            &channel,
+            &json!({
+                "Content": "ping",
+                "Type": "CONTROL",
+                "Persistence": "PERSISTENT",
+                "ClientRequestToken": "ceiling-edit",
+            }),
+        )
+        .await;
+    assert_eq!(
+        sent.status, 201,
+        "case \"the message an edit is tried on\": expected HTTP 201, got {} {:?}",
+        sent.status, sent.body
+    );
+    let message_id = sent.body["MessageId"]
+        .as_str()
+        .expect("the send returns a MessageId")
+        .to_string();
+    let edit_uri = format!(
+        "/channels/{}/messages/{}",
+        encode(&channel),
+        encode(&message_id)
+    );
+
+    let over = THREE_BYTE_CHAR.repeat(control_chars + 1);
+    let refused = emulator
+        .call("PUT", &edit_uri, Some(&json!({ "Content": over })))
+        .await;
+    assert_eq!(
+        (refused.status, refused.error_code(), refused.message()),
+        (400, "BadRequestException", CONTROL_TOO_LARGE),
+        "case \"an edit past the CONTROL ceiling ({} bytes)\": expected HTTP 400 \
+         BadRequestException {CONTROL_TOO_LARGE:?}, got {} {:?}",
+        over.len(),
+        refused.status,
+        refused.body
+    );
+    let unchanged = emulator.get_message(&channel, &message_id).await;
+    assert_eq!(
+        unchanged.body["ChannelMessage"]["Content"].as_str(),
+        Some("ping"),
+        "case \"an edit past the CONTROL ceiling\": the stored content must be untouched, \
+         got {:?}",
+        unchanged.body["ChannelMessage"]["Content"]
+    );
+
+    let at_ceiling = THREE_BYTE_CHAR.repeat(control_chars);
+    let edited = emulator
+        .call(
+            "PUT",
+            &edit_uri,
+            Some(&json!({ "Content": at_ceiling.clone() })),
+        )
+        .await;
+    assert_eq!(
+        edited.status, 200,
+        "case \"an edit exactly at the CONTROL ceiling ({} bytes)\": expected HTTP 200, \
+         got {} {:?}",
+        at_ceiling.len(),
+        edited.status,
+        edited.body
+    );
+    let read_back = emulator.get_message(&channel, &message_id).await;
+    assert_eq!(
+        read_back.body["ChannelMessage"]["Content"].as_str(),
+        Some(at_ceiling.as_str()),
+        "case \"an edit exactly at the CONTROL ceiling\": the edited content must be \
+         readable back, got {:?}",
+        read_back.body["ChannelMessage"]["Content"]
     );
 }

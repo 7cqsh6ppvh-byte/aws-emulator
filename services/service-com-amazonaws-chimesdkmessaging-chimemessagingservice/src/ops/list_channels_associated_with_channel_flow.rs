@@ -180,6 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = usize::try_from(requested).unwrap_or(0);
 
         let store = state.lock();
+        let token_key = store.page_token_key();
         // A `ChannelFlowArn` this service holds no channel flow for names an app instance
         // scope it cannot resolve for the caller, which is this service's one answer for
         // such an ARN — and the only terminal client error this operation declares for a
@@ -200,11 +201,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let start = match input.next_token.as_deref() {
             None => 0,
             Some(token) => {
-                let cursor = crate::state::decode_next_token(token)
-                    .ok_or_else(|| unresolvable_next_token(Self::NAME))?;
+                let cursor = crate::state::decode_next_token(token_key, token)
+                    .map_err(|refusal| unresolvable_next_token(Self::NAME, &refusal))?;
+                // A token this store DID seal whose cursor is no longer in this view is a
+                // different failure from the three steps of unwrapping one: it is refused
+                // on the view, the way the sibling listings refuse it, rather than
+                // reported as a payload that failed to open.
                 view.iter()
                     .position(|channel| channel.arn == cursor)
-                    .ok_or_else(|| unresolvable_next_token(Self::NAME))?
+                    .ok_or_else(|| {
+                        bad_request(
+                            "NextToken does not resume this view: the channel it names is no longer in it"
+                                .to_string(),
+                        )
+                    })?
                     + 1
             }
         };
@@ -214,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let next_token = (start + page.len() < view.len())
             .then(|| {
                 page.last()
-                    .map(|channel| crate::state::encode_next_token(&channel.arn))
+                    .map(|channel| crate::state::encode_next_token(token_key, &channel.arn))
             })
             .flatten();
 
@@ -241,11 +251,16 @@ fn bad_request(message: String) -> ListChannelsAssociatedWithChannelFlowError {
     .into()
 }
 
-/// Refuse a `NextToken` this service cannot read a cursor out of — one it did not issue, or
-/// one that no longer names a position in the view it was issued for
+/// Refuse a `NextToken` this service cannot read a cursor out of, with the pagination-token
+/// refusal naming this operation and the reason the token failed
 /// ([`crate::state::pagination_token_exception`]).
-fn unresolvable_next_token(operation: &str) -> ListChannelsAssociatedWithChannelFlowError {
-    crate::scaffolded::Scaffolded::validation(crate::state::pagination_token_exception(operation))
+fn unresolvable_next_token(
+    operation: &str,
+    refusal: &crate::state::NextTokenRefusal,
+) -> ListChannelsAssociatedWithChannelFlowError {
+    crate::scaffolded::Scaffolded::validation(crate::state::pagination_token_exception(
+        operation, refusal,
+    ))
 }
 
 /// Refuse the read with the modelled 403 and the sentence the refusal owes.

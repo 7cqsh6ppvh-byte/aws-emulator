@@ -186,6 +186,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The flow's ARN is derived from the `AppInstanceArn` it is created under, so the
+        // ARN has to name an app instance: an ARN that satisfies `ChimeArn`'s modelled
+        // pattern but names no app instance is refused on its input rather than used as
+        // the parent of a channel flow nothing owns.
+        if !crate::state::names_app_instance(&input.app_instance_arn) {
+            return Err(bad_request(
+                crate::state::UNRESOLVABLE_APP_INSTANCE.to_string(),
+            ));
+        }
+
         // `FallbackAction` and `InvocationType` are modelled as enums but arrive as
         // strings, so the values the model declares are checked here — as `CreateChannel`
         // checks `Mode` and `Privacy`.

@@ -158,6 +158,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The `AppInstanceArn` is the owner this listing pages: an ARN that satisfies
+        // `ChimeArn`'s modelled pattern but names no app instance resolves to no owner at
+        // all, so the request is refused on its input rather than answered with the empty
+        // page an existing-but-empty app instance would answer with.
+        if !crate::state::names_app_instance(&input.app_instance_arn) {
+            return Err(bad_request(
+                crate::state::UNRESOLVABLE_APP_INSTANCE.to_string(),
+            ));
+        }
+
         // `MaxResults` is modelled `range 1..50`; an omitted page size takes that
         // maximum, so a caller that asks for no size still gets a bounded page.
         let requested = input.max_results.unwrap_or(MAX_RESULTS_MAX);
@@ -169,6 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = usize::try_from(requested).unwrap_or(0);
 
         let store = state.lock();
+        let token_key = store.page_token_key();
         // One stable ordered view of the app instance's channel flows: a `HashMap` has no
         // order of its own, so the ARN — unique per channel flow — is what makes
         // successive pages agree.
@@ -184,9 +195,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let start = match input.next_token.as_deref() {
             None => 0,
             Some(token) => {
-                let cursor = crate::state::decode_next_token(token).ok_or_else(|| {
-                    bad_request("NextToken is not a token this service issued".to_string())
-                })?;
+                let cursor = crate::state::decode_next_token(token_key, token)
+                    .map_err(|refusal| unresolvable_next_token(Self::NAME, &refusal))?;
                 view.iter()
                     .position(|flow| flow.arn == cursor)
                     .ok_or_else(|| {
@@ -204,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let next_token = (start + page.len() < view.len())
             .then(|| {
                 page.last()
-                    .map(|flow| crate::state::encode_next_token(&flow.arn))
+                    .map(|flow| crate::state::encode_next_token(token_key, &flow.arn))
             })
             .flatten();
 
@@ -217,6 +227,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
 const MAX_RESULTS_MAX: i32 = 50;
+
+/// Refuse a `NextToken` this service cannot read a cursor out of, with the pagination-token
+/// refusal naming this operation and the reason the token failed
+/// ([`crate::state::pagination_token_exception`]).
+fn unresolvable_next_token(
+    operation: &str,
+    refusal: &crate::state::NextTokenRefusal,
+) -> ListChannelFlowsError {
+    crate::scaffolded::Scaffolded::validation(crate::state::pagination_token_exception(
+        operation, refusal,
+    ))
+}
 
 /// Refuse the request with this service's own client-input error, HTTP 400.
 fn bad_request(message: String) -> ListChannelFlowsError {

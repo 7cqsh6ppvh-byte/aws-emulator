@@ -250,6 +250,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The edited content is stored, so it is held to the same per-TYPE `Content`
+        // ceiling as the content a send stores — counted in UTF-8 bytes, against the type
+        // the message was sent as, which is the type it keeps.
+        if let Some(refusal) = crate::state::content_size_refusal(&message.r#type, &input.content) {
+            return Err(UpdateChannelMessageErrorModeled::BadRequestException(
+                BadRequestException {
+                    code: Some("BadRequest".to_string()),
+                    message: Some(refusal.to_string()),
+                },
+            )
+            .into());
+        }
+
         message.content = input.content;
         message.metadata = input.metadata;
         message.content_type = input.content_type;

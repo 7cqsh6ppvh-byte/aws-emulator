@@ -33,6 +33,10 @@ use crate::channel_messaging::encode;
 const NOT_BANNED: &str = "App instance user is not banned from the specified Channel.";
 /// The `Message` a read of a moderator the channel does not hold carries.
 const NOT_A_MODERATOR: &str = "App instance user is not a moderator of the specified Channel.";
+/// The `Message` an ARN that resolves to no App Instance is refused with, as AWS words that
+/// refusal: the whole sentence is fixed text, with no value from the request in it.
+const UNRESOLVABLE_APP_INSTANCE: &str =
+    "An invalid App Instance ARN was supplied for the input parameter.";
 
 /// A message id nothing ever sent, used where the case is about another resource.
 const ABSENT_MESSAGE_ID: &str = "no-such-message";
@@ -705,4 +709,459 @@ async fn a_channel_resource_the_bearer_can_resolve_is_still_served() {
             reply.body
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The pagination-token refusal every paginated listing shares
+// ---------------------------------------------------------------------------
+
+/// The sentence a `NextToken` refusal carries, as AWS words it: the fixed prefix, the
+/// operation AS INVOKED, then the reason the token failed.
+fn token_exception(operation: &str, reason: &str) -> String {
+    format!("Pagination token exception in operation '{operation}': {reason}")
+}
+
+/// The reason clause a token whose wrapper does not decode at all is refused with.
+const DECODING_REASON: &str = "decoding error; possible tampering detected";
+/// The reason clause a token whose sealed payload does not open is refused with.
+const DECRYPTION_REASON: &str = "decryption error";
+
+/// A token wrapped under an envelope schema this service does not issue: base64 of the
+/// three bytes `zzz` (0x7a 0x7a 0x7a), whose leading two read as the big-endian envelope
+/// id 0x7a7a = 31354.
+const FOREIGN_ENVELOPE_TOKEN: &str = "enp6";
+/// The reason clause that token is refused with, naming the schema IT carries.
+const FOREIGN_ENVELOPE_REASON: &str = "invalid payload wrapping schema 31354";
+
+/// The error SHAPE `x-amzn-errortype` names, stripped of the optional `namespace#` prefix
+/// and `:sdk-url` suffix the restJson1 protocol allows around it.
+fn error_shape(reply: &crate::channel_membership::Reply) -> &str {
+    let shape = reply
+        .error_type
+        .split('#')
+        .next_back()
+        .unwrap_or(&reply.error_type);
+    shape.split(':').next().unwrap_or(shape)
+}
+
+/// The `message` the refusal carries: a modelled error shape of this service names the
+/// member `Message`, the framework-level pagination refusal names it `message`, so both
+/// spellings are read here.
+fn refusal_message(reply: &crate::channel_membership::Reply) -> &str {
+    reply
+        .body
+        .get("Message")
+        .or_else(|| reply.body.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("<no message>")
+}
+
+/// RULE: every paginated listing reads its `NextToken` through ONE path, so a token that
+/// yields no cursor is refused with HTTP 400 `ValidationException` whose message names the
+/// operation AS INVOKED and the reason the token failed — a wrapper that does not decode,
+/// an envelope schema this service never issues, or a sealed payload this store did not
+/// mint — and never with a per-operation sentence of its own.
+///
+/// The rows span every paginated listing this slice serves and all three reasons, so a
+/// refusal written for one operation or one failure mode cannot pass: the operation name
+/// in the sentence has to be the one invoked, and the reason the one the token earned.
+#[tokio::test]
+async fn an_unusable_next_token_is_refused_with_the_pagination_token_exception() {
+    let emulator = Emulator::new();
+    let channel = emulator
+        .channel("paged", "paged-token", "RESTRICTED", "PUBLIC")
+        .await;
+    // A second channel, so `ListChannels` has a page to hand a token out for: the token
+    // below is a REAL one of this store, which is the only way to exercise the failure
+    // that is neither a decode nor an unknown envelope.
+    let _second = emulator
+        .channel("paged-2", "paged-2-token", "RESTRICTED", "PUBLIC")
+        .await;
+    let paged = emulator
+        .call(
+            CREATOR,
+            "GET",
+            &format!(
+                "/channels?app-instance-arn={}&max-results=1",
+                encode(APP_INSTANCE)
+            ),
+            None,
+        )
+        .await;
+    let issued = paged
+        .body
+        .get("NextToken")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("seeding an issued token: expected a NextToken, got {paged:?}")
+        })
+        .to_string();
+    // The issued token with its last eight characters replaced: still base64 of the same
+    // length, so it decodes and carries this service's own envelope, and only the sealed
+    // payload behind it fails to open.
+    let altered = format!("{}AAAAAAAA", &issued[..issued.len() - 8]);
+
+    // Every listing addressed by the operation name its refusal has to carry.
+    let listings: Vec<(&str, &str, String, Option<Value>)> = vec![
+        (
+            "ListChannels",
+            "GET",
+            format!("/channels?app-instance-arn={}", encode(APP_INSTANCE)),
+            None,
+        ),
+        (
+            "ListChannelFlows",
+            "GET",
+            format!("/channel-flows?app-instance-arn={}", encode(APP_INSTANCE)),
+            None,
+        ),
+        (
+            "ListChannelBans",
+            "GET",
+            format!("/channels/{}/bans", encode(&channel)),
+            None,
+        ),
+        (
+            "ListChannelMemberships",
+            "GET",
+            format!("/channels/{}/memberships", encode(&channel)),
+            None,
+        ),
+        (
+            "ListChannelMessages",
+            "GET",
+            format!("/channels/{}/messages", encode(&channel)),
+            None,
+        ),
+        (
+            "ListChannelModerators",
+            "GET",
+            format!("/channels/{}/moderators", encode(&channel)),
+            None,
+        ),
+        (
+            "SearchChannels",
+            "POST",
+            "/channels?operation=search".to_string(),
+            Some(json!({
+                "Fields": [{ "Key": "MEMBERS", "Values": [CREATOR], "Operator": "INCLUDES" }],
+            })),
+        ),
+    ];
+
+    // (case, the token the request carries, the reason the refusal owes it)
+    let tokens: [(&str, &str, &str); 4] = [
+        (
+            "text that is not a token encoding at all",
+            "unissued-00000000000000000000000000000000",
+            DECODING_REASON,
+        ),
+        (
+            "a token too short to carry an envelope id",
+            // base64 of the single byte 0x00.
+            "AA==",
+            DECODING_REASON,
+        ),
+        (
+            "a token wrapped under an envelope schema this service never issues",
+            FOREIGN_ENVELOPE_TOKEN,
+            FOREIGN_ENVELOPE_REASON,
+        ),
+        (
+            "a token this service issued, with its tail altered",
+            altered.as_str(),
+            DECRYPTION_REASON,
+        ),
+    ];
+
+    for (operation, method, uri, body) in &listings {
+        for (case, token, reason) in &tokens {
+            let separator = if uri.contains('?') { '&' } else { '?' };
+            let uri = format!("{uri}{separator}next-token={}", encode(token));
+            let reply = emulator
+                .call(CREATOR, method, &uri, body.as_ref())
+                .await;
+            let expected = token_exception(operation, reason);
+            assert_eq!(
+                (reply.status, error_shape(&reply), refusal_message(&reply)),
+                (400, "ValidationException", expected.as_str()),
+                "case {operation} / {case:?} ({token}): expected HTTP 400 ValidationException \
+                 {expected:?}, got {} {:?} ({:?})",
+                reply.status,
+                reply.error_type,
+                reply.body
+            );
+        }
+    }
+}
+
+/// RULE: a token this service ISSUED still resumes its listing, and the next page is the
+/// one after the page the token ended — the refusal above is about tokens the service did
+/// not mint, not about pagination.
+///
+/// The rows span the listings whose collections this case can fill: a channel's messages,
+/// its memberships and its app instance's channels.
+#[tokio::test]
+async fn a_next_token_this_service_issued_resumes_its_listing() {
+    let emulator = Emulator::new();
+    let first_channel = emulator
+        .channel("resume-a", "resume-a-token", "RESTRICTED", "PUBLIC")
+        .await;
+    let second_channel = emulator
+        .channel("resume-b", "resume-b-token", "RESTRICTED", "PUBLIC")
+        .await;
+    for member in [MEMBER, OUTSIDER] {
+        let added = emulator
+            .call(
+                CREATOR,
+                "POST",
+                &format!("/channels/{}/memberships", encode(&first_channel)),
+                Some(&json!({ "MemberArn": member, "Type": "DEFAULT" })),
+            )
+            .await;
+        assert_eq!(
+            added.status, 201,
+            "seeding the member {member} must answer 201, got {} {:?}",
+            added.status, added.body
+        );
+    }
+    for index in 0..2 {
+        let sent = emulator
+            .call(
+                CREATOR,
+                "POST",
+                &format!("/channels/{}/messages", encode(&first_channel)),
+                Some(&json!({
+                    "Content": format!("message {index}"),
+                    "Type": "STANDARD",
+                    "Persistence": "PERSISTENT",
+                    "ClientRequestToken": format!("resume-msg-{index}"),
+                })),
+            )
+            .await;
+        assert_eq!(
+            sent.status, 201,
+            "seeding message {index} must answer 201, got {} {:?}",
+            sent.status, sent.body
+        );
+    }
+
+    // (case, the listing's URI, the output member the page arrives in)
+    let rows: Vec<(&str, String, &str)> = vec![
+        (
+            "ListChannels",
+            format!("/channels?app-instance-arn={}", encode(APP_INSTANCE)),
+            "Channels",
+        ),
+        (
+            "ListChannelMemberships",
+            format!("/channels/{}/memberships", encode(&first_channel)),
+            "ChannelMemberships",
+        ),
+        (
+            "ListChannelMessages",
+            format!("/channels/{}/messages", encode(&first_channel)),
+            "ChannelMessages",
+        ),
+    ];
+
+    for (case, uri, member) in &rows {
+        let separator = if uri.contains('?') { '&' } else { '?' };
+        let first = emulator
+            .call(CREATOR, "GET", &format!("{uri}{separator}max-results=1"), None)
+            .await;
+        assert_eq!(
+            first.status, 200,
+            "case {case:?}: the first page must answer 200, got {} {:?}",
+            first.status, first.body
+        );
+        let page = first.body[member]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a {member} list, got {:?}", first.body));
+        assert_eq!(
+            page.len(),
+            1,
+            "case {case:?}: expected one entry per page, got {page:?}"
+        );
+        let token = first
+            .body
+            .get("NextToken")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected a NextToken with more to come, got {:?}", first.body)
+            })
+            .to_string();
+        let second = emulator
+            .call(
+                CREATOR,
+                "GET",
+                &format!(
+                    "{uri}{separator}max-results=1&next-token={}",
+                    encode(&token)
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            second.status, 200,
+            "case {case:?}: the page a token this service issued names must answer 200, got {} {:?}",
+            second.status, second.body
+        );
+        let next_page = second.body[member]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a {member} list, got {:?}", second.body));
+        assert_eq!(
+            next_page.len(),
+            1,
+            "case {case:?}: expected one entry on the resumed page, got {next_page:?}"
+        );
+        assert_ne!(
+            next_page, page,
+            "case {case:?}: the resumed page must be the one AFTER the first, got {next_page:?}"
+        );
+    }
+    // The second channel is what gave `ListChannels` a second page to resume onto.
+    assert!(
+        !second_channel.is_empty(),
+        "the second channel must have been created"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The AppInstanceArn an operation is read against
+// ---------------------------------------------------------------------------
+
+/// RULE: a member documented as the ARN of an App Instance has to NAME one — an
+/// `arn:<partition>:chime:<region>:<account>:app-instance/<id>` — and an ARN that
+/// satisfies `ChimeArn`'s modelled pattern while naming anything else is refused with the
+/// modelled `BadRequestException` (HTTP 400) and the fixed sentence the service words that
+/// refusal with, instead of being answered about a scope that does not exist.
+///
+/// The rows span the ways such an ARN misses: another vendor's namespace, no resource type
+/// at all, the app-instance type with no id, and a resource UNDER an app instance (a
+/// channel of this service, an identity of the family's). The last row is the ARN of a
+/// real app instance, which every operation serves — so the refusal is a decision and not
+/// a blanket answer.
+#[tokio::test]
+async fn an_app_instance_arn_that_names_no_app_instance_is_refused() {
+    let emulator = Emulator::new();
+    let channel = emulator
+        .channel("owned", "owned-token", "RESTRICTED", "PUBLIC")
+        .await;
+
+    // (case, the AppInstanceArn the request carries)
+    let refused: Vec<(&str, String)> = vec![
+        (
+            "an ARN with no resource type at all",
+            "arn:aws:chime:x:y:z".to_string(),
+        ),
+        (
+            "another vendor's namespace",
+            "arn:aws:sqs:us-east-1:111122223333:app-instance/ai1".to_string(),
+        ),
+        (
+            "the app-instance type with no id",
+            "arn:aws:chime:us-east-1:111122223333:app-instance".to_string(),
+        ),
+        (
+            "the app-instance type with an empty id",
+            "arn:aws:chime:us-east-1:111122223333:app-instance/".to_string(),
+        ),
+        (
+            "a channel of this service, not its app instance",
+            channel.clone(),
+        ),
+        (
+            "an identity of the family, not its app instance",
+            format!("{APP_INSTANCE}/user/alice"),
+        ),
+    ];
+
+    for (index, (case, app_instance_arn)) in refused.iter().enumerate() {
+        // (operation, method, uri, body)
+        let requests: Vec<(&str, &str, String, Option<Value>)> = vec![
+            (
+                "ListChannels",
+                "GET",
+                format!("/channels?app-instance-arn={}", encode(app_instance_arn)),
+                None,
+            ),
+            (
+                "ListChannelFlows",
+                "GET",
+                format!("/channel-flows?app-instance-arn={}", encode(app_instance_arn)),
+                None,
+            ),
+            (
+                "CreateChannel",
+                "POST",
+                "/channels".to_string(),
+                Some(json!({
+                    "AppInstanceArn": app_instance_arn,
+                    "Name": "no-owner",
+                    "ClientRequestToken": format!("no-owner-{index}"),
+                })),
+            ),
+            (
+                "CreateChannelFlow",
+                "POST",
+                "/channel-flows".to_string(),
+                Some(json!({
+                    "AppInstanceArn": app_instance_arn,
+                    "Name": "no-owner-flow",
+                    "ClientRequestToken": format!("no-owner-flow-{index}"),
+                    "Processors": [{
+                        "Name": "processor-1",
+                        "ExecutionOrder": 1,
+                        "FallbackAction": "ABORT",
+                        "Configuration": {
+                            "Lambda": {
+                                "ResourceArn": "arn:aws:lambda:us-east-1:111122223333:function:redact",
+                                "InvocationType": "ASYNC",
+                            },
+                        },
+                    }],
+                })),
+            ),
+        ];
+        for (operation, method, uri, body) in &requests {
+            let reply = emulator.call(CREATOR, method, uri, body.as_ref()).await;
+            assert_eq!(
+                (
+                    reply.status,
+                    reply.error_code(),
+                    refusal_message(&reply)
+                ),
+                (400, "BadRequestException", UNRESOLVABLE_APP_INSTANCE),
+                "case {operation} / {case:?} ({app_instance_arn}): expected HTTP 400 \
+                 BadRequestException {UNRESOLVABLE_APP_INSTANCE:?}, got {} {:?}",
+                reply.status,
+                reply.body
+            );
+        }
+    }
+
+    // A refused create left nothing behind, and the app instance that DOES exist is still
+    // served: its one channel is listed.
+    let listed = emulator
+        .call(
+            CREATOR,
+            "GET",
+            &format!("/channels?app-instance-arn={}", encode(APP_INSTANCE)),
+            None,
+        )
+        .await;
+    let names: Vec<&str> = listed.body["Channels"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected a Channels list, got {:?}", listed.body))
+        .iter()
+        .filter_map(|summary| summary["Name"].as_str())
+        .collect();
+    assert_eq!(
+        (listed.status, names),
+        (200, vec!["owned"]),
+        "case \"the app instance that exists\": expected its one channel, got {} {:?}",
+        listed.status,
+        listed.body
+    );
 }

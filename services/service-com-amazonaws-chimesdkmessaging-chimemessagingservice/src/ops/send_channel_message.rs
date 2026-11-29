@@ -11,6 +11,12 @@
 //!
 //! Sending is a member's action, and a member the channel banned cannot send.
 //!
+//! `Content` carries the service's published size ceiling per message `Type`, counted in
+//! UTF-8 BYTES — `crate::state::MAX_CONTROL_MESSAGE_CONTENT_BYTES` for a CONTROL message
+//! and `crate::state::MAX_STANDARD_MESSAGE_CONTENT_BYTES` for a STANDARD one — and a body
+//! past its ceiling is refused with the modelled `BadRequestException` and that ceiling's
+//! own sentence, before anything is stored.
+//!
 //! `Content` is modelled with no maximum length, and neither `MessageAttributes` nor its
 //! `StringValues` carries a modelled length, so a message larger than
 //! `crate::state::MAX_MESSAGE_BYTES`, or carrying more than
@@ -226,6 +232,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(format!(
                 "SubChannelId {sub_channel_id:?} is not supported: this emulator does not serve elastic channels"
             )));
+        }
+        // `Content` carries a size ceiling per message TYPE, counted in UTF-8 bytes: a
+        // control message is a small signalling payload and a standard message a body, and
+        // a request over its type's ceiling is refused with the sentence that ceiling owns
+        // — before anything is written, so an over-sized body never enters channel
+        // history. The ceiling itself is the service's published quota rather than a
+        // modelled length (`Content` is modelled with a minimum only).
+        if let Some(refusal) = crate::state::content_size_refusal(&input.r#type, &input.content) {
+            return Err(bad_request(refusal.to_string()));
         }
         // `Content` carries no modelled maximum, and neither `MessageAttributes` nor its
         // `StringValues` carries a modelled length, so this emulator caps what it will

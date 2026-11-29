@@ -59,20 +59,28 @@ pub const MAX_CREATE_CHANNEL_IDEMPOTENCY_RECORDS: usize = 4096;
 /// usual one — so the shared directory's default bound is this service's bound too.
 pub const MAX_TAGS_PER_RESOURCE: usize = ::service_common::chime_tags::MAX_TAGS_PER_RESOURCE;
 
-/// What the service states when a `ChannelFlowArn` names no channel flow it holds.
+/// What the service states when an ARN cannot be resolved to the APP INSTANCE it is read
+/// against.
 ///
-/// A `ChannelFlowArn` is an app instance's ARN extended by `/channel-flow/<id>`
-/// (`CreateChannelFlow` derives it that way), so an ARN this service holds no channel flow
-/// for names an app instance scope it cannot resolve for the caller. The REQUIREMENT for
-/// that refusal is the modelled `ForbiddenException` — HTTP 403 with `Code` `Forbidden`,
-/// the only terminal client error either of the two operations that read a channel flow by
-/// ARN models for an ARN it cannot resolve (neither lists `NotFoundException`) — and the
-/// sentence is the one Amazon Chime SDK Messaging itself returns for it (observed in the
-/// AWS wire recording this behaviour was implemented against). It names no value from the
-/// request, so it is the same sentence for every caller.
+/// The sentence is one sentence for two readings of the same rule, because an app instance
+/// is the scope every resource of this service hangs off:
 ///
-/// Read by `DescribeChannelFlow` and `DeleteChannelFlow`, so the two sides of one rule
-/// cannot drift.
+/// * an `AppInstanceArn` member that names no app instance at all
+///   ([`names_app_instance`]) — refused with the modelled `BadRequestException` (HTTP 400),
+///   the error every operation that takes one declares for an input it cannot read;
+/// * a `ChannelFlowArn` this service holds no channel flow for, which is an app instance's
+///   ARN extended by `/channel-flow/<id>` (`CreateChannelFlow` derives it that way) and so
+///   names an app instance scope it cannot resolve for the caller — refused with the
+///   modelled `ForbiddenException` (HTTP 403, `Code` `Forbidden`), the only terminal client
+///   error either of the two operations that read a channel flow by ARN models for an ARN
+///   it cannot resolve (neither lists `NotFoundException`).
+///
+/// The sentence is the one Amazon Chime SDK Messaging itself returns for it (observed in
+/// the AWS wire recordings this behaviour was implemented against). It names no value from
+/// the request, so it is the same sentence for every caller.
+///
+/// Read by `ListChannels`, `ListChannelFlows`, `CreateChannel`, `CreateChannelFlow`,
+/// `DescribeChannelFlow` and `DeleteChannelFlow`, so no two sides of one rule can drift.
 pub const UNRESOLVABLE_APP_INSTANCE: &str =
     "An invalid App Instance ARN was supplied for the input parameter.";
 
@@ -174,6 +182,23 @@ pub const MAX_MESSAGE_ATTRIBUTES: usize = 64;
 /// the same refusal as [`MAX_MESSAGE_ATTRIBUTES`].
 pub const MAX_MESSAGE_ATTRIBUTE_VALUES: usize = 64;
 
+/// How many UTF-8 BYTES of `Content` a message of `ChannelMessageType` `CONTROL` carries.
+///
+/// Amazon Chime SDK Messaging publishes a size ceiling per message type — a control
+/// message is a tiny signalling payload, a channel message a body — and measures it in
+/// bytes of the encoded content rather than in characters, so one multi-byte character
+/// costs as much as the bytes it encodes to. `Content` itself is modelled with a MINIMUM
+/// only (`NonEmptyContent`, `len 1..`,
+/// `smithy_query(query="shape", shape="NonEmptyContent")`), so the ceiling is the
+/// service's documented quota rather than a modelled constraint, and a body exactly AT it
+/// is accepted. [`content_limit_exceeded`] is the refusal.
+pub const MAX_CONTROL_MESSAGE_CONTENT_BYTES: usize = 30;
+
+/// How many UTF-8 BYTES of `Content` a message of `ChannelMessageType` `STANDARD`
+/// carries — the documented 4 KiB body, counted the same way as
+/// [`MAX_CONTROL_MESSAGE_CONTENT_BYTES`].
+pub const MAX_STANDARD_MESSAGE_CONTENT_BYTES: usize = 4096;
+
 /// What one element of a stored collection costs beyond its own bytes: the `String` /
 /// `Target` header the element itself occupies. Counting it is what keeps a request of
 /// many EMPTY elements from being accounted at zero and so escaping the retention
@@ -228,6 +253,47 @@ pub fn message_bytes(
         + target_bytes
 }
 
+/// The `Message` a `CONTROL` message whose `Content` is past
+/// [`MAX_CONTROL_MESSAGE_CONTENT_BYTES`] is refused with, beside the modelled
+/// `BadRequestException`.
+///
+/// The whole sentence is fixed text — it names neither the limit nor the size of the body
+/// that broke it — so it is the same sentence for every caller, and it is the one Amazon
+/// Chime SDK Messaging itself answers for a control message over its ceiling (observed in
+/// the AWS wire recordings this behaviour was implemented against).
+pub const CONTROL_MESSAGE_TOO_LARGE_MESSAGE: &str = "Control Messages size limit exceeded.";
+
+/// The `Message` a `STANDARD` message whose `Content` is past
+/// [`MAX_STANDARD_MESSAGE_CONTENT_BYTES`] is refused with — fixed text for the same reason
+/// as [`CONTROL_MESSAGE_TOO_LARGE_MESSAGE`], naming the channel-message ceiling instead.
+pub const CHANNEL_MESSAGE_TOO_LARGE_MESSAGE: &str = "Channel Messages size limit exceeded.";
+
+/// The sentence `content` is refused with for a message of `message_type`, or `None` when
+/// the content is inside that type's ceiling.
+///
+/// `str::len` is the count the ceiling is stated in: the number of UTF-8 BYTES the content
+/// encodes to, so a body short in characters and long in bytes is over the limit. A
+/// `message_type` outside the modelled `ChannelMessageType` catalog carries no ceiling
+/// here — the catalog check refuses it first.
+///
+/// One function so every operation that stores a message's content — the send and the
+/// edit — holds it to the same ceiling.
+#[must_use]
+pub fn content_size_refusal(message_type: &str, content: &str) -> Option<&'static str> {
+    let (limit, refusal) = match message_type {
+        "CONTROL" => (
+            MAX_CONTROL_MESSAGE_CONTENT_BYTES,
+            CONTROL_MESSAGE_TOO_LARGE_MESSAGE,
+        ),
+        "STANDARD" => (
+            MAX_STANDARD_MESSAGE_CONTENT_BYTES,
+            CHANNEL_MESSAGE_TOO_LARGE_MESSAGE,
+        ),
+        _ => return None,
+    };
+    (content.len() > limit).then_some(refusal)
+}
+
 /// Per-service state for com-amazonaws-chimesdkmessaging-chimemessagingservice. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsChimesdkmessagingChimemessagingserviceState {
@@ -256,6 +322,14 @@ pub struct ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     create_channel_flow_idempotency: IdempotencyLedger,
     /// Draws [`Self::id_digest`], so two ids minted in the same nanosecond differ.
     id_counter: u64,
+    /// The secret every `NextToken` this store issues is sealed under
+    /// ([`encode_next_token`]): drawn from the system's randomness when the store is
+    /// created, held only in memory, never derived from a request and never reported.
+    ///
+    /// A continuation token carries its position INSIDE it — no page is kept on the side
+    /// to look up — so the authenticator over that position is what tells a token this
+    /// store issued from one a caller assembled.
+    page_token_key: ::service_common::page_tokens::PageTokenKey,
 }
 
 /// What the FIRST request carrying an `@idempotencyToken` produced, so a replay of it
@@ -294,6 +368,16 @@ impl IdempotencyLedger {
 }
 
 impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
+    /// The key this store's `NextToken`s are sealed under, for a listing that is about to
+    /// issue one or read one back ([`encode_next_token`], [`decode_next_token`]).
+    ///
+    /// `Copy`, so a read takes the key off the store and goes on to borrow the records it
+    /// is about to report in the same call.
+    #[must_use]
+    pub fn page_token_key(&self) -> ::service_common::page_tokens::PageTokenKey {
+        self.page_token_key
+    }
+
     /// Mint the id segment of an ARN this service derives for a resource it creates: a
     /// channel id or a channel flow id.
     ///
@@ -458,6 +542,36 @@ impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
         )
     }
 }
+
+/// Whether `arn` names an APP INSTANCE — the owner every resource of this service hangs
+/// off, and the scope an `AppInstanceArn` member addresses.
+///
+/// An app instance is one resource type of the Chime SDK family:
+/// `arn:<partition>:chime:<region>:<account>:app-instance/<id>`, which is exactly what
+/// Chime SDK Identity's `CreateAppInstance` mints. So an ARN that satisfies `ChimeArn`'s
+/// modelled pattern but carries another vendor, another resource type, or a longer
+/// resource path (an app instance's own channel, user or bot) names no app instance, and a
+/// member documented as the ARN of an app instance cannot be resolved to one: the request
+/// is refused on its input ([`UNRESOLVABLE_APP_INSTANCE`]) rather than answered about a
+/// scope that does not exist.
+///
+/// The vendor and the resource field are read through the workspace's one ARN parse
+/// ([`::service_common::arn`]), so this service and its family read an ARN the same way.
+#[must_use]
+pub fn names_app_instance(arn: &str) -> bool {
+    if ::service_common::arn::vendor(arn) != Some(ARN_SERVICE) {
+        return false;
+    }
+    let Some(resource) = ::service_common::arn::resource(arn) else {
+        return false;
+    };
+    let tokens: Vec<&str> = resource.split('/').collect();
+    matches!(tokens.as_slice(), ["app-instance", id] if !id.is_empty())
+}
+
+/// The ARN vendor field (`aws.api#service$arnNamespace`) every resource of the Amazon
+/// Chime SDK family carries.
+const ARN_SERVICE: &str = "chime";
 
 /// Whether `arn` names a resource THIS service mints, so that this service's store is
 /// what says whether it exists.
@@ -1006,6 +1120,37 @@ pub const CHANNEL_FLOW_STILL_ASSOCIATED_MESSAGE: &str =
 pub const CHANNEL_FLOW_NOT_ASSOCIATED_MESSAGE: &str =
     "Channel flow provided in the request is not associated with the channel.";
 
+/// Why a `NextToken` yielded no cursor — the REASON the refusal below names.
+///
+/// A continuation token is a wrapped payload: it is decoded, the wrapper says which
+/// envelope schema it was written under, and only then is the payload itself unsealed. A
+/// token fails at exactly one of those three steps, and which one it failed at is what the
+/// refusal reports — a function of the token presented, never of the rest of the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextTokenRefusal {
+    /// The token's wrapper could not be decoded at all, so nothing can be read out of it.
+    Decoding,
+    /// The wrapper decoded, and names an envelope schema this service does not issue
+    /// tokens under: the schema number the token itself carries.
+    WrappingSchema(u16),
+    /// The envelope is this service's, but the payload inside it is not one this store
+    /// sealed — a payload assembled by the caller, altered on the way back, or sealed by
+    /// another store.
+    Decryption,
+}
+
+impl NextTokenRefusal {
+    /// The reason clause [`pagination_token_exception`] states for this failure.
+    #[must_use]
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Decoding => "decoding error; possible tampering detected".to_string(),
+            Self::WrappingSchema(schema) => format!("invalid payload wrapping schema {schema}"),
+            Self::Decryption => "decryption error".to_string(),
+        }
+    }
+}
+
 /// The `Message` a `NextToken` this service cannot resolve is refused with, beside HTTP 400
 /// `ValidationException`.
 ///
@@ -1013,15 +1158,14 @@ pub const CHANNEL_FLOW_NOT_ASSOCIATED_MESSAGE: &str =
 /// '<OperationName>': <reason>" — the error is framework-level and in no operation's
 /// modelled error set, so the form is the one the AWS wire recordings this was implemented
 /// against carry. The operation is named because the same token means nothing to another
-/// one, and the reason says HOW the token failed to yield a cursor.
-///
-/// A `NextToken` of this service is its own opaque cursor ([`encode_next_token`]) rather
-/// than AWS's wrapped ciphertext, so the one failure it can report is the one AWS reports
-/// for a token whose payload does not come back out of it: a token this service did not
-/// issue, and one that no longer names a position in the view it was issued for, are that
-/// same failure.
-pub fn pagination_token_exception(operation: &str) -> String {
-    format!("Pagination token exception in operation '{operation}': decryption error")
+/// one, and the reason ([`NextTokenRefusal::reason`]) says HOW the token failed to yield a
+/// cursor: a wrapper that does not decode, an envelope schema this service never issues,
+/// or a payload this store did not seal.
+pub fn pagination_token_exception(operation: &str, refusal: &NextTokenRefusal) -> String {
+    format!(
+        "Pagination token exception in operation '{operation}': {}",
+        refusal.reason()
+    )
 }
 
 /// The `Message` a request whose `@idempotencyToken` was already used for a DIFFERENT
@@ -1082,18 +1226,63 @@ pub fn identity_of(identity_arn: &str, names: &IdentityNameDirectory) -> Identit
     }
 }
 
+/// The envelope schema number every `NextToken` this service issues is wrapped under.
+///
+/// The leading two bytes of a decoded token are its envelope id, big-endian, so a reader
+/// knows how to unwrap the payload behind them before touching it; a token wrapped under
+/// any other number is refused as [`NextTokenRefusal::WrappingSchema`] naming the number
+/// the token carried. The value is this emulator's own envelope — not an AWS-published
+/// one — and it is deliberately a low number no text token can begin with, so a value a
+/// caller assembled out of printable characters is reported as the unknown schema it
+/// names rather than as a payload that failed to unseal.
+const NEXT_TOKEN_SCHEMA: u16 = 1;
+
+/// How many bytes the envelope id occupies at the front of a decoded token.
+const NEXT_TOKEN_SCHEMA_BYTES: usize = 2;
+
 /// Encode a pagination cursor as an opaque `NextToken`.
 ///
-/// Hex keeps the token opaque (a caller cannot read a resource id out of it) while
-/// staying inside `NextToken`'s `.*` pattern and 2048-character bound.
-pub fn encode_next_token(cursor: &str) -> String {
-    hex::encode(cursor.as_bytes())
+/// The token is the envelope id ([`NEXT_TOKEN_SCHEMA`]) followed by the cursor SEALED
+/// under the store's own key — the workspace's one authenticated page-token payload
+/// ([`::service_common::page_tokens::PageTokenKey::mint`]), whose secret is drawn from the
+/// system's randomness, never leaves the process and is never reported — and the whole
+/// thing rendered base64, which is the form a continuation token of this service arrives
+/// in and stays inside `NextToken`'s `.*` pattern and its 2048-character bound.
+///
+/// Sealing it is what makes a token one this service ISSUED: no caller can produce the
+/// authenticator for a position of its own, so a listing is never resumed at a page it
+/// never handed out.
+pub fn encode_next_token(key: ::service_common::page_tokens::PageTokenKey, cursor: &str) -> String {
+    let mut wrapped = NEXT_TOKEN_SCHEMA.to_be_bytes().to_vec();
+    wrapped.extend_from_slice(&key.mint(cursor));
+    ::aws_smithy_types::base64::encode(wrapped)
 }
 
-/// The cursor inside a `NextToken`, or `None` when the token was not one this
-/// service issued.
-pub fn decode_next_token(token: &str) -> Option<String> {
-    String::from_utf8(hex::decode(token).ok()?).ok()
+/// The cursor inside a `NextToken`, or WHY the token yielded none.
+///
+/// The three failures are the three steps of unwrapping it, and each is reported as its
+/// own [`NextTokenRefusal`]: a value that does not decode as base64 (or is too short to
+/// carry an envelope id), a value wrapped under an envelope schema this service does not
+/// issue, and a payload this store's key did not seal — which is what an issued token
+/// altered on the way back comes out as.
+pub fn decode_next_token(
+    key: ::service_common::page_tokens::PageTokenKey,
+    token: &str,
+) -> Result<String, NextTokenRefusal> {
+    let wrapped =
+        ::aws_smithy_types::base64::decode(token).map_err(|_| NextTokenRefusal::Decoding)?;
+    // A value too short to carry an envelope id cannot be unwrapped at all, which is the
+    // same failure as one that does not decode.
+    let (envelope, payload) = wrapped
+        .split_at_checked(NEXT_TOKEN_SCHEMA_BYTES)
+        .ok_or(NextTokenRefusal::Decoding)?;
+    let envelope: [u8; NEXT_TOKEN_SCHEMA_BYTES] =
+        envelope.try_into().map_err(|_| NextTokenRefusal::Decoding)?;
+    let schema = u16::from_be_bytes(envelope);
+    if schema != NEXT_TOKEN_SCHEMA {
+        return Err(NextTokenRefusal::WrappingSchema(schema));
+    }
+    key.cursor_of(payload).ok_or(NextTokenRefusal::Decryption)
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
