@@ -7,8 +7,8 @@
 //! the one request that exposed the defect: the status and "Detailed information about the
 //! status of the schema creation operation" are the two members of one report, so every
 //! status this call reports comes with the non-empty detail of that state — the state an
-//! API no creation has ever run for is in included, which carries the detail of having had
-//! no creation performed and not a missing member.
+//! API no creation has ever run for is in included, which carries the detail of having no
+//! creation ongoing in THAT API and not a missing member.
 //!
 //! The table's rows differ along what the rule generalises over: whether a creation ran at
 //! all, the `apiType` of the API read, how many types the submitted document declares,
@@ -18,10 +18,9 @@
 //! was in fact reached and detailed.
 //!
 //! Beside the table, two further properties of the same rule: the detail of the state no
-//! creation applies to interpolates nothing of the API that reports it (two APIs of
-//! different `apiType` report the identical sentence), and it is left behind for good once
-//! a creation has run — the detail FOLLOWS the state rather than being one sentence for
-//! everything.
+//! creation applies to names the API it was asked about (two APIs of different `apiType`
+//! report their own id and so differ), and it is left behind for good once a creation has
+//! run — the detail FOLLOWS the state rather than being one sentence for everything.
 //!
 //! The harness is the schema suites' own — the router the production emulator mounts,
 //! `create_api`, `start_creation`/`creation_status`, the poll that waits for the creation
@@ -159,17 +158,20 @@ async fn every_reported_schema_status_comes_with_the_detail_of_that_state() {
         // creation applies to where none ever ran.
         let first = creation_status(&router, &api.id).await;
         let (status, detail) = reported(&first, row.label);
-        let owed = if row.definition.is_some() {
-            (state::SCHEMA_PROCESSING, state::SCHEMA_PROCESSING_DETAIL)
+        let owed: (&str, String) = if row.definition.is_some() {
+            (
+                state::SCHEMA_PROCESSING,
+                state::SCHEMA_PROCESSING_DETAIL.to_string(),
+            )
         } else {
             (
                 state::SCHEMA_NOT_APPLICABLE,
-                state::SCHEMA_NOT_APPLICABLE_DETAIL,
+                state::schema_not_applicable_detail(&api.id),
             )
         };
         assert_eq!(
             (status.as_str(), detail.as_str()),
-            owed,
+            (owed.0, owed.1.as_str()),
             "case {:?}: expected the state before the clock settles anything to be reported as \
              {owed:?}, got {:?}",
             row.label,
@@ -210,7 +212,7 @@ async fn every_reported_schema_status_comes_with_the_detail_of_that_state() {
         if row.definition.is_some() {
             assert!(
                 detail != state::SCHEMA_PROCESSING_DETAIL
-                    && detail != state::SCHEMA_NOT_APPLICABLE_DETAIL,
+                    && detail != state::schema_not_applicable_detail(api_id),
                 "case {:?}: expected the performed creation to detail its own outcome, got \
                  {detail:?}",
                 row.label
@@ -218,7 +220,7 @@ async fn every_reported_schema_status_comes_with_the_detail_of_that_state() {
         } else {
             assert_eq!(
                 detail,
-                state::SCHEMA_NOT_APPLICABLE_DETAIL,
+                state::schema_not_applicable_detail(api_id),
                 "case {:?}: expected the detail of the state no creation applies to, got {:?}",
                 row.label,
                 settled.body
@@ -265,13 +267,14 @@ async fn every_reported_schema_status_comes_with_the_detail_of_that_state() {
 }
 
 #[tokio::test]
-async fn the_detail_of_a_state_no_creation_applies_to_names_no_api_and_is_left_behind() {
+async fn the_detail_of_a_state_no_creation_applies_to_names_the_api_and_is_left_behind() {
     let router = router();
 
-    // It reports the state, not the API: two APIs that differ in name and in `apiType`
-    // report the identical sentence, so nothing of the API is interpolated into it.
+    // It reports the API it was asked about: two APIs that differ in name and in `apiType`
+    // are each detailed with their OWN id, so the sentence varies with the API read.
     let graphql = create_api(&router, "detail-no-creation-graphql", state::GRAPHQL_API_TYPE).await;
     let merged = create_api(&router, "detail-no-creation-merged", state::MERGED_API_TYPE).await;
+    let mut details: Vec<String> = Vec::new();
     for (case, api_id) in [("a GraphQL API", &graphql.id), ("a Merged API", &merged.id)] {
         let answer = creation_status(&router, api_id).await;
         let (status, detail) = reported(&answer, case);
@@ -279,16 +282,23 @@ async fn the_detail_of_a_state_no_creation_applies_to_names_no_api_and_is_left_b
             (status.as_str(), detail.as_str()),
             (
                 state::SCHEMA_NOT_APPLICABLE,
-                state::SCHEMA_NOT_APPLICABLE_DETAIL
+                state::schema_not_applicable_detail(api_id).as_str()
             ),
             "case {case:?}: expected the state no creation applies to and its detail, got {:?}",
             answer.body
         );
         assert!(
-            !detail.contains(api_id),
-            "case {case:?}: expected a detail that names no API, got {detail:?}"
+            detail.contains(api_id.as_str()),
+            "case {case:?}: expected a detail that names the API {api_id:?}, got {detail:?}"
         );
+        details.push(detail);
     }
+    assert_ne!(
+        details.first(),
+        details.last(),
+        "case two APIs with no creation: expected each to be detailed with its own id, got \
+         {details:?}"
+    );
 
     // Once a creation has run, that detail is gone for good: the sentence follows the
     // state, so every later read details the creation instead.
@@ -323,9 +333,13 @@ async fn the_detail_of_a_state_no_creation_applies_to_names_no_api_and_is_left_b
     );
     assert_ne!(
         detail,
-        state::SCHEMA_NOT_APPLICABLE_DETAIL,
+        state::schema_not_applicable_detail(&graphql.id),
         "case the performed creation: expected the creation's own detail, got the one of the state \
          no creation applies to"
+    );
+    assert!(
+        !detail.starts_with(state::SCHEMA_NOT_APPLICABLE_DETAIL_PREFIX),
+        "case the performed creation: expected the creation's own detail, got {detail:?}"
     );
 
     // The API that had no creation is untouched by the one that ran next door: its own
@@ -336,7 +350,7 @@ async fn the_detail_of_a_state_no_creation_applies_to_names_no_api_and_is_left_b
         (status.as_str(), detail.as_str()),
         (
             state::SCHEMA_NOT_APPLICABLE,
-            state::SCHEMA_NOT_APPLICABLE_DETAIL
+            state::schema_not_applicable_detail(&merged.id).as_str()
         ),
         "case the API beside it: expected its own state and detail, got {:?}",
         untouched.body

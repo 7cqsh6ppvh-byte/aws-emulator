@@ -211,7 +211,7 @@ async fn polling_the_creation_status_reports_the_stored_state_and_changes_nothin
         } else {
             assert_eq!(
                 detail,
-                Some(state::SCHEMA_NOT_APPLICABLE_DETAIL),
+                Some(state::schema_not_applicable_detail(api_id).as_str()),
                 "case {:?}: expected the detail of the state no creation applies to, got {:?}",
                 row.label,
                 settled.body

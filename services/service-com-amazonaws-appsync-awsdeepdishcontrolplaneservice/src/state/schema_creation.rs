@@ -57,21 +57,31 @@ pub const SCHEMA_NOT_APPLICABLE: &str = "NOT_APPLICABLE";
 pub const SCHEMA_PROCESSING_DETAIL: &str =
     "The schema creation is scheduled and has not been performed yet.";
 
-/// The `details` that goes with [`SCHEMA_NOT_APPLICABLE`].
+/// The FIXED text of the `details` that goes with [`SCHEMA_NOT_APPLICABLE`]: the id of the
+/// API the report was asked about follows it ([`schema_not_applicable_detail`]).
+///
+/// RECORDED behaviour supplies this sentence, and it reports the ABSENCE of a creation in
+/// flight — that no schema creation is ongoing in the API — rather than claiming none has
+/// ever been performed for it, a claim the service does not make.
+pub const SCHEMA_NOT_APPLICABLE_DETAIL_PREFIX: &str =
+    "No schema creation is ongoing in GraphQL API ";
+
+/// The `details` that goes with [`SCHEMA_NOT_APPLICABLE`], for the API `api_id`.
 ///
 /// `GetSchemaCreationStatus` reports "Detailed information about the status of the schema
 /// creation operation" BESIDE the status, for every state that status can be in: the state
 /// an API no creation has ever run for is in is detailed too rather than answered with the
-/// member missing, and what there is to detail about it is that no creation has been
-/// performed for the API — so a client that reads the detail beside the status is told why
-/// none of the creation states applies instead of finding nothing there.
+/// member missing, and what there is to detail about it is that no creation is ongoing in
+/// THAT API — so a client that reads the detail beside the status is told which API has no
+/// schema-creation activity instead of finding nothing there, or a sentence that holds for
+/// every API alike.
 ///
-/// A CHOSEN wording, as [`SCHEMA_PROCESSING_DETAIL`] is: the model documents what the
-/// member carries and not its text, and the sentence recorded behaviour supplies is known
-/// only for the terminal states ([`schema_success_detail`] and
-/// [`super::SchemaDocumentError::detail`]). It interpolates nothing of the request,
-/// because an API no creation has run for has no creation of its own to report.
-pub const SCHEMA_NOT_APPLICABLE_DETAIL: &str = "No schema creation has been performed for this API.";
+/// The API id is the one variable part, and it is the API the call addressed: the report is
+/// about one API's schema, so the detail names it rather than being a constant
+/// ([`SCHEMA_NOT_APPLICABLE_DETAIL_PREFIX`] is all of it that is fixed).
+pub fn schema_not_applicable_detail(api_id: &str) -> String {
+    format!("{SCHEMA_NOT_APPLICABLE_DETAIL_PREFIX}{api_id}")
+}
 
 /// The `details` that goes with [`SCHEMA_SUCCESS`], for a creation whose document states
 /// `definitions` definitions.
@@ -248,14 +258,15 @@ impl GraphqlApiRecord {
     ///
     /// BOTH are reported for every state: the detail is what the status it goes with
     /// means, so an API no schema creation has ever run for — which is in
-    /// [`SCHEMA_NOT_APPLICABLE`] — carries [`SCHEMA_NOT_APPLICABLE_DETAIL`] rather than
-    /// leaving the member out, and a creation that ran carries the detail IT stored.
+    /// [`SCHEMA_NOT_APPLICABLE`] — carries the detail of having no creation ongoing in it,
+    /// named by its own id ([`schema_not_applicable_detail`]), rather than leaving the
+    /// member out, and a creation that ran carries the detail IT stored.
     pub fn schema_creation_status(&self) -> (String, Option<String>) {
         match self.schema.as_ref() {
             Some(schema) => (schema.status.clone(), Some(schema.details.clone())),
             None => (
                 SCHEMA_NOT_APPLICABLE.to_string(),
-                Some(SCHEMA_NOT_APPLICABLE_DETAIL.to_string()),
+                Some(schema_not_applicable_detail(&self.api_id)),
             ),
         }
     }
