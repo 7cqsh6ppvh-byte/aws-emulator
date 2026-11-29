@@ -1929,7 +1929,7 @@ pub(in crate::state) fn handler_failure_reason(owner: Option<Owner>, refusal: &R
         Some(Owner::Builtin(Provisioner::S3Bucket)) => {
             s3_bucket::handler_message(class, identifier, message)
         }
-        Some(provisioner) => provisioner.handler_message(class, message, &token),
+        Some(provisioner) => provisioner.handler_message(class, &refusal.code, message, &token),
         None => message.to_string(),
     };
     quoted_provider_message(&message, &token, class)

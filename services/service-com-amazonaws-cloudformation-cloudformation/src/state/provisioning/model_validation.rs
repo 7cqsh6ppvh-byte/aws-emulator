@@ -128,6 +128,16 @@ pub(super) const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
         resource_type: super::appsync_domain_names::APPSYNC_DOMAIN_NAME_API_ASSOCIATION,
         required: &["ApiId", "DomainName"],
     },
+    // `AWS::Athena::PreparedStatement` IS a statement prepared for the queries of ONE workgroup:
+    // the statement's own name, the workgroup it belongs to and the SQL it is prepared from are
+    // each published "Required: Yes" and are the members `CreatePreparedStatement` declares
+    // required, and neither name is one CloudFormation generates — the pair IS the resource's
+    // identity ([`crate::state::template::composite_identity_properties`]), so a declaration
+    // missing either half names no statement at all.
+    RequiredProperties {
+        resource_type: super::athena_resources::ATHENA_PREPARED_STATEMENT,
+        required: &["QueryStatement", "StatementName", "WorkGroup"],
+    },
     // `AWS::EC2::SpotFleet` IS one Spot Fleet request, so the configuration that request is
     // made from is published "Required: Yes" and is the member `RequestSpotFleet` declares
     // required; the type declares no name CloudFormation could generate.

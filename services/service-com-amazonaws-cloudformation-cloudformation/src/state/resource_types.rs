@@ -354,6 +354,10 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioning::athena_resources::ATHENA_CAPACITY_RESERVATION,
     "AWS::Athena::DataCatalog",
     "AWS::Athena::NamedQuery",
+    // The statement a stack prepares for the queries of one workgroup, created in Amazon
+    // Athena itself (`crate::state::provisioning::athena_resources`):
+    // `CreatePreparedStatement`.
+    crate::state::provisioning::athena_resources::ATHENA_PREPARED_STATEMENT,
     "AWS::Athena::WorkGroup",
     // Amazon EC2 Auto Scaling
     "AWS::AutoScaling::AutoScalingGroup",

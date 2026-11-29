@@ -292,9 +292,10 @@ impl Owner {
             // A workgroup and a data catalog are both taggable: each type publishes a `Tags`
             // property and its create takes that list, so the resource carries the tags
             // CloudFormation gives it beside its own — less the reserved namespace, which
-            // Athena refuses on every public call that takes a tag list. A SAVED QUERY is not:
-            // it publishes no `Tags` property and `CreateNamedQuery` takes none, so
-            // CloudFormation propagates no tag to one.
+            // Athena refuses on every public call that takes a tag list. A SAVED QUERY and a
+            // PREPARED STATEMENT are not: neither publishes a `Tags` property and neither
+            // `CreateNamedQuery` nor `CreatePreparedStatement` takes a tag list, so
+            // CloudFormation propagates no tag to either.
             Self::Athena(kind) => {
                 athena_resources::create(ctx, region, kind, resource, propagated).await
             }
@@ -556,7 +557,8 @@ impl Owner {
                 service_discovery::readiness(ctx, region, kind, physical_resource_id).await
             }
             // A WORKGROUP exists as its create answers and publishes no status at all, and so
-            // does a SAVED QUERY; a DATA CATALOG publishes one, and Athena creates a federated
+            // do a SAVED QUERY and a PREPARED STATEMENT; a DATA CATALOG publishes one, and
+            // Athena creates a federated
             // catalog asynchronously, so that arm asks ([`athena_resources::readiness`]).
             Self::Athena(kind) => {
                 athena_resources::readiness(ctx, region, kind, physical_resource_id).await
@@ -676,8 +678,9 @@ impl Owner {
                     .await
             }
             // A workgroup's and a data catalog's identity is the NAME the stack created it
-            // under, and a saved query's is the id its own create answered with, and none of
-            // the three publishes a further `Fn::GetAtt` attribute this emulator carries, so
+            // under, a saved query's is the id its own create answered with and a prepared
+            // statement's is the pair that addresses it, and none of them
+            // publishes a further `Fn::GetAtt` attribute this emulator carries, so
             // there is nothing to read once one is up.
             Self::Athena(_) => Ok(BTreeMap::new()),
             // A MediaConvert queue, job template and preset each publish the NAME the stack
@@ -986,7 +989,8 @@ impl Owner {
             // away as they answer, so there is nothing to wait for
             // ([`service_discovery::removal`]).
             Self::ServiceDiscovery(_) => Ok(service_discovery::removal()),
-            // `DeleteWorkGroup`, `DeleteDataCatalog` and `DeleteNamedQuery` each take the
+            // `DeleteWorkGroup`, `DeleteDataCatalog`, `DeleteNamedQuery` and
+            // `DeletePreparedStatement` each take the
             // resource away as they answer, so there is nothing to wait for; a CAPACITY
             // RESERVATION is removed in the two steps Athena requires — cancelled, then
             // deleted — so that arm asks until the account no longer holds it
@@ -1274,7 +1278,9 @@ impl Owner {
                 service_discovery::update(ctx, region, kind, resource, declared).await
             }
             // A workgroup takes what `UpdateWorkGroup` carries and a catalog what
-            // `UpdateDataCatalog` carries, each addressed by the name it was created under; a
+            // `UpdateDataCatalog` carries, each addressed by the name it was created under, and
+            // a prepared statement what `UpdatePreparedStatement` carries, addressed by the pair
+            // that identifies it; a
             // declaration that DROPS a value neither call publishes a way to clear reports the
             // change as not applied, and so does any change to a SAVED QUERY, every property of
             // which is fixed when the query is saved ([`athena_resources::update`]).
@@ -1497,8 +1503,8 @@ impl Owner {
             // at all, so nothing is asked about them.
             Self::ServiceDiscovery(_) => Ok(()),
             // The tags of a workgroup or a data catalog that already exists are reconciled by
-            // no arm here yet ([`Provisioner::retag`]'s own default), and a saved query is not
-            // taggable at all, so nothing is asked about them.
+            // no arm here yet ([`Provisioner::retag`]'s own default), and neither a saved query
+            // nor a prepared statement is taggable at all, so nothing is asked about them.
             Self::Athena(_) => Ok(()),
             // The tags of a MediaConvert queue, job template or preset that already exists are
             // reconciled by no arm here yet ([`Provisioner::retag`]'s own default), so nothing
@@ -1988,7 +1994,18 @@ impl Owner {
     /// How this type's provider words a refusal it classified — see
     /// [`Provisioner::handler_message`](super::provisioner::Provisioner::handler_message),
     /// which `token` is the resource request's own token for.
-    pub(super) fn handler_message(self, class: &str, message: &str, token: &str) -> String {
+    ///
+    /// `code` is the error code the refusal carries, for an arm whose wording applies only to
+    /// the refusals the OWNING SERVICE answered: a provider that raised a refusal itself, before
+    /// it called anything, reports its own sentence rather than that wording
+    /// ([`athena_resources::handler_message`]).
+    pub(super) fn handler_message(
+        self,
+        class: &str,
+        code: &str,
+        message: &str,
+        token: &str,
+    ) -> String {
         match self {
             Self::Builtin(provisioner) => provisioner.handler_message(class, message, token),
             // AWS IAM's resource provider reports the service's own message as it came.
@@ -2088,8 +2105,10 @@ impl Owner {
             Self::AppSyncEventOrMergedApi(_) => message.to_string(),
             // And so does AWS Cloud Map's.
             Self::ServiceDiscovery(_) => message.to_string(),
-            // And so does Amazon Athena's.
-            Self::Athena(_) => message.to_string(),
+            // And so does Amazon Athena's — except the PREPARED STATEMENT's for a refusal that
+            // service itself answered, which its handler maps none of and re-raises as the
+            // plugin's general-service exception ([`athena_resources::handler_message`]).
+            Self::Athena(kind) => athena_resources::handler_message(kind, code, message),
             // And so does AWS Elemental MediaConvert's.
             Self::MediaConvert(_) => message.to_string(),
             // And so does AWS Systems Manager's patch-baseline provider.
@@ -2205,6 +2224,12 @@ impl Owner {
             Self::CloudFrontResource(_) => {
                 cloudfront_resources::handler_error_class(code, classified)
             }
+            // Amazon Athena's PREPARED-STATEMENT provider maps none of that service's own
+            // exceptions, so a refusal AMAZON ATHENA answered is reported under the class for a
+            // service that failed ([`athena_resources::handler_error_class`]); a refusal the
+            // provider raised itself, and every other type here, reports the class the error
+            // code itself falls in.
+            Self::Athena(kind) => athena_resources::handler_error_class(kind, code, classified),
             // Every other provider here reports the class the error code itself falls in.
             _ => classified,
         }

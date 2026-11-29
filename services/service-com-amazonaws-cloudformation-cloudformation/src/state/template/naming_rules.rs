@@ -1044,6 +1044,18 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         crate::state::provisioner::access_analyzer::ACCESSANALYZER_ARCHIVE_RULE => {
             Some(crate::state::provisioner::access_analyzer::RULE_NAME_PROPERTY)
         }
+        // Amazon Athena's `CreatePreparedStatement` takes the statement's own name as its
+        // `StatementName` member — the name every call of that service on a prepared statement
+        // addresses it by, together with the workgroup that holds it — so
+        // `AWS::Athena::PreparedStatement` publishes `StatementName`, where the type's last
+        // segment is `PreparedStatement`: neither `PreparedStatementName` nor `Name` finds it,
+        // and a generated `<stack>-<logical id>-<unique id>` would name no statement that
+        // service holds. That name identifies the statement only WITHIN its workgroup
+        // ([`super::name_scope_properties`]), and the pair of the two IS the resource's identity
+        // ([`super::composite_identity_properties`]).
+        crate::state::provisioning::athena_resources::ATHENA_PREPARED_STATEMENT => {
+            Some("StatementName")
+        }
         "AWS::BedrockAgentCore::Runtime" => Some("AgentRuntimeName"),
         // Amazon Bedrock Data Automation's `CreateDataAutomationProject` takes a `projectName`
         // and `CreateDataAutomationLibrary` a `libraryName`, so each type takes `ProjectName` /

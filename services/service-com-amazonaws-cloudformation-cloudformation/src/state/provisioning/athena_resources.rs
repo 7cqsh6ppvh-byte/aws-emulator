@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `AWS::Athena::WorkGroup`, `AWS::Athena::DataCatalog`, `AWS::Athena::NamedQuery` and
-//! `AWS::Athena::CapacityReservation`: the
+//! `AWS::Athena::WorkGroup`, `AWS::Athena::DataCatalog`, `AWS::Athena::NamedQuery`,
+//! `AWS::Athena::PreparedStatement` and `AWS::Athena::CapacityReservation`: the
 //! workgroup a stack declares queries run in, the data catalog they are routed through, the
-//! query a stack saves in that workgroup, and the capacity it reserves for them to run on,
+//! query a stack saves in that workgroup, the statement it prepares for queries in that
+//! workgroup, and the capacity it reserves for them to run on,
 //! created in Amazon Athena itself.
 //!
 //! This is the per-type half of provisioning for two resource types, the half
@@ -70,6 +71,18 @@
 //! removal is reported finished only once the reservation has left the account
 //! ([`removal`]).
 //!
+//! `AWS::Athena::PreparedStatement`'s properties are `CreatePreparedStatement`'s own members
+//! under the same names ([`PREPARED_STATEMENT_PROPERTIES`]): `Description`, `QueryStatement`,
+//! the `StatementName` the statement is prepared under and the `WorkGroup` it belongs to. Its
+//! identity is neither of those names alone but the PAIR of them — `CreatePreparedStatement`,
+//! `GetPreparedStatement`, `UpdatePreparedStatement` and `DeletePreparedStatement` each take
+//! both to address one statement, and two workgroups may each hold a statement under one name
+//! — which is this type's composite primary identifier
+//! ([`crate::state::template::composite_identity_properties`]) and therefore this resource's
+//! physical id ([`statement_address`] reads the pair back out of it). The type publishes no
+//! `Tags` property and that call takes no tag list, so CloudFormation propagates no tag to a
+//! prepared statement.
+//!
 //! A declared property this arm does not apply is REFUSED rather than dropped
 //! ([`refuse_unapplied_properties`]), at the top level and inside the workgroup configuration
 //! alike: a resource reported created with less than its declaration asked for is the shallow
@@ -101,6 +114,12 @@ pub(in crate::state) const ATHENA_NAMED_QUERY: &str = "AWS::Athena::NamedQuery";
 /// name's ARN ([`capacity_reservation_arn`]).
 pub(in crate::state) const ATHENA_CAPACITY_RESERVATION: &str =
     "AWS::Athena::CapacityReservation";
+/// See [`ATHENA_WORK_GROUP`]. A prepared statement is addressed by its own name TOGETHER with
+/// the workgroup that holds it, which is this type's composite primary identifier and so this
+/// resource's physical id ([`statement_address`]); visible to the rest of this service's state
+/// because that identity rule lives beside the other per-type answers
+/// ([`crate::state::template::composite_identity_properties`]).
+pub(in crate::state) const ATHENA_PREPARED_STATEMENT: &str = "AWS::Athena::PreparedStatement";
 
 /// Amazon Athena's signing name, which is what routes the in-process call to its own handlers,
 /// and the service shape an awsJson `X-Amz-Target` names an operation under (that model's
@@ -194,6 +213,8 @@ pub(in crate::state) enum Kind {
     NamedQuery,
     /// `AWS::Athena::CapacityReservation`.
     CapacityReservation,
+    /// `AWS::Athena::PreparedStatement`.
+    PreparedStatement,
 }
 
 /// The kind `resource_type` names, or `None` for a type this module does not own.
@@ -203,6 +224,7 @@ pub(super) fn kind_of(resource_type: &str) -> Option<Kind> {
         ATHENA_DATA_CATALOG => Some(Kind::DataCatalog),
         ATHENA_NAMED_QUERY => Some(Kind::NamedQuery),
         ATHENA_CAPACITY_RESERVATION => Some(Kind::CapacityReservation),
+        ATHENA_PREPARED_STATEMENT => Some(Kind::PreparedStatement),
         _ => None,
     }
 }
@@ -315,6 +337,24 @@ const NAMED_QUERY_PROPERTIES: &[&str] =
 /// type is every property it publishes: the name is a member of the CALL rather than this
 /// resource's identity, so none of them is held back for the identity the create answers with.
 const NAMED_QUERY_CREATE_MEMBERS: &[&str] = NAMED_QUERY_PROPERTIES;
+
+/// Every property `AWS::Athena::PreparedStatement` publishes, which are
+/// `CreatePreparedStatement`'s own members under the same names
+/// (`smithy_query(query="operation",operation="CreatePreparedStatement")`). A declared property
+/// this list does not carry is one no call here applies, and is refused rather than dropped.
+const PREPARED_STATEMENT_PROPERTIES: &[&str] =
+    &["Description", "QueryStatement", "StatementName", "WorkGroup"];
+
+/// The members `CreatePreparedStatement` and `UpdatePreparedStatement` take beside the pair that
+/// identifies the statement: the SQL the statement is prepared from, which both calls declare
+/// required, and the description it carries.
+const PREPARED_STATEMENT_WRITE_MEMBERS: &[&str] = &["Description", "QueryStatement"];
+
+/// The property, and member, carrying the SQL a prepared statement is prepared from.
+const QUERY_STATEMENT: &str = "QueryStatement";
+
+/// The member every Athena call on a prepared statement carries its own name in.
+const STATEMENT_NAME_MEMBER: &str = "StatementName";
 
 /// Every property `AWS::Athena::CapacityReservation` publishes: the `Name` the reservation is
 /// created under (which its `Ref` resolves to the ARN of), the
@@ -466,6 +506,9 @@ pub(super) async fn create(
         Kind::CapacityReservation => {
             create_capacity_reservation(ctx, region, resource, propagated).await
         }
+        // A prepared statement is not taggable either: the type publishes no `Tags` property
+        // and `CreatePreparedStatement` takes no tag list.
+        Kind::PreparedStatement => create_prepared_statement(ctx, region, resource).await,
     }
 }
 
@@ -771,6 +814,88 @@ async fn create_named_query(
     })
 }
 
+/// Prepare the statement an `AWS::Athena::PreparedStatement` declares, in the workgroup its
+/// declaration names.
+///
+/// A prepared statement is NAMED in Athena, inside that workgroup: `GetPreparedStatement`,
+/// `UpdatePreparedStatement` and `DeletePreparedStatement` each address one by the pair, and a
+/// query submitted with `EXECUTE <name>` runs the statement that workgroup holds under it. So a
+/// stack that reported one prepared while nothing prepared it publishes a handle that resolves
+/// to nothing and every query that executes the declared name fails.
+///
+/// `Err` is Athena's own refusal of the create — a workgroup this account does not hold, a name
+/// that workgroup already holds a statement under, a workgroup already holding as many
+/// statements as it can — which is what the resource fails with.
+async fn create_prepared_statement(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<Created, Refusal> {
+    refuse_unapplied_properties(
+        &resource.properties,
+        &resource.resource_type,
+        PREPARED_STATEMENT_PROPERTIES,
+    )?;
+    let mut request = declared_members(&resource.properties, PREPARED_STATEMENT_WRITE_MEMBERS);
+    let (statement_name, work_group) = statement_address(resource)?;
+    request.insert(
+        STATEMENT_NAME_MEMBER.to_string(),
+        Value::String(statement_name),
+    );
+    request.insert(WORK_GROUP_MEMBER.to_string(), Value::String(work_group));
+    call_athena(
+        ctx,
+        region,
+        "CreatePreparedStatement",
+        &Value::Object(request),
+    )
+    .await?;
+    // The statement was prepared under the pair that identifies it, which this resource's
+    // physical id already carries, and the type publishes no `Fn::GetAtt` attribute.
+    Ok(Created::default())
+}
+
+/// The statement's own name and the workgroup that holds it — the pair every Athena call on a
+/// prepared statement takes.
+///
+/// It is this resource's physical id, which its type's composite primary identifier composes
+/// from the declaration in that schema's own order (the statement's name first,
+/// [`crate::state::template::composite_identity_properties`]), joined with the one separator
+/// CloudFormation composes such an identifier with — so the split is the crate's own reading of
+/// that identity ([`crate::state::template::composite_identity_pair_parts`]) rather than a
+/// second one. Neither half can carry that separator: a `StatementName` matches
+/// `^[a-zA-Z_][a-zA-Z0-9_@:]{1,256}$` and a `WorkGroupName` `^[a-zA-Z0-9._-]{1,128}$`.
+///
+/// An identifier that is NOT such a pair is a declaration that states neither half — whose own
+/// model validation is what refuses it — so the properties are read for them, and a declaration
+/// stating neither names no statement at all.
+fn statement_address(resource: &StoredResource) -> Result<(String, String), Refusal> {
+    if let Some((name, work_group)) =
+        crate::state::template::composite_identity_pair_parts(&resource.physical_resource_id)
+            .filter(|(name, work_group)| !name.is_empty() && !work_group.is_empty())
+    {
+        return Ok((name.to_string(), work_group.to_string()));
+    }
+    match (
+        declared_text(&resource.properties, STATEMENT_NAME_MEMBER),
+        declared_text(&resource.properties, WORK_GROUP_MEMBER),
+    ) {
+        (Some(name), Some(work_group)) => Ok((name, work_group)),
+        (name, _) => Err(Refusal {
+            code: MISSING_PROPERTY.to_string(),
+            message: format!(
+                "{} declares no {}",
+                resource.resource_type,
+                if name.is_none() {
+                    STATEMENT_NAME_MEMBER
+                } else {
+                    WORK_GROUP_MEMBER
+                }
+            ),
+        }),
+    }
+}
+
 /// Whether the owning service reports the created resource ready.
 ///
 /// A WORKGROUP is nothing is asked about: it exists from the moment `CreateWorkGroup` answers —
@@ -778,7 +903,9 @@ async fn create_named_query(
 /// one its declaration asked for rather than a transient state it settles out of. A NAMED QUERY
 /// is in that same position: `CreateNamedQuery` answers with the id `GetNamedQuery` already
 /// resolves, and the modelled `NamedQuery` shape publishes no status at all, so there is nothing
-/// a read could wait for.
+/// a read could wait for. A PREPARED STATEMENT is too: `CreatePreparedStatement` answers once
+/// the statement is in its workgroup, and the modelled `PreparedStatement` shape publishes no
+/// status either.
 ///
 /// A DATA CATALOG publishes a `Status` of its own, and Athena creates one of them
 /// asynchronously: "the `LAMBDA`, `GLUE`, and `HIVE` data catalog types are created
@@ -848,8 +975,9 @@ pub(super) async fn readiness(
 
 /// Whether the owning service has finished removing a deleted resource.
 ///
-/// Nothing is asked for three of the four: `DeleteWorkGroup`, `DeleteDataCatalog` and
-/// `DeleteNamedQuery` each take the resource away as they answer — the catalog's delete
+/// Nothing is asked for four of the five: `DeleteWorkGroup`, `DeleteDataCatalog`,
+/// `DeleteNamedQuery` and `DeletePreparedStatement` each take the resource away as they answer —
+/// the catalog's delete
 /// answers with the record the registry no longer holds — so Athena reports no state a removed
 /// one is still being deleted in.
 ///
@@ -1023,7 +1151,57 @@ pub(super) async fn update(
         Kind::CapacityReservation => {
             update_capacity_reservation(ctx, region, resource, declared_properties).await
         }
+        Kind::PreparedStatement => {
+            update_prepared_statement(ctx, region, resource, declared_properties).await
+        }
     }
+}
+
+/// Apply a changed declaration to the prepared statement the stack already has.
+///
+/// `UpdatePreparedStatement` "updates a prepared statement" and takes the SQL and the
+/// description with the pair that identifies it, so a declaration stating either differently is
+/// carried out by it and the statement keeps its identity. A declaration that DROPS the
+/// description is a change that call cannot make — it publishes no member that clears one, and a
+/// request leaving it out leaves the stored description as it was — so it is reported as not
+/// applied rather than as a success that left the old description on the statement.
+async fn update_prepared_statement(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared_properties: &Value,
+) -> Result<Option<Created>, Refusal> {
+    refuse_unapplied_properties(
+        declared_properties,
+        &resource.resource_type,
+        PREPARED_STATEMENT_PROPERTIES,
+    )?;
+    if dropped(&resource.properties, declared_properties, "Description") {
+        return Ok(None);
+    }
+    let mut request = declared_members(declared_properties, PREPARED_STATEMENT_WRITE_MEMBERS);
+    if !request.contains_key(QUERY_STATEMENT) {
+        // The SQL is required by the type and by the call alike, so a declaration stating none
+        // describes no statement this call could leave in place.
+        return Err(Refusal {
+            code: MISSING_PROPERTY.to_string(),
+            message: format!("{} declares no {QUERY_STATEMENT}", resource.resource_type),
+        });
+    }
+    let (statement_name, work_group) = statement_address(resource)?;
+    request.insert(
+        STATEMENT_NAME_MEMBER.to_string(),
+        Value::String(statement_name),
+    );
+    request.insert(WORK_GROUP_MEMBER.to_string(), Value::String(work_group));
+    call_athena(
+        ctx,
+        region,
+        "UpdatePreparedStatement",
+        &Value::Object(request),
+    )
+    .await?;
+    Ok(Some(Created::default()))
 }
 
 /// Apply a changed declaration to the capacity reservation the stack already has.
@@ -1165,8 +1343,8 @@ async fn update_data_catalog(
 }
 
 /// Delete the resource a stack created, addressed by the identifier it is known by: the name a
-/// workgroup, a data catalog and a capacity reservation were created under, and the id Athena
-/// minted for a saved query.
+/// workgroup, a data catalog and a capacity reservation were created under, the id Athena
+/// minted for a saved query, and the pair that identifies a prepared statement.
 ///
 /// A workgroup's delete carries the `RecursiveDeleteOption` its declaration asked for, which is
 /// what releases the named queries and prepared statements the workgroup holds with it.
@@ -1212,6 +1390,25 @@ pub(super) async fn delete(
                 return Ok(());
             }
             return cancel_capacity_reservation(ctx, region, name).await;
+        }
+        Kind::PreparedStatement => {
+            // Addressed by the PAIR that identifies it, which this resource's identity carries
+            // ([`statement_address`]): `DeletePreparedStatement` takes the statement's own name
+            // and the workgroup that holds it.
+            let (statement_name, work_group) = statement_address(resource)?;
+            request.insert(
+                STATEMENT_NAME_MEMBER.to_string(),
+                Value::String(statement_name),
+            );
+            request.insert(WORK_GROUP_MEMBER.to_string(), Value::String(work_group));
+            return call_athena(
+                ctx,
+                region,
+                "DeletePreparedStatement",
+                &Value::Object(request),
+            )
+            .await
+            .map(|_| ());
         }
     };
     request.insert(
@@ -1421,6 +1618,75 @@ fn refuse_unapplied_configuration(
     Ok(())
 }
 
+/// The errors Amazon Athena's own prepared-statement calls declare, which is what an answer of
+/// THAT service's names: the bad request, the resource it does not hold and the platform issue
+/// (`smithy_query(query="operation",operation="CreatePreparedStatement")` and the same for
+/// `UpdatePreparedStatement` and `DeletePreparedStatement`).
+///
+/// A refusal carrying one of these codes came back from the call
+/// ([`call_athena`]); a refusal carrying any OTHER code is one this provider raised ITSELF
+/// before it called that service at all — its own model validation
+/// ([`super::model_validation`]), a declared property no call here applies
+/// ([`refuse_unapplied_properties`]), a declaration that names no statement
+/// ([`statement_address`]) — and keeps its own sentence and its own class, which is the
+/// diagnostic those refusals exist to carry.
+const PREPARED_STATEMENT_SERVICE_ERRORS: &[&str] = &[
+    "InternalServerException",
+    "InvalidRequestException",
+    "ResourceNotFoundException",
+];
+
+/// Whether `code` is one Amazon Athena itself answered a prepared-statement call with
+/// ([`PREPARED_STATEMENT_SERVICE_ERRORS`]).
+fn refused_by_athena(code: &str) -> bool {
+    PREPARED_STATEMENT_SERVICE_ERRORS.contains(&code)
+}
+
+/// What the `AWS::Athena::PreparedStatement` provider reports for a call Amazon Athena refused:
+/// the plugin's GENERAL-SERVICE exception, whose message names the operation that provider was
+/// performing — the type it manages — and carries no part of the service's own sentence.
+///
+/// That provider maps NONE of Athena's own exceptions, so the resource-provider plugin it is
+/// written against re-raises whatever that service answered as this one exception, under the
+/// class a service that failed is reported in ([`handler_error_class`]). Recorded: the
+/// `ResourceStatusReason` of an `AWS::Athena::PreparedStatement` declared against a workgroup
+/// the account does not hold (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+/// `athena__cloudformation.deploy-prepared-statement-cloudformation-missing-workgroup-rejected`,
+/// whose reason reads `Resource handler returned message: "Error occurred during operation
+/// 'AWS::Athena::PreparedStatement'." (RequestToken: …, HandlerErrorCode:
+/// GeneralServiceException)`).
+///
+/// It is the answer for a refusal that CAME from that service and for no other
+/// ([`refused_by_athena`]): a refusal the provider raised before it called anything is its own
+/// report of the declaration, and reporting it as a service that failed would throw away the
+/// member it names.
+///
+/// Athena's OTHER providers here report that service's own sentence as it came, which the
+/// recorded reason of a capacity reservation whose workgroups another live reservation already
+/// serves carries — so the wording is stated per TYPE, as every provider's own wording is.
+pub(super) fn handler_message(kind: Kind, code: &str, message: &str) -> String {
+    if kind == Kind::PreparedStatement && refused_by_athena(code) {
+        return format!("Error occurred during operation '{ATHENA_PREPARED_STATEMENT}'.");
+    }
+    message.to_string()
+}
+
+/// Which `HandlerErrorCode` class one of these providers puts a refusal in: the class a
+/// SERVICE that failed is reported under for a prepared statement whose refusal AMAZON ATHENA
+/// answered, that provider mapping none of its exceptions ([`handler_message`]), and the class
+/// the error code itself falls in for every other refusal and every other type here — a refusal
+/// this provider raised itself included, since no call of that service answered it.
+pub(super) fn handler_error_class(
+    kind: Kind,
+    code: &str,
+    classified: &'static str,
+) -> &'static str {
+    if kind == Kind::PreparedStatement && refused_by_athena(code) {
+        return super::HANDLER_ERROR_SERVICE_FAILED;
+    }
+    classified
+}
+
 /// Call one Amazon Athena operation on the awsJson1_1 wire its model declares.
 async fn call_athena(
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -1486,6 +1752,11 @@ mod tests {
                 CAPACITY_RESERVATION_CREATE_MEMBERS,
                 CAPACITY_RESERVATION_PROPERTIES,
             ),
+            (
+                ATHENA_PREPARED_STATEMENT,
+                PREPARED_STATEMENT_WRITE_MEMBERS,
+                PREPARED_STATEMENT_PROPERTIES,
+            ),
         ];
         for (resource_type, sent, published) in rows {
             for member in *sent {
@@ -1512,7 +1783,7 @@ mod tests {
         }
     }
 
-    /// The four types this module owns are the four it answers for, and nothing else is.
+    /// The five types this module owns are the five it answers for, and nothing else is.
     #[test]
     fn the_kind_is_resolved_from_the_type_name() {
         let rows: &[(&str, Option<Kind>)] = &[
@@ -1523,8 +1794,10 @@ mod tests {
                 ATHENA_CAPACITY_RESERVATION,
                 Some(Kind::CapacityReservation),
             ),
+            (ATHENA_PREPARED_STATEMENT, Some(Kind::PreparedStatement)),
             ("AWS::Athena::CapacityReservationSomethingElse", None),
             ("AWS::Athena::NamedQuerySomethingElse", None),
+            ("AWS::Athena::PreparedStatementSomethingElse", None),
             ("AWS::Athena::WorkGroupSomethingElse", None),
         ];
         for (resource_type, expected) in rows {
@@ -1793,5 +2066,245 @@ mod tests {
              got {:?}",
             refusal.message
         );
+    }
+
+    /// One row of [`a_prepared_statement_is_addressed_by_its_pair`]: the case, the identity the
+    /// record carries, the properties it was declared with, and the pair the address is read as
+    /// — `None` where the record names no statement at all.
+    type AddressRow = (
+        &'static str,
+        &'static str,
+        Value,
+        Option<(&'static str, &'static str)>,
+    );
+
+    /// A prepared statement is addressed by the PAIR its composite identity carries, whichever
+    /// half of it a name happens to look like; a record whose identity is not a pair falls back
+    /// to the declaration, and one that states neither half names no statement and is refused
+    /// naming the half that is missing.
+    #[test]
+    fn a_prepared_statement_is_addressed_by_its_pair() {
+        let rows: Vec<AddressRow> = vec![
+            (
+                "the identity the composition left",
+                "daily_rollup|analytics",
+                serde_json::json!({
+                    "StatementName": "daily_rollup",
+                    "WorkGroup": "analytics",
+                    "QueryStatement": "SELECT * FROM orders WHERE day = ?",
+                }),
+                Some(("daily_rollup", "analytics")),
+            ),
+            (
+                "a name carrying the characters its own rule admits",
+                "a_b@c:d|wg.1-2_3",
+                serde_json::json!({}),
+                Some(("a_b@c:d", "wg.1-2_3")),
+            ),
+            (
+                "an identity that is no pair, read off the declaration",
+                "statement",
+                serde_json::json!({"StatementName": "statement", "WorkGroup": "primary"}),
+                Some(("statement", "primary")),
+            ),
+            (
+                "a declaration stating no workgroup",
+                "statement",
+                serde_json::json!({"StatementName": "statement"}),
+                None,
+            ),
+            (
+                "a declaration stating no statement name",
+                "generated-id",
+                serde_json::json!({"WorkGroup": "primary"}),
+                None,
+            ),
+        ];
+        for (case, physical_resource_id, properties, expected) in &rows {
+            let resource = record(
+                ATHENA_PREPARED_STATEMENT,
+                physical_resource_id,
+                properties.clone(),
+            );
+            match (statement_address(&resource), expected) {
+                (Ok((name, work_group)), Some((wanted_name, wanted_work_group))) => {
+                    assert_eq!(
+                        (name.as_str(), work_group.as_str()),
+                        (*wanted_name, *wanted_work_group),
+                        "case {case:?}: expected the pair ({wanted_name:?}, \
+                         {wanted_work_group:?}), got ({name:?}, {work_group:?})"
+                    );
+                }
+                (Err(refusal), None) => {
+                    let missing = if properties.get(STATEMENT_NAME_MEMBER).is_none() {
+                        STATEMENT_NAME_MEMBER
+                    } else {
+                        WORK_GROUP_MEMBER
+                    };
+                    assert!(
+                        refusal.message.contains(missing),
+                        "case {case:?}: expected the refusal to name {missing:?}, got {:?}",
+                        refusal.message
+                    );
+                }
+                (actual, wanted) => panic!(
+                    "case {case:?}: expected {wanted:?}, got {actual:?}"
+                ),
+            }
+        }
+    }
+
+    /// A prepared statement's declaration reaches `CreatePreparedStatement` under that call's own
+    /// member names, the pair that identifies it included and nothing else added. A property the
+    /// type does not publish is refused rather than dropped.
+    #[test]
+    fn the_prepared_statement_declaration_is_carried_under_the_api_member_names() {
+        let rows: &[(&str, &str, Value, Value)] = &[
+            (
+                "every published property",
+                "daily_rollup|analytics",
+                serde_json::json!({
+                    "StatementName": "daily_rollup",
+                    "WorkGroup": "analytics",
+                    "Description": "the day's rollup",
+                    "QueryStatement": "SELECT * FROM orders WHERE day = ?",
+                }),
+                serde_json::json!({
+                    "StatementName": "daily_rollup",
+                    "WorkGroup": "analytics",
+                    "Description": "the day's rollup",
+                    "QueryStatement": "SELECT * FROM orders WHERE day = ?",
+                }),
+            ),
+            (
+                "only the properties a minimal declaration states",
+                "answer|primary",
+                serde_json::json!({
+                    "StatementName": "answer",
+                    "WorkGroup": "primary",
+                    "QueryStatement": "SELECT ?",
+                }),
+                serde_json::json!({
+                    "StatementName": "answer",
+                    "WorkGroup": "primary",
+                    "QueryStatement": "SELECT ?",
+                }),
+            ),
+        ];
+        for (case, physical_resource_id, declared, expected) in rows {
+            let resource = record(
+                ATHENA_PREPARED_STATEMENT,
+                physical_resource_id,
+                declared.clone(),
+            );
+            let mut request = declared_members(declared, PREPARED_STATEMENT_WRITE_MEMBERS);
+            let (statement_name, work_group) =
+                statement_address(&resource).expect("the identity is the pair");
+            request.insert(
+                STATEMENT_NAME_MEMBER.to_string(),
+                Value::String(statement_name),
+            );
+            request.insert(WORK_GROUP_MEMBER.to_string(), Value::String(work_group));
+            let actual = Value::Object(request);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected}, got {actual}"
+            );
+        }
+        let unapplied = serde_json::json!({"StatementName": "s", "Parameters": []});
+        let refusal = refuse_unapplied_properties(
+            &unapplied,
+            ATHENA_PREPARED_STATEMENT,
+            PREPARED_STATEMENT_PROPERTIES,
+        )
+        .expect_err("case \"a property the type does not publish\": expected a refusal");
+        assert!(
+            refusal.message.contains("Parameters"),
+            "case \"a property the type does not publish\": expected the refusal to name it, \
+             got {:?}",
+            refusal.message
+        );
+    }
+
+    /// RULE: the prepared-statement provider's general-service wording and class are the answer
+    /// for a refusal AMAZON ATHENA answered and for no other — a refusal this provider raised
+    /// itself keeps its own sentence and its own class, and no other type here is re-worded at
+    /// all.
+    #[test]
+    fn only_a_refusal_athena_answered_is_reported_as_a_general_service_exception() {
+        let general = format!("Error occurred during operation '{ATHENA_PREPARED_STATEMENT}'.");
+        // (the case, the kind, the code, the sentence the refusal carries, whether the provider
+        // re-words it)
+        let rows: &[(&str, Kind, &str, &str, bool)] = &[
+            (
+                "a workgroup Athena does not hold",
+                Kind::PreparedStatement,
+                "InvalidRequestException",
+                "WorkGroup is not found.",
+                true,
+            ),
+            (
+                "a statement Athena does not hold",
+                Kind::PreparedStatement,
+                "ResourceNotFoundException",
+                "PreparedStatement s was not found in WorkGroup wg",
+                true,
+            ),
+            (
+                "Athena's own platform failure",
+                Kind::PreparedStatement,
+                "InternalServerException",
+                "Athena state is not reachable on this engine",
+                true,
+            ),
+            (
+                "this provider's own model validation",
+                Kind::PreparedStatement,
+                MISSING_PROPERTY,
+                "Model validation failed (#: required key [QueryStatement] not found)",
+                false,
+            ),
+            (
+                "a declared property no call here applies",
+                Kind::PreparedStatement,
+                NOT_IMPLEMENTED,
+                "this emulator does not apply the Parameters property of \
+                 AWS::Athena::PreparedStatement",
+                false,
+            ),
+            (
+                "a refusal of another type Athena answered",
+                Kind::CapacityReservation,
+                "InvalidRequestException",
+                "WorkGroups assigned to another reservation",
+                false,
+            ),
+        ];
+        for (case, kind, code, message, reworded) in rows {
+            let actual = handler_message(*kind, code, message);
+            let expected = if *reworded {
+                general.clone()
+            } else {
+                (*message).to_string()
+            };
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the reported message {expected:?}, got {actual:?}"
+            );
+            let class = handler_error_class(
+                *kind,
+                code,
+                crate::state::provisioning::HANDLER_ERROR_INVALID_REQUEST,
+            );
+            let expected_class = if *reworded {
+                crate::state::provisioning::HANDLER_ERROR_SERVICE_FAILED
+            } else {
+                crate::state::provisioning::HANDLER_ERROR_INVALID_REQUEST
+            };
+            assert_eq!(
+                class, expected_class,
+                "case {case:?}: expected the class {expected_class:?}, got {class:?}"
+            );
+        }
     }
 }

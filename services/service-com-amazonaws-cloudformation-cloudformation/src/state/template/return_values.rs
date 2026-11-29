@@ -2117,6 +2117,17 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // so [`composite_identity`] answers `None` for one (the declaration carries no `Id` to
         // join) and the identity is built from what the create answered instead
         // ([`wafv2_entity_identity`]).
+        // An Amazon Athena PREPARED STATEMENT is `<StatementName>|<WorkGroup>`:
+        // `CreatePreparedStatement`, `GetPreparedStatement`, `UpdatePreparedStatement` and
+        // `DeletePreparedStatement` each address one statement by its own name TOGETHER with the
+        // workgroup that holds it, Athena mints no identifier for one, and two workgroups may
+        // each hold a statement under the same name — so neither name identifies the statement
+        // on its own. The statement's own name leads, as that type's schema states the two parts
+        // of its primary identifier
+        // ([`crate::state::provisioning::athena_resources::ATHENA_PREPARED_STATEMENT`]).
+        crate::state::provisioning::athena_resources::ATHENA_PREPARED_STATEMENT => {
+            &["StatementName", "WorkGroup"]
+        }
         WAFV2_WEB_ACL | WAFV2_RULE_GROUP | WAFV2_IP_SET | WAFV2_REGEX_PATTERN_SET => {
             WAFV2_ENTITY_IDENTITY
         }
@@ -2335,6 +2346,13 @@ pub fn name_scope_properties(resource_type: &str) -> &'static [&'static str] {
         // two analyzers each carrying a rule of one name carry two rules.
         access_analyzer::ACCESSANALYZER_ARCHIVE_RULE => {
             &[access_analyzer::ANALYZER_NAME_PROPERTY]
+        }
+        // A prepared statement's name identifies it WITHIN one workgroup: every Athena call on
+        // one takes the workgroup beside the statement's name, and `ListPreparedStatements`
+        // lists the statements of one workgroup — so two workgroups each holding a statement of
+        // one name hold two statements, and Athena creates both.
+        crate::state::provisioning::athena_resources::ATHENA_PREPARED_STATEMENT => {
+            &["WorkGroup"]
         }
         _ => &[],
     }
