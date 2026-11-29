@@ -415,23 +415,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 // The repeat applied nothing and is billed as the read it was, so the read
                 // half of the tables' throughput is what it counts
-                // ([`crate::state::charge_reported_ledger`]).
-                crate::state::charge_reported_ledger(
+                // ([`crate::state::charge_reported_read_ledger`]).
+                crate::state::charge_reported_read_ledger(
                     &mut store,
                     &region,
-                    &completed.ledger,
-                    crate::state::Consumed::Read,
+                    &completed.replayed,
                     now,
                 );
                 return Ok(TransactWriteItemsOutput {
-                    // A repeat under the token APPLIES NOTHING, so it is billed as the
-                    // read it was: "subsequent TransactWriteItems calls with the same
-                    // client token return the number of read capacity units consumed in
-                    // reading the item" (`TransactWriteItems$ClientRequestToken`) — the
-                    // figures the first call recorded, reported in the read arm.
-                    consumed_capacity: completed.ledger.consumed_capacity(
+                    // A repeat under the token APPLIES NOTHING, so what it is billed is the
+                    // READ of the items the transaction addressed: "subsequent
+                    // TransactWriteItems calls with the same client token return the number
+                    // of read capacity units consumed in reading the item"
+                    // (`TransactWriteItems$ClientRequestToken`) — two transactional read
+                    // units per 4 KB of each of those items
+                    // ([`crate::state::transactional_read_units`]), which is a different
+                    // figure from the write the committing call was billed.
+                    consumed_capacity: completed.replayed.consumed_capacity(
                         input.return_consumed_capacity.as_deref(),
-                        crate::state::CapacityKind::Read,
                         crate::state::KindReport::Named,
                     ),
                     item_collection_metrics: report_item_collection
@@ -629,6 +630,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // landed in, so the capacity fan-out and the item-collection size are computed
         // from stored state rather than from the request.
         let mut ledger = crate::state::WriteLedger::default();
+        // What a later call REPLAYING this transaction's token will be billed: the
+        // transactional READ of each item this transaction addressed, totalled per table
+        // ([`crate::state::transactional_read_units`]). It is settled HERE, where the items
+        // are in hand, because a replay re-reads none of them
+        // ([`crate::state::CompletedTransaction::replayed`]).
+        let mut replayed = crate::state::ReadLedger::default();
         let mut undo: Vec<(String, crate::state::ItemKey, Option<crate::state::Item>)> = Vec::new();
         let mut refused: Option<Self::Error> = None;
         // Where the change feeds of the tables this transaction writes stood before it
@@ -653,6 +660,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ),
                         ..crate::state::WriteCapacity::default()
                     },
+                );
+                replayed.record(
+                    &action.table,
+                    crate::state::transactional_read_units(
+                        action.before.as_ref().map_or(0, crate::state::item_size),
+                    ),
                 );
                 continue;
             }
@@ -681,6 +694,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ledger.record(
                         &action.table,
                         &table.write_capacity(action.before.as_ref(), after.as_ref()),
+                    );
+                    // The item a replay would read is the one this action LEAVES at the
+                    // key, weighed as this table meters it ([`Table::metered_item_size`]) —
+                    // and a key a delete leaves empty still costs the minimum a read never
+                    // goes below ([`crate::state::read_capacity_units`]).
+                    replayed.record(
+                        &action.table,
+                        crate::state::transactional_read_units(
+                            after.as_ref().map_or(0, |item| table.metered_item_size(item)),
+                        ),
                     );
                     if report_item_collection {
                         ledger.record_metrics(
@@ -743,13 +766,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // throughput: the scaled ledger is the figure the response reports, so counting it
         // here is what puts the transactional cost — twice the single-item one — in the
         // series a client graphs and alarms on ([`crate::state::charge_reported_ledger`]).
-        crate::state::charge_reported_ledger(
-            &mut store,
-            &region,
-            &ledger,
-            crate::state::Consumed::Write,
-            now,
-        );
+        crate::state::charge_reported_ledger(&mut store, &region, &ledger, now);
         if let Some(token) = token {
             store.record_transaction(
                 &region,
@@ -758,6 +775,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     actions: canonical,
                     completed_at: now,
                     ledger: ledger.clone(),
+                    replayed,
                 },
             );
         }

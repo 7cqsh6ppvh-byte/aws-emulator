@@ -1,20 +1,28 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: dynamodb.lsi-non-projected-query-charges-base-item-on-top-of-the-keys-only-index-read dynamodb.transact-write-items-token-replay-bills-exact-capacity-for-item-size dynamodb.put-item-fractional-and-negative-hash-key-omits-consumed-capacity dynamodb.batch-write-item-and-delete-item-index-capacity-arms-follow-item-estate dynamodb.update-item-index-capacity-ladder-follows-key-vs-projected-change dynamodb.hot-partition-key-throttled-while-distributed-keys-at-same-rate-rejected dynamodb.validation-messages-are-customer-intelligible
+Issue-Trace-Ids: dynamodb.lsi-non-projected-query-charges-base-item-on-top-of-the-keys-only-index-read dynamodb.transact-write-items-token-replay-bills-exact-capacity-for-item-size dynamodb.put-item-fractional-and-negative-hash-key-omits-consumed-capacity
 Issue-Shape-Id: com.amazonaws.dynamodb#DynamoDB_20120810
 Issue-Key: dynamodb.lsi-non-projected-query-charges-base-item-on-top-of-the-keys-only-index-read|run#21|AssertionError|assert fetched_cc['Table']['CapacityUnits'] == _BASE_RCU, (
 Issue-Key: dynamodb.transact-write-items-token-replay-bills-exact-capacity-for-item-size|run#16|AssertionError|assert replay.get('ReadCapacityUnits') == 2.0, (
 Issue-Key: dynamodb.put-item-fractional-and-negative-hash-key-omits-consumed-capacity|run#12|AssertionError|assert put_cc == {'TableName': t, 'CapacityUnits': 1.0}, (
-Issue-Key: dynamodb.batch-write-item-and-delete-item-index-capacity-arms-follow-item-estate|_wait_active#6|AssertionError|raise AssertionError(f"table {table} did not reach ACTIVE with its GSI before the deadline")
-Issue-Key: dynamodb.update-item-index-capacity-ladder-follows-key-vs-projected-change|_wait_active#6|AssertionError|raise AssertionError(f"table {table} did not reach ACTIVE with its GSI before the deadline")
-Issue-Key: dynamodb.hot-partition-key-throttled-while-distributed-keys-at-same-rate-rejected|_paced_arm#16|Timeout|f.result()
-Issue-Key: dynamodb.validation-messages-are-customer-intelligible|_error#7|AssertionError|raise AssertionError(f'real AWS rejects this call, but it SUCCEEDED and returned {result!r}')
+Issue-Related: 20261129T190000Z-dynamodb-a-table-with-a-gsi-does-not-settle-inside-the-suites-wait-and-one-batchwriteitem-shape.md
 Issue-Commit: cdd06381ed07ce191d4321618e22d6aefb363f32
 
 # dynamodb: ConsumedCapacity numbers diverge on index reads and transaction replays, GSIs never reach ACTIVE, and a hot partition is never throttled (6 causes)
 
 > _Note: this issue was identified against the code base at commit `cdd06381ed07ce191d4321618e22d6aefb363f32`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+> _Resolution: causes 1, 2 and 3 are fixed — cause 1 and cause 3 before the fix that filed
+> this note, cause 2 by it (a `ClientRequestToken` replay is now billed the transactional READ
+> of the items the transaction addressed, `tests/all/transaction_token_replay_capacity.rs`),
+> and the per-partition-key admission rule cause 5 grades is implemented too
+> (`tests/all/hot_partition_key_write_rate.rs`). Causes 4 and 6, and the wall-clock half of
+> cause 5, are NOT fixed: they are re-filed, with their own `Issue-Key` and `Issue-Trace-Ids`
+> lines, as
+> `issues/things-that-do-not-work/20261129T190000Z-dynamodb-a-table-with-a-gsi-does-not-settle-inside-the-suites-wait-and-one-batchwriteitem-shape.md`,
+> so their four checks are not recorded as working. Only the three fixed causes' keys remain
+> above._
 
 ## Operation
 Query

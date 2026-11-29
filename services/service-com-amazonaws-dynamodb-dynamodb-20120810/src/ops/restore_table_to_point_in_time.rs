@@ -1010,6 +1010,10 @@ fn restored_indexes(
             key_schema: existing.key_schema.clone(),
             projection: existing.projection.clone(),
             provisioned_throughput: throughput.clone(),
+            // The restored index carries the on-demand ceiling the source index carries,
+            // which this restore cannot move: an override naming one is refused before this
+            // runs ([`crate::state::OnDemandCeilings`]).
+            on_demand_throughput: existing.on_demand_throughput,
             // An index restored with the table is `CREATING` and becomes `ACTIVE` on the
             // same clock-owed transition as the table, exactly as one created with it.
             transient_status: crate::state::IndexStatus::Creating,

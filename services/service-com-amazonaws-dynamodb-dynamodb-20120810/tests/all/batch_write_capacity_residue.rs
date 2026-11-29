@@ -407,16 +407,18 @@ fn rows() -> Vec<Row> {
             answer: Answer::ServedPartly,
         },
         Row {
-            // The per-partition-key ceiling lends ONE call what one call can ask of a
-            // partition (25 operations of up to 400 KB), so a batch of eight ~400-unit
-            // writes aimed at one key is inside what it serves and lands whole; what the
-            // ceiling bounds is the SUSTAINED rate, which the drain suite below walks.
+            // The per-partition-key ceiling lends ONE call a partition-second of credit
+            // against its own refill — "a single partition can support a maximum of ...
+            // 1,000 write capacity units" per second — so a call asking one partition for
+            // eight ~400-unit writes asks for more than its credit and that allowance
+            // together: what fits lands and the rest comes back, while the same batch spread
+            // over eight keys draws on a budget per key and lands whole.
             case: "capacity to spare, eight 400 KB writes at one partition key",
             billing: provisioned(DRAIN_WRITE_UNITS),
             spend_budget: false,
             batch: vec![399 * 1024; 8],
             one_key: true,
-            answer: Answer::ServedWhole,
+            answer: Answer::ServedPartly,
         },
     ]
 }

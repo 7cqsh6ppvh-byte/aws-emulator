@@ -61,7 +61,10 @@
 //! cancelling a build is how a caller undoes an index it mis-specified, so that entry stops
 //! the build rather than asking for a second one, while any OTHER index change asked of a
 //! table that is still building one is past the one-online-index limit
-//! ([`index_build_refusal`]). An `Update` moves one index's provisioned throughput.
+//! ([`index_build_refusal`]). An `Update` moves one index's provisioned throughput, and
+//! its on-demand ceilings where the table's capacity mode is the on-demand one
+//! ([`crate::state::OnDemandCeilings`], which is what a `Create` stores for the index it
+//! adds).
 //!
 //! A `VectorIndexUpdates` entry addresses one of the table's VECTOR indexes as the
 //! resource it changes. A `Delete` removes the index it names, so a name the table
@@ -112,9 +115,8 @@
 //! with the 400 `ValidationException` it is, before anything is provisioned
 //! ([`crate::state::unsupported_consistency_configuration`]).
 //!
-//! Members this slice does not store (a PER-INDEX on-demand or warm throughput, the
-//! settings replication mode and disassociation protection) are refused with the scaffold's
-//! 501 and are their own gap issues.
+//! Members this slice does not store (the settings replication mode and disassociation
+//! protection) are refused with the scaffold's 501 and are their own gap issues.
 //!
 //! ## Shape of an operation
 //!
@@ -434,10 +436,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let witness_actions =
             crate::state::validated_witness_updates(input.global_table_witness_updates.as_ref())
                 .map_err(lift)?;
-        // Each on-demand ceiling the request names is held to the values that member takes:
-        // 1 or more SETS a maximum, -1 removes one.
-        crate::state::check_on_demand_ceiling_values(input.on_demand_throughput.as_ref())
-            .map_err(lift)?;
+        // EVERY on-demand ceiling the request names — the table's own and the one each index
+        // create or index update carries — is held to the values that member takes: 1 or more
+        // SETS a maximum, -1 removes one, and an index's capacity mode is the table's, so
+        // every one of them follows the same rule.
+        for ceiling in requested_on_demand_ceilings(&input) {
+            crate::state::check_on_demand_ceiling_values(Some(ceiling)).map_err(lift)?;
+        }
         // Every other caller-sized list is clamped here too, BEFORE the store lock is
         // taken, so no loop whose length the request chooses runs inside the critical
         // section.
@@ -1306,24 +1311,6 @@ fn unsupported_member(input: &UpdateTableInput) -> Option<&'static str> {
     if input.disassociation_protection_enabled.is_some() {
         return Some("DisassociationProtectionEnabled");
     }
-    // An index's ON-DEMAND throughput is the one member this slice does not store, so an
-    // on-demand ceiling asked for per index is "not written yet" rather than accepted and
-    // dropped. Checked here so it answers the scaffold's 501, like the table-level members
-    // above, instead of a bad-request refusal. An index's WARM throughput is stored and
-    // reported, by the same rule the table's own is.
-    for update in input.global_secondary_index_updates.iter().flatten() {
-        let on_demand = update
-            .create
-            .as_ref()
-            .is_some_and(|create| create.on_demand_throughput.is_some())
-            || update
-                .update
-                .as_ref()
-                .is_some_and(|change| change.on_demand_throughput.is_some());
-        if on_demand {
-            return Some("GlobalSecondaryIndexUpdates carrying OnDemandThroughput");
-        }
-    }
     None
 }
 
@@ -2079,6 +2066,13 @@ fn resolve_indexes(
                 billing_mode,
                 create.provisioned_throughput.clone(),
             )?;
+            // The on-demand half of an index's capacity members, which an index of an
+            // on-demand table carries where a provisioned table's index carries the pair
+            // above. Its values and the capacity mode that admits it at all were settled
+            // with the table's own ceiling, over every ceiling this request names
+            // ([`crate::state::check_on_demand_ceilings`]).
+            let on_demand_throughput =
+                crate::state::OnDemandCeilings::default().apply(create.on_demand_throughput.as_ref());
             // An index the request names no warm throughput for keeps warm the capacity
             // it is provisioned for; one that names it is held to the same rule the
             // table-level member is ([`crate::state::resolved_warm_throughput`]).
@@ -2093,6 +2087,7 @@ fn resolve_indexes(
                 key_schema: create.key_schema.clone(),
                 projection: create.projection.clone(),
                 provisioned_throughput: throughput,
+                on_demand_throughput,
                 transient_status: crate::state::IndexStatus::Creating,
                 // An index is built when it has read what it was given to read and the
                 // table's own update has settled, so one added to a table that already
@@ -2162,17 +2157,6 @@ fn resolve_indexes(
                     &change.index_name,
                 ));
             };
-            if change.on_demand_throughput.is_some() {
-                // Refused up front by `unsupported_member`, which answers the
-                // scaffold's 501 for it; reaching here would mean that check was
-                // bypassed, so it is an internal inconsistency rather than a bad
-                // request.
-                return Err(crate::state::RequestError::Validation(format!(
-                    "Invalid GlobalSecondaryIndexUpdates: index {} can only be updated through \
-                     ProvisionedThroughput and WarmThroughput in this emulator",
-                    change.index_name
-                )));
-            }
             let throughput = super::create_table::validated_index_throughput(
                 &change.index_name,
                 billing_mode,
@@ -2208,6 +2192,14 @@ fn resolve_indexes(
             let after = crate::state::reported_capacity(throughput.as_ref());
             index.throughput_history.record(now, &before, &after);
             index.provisioned_throughput = throughput;
+            // A ceiling the entry names is moved over the one in force, and a dimension it
+            // leaves out stays as it was, by the rule the table's own setting follows
+            // ([`crate::state::OnDemandCeilings::apply`]). A ceiling named for a table
+            // whose capacity mode is the provisioned one was refused before any of this
+            // ([`crate::state::check_on_demand_ceilings`]).
+            index.on_demand_throughput = index
+                .on_demand_throughput
+                .apply(change.on_demand_throughput.as_ref());
             // An index nobody has named a warm throughput for keeps warm the capacity it
             // is now provisioned for; one the request names it for takes what it asked.
             index.warm_throughput = crate::state::resolved_warm_throughput(

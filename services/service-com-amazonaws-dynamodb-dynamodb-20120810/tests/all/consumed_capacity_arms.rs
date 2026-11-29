@@ -422,14 +422,29 @@ async fn a_token_replay_of_a_transaction_is_billed_as_the_read_it_was() {
         assert_eq!(
             entries.len(),
             first_entries.len(),
-            "case {case:?}: the replay reports what the first call recorded, got {replayed}"
+            "case {case:?}: the replay reports one entry per table the transaction reached, \
+             got {replayed}"
         );
         for (entry, first_entry) in entries.iter().zip(&first_entries) {
             assert_arms(&case, Kind::Read, entry, true);
+            // A replay applies NOTHING, so what it is billed is the transactional READ of
+            // the item the transaction addressed — two read units for an item inside one
+            // 4 KB read unit — rather than the write the committing call made, which also
+            // charged the index that write fanned out to.
             assert_eq!(
                 entry["CapacityUnits"].as_f64(),
-                first_entry["CapacityUnits"].as_f64(),
-                "case {case:?}: the replay reports the figures the first call recorded, got \
+                Some(2.0),
+                "case {case:?}: the replay reports the transactional read of the item, got \
+                 {replayed}"
+            );
+            assert!(
+                entry["CapacityUnits"].as_f64() < first_entry["CapacityUnits"].as_f64(),
+                "case {case:?}: the read of the item is not the write that stored it, got \
+                 {replayed} against {first_entry}"
+            );
+            assert!(
+                entry.get("GlobalSecondaryIndexes").is_none(),
+                "case {case:?}: a replay reads the table's items and reaches no index, got \
                  {replayed}"
             );
         }

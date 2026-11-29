@@ -375,21 +375,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // read it was.
                 // The repeat applied nothing and is billed as the read it was, so the read
                 // half of the tables' throughput is what it counts
-                // ([`crate::state::charge_reported_ledger`]).
-                crate::state::charge_reported_ledger(
+                // ([`crate::state::charge_reported_read_ledger`]).
+                crate::state::charge_reported_read_ledger(
                     &mut store,
                     &region,
-                    &completed.ledger,
-                    crate::state::Consumed::Read,
+                    &completed.replayed,
                     now,
                 );
                 return Ok(ExecuteTransactionOutput {
                     // The repeat re-applies nothing, so no statement of it produced an
                     // item to report ([`reported_responses`]).
                     responses: reported_responses(parsed.iter().map(|_| None)),
-                    consumed_capacity: completed.ledger.consumed_capacity(
+                    consumed_capacity: completed.replayed.consumed_capacity(
                         requested_capacity,
-                        crate::state::CapacityKind::Read,
                         crate::state::KindReport::Named,
                     ),
                 });
@@ -645,12 +643,11 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         // A key that holds no item still consumed the read it asked for, which is why
         // capacity is charged for every statement and only the ones that found an item
         // report one. "Transactional read requests require two read capacity units."
-        let units = crate::state::read_capacity_units(
+        let units = crate::state::transactional_read_units(
             found
                 .as_ref()
                 .map_or(0, |item| table.metered_item_size(item)),
-            true,
-        ) * crate::state::TRANSACTIONAL_CAPACITY_FACTOR;
+        );
         *per_table.entry(name.clone()).or_default() += units;
         responses.push(ItemResponse {
             // What a statement reports is decided by the one rule every read of this
@@ -1130,6 +1127,10 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     // request, and it is totalled PER TABLE: `ConsumedCapacityMultiple` carries one entry
     // per table the transaction reached ([`crate::state::WriteLedger`]).
     let mut recorded = crate::state::WriteLedger::default();
+    // What a later call REPLAYING this transaction's token will be billed, settled here
+    // where the items are in hand, for the reason the classic transaction settles it here
+    // ([`crate::state::CompletedTransaction::replayed`]).
+    let mut replayed = crate::state::ReadLedger::default();
     let mut undo: Vec<(String, crate::state::ItemKey, Option<crate::state::Item>)> = Vec::new();
     let mut refused: Option<ExecuteTransactionError> = None;
     // Where the change feeds of the tables this transaction writes stood before it
@@ -1153,6 +1154,12 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 ..crate::state::WriteCapacity::default()
             };
             recorded.record(&statement.table, &capacity);
+            replayed.record(
+                &statement.table,
+                crate::state::transactional_read_units(
+                    statement.before.as_ref().map_or(0, crate::state::item_size),
+                ),
+            );
             continue;
         }
         undo.push((
@@ -1188,6 +1195,15 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 // into its table's own entry below
                 // ([`crate::state::WriteLedger::scale_table_units`]).
                 recorded.record(&statement.table, &capacity);
+                // And what a REPLAY of the token would be billed is the transactional read
+                // of the item this statement leaves at the key, weighed as this table
+                // meters it.
+                replayed.record(
+                    &statement.table,
+                    crate::state::transactional_read_units(
+                        after.as_ref().map_or(0, |item| table.metered_item_size(item)),
+                    ),
+                );
             }
             Err(error) => {
                 refused = Some(lift(error));
@@ -1239,13 +1255,7 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     // The transactional cost this statement set consumed is what the tables' throughput
     // series carry for it, the same figures the entries above report
     // ([`crate::state::charge_reported_ledger`]).
-    crate::state::charge_reported_ledger(
-        store,
-        region,
-        &recorded,
-        crate::state::Consumed::Write,
-        now,
-    );
+    crate::state::charge_reported_ledger(store, region, &recorded, now);
     // "The capacity units consumed by the entire operation": ONE entry per table the
     // transaction wrote to, whose figure is the sum over the statements that reached it,
     // and no member at all when the request asked for no capacity detail. Projected here,
@@ -1263,6 +1273,7 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 actions: canonical.to_string(),
                 completed_at: now,
                 ledger: recorded,
+                replayed,
             },
         );
     }

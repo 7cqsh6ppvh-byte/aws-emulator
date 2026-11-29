@@ -799,6 +799,11 @@ fn restored_indexes(
             key_schema: recorded.key_schema.clone().unwrap_or_default(),
             projection: recorded.projection.clone().unwrap_or_default(),
             provisioned_throughput: throughput.clone(),
+            // A restore names no per-index on-demand ceiling — an override carrying one is
+            // refused before this runs — so the restored index carries no maximum, which is
+            // what an uncapped index of an on-demand table is
+            // ([`crate::state::OnDemandCeilings`]).
+            on_demand_throughput: crate::state::OnDemandCeilings::default(),
             // An index restored with the table is `CREATING` and becomes `ACTIVE` on the
             // same clock-owed transition as the table, exactly as one created with it.
             transient_status: crate::state::IndexStatus::Creating,

@@ -271,8 +271,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applies, over the members this declaration carries.
         crate::state::check_on_demand_ceilings(&billing_mode, requested_on_demand_ceilings(parameters))
             .map_err(bad_request)?;
-        crate::state::check_on_demand_ceiling_values(parameters.on_demand_throughput.as_ref())
-            .map_err(bad_request)?;
+        for ceiling in requested_on_demand_ceilings(parameters) {
+            crate::state::check_on_demand_ceiling_values(Some(ceiling)).map_err(bad_request)?;
+        }
         let warm_throughput =
             crate::state::WarmThroughputSettings::tracking(provisioned_throughput.as_ref(), now);
         let global_secondary_indexes =

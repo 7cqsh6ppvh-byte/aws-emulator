@@ -21,7 +21,9 @@
 //! reported back in its `TableDescription` as `VectorIndexDescription`s, each `CREATING`
 //! until the table's own transition falls due, and the attributes a vector index's
 //! `VectorAttribute` and `SearchSchema` name count as used by the attribute-definition
-//! usage check; SSE and the other members
+//! usage check; a global secondary index's own `OnDemandThroughput` ceiling is stored with
+//! it and reported back in its description, by the rules the table's own ceiling follows
+//! ([`crate::state::OnDemandCeilings`]); SSE and the other members
 //! this slice does not store are refused with the scaffold's 501 and filed as their
 //! own gap issues — after the request's own contradictions, so an on-demand capacity
 //! ceiling named for a table created PROVISIONED is the `ValidationException` the two
@@ -389,12 +391,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // REQUEST, so it is refused ahead of the scaffold refusal below.
         crate::state::check_on_demand_ceilings(&billing_mode, requested_on_demand_ceilings(&input))
             .map_err(lift)?;
-        // Each ceiling the request names is held to the values the member takes: 1 or more
-        // SETS a maximum and -1 removes one, so anything else asks for a maximum the
-        // capacity model has no meaning for
-        // ([`crate::state::check_on_demand_ceiling_values`]).
-        crate::state::check_on_demand_ceiling_values(input.on_demand_throughput.as_ref())
-            .map_err(lift)?;
+        // EVERY ceiling the request names — the table's own and the one each global
+        // secondary index carries — is held to the values the member takes: 1 or more SETS a
+        // maximum and -1 removes one, so anything else asks for a maximum the capacity model
+        // has no meaning for ([`crate::state::check_on_demand_ceiling_values`]). An index's
+        // capacity mode is the table's, so the same rule holds for every one of them.
+        for ceiling in requested_on_demand_ceilings(&input) {
+            crate::state::check_on_demand_ceiling_values(Some(ceiling)).map_err(lift)?;
+        }
         // A member this slice does not store is refused as "not written yet" rather
         // than accepted and silently dropped.
         if let Some(member) = unsupported_member(&input) {
@@ -784,15 +788,6 @@ fn unsupported_member(input: &CreateTableInput) -> Option<&'static str> {
     }
     if input.global_table_settings_replication_mode.is_some() {
         return Some("GlobalTableSettingsReplicationMode");
-    }
-    // An index's ON-DEMAND throughput is the one member this slice does not store: an
-    // index's throughput is stored as a PROVISIONED one, so an on-demand ceiling asked
-    // for per index is "not written yet" rather than accepted and dropped. Its WARM
-    // throughput is stored and reported, by the same rule the table's own is.
-    for index in input.global_secondary_indexes.iter().flatten() {
-        if index.on_demand_throughput.is_some() {
-            return Some("GlobalSecondaryIndexes carrying OnDemandThroughput");
-        }
     }
     None
 }
@@ -1306,6 +1301,18 @@ pub(crate) fn validated_indexes(
             billing_mode,
             index.provisioned_throughput.clone(),
         )?;
+        // "The maximum number of read and write units for the specified global secondary
+        // index. If you use this parameter, you must specify MaxReadRequestUnits,
+        // MaxWriteRequestUnits, or both" (`GlobalSecondaryIndex$OnDemandThroughput`) — the
+        // other half of an index's capacity members, which an index of an ON-DEMAND table
+        // carries where a provisioned table's index carries the pair above. Both rules it
+        // is held to were settled with the table's own ceiling, over every ceiling the
+        // request names including each index's
+        // ([`crate::state::check_on_demand_ceiling_values`] for the values each member may
+        // take, [`crate::state::check_on_demand_ceilings`] for the capacity mode that
+        // admits them at all), so what is left here is to store it.
+        let on_demand_throughput =
+            crate::state::OnDemandCeilings::default().apply(index.on_demand_throughput.as_ref());
         // "Represents the warm throughput value (in read units per second and write
         // units per second) for the specified secondary index. If you use this
         // parameter, you must specify ReadUnitsPerSecond, WriteUnitsPerSecond, or both"
@@ -1323,6 +1330,7 @@ pub(crate) fn validated_indexes(
             key_schema: index.key_schema.clone(),
             projection: index.projection.clone(),
             provisioned_throughput: throughput,
+            on_demand_throughput,
             transient_status: crate::state::IndexStatus::Creating,
             active_at: now + crate::state::STATUS_TRANSITION,
             throughput_history: crate::state::ThroughputHistory::default(),

@@ -358,8 +358,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let size = item
                 .as_ref()
                 .map_or(0, |item| table.metered_item_size(item));
-            let units = crate::state::read_capacity_units(size, true)
-                * crate::state::TRANSACTIONAL_CAPACITY_FACTOR;
+            let units = crate::state::transactional_read_units(size);
             // One `Get` is one access of that item's key, charged the units this element
             // billed: attributed once the transaction is settled, because a transaction that
             // is refused served none of its reads ([`crate::state::contributor_insights`]).

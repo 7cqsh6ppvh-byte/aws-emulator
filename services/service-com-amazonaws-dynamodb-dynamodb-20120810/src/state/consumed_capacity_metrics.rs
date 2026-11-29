@@ -353,7 +353,7 @@ fn charge_refused(
         .record_conditional_check_failed(&table_name, at);
 }
 
-/// Count what one MULTI-ITEM request reported consuming into the series of each table it
+/// Count what one MULTI-ITEM WRITE reported consuming into the series of each table it
 /// addressed, as the ledger it answers with itemises it.
 ///
 /// [`charge_reported_capacity`] per table of the ledger. A TRANSACTIONAL request's figure is
@@ -362,19 +362,51 @@ fn charge_refused(
 /// requests require two write capacity units" — so the ledger the response reports is what is
 /// counted.
 ///
-/// `consumed` is the half of the throughput the surface bills the request as: a transaction
-/// that applies its elements spends write capacity, while a repeat under a client request token
-/// applies nothing and "returns the number of read capacity units consumed in reading the
-/// item", so it spends read capacity.
+/// What it counts is WRITE capacity, because a ledger of this kind is what a write that
+/// APPLIED its elements reports. A call that applies nothing and is billed as a read — a
+/// `ClientRequestToken` replay, which "returns the number of read capacity units consumed in
+/// reading the item" — reports a read ledger instead and counts it through
+/// [`charge_reported_read_ledger`].
 pub fn charge_reported_ledger(
     store: &mut crate::state::ComAmazonawsDynamodbDynamodb20120810State,
     region: &str,
     ledger: &crate::state::WriteLedger,
-    consumed: Consumed,
     at: ::std::time::SystemTime,
 ) {
     for (name, capacity) in ledger.itemised() {
-        charge_reported_capacity(store, region, name, capacity, consumed, at);
+        charge_reported_capacity(store, region, name, capacity, Consumed::Write, at);
+    }
+}
+
+/// Count what one multi-item READ reported consuming into the series of each table it
+/// addressed, as the ledger it answers with totals it.
+///
+/// [`charge_reported_ledger`] for the read half: a surface whose figure is a per-table read
+/// total rather than a per-index write breakdown — the transactional readers, and a repeat
+/// under a client request token, which applies nothing and "returns the number of read
+/// capacity units consumed in reading the item" (`TransactWriteItems$ClientRequestToken`).
+pub fn charge_reported_read_ledger(
+    store: &mut crate::state::ComAmazonawsDynamodbDynamodb20120810State,
+    region: &str,
+    ledger: &crate::state::ReadLedger,
+    at: ::std::time::SystemTime,
+) {
+    let totals: Vec<(String, f64)> = ledger
+        .itemised()
+        .map(|(name, units)| (name.to_string(), units))
+        .collect();
+    for (name, units) in totals {
+        charge_reported_capacity(
+            store,
+            region,
+            &name,
+            &crate::state::WriteCapacity {
+                table: units,
+                ..crate::state::WriteCapacity::default()
+            },
+            Consumed::Read,
+            at,
+        );
     }
 }
 

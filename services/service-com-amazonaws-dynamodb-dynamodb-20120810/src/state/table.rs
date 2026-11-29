@@ -1729,12 +1729,19 @@ impl Table {
             }),
             item_count: Some(index.reported_counters.item_count),
             index_size_bytes: Some(index.reported_counters.size_bytes),
+            // The on-demand maximum in force for this index, decided by the rule the
+            // table's own setting follows ([`Table::reported_on_demand_throughput`]): an
+            // index's capacity mode is the table's, so an index of a PROVISIONED table
+            // reports its `ProvisionedThroughput` and no ceiling here, and an index of an
+            // on-demand table that nobody capped has no such setting to report.
+            on_demand_throughput: (self.billing_mode == "PAY_PER_REQUEST")
+                .then(|| index.on_demand_throughput.describe())
+                .flatten(),
             warm_throughput: Some(GlobalSecondaryIndexWarmThroughputDescription {
                 read_units_per_second: Some(warm_read_units),
                 write_units_per_second: Some(warm_write_units),
                 status: Some(IndexStatus::Active.as_str().to_string()),
             }),
-            ..GlobalSecondaryIndexDescription::default()
         }
     }
 
@@ -2146,10 +2153,10 @@ impl Table {
     /// caller asked for and is billed at, so only the request that makes the call make
     /// progress at all is served ahead of it, and only by one partition-second of it
     /// ([`progress_borrowing_allowance`]). The per-partition-key ceiling is the storage
-    /// layer's own, and it lends every request of a call what ONE call can ask of a
-    /// partition ([`batch_partition_borrowing_allowance`]), so a batch of writes aimed at
-    /// one partition key lands whole and hands nothing back, as it does on the real
-    /// service.
+    /// layer's own, and every request of a call may be served from that same one
+    /// partition-second of credit — so a batch inside the rate that ceiling sustains lands
+    /// whole and hands nothing back, while a stream of writes aimed at ONE partition key
+    /// runs the allowance out and is held to the ceiling's own rate from then on.
     ///
     /// The units borrowed are charged in full and repay at the rate in force, so the
     /// SUSTAINED rate either ceiling admits is exactly the rate it is provisioned for;
@@ -2200,7 +2207,7 @@ impl Table {
             partition,
             capacity.table,
             now,
-            batch_partition_borrowing_allowance(),
+            progress_borrowing_allowance(),
         ) {
             return Err(WriteThrottle::KeyRange);
         }

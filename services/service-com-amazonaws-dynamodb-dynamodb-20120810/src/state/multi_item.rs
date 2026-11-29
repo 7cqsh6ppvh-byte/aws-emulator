@@ -1088,6 +1088,20 @@ pub fn cancelled_element_reasons(
 /// items up to 4 KB" ("Read/write capacity mode", Amazon DynamoDB Developer Guide).
 pub const TRANSACTIONAL_CAPACITY_FACTOR: f64 = 2.0;
 
+/// What a transactional READ of ONE item of `size` bytes consumes: "transactional read
+/// requests require two read capacity units to perform one read per second for items up to
+/// 4 KB" ([`TRANSACTIONAL_CAPACITY_FACTOR`] over the read unit a strongly consistent read
+/// of that item costs), rounded up per ITEM because each item is read in its own right.
+///
+/// What the transactional READERS charge, and what a `ClientRequestToken` REPLAY of a
+/// completed write transaction is billed: the replay applies nothing and "returns the number
+/// of read capacity units consumed in reading the item"
+/// (`TransactWriteItems$ClientRequestToken`), so it is charged what reading those items
+/// costs and not what writing them cost.
+pub fn transactional_read_units(size: i64) -> f64 {
+    TRANSACTIONAL_CAPACITY_FACTOR * read_capacity_units(size, true)
+}
+
 /// How long a `ClientRequestToken` keeps a completed transaction idempotent: "A client
 /// request token is valid for 10 minutes after the first request that uses it is
 /// completed. After 10 minutes, any request with the same client token is treated as a
@@ -1180,6 +1194,17 @@ pub struct CompletedTransaction {
     /// The capacity and item-collection figures that call reported, so a repeat is
     /// answered from what the transaction DID rather than re-applied.
     pub ledger: WriteLedger,
+    /// What a REPLAY of this token is billed, totalled per table: the transactional READ of
+    /// each item the transaction addressed ([`transactional_read_units`]).
+    ///
+    /// A replay applies nothing, so what it costs is not what the committing call cost:
+    /// "the initial TransactWriteItems call returns the amount of write capacity units
+    /// consumed in making the changes. Subsequent TransactWriteItems calls with the same
+    /// client token return the number of read capacity units consumed in reading the item"
+    /// (`TransactWriteItems$ClientRequestToken`) — two figures over the same items, one per
+    /// direction, which is why the read one is settled by the call that COMMITS (where the
+    /// items are in hand) and kept beside the write one.
+    pub replayed: ReadLedger,
 }
 
 /// The capacity and item-collection figures a multi-item WRITE reports, totalled per
@@ -1298,6 +1323,15 @@ impl ReadLedger {
     /// Add what one read consumed on `table`.
     pub fn record(&mut self, table: &str, units: f64) {
         *self.units.entry(table.to_string()).or_default() += units;
+    }
+
+    /// What this ledger holds, table by table — the read counterpart of
+    /// [`WriteLedger::itemised`], for the counting of those units into each table's own
+    /// consumption series ([`crate::state::charge_reported_read_ledger`]).
+    pub fn itemised(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.units
+            .iter()
+            .map(|(table, units)| (table.as_str(), *units))
     }
 
     /// The `ConsumedCapacity` list the operation reports, one entry per table it read.

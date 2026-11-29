@@ -655,29 +655,18 @@ pub const PARTITION_BURST_WINDOW: Duration = Duration::from_secs(1);
 /// of the provisioning that pays for it. Borrowed units are charged and repay at the
 /// rate in force, so this bounds only the burst a progress allowance can add, never the
 /// sustained rate a table admits.
+///
+/// It is the allowance BOTH budgets a write is admitted from may lend, because it is the
+/// same promise in both: one call is served at most a partition-second ahead of the refill
+/// that pays for it. For the PER-PARTITION-KEY ceiling that is what holds a stream of
+/// writes aimed at one partition key to that key's own rate however much capacity its
+/// table has — the ceiling's own credit, plus this one partition-second, and throttled from
+/// then on — while the same rate spread over many keys draws on a budget per key and is
+/// admitted. An allowance measured instead over what one `BatchWriteItem` could ASK of a
+/// partition (twenty-five items of the maximum size) would be twenty-five partition-seconds
+/// of credit, which no partition-level rate sustains.
 fn progress_borrowing_allowance() -> f64 {
     burst_ceiling(PARTITION_WRITE_UNITS_PER_SECOND, PARTITION_BURST_WINDOW)
-}
-
-/// How far ahead of its own refill the PER-PARTITION-KEY ceiling may be drawn by ONE
-/// batch write ([`Table::admit_item_write_with_progress`]).
-///
-/// The most capacity one `BatchWriteItem` can ask of a single partition: its documented
-/// ceiling of operations ([`MAX_BATCH_WRITE_REQUESTS`]), each writing an item up to the
-/// documented maximum size ([`MAX_ITEM_SIZE_BYTES`]), charged a unit per KB. A batch is
-/// ONE call, and AWS serves a batch of writes aimed at one partition key whole rather
-/// than handing part of it back — "the failed operations are returned in the
-/// UnprocessedItems response parameter" is about the throughput a table RUNS OUT of, and
-/// a partition absorbs a call's worth of writes out of the credit it accumulates — so
-/// lending a call exactly what one call can ask for is what makes a batch inside the
-/// rate this ceiling sustains come back with an empty `UnprocessedItems`.
-///
-/// Borrowed units are charged in full and repay at [`PARTITION_WRITE_UNITS_PER_SECOND`],
-/// so the SUSTAINED rate one partition key admits is still that rate: a caller that keeps
-/// batching past it runs the allowance out and is throttled from then on.
-fn batch_partition_borrowing_allowance() -> f64 {
-    write_capacity_units(MAX_ITEM_SIZE_BYTES)
-        * f64::from(u32::try_from(MAX_BATCH_WRITE_REQUESTS).unwrap_or(u32::MAX))
 }
 
 /// How many partition key values one table keeps a write budget for at a time.
@@ -1292,6 +1281,19 @@ pub struct GlobalSecondaryIndex {
     pub key_schema: Vec<KeySchemaElement>,
     pub projection: Projection,
     pub provisioned_throughput: Option<ProvisionedThroughput>,
+    /// The ON-DEMAND maximum request units in force for this index, which its description
+    /// reports as `OnDemandThroughput`: "the maximum number of read and write units for
+    /// the specified global secondary index. If you use this parameter, you must specify
+    /// MaxReadRequestUnits, MaxWriteRequestUnits, or both"
+    /// (`GlobalSecondaryIndex$OnDemandThroughput`).
+    ///
+    /// An index's capacity mode is its TABLE's — "you must use either OnDemandThroughput
+    /// or ProvisionedThroughput based on your table's capacity mode"
+    /// (`GlobalSecondaryIndex$ProvisionedThroughput`) — so this is the setting an index of
+    /// an ON-DEMAND table carries where a provisioned table's index carries
+    /// [`Self::provisioned_throughput`], moved and reported by the same rules the table's
+    /// own ceiling follows ([`OnDemandCeilings`]).
+    pub on_demand_throughput: OnDemandCeilings,
     /// The transient status this index is in until [`Self::active_at`] falls due, which is
     /// `DELETING` once a delete of it has been accepted ([`Self::begin_deletion`]).
     pub transient_status: IndexStatus,
@@ -4283,7 +4285,8 @@ pub mod consumed_capacity_metrics;
 
 pub use consumed_capacity_metrics::{
     charge_refused_conditional_write, charge_refused_transactional_write,
-    charge_reported_capacity, charge_reported_ledger, publish_pending_consumed, Consumed,
+    charge_reported_capacity, charge_reported_ledger, charge_reported_read_ledger,
+    publish_pending_consumed, Consumed,
 };
 
 /// The CloudWatch series this service samples a table's PROVISIONED throughput into, in their
