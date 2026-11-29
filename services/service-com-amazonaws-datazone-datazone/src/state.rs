@@ -2865,15 +2865,26 @@ impl ComAmazonawsDatazoneDatazoneState {
             self.idempotency.remove(&key);
         }
     }
-    /// Mint an opaque id suffix: lowercase base-36, so it satisfies both the
-    /// `^[a-zA-Z0-9_-]{1,36}$` (project, domain) and `^[a-z0-9_\-]+$` (domain unit)
-    /// patterns the model declares. Unique within a process, and never reused.
+    /// Mint an opaque id suffix: EXACTLY [`GENERATED_ID_LEN`] lowercase-alphanumeric
+    /// characters, the fixed width every generated DataZone resource id has, so it
+    /// satisfies both the `^[a-zA-Z0-9_-]{1,36}$` (project, asset, glossary, listing,
+    /// subscription, …) and `^[a-z0-9_\-]+$` (domain unit) patterns the model declares,
+    /// and a client that recognises such an id by its shape accepts it. Unique within a
+    /// process, and never reused.
+    ///
+    /// The width is FIXED rather than following base-36 of the clock: the mint instant
+    /// fills the high nine digits, zero-padded, and the per-process
+    /// counter the low ones, so two ids minted in the same millisecond still differ,
+    /// later ids still sort after earlier ones, and no id is ever reused.
     pub fn mint_id(&mut self, now: i64) -> String {
         self.id_seq += 1;
         format!(
             "{}{}",
-            base36(u64::try_from(now).unwrap_or(0)),
-            base36(self.id_seq)
+            base36_padded(
+                u64::try_from(now).unwrap_or(0) % pow36(ID_INSTANT_DIGITS),
+                ID_INSTANT_DIGITS
+            ),
+            base36_padded(self.id_seq % pow36(ID_COUNTER_DIGITS), ID_COUNTER_DIGITS)
         )
     }
 
@@ -3637,20 +3648,43 @@ pub fn not_permitted_or_absent_message(operation: &str) -> String {
 pub const DUPLICATE_DOMAIN_NAME_MESSAGE: &str =
     "Domain name already exists under this account, please use another one";
 
-/// Lowercase base-36 encoding of `value` — the alphabet every DataZone id pattern
-/// accepts.
-fn base36(mut value: u64) -> String {
+/// The number of characters in a generated DataZone resource id: the fixed
+/// 14-character lowercase-alphanumeric body every id this service mints carries, which
+/// is the width DataZone's own generated ids have. A domain id is that same body behind
+/// the `dzd` prefix and separator the model's `DomainId` pattern requires.
+pub const GENERATED_ID_LEN: usize = 14;
+
+/// How many of a generated id's characters encode the mint instant. Nine base-36 digits
+/// hold over 1e14 milliseconds — far beyond any instant this emulator is called at — so
+/// the instant is never truncated and ids keep being minted in increasing order.
+const ID_INSTANT_DIGITS: u32 = 9;
+
+/// How many of a generated id's characters encode the per-process mint counter: the rest
+/// of the id. Five base-36 digits distinguish over 60 million ids minted in the same
+/// millisecond, so no two ids of one process are ever equal.
+const ID_COUNTER_DIGITS: u32 = 5;
+
+/// The instant's digits and the counter's digits together are the whole id.
+const _: () = assert!((ID_INSTANT_DIGITS + ID_COUNTER_DIGITS) as usize == GENERATED_ID_LEN);
+
+/// `36^digits`: how many distinct values `digits` base-36 characters encode.
+const fn pow36(digits: u32) -> u64 {
+    36u64.pow(digits)
+}
+
+/// `value` as EXACTLY `width` lowercase base-36 characters — the alphabet every DataZone
+/// id pattern accepts — zero-padded on the left, keeping the low `width` digits of a
+/// value too large to fit (callers reduce it first, so that never arises).
+fn base36_padded(mut value: u64, width: u32) -> String {
     const ALPHABET: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    if value == 0 {
-        return "0".to_string();
-    }
-    let mut out = Vec::new();
-    while value > 0 {
-        out.push(ALPHABET[(value % 36) as usize]);
+    let mut out = vec![ALPHABET[0]; width as usize];
+    for slot in out.iter_mut().rev() {
+        *slot = ALPHABET[usize::try_from(value % 36).unwrap_or(0)];
         value /= 36;
     }
-    out.reverse();
-    String::from_utf8(out).unwrap_or_default()
+    // One byte of the ASCII alphabet per digit by construction, so nothing is
+    // substituted and no request can make this conversion fail.
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 // ---------------------------------------------------------------------------
