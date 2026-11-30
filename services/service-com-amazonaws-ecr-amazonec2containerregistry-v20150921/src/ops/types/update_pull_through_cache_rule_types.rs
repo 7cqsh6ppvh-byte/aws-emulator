@@ -18,6 +18,7 @@ pub struct UpdatePullThroughCacheRuleInput {
     pub ecr_repository_prefix: String,
     pub credential_arn: Option<String>,
     pub custom_role_arn: Option<String>,
+    pub upstream_role_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecr#UpdatePullThroughCacheRuleResponse")]
@@ -28,6 +29,7 @@ pub struct UpdatePullThroughCacheRuleOutput {
     pub updated_at: Option<::aws_smithy_types::DateTime>,
     pub credential_arn: Option<String>,
     pub custom_role_arn: Option<String>,
+    pub upstream_role_arn: Option<String>,
     pub upstream_repository_prefix: Option<String>,
 }
 

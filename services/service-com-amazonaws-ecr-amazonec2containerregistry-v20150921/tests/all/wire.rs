@@ -677,6 +677,10 @@ pub fn seed_pull_through_cache_rule(
             registry_id: Some(REGISTRY_ID.to_string()),
             credential_arn: credential_arn.map(ToString::to_string),
             custom_role_arn: custom_role_arn.map(ToString::to_string),
+            // The role ECR assumes THROUGH `customRoleArn` for the Amazon ECR Public Premium
+            // upstream: no seeded rule carries one, and the suite that exercises the member
+            // creates its rules over the wire.
+            upstream_role_arn: None,
             upstream_repository_prefix: Some("ROOT".to_string()),
             upstream_registry: upstream_registry.map(ToString::to_string),
             updated_at: None,

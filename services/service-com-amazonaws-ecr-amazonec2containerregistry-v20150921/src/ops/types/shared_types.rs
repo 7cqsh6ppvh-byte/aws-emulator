@@ -45,9 +45,9 @@ pub struct ImageFailure {
 }
 
 // `com.amazonaws.ecr#Image` is NOT declared here: AWS answers it with a member this
-// snapshot does not declare, so it is declared in `image_types.rs` from the overlay model
-// `smithy-model/local-additions.json` (see `smithy-model/LOCAL-ADDITIONS.md`). It is
-// re-exported by `types/mod.rs` like every other shape, so `Image` resolves unchanged.
+// snapshot does not declare (`imageManifestSize`), so the shape is declared in
+// `image_types.rs` from the overlay model `smithy-model/local-additions.json`
+// (see `smithy-model/LOCAL-ADDITIONS.md`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecr#LimitExceededException")]
 #[derive(Debug, Clone, Default)]
@@ -266,11 +266,10 @@ pub struct ReplicationDestination {
     pub registry_id: String,
 }
 
-// `com.amazonaws.ecr#RepositoryFilter` is NOT declared here: one of its members is held to
-// a value class this service polices itself rather than at the request boundary, which is a
-// statement about the service rather than about the model, so it is declared in
-// `repository_filter_types.rs`. It is re-exported by `types/mod.rs` like every other shape,
-// so `RepositoryFilter` resolves unchanged.
+// `com.amazonaws.ecr#RepositoryFilter` is NOT declared here: the value class ECR holds its
+// `filter` member to is wider than this snapshot's `@pattern` for it, so the shape is
+// declared with that one member kept off the request boundary's walk in
+// `repository_filter_types.rs` (see `crate::state::replication_filter`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecr#DeleteReplication")]
 #[derive(Debug, Clone, Default)]
@@ -430,6 +429,6 @@ pub const TARGET_STORAGE_CLASS_VALUES: &[&str] = &["ARCHIVE", "STANDARD"];
 
 
 /// The values `UpstreamRegistry` accepts on the wire.
-pub const UPSTREAM_REGISTRY_VALUES: &[&str] = &["azure-container-registry", "chainguard", "docker-hub", "ecr", "ecr-public", "github-container-registry", "gitlab-container-registry", "k8s", "quay"];
+pub const UPSTREAM_REGISTRY_VALUES: &[&str] = &["azure-container-registry", "chainguard", "docker-hub", "ecr", "ecr-public", "ecr-public-premium", "github-container-registry", "gitlab-container-registry", "k8s", "quay"];
 
 

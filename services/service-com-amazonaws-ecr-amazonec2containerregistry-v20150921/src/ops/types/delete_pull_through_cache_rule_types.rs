@@ -27,6 +27,7 @@ pub struct DeletePullThroughCacheRuleOutput {
     pub registry_id: Option<String>,
     pub credential_arn: Option<String>,
     pub custom_role_arn: Option<String>,
+    pub upstream_role_arn: Option<String>,
     pub upstream_repository_prefix: Option<String>,
 }
 

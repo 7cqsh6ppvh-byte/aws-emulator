@@ -78,6 +78,8 @@
 //! * `upstreamRepositoryPrefix` (PullThroughCacheRuleRepositoryPrefix, len 2..30, pattern
 //!   ^([a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*\/?|ROOT)$) —
 //!   The upstream repository prefix associated with the pull through cache rule.
+//! * `upstreamRoleArn` (CustomRoleArn, len 0..2048) — The ARN of the IAM role that Amazon ECR
+//!   assumes to authenticate to the Amazon ECR Public Premium upstream registry.
 //!
 //! ## Errors
 //!
@@ -215,6 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             registry_id: rule.registry_id,
             credential_arn: rule.credential_arn,
             custom_role_arn: rule.custom_role_arn,
+            upstream_role_arn: rule.upstream_role_arn,
             upstream_repository_prefix: rule.upstream_repository_prefix,
         })
     }

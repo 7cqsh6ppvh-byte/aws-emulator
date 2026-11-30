@@ -2832,8 +2832,19 @@ pub const DEFAULT_UPSTREAM_REPOSITORY_PREFIX: &str = "ROOT";
 /// Container Registry (`<custom>.azurecr.io`) — are matched by shape in
 /// [`upstream_registry_for_url`] instead, and `chainguard`, whose URL that
 /// documentation does not give, is named only by the caller.
-pub const DOCUMENTED_UPSTREAM_REGISTRY_URLS: [(&str, &str); 6] = [
+///
+/// Every host here is that documentation's own, which is also rendered into this crate's
+/// `CreatePullThroughCacheRule` header; read the whole list with
+/// `smithy_query(query="doc", shape="CreatePullThroughCacheRuleRequest",
+/// member="upstreamRegistryUrl",
+/// model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")`,
+/// whose Amazon ECR Public Premium entry reads "Amazon ECR Public Premium
+/// (`ecr-public-premium`) – `ecr-premium.aws.com`, the registry endpoint for Amazon ECR
+/// Public Premium images". (The snapshot is one long line, so a text search of it by line
+/// finds nothing; the model query above is how it is read.)
+pub const DOCUMENTED_UPSTREAM_REGISTRY_URLS: [(&str, &str); 7] = [
     ("ecr-public", "public.ecr.aws"),
+    (ECR_PUBLIC_PREMIUM_UPSTREAM_REGISTRY, "ecr-premium.aws.com"),
     ("docker-hub", "registry-1.docker.io"),
     ("github-container-registry", "ghcr.io"),
     ("gitlab-container-registry", "registry.gitlab.com"),

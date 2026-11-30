@@ -26,6 +26,7 @@ pub struct ValidatePullThroughCacheRuleOutput {
     pub upstream_registry_url: Option<String>,
     pub credential_arn: Option<String>,
     pub custom_role_arn: Option<String>,
+    pub upstream_role_arn: Option<String>,
     pub upstream_repository_prefix: Option<String>,
     pub is_valid: bool,
     pub failure: Option<String>,

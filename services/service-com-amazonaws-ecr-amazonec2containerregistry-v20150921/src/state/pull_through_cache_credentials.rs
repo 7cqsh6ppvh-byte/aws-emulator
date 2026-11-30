@@ -89,13 +89,17 @@ pub const ANONYMOUS_UPSTREAM_REGISTRIES: [&str; 3] = ["ecr-public", "k8s", "quay
 /// callers, and therefore needs a credential stored on the rule.
 ///
 /// Every upstream registry ECR supports except those in
-/// [`ANONYMOUS_UPSTREAM_REGISTRIES`] requires credentials. A rule that names no upstream
+/// [`ANONYMOUS_UPSTREAM_REGISTRIES`] — which serve anonymously — and those in
+/// [`SERVICE_LINKED_ROLE_UPSTREAM_REGISTRIES`] — which ECR reaches with an identity of its
+/// own when the rule carries none — requires credentials. A rule that names no upstream
 /// registry is judged by the registry its URL resolves to
 /// ([`upstream_registry_for_url`]), and a URL naming no supported registry at all is
 /// treated as one that authenticates: nothing says it serves anonymously.
 pub fn upstream_needs_credential(upstream_registry: Option<&str>, upstream_url: &str) -> bool {
-    resolved_upstream_registry(upstream_registry, upstream_url)
-        .is_none_or(|registry| !ANONYMOUS_UPSTREAM_REGISTRIES.contains(&registry))
+    resolved_upstream_registry(upstream_registry, upstream_url).is_none_or(|registry| {
+        !ANONYMOUS_UPSTREAM_REGISTRIES.contains(&registry)
+            && !SERVICE_LINKED_ROLE_UPSTREAM_REGISTRIES.contains(&registry)
+    })
 }
 
 /// The `UpstreamRegistry` a rule caches from: the one it NAMES, or — for a rule that names
@@ -120,6 +124,93 @@ pub fn resolved_upstream_registry<'a>(
 /// therefore the one a rule's `customRoleArn` is assumed for — "the IAM role to be assumed by
 /// Amazon ECR to authenticate to the ECR upstream registry" (`customRoleArn`).
 pub const AMAZON_ECR_UPSTREAM_REGISTRY: &str = "ecr";
+
+/// The `UpstreamRegistry` value naming Amazon ECR Public Premium (smithy_query
+/// shape=UpstreamRegistry): the one upstream a rule's `upstreamRoleArn` is assumed for —
+/// "the ARN of the IAM role that Amazon ECR assumes to authenticate to the Amazon ECR Public
+/// Premium upstream registry … You can use this parameter only for the Amazon ECR Public
+/// Premium upstream registry, and it requires `customRoleArn`"
+/// (`CreatePullThroughCacheRuleRequest$upstreamRoleArn`).
+pub const ECR_PUBLIC_PREMIUM_UPSTREAM_REGISTRY: &str = "ecr-public-premium";
+
+/// The upstream registries ECR reaches with an identity OF ITS OWN when the rule carries
+/// none, so a rule naming one needs no credential stored on it even though the upstream does
+/// authenticate its callers: Amazon ECR Public Premium, where "if you omit both
+/// `customRoleArn` and `upstreamRoleArn`, Amazon ECR uses its service-linked role"
+/// (`UpdatePullThroughCacheRuleRequest$upstreamRoleArn`).
+pub const SERVICE_LINKED_ROLE_UPSTREAM_REGISTRIES: [&str; 1] =
+    [ECR_PUBLIC_PREMIUM_UPSTREAM_REGISTRY];
+
+/// Why an `upstreamRoleArn` a request would store on a pull through cache rule cannot be
+/// stored on it, or `None` when it can.
+///
+/// The member states its own two preconditions — "you can use this parameter only for the
+/// Amazon ECR Public Premium upstream registry, and it requires `customRoleArn`" — so they
+/// are read off the upstream the rule caches from ([`resolved_upstream_registry`], the one
+/// reading this service takes of that question) and the `customRoleArn` the rule would carry
+/// after the request: the value the request supplies, or the one already stored for a request
+/// that supplies none. An empty value names no role, the same reading
+/// [`stores_upstream_credential`] takes.
+///
+/// `CreatePullThroughCacheRule` and `UpdatePullThroughCacheRule` both ask this one function,
+/// so a rule no create would store is not reachable through an update either.
+pub fn upstream_role_arn_defect(
+    upstream_registry: Option<&str>,
+    upstream_url: &str,
+    custom_role_arn: Option<&str>,
+) -> Option<UpstreamRoleArnDefect> {
+    if resolved_upstream_registry(upstream_registry, upstream_url)
+        != Some(ECR_PUBLIC_PREMIUM_UPSTREAM_REGISTRY)
+    {
+        return Some(UpstreamRoleArnDefect::UpstreamIsNotEcrPublicPremium);
+    }
+    custom_role_arn
+        .is_none_or(|role| role.trim().is_empty())
+        .then_some(UpstreamRoleArnDefect::NoCustomRoleArn)
+}
+
+/// The precondition of `upstreamRoleArn` a request breaks, and the sentence ECR refuses it
+/// with ([`UpstreamRoleArnDefect::message`]). Both are the member's own documentation; no
+/// value of the request appears in either, so a refusal carries no caller-supplied text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamRoleArnDefect {
+    /// The rule caches from an upstream other than Amazon ECR Public Premium, the one
+    /// upstream the role is assumed for.
+    UpstreamIsNotEcrPublicPremium,
+    /// The rule carries no `customRoleArn`, which the role is assumed THROUGH.
+    NoCustomRoleArn,
+}
+
+impl UpstreamRoleArnDefect {
+    /// The sentence this defect is refused with: the precondition the member's own
+    /// documentation states, in the wording this operation words its OWN
+    /// `InvalidParameterException` validations in.
+    ///
+    /// Two things fix the wording rather than leave it to choice. The form is the
+    /// `Invalid input: <what is wrong with the request>` sentence ECR answers this
+    /// operation family's input validations with, which this crate already carries from a
+    /// recorded refusal of the update ("Invalid input: Please create an authenticated pull
+    /// through cache rule to update the credentials",
+    /// `crate::ops::update_pull_through_cache_rule`); the requirement each sentence states
+    /// is the member's documentation verbatim in substance — "you can use this parameter
+    /// only for the Amazon ECR Public Premium upstream registry, and it requires
+    /// `customRoleArn`" — with the members and the upstream named exactly as the model
+    /// spells them (`upstreamRoleArn`, `customRoleArn`, `ecr-public-premium`). No value of
+    /// the request is interpolated, so a refusal carries no caller-supplied text, and the
+    /// two preconditions are told apart by the sentence rather than by one message for
+    /// both.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::UpstreamIsNotEcrPublicPremium => {
+                "Invalid input: upstreamRoleArn can only be specified for a pull through \
+                 cache rule whose upstream registry is ecr-public-premium"
+            }
+            Self::NoCustomRoleArn => {
+                "Invalid input: upstreamRoleArn requires customRoleArn to be specified"
+            }
+        }
+    }
+}
 
 /// The HOST a rule's `upstreamRegistryUrl` addresses: what is left after an optional
 /// scheme, before the path, without the userinfo or the port — so the URL a client wrote

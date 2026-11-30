@@ -75,14 +75,15 @@
 //!   associated with the registry to create the pull through cache rule for. If you do not
 //!   specify a registry, the default registry is assumed.
 //! * `upstreamRegistry` (UpstreamRegistry, one of: azure-container-registry | chainguard |
-//!   docker-hub | ecr | ecr-public | github-container-registry | gitlab-container-registry |
-//!   k8s | quay) — The name of the upstream registry.
+//!   docker-hub | ecr | ecr-public | ecr-public-premium | github-container-registry |
+//!   gitlab-container-registry | k8s | quay) — The name of the upstream registry.
 //! * `upstreamRegistryUrl` (Url) **required** — The registry URL of the upstream public
 //!   registry to use as the source for the pull through cache rule. The following is the
 //!   syntax to use for each supported upstream registry. Amazon ECR (ecr) –
-//!   .dkr.ecr..amazonaws.com Amazon ECR Public (ecr-public) – public.ecr.aws Docker Hub
-//!   (docker-hub) – registry-1.docker.io GitHub Container Registry
-//!   (github-container-registry) – ghcr.io GitLab Container Registry
+//!   .dkr.ecr..amazonaws.com Amazon ECR Public (ecr-public) – public.ecr.aws Amazon ECR
+//!   Public Premium (ecr-public-premium) – ecr-premium.aws.com, the registry endpoint for
+//!   Amazon ECR Public Premium images Docker Hub (docker-hub) – registry-1.docker.io GitHub
+//!   Container Registry (github-container-registry) – ghcr.io GitLab Container Registry
 //!   (gitlab-container-registry) – registry.gitlab.com Kubernetes (k8s) – registry.k8s.io
 //!   Microsoft Azure Container Registry (azure-container-registry) – .azurecr.io Quay (quay)
 //!   – quay.io
@@ -90,6 +91,11 @@
 //!   ^([a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*\/?|ROOT)$) —
 //!   The repository name prefix of the upstream registry to match with the upstream
 //!   repository name. When this field isn't specified, Amazon ECR will use the ROOT.
+//! * `upstreamRoleArn` (CustomRoleArn, len 0..2048) — The Amazon Resource Name (ARN) of the
+//!   IAM role in the aws partition that Amazon ECR assumes through customRoleArn to
+//!   authenticate to the Amazon ECR Public Premium upstream registry. You can use this
+//!   parameter only for the Amazon ECR Public Premium upstream registry, and it requires
+//!   customRoleArn.
 //!
 //! ## Output
 //!
@@ -107,14 +113,16 @@
 //! * `registryId` (RegistryId, pattern ^[0-9]{12}$) — The registry ID associated with the
 //!   request.
 //! * `upstreamRegistry` (UpstreamRegistry, one of: azure-container-registry | chainguard |
-//!   docker-hub | ecr | ecr-public | github-container-registry | gitlab-container-registry |
-//!   k8s | quay) — The name of the upstream registry associated with the pull through cache
-//!   rule.
+//!   docker-hub | ecr | ecr-public | ecr-public-premium | github-container-registry |
+//!   gitlab-container-registry | k8s | quay) — The name of the upstream registry associated
+//!   with the pull through cache rule.
 //! * `upstreamRegistryUrl` (Url) — The upstream registry URL associated with the pull through
 //!   cache rule.
 //! * `upstreamRepositoryPrefix` (PullThroughCacheRuleRepositoryPrefix, len 2..30, pattern
 //!   ^([a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*\/?|ROOT)$) —
 //!   The upstream repository prefix associated with the pull through cache rule.
+//! * `upstreamRoleArn` (CustomRoleArn, len 0..2048) — The ARN of the IAM role that Amazon ECR
+//!   assumes to authenticate to the Amazon ECR Public Premium upstream registry.
 //!
 //! ## Errors
 //!
@@ -302,6 +310,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // `upstreamRoleArn` states its own two preconditions — it is the role ECR assumes
+        // THROUGH `customRoleArn` to authenticate to the Amazon ECR Public Premium upstream,
+        // "you can use this parameter only for the Amazon ECR Public Premium upstream
+        // registry, and it requires customRoleArn" — so a request that would store it on any
+        // other rule is refused as the invalid parameter it is rather than persisting a value
+        // no pull through the rule could use. The judgement is
+        // [`crate::state::upstream_role_arn_defect`], the one reading of those preconditions,
+        // which `UpdatePullThroughCacheRule` takes of the same members. An empty value names
+        // no role — the member is modelled `@length(0..2048)` — so it asks nothing of the
+        // rule's upstream, and is stored and reported as the caller wrote it, exactly as an
+        // empty `customRoleArn` is.
+        if input
+            .upstream_role_arn
+            .as_deref()
+            .is_some_and(|role| !role.trim().is_empty())
+        {
+            if let Some(defect) = crate::state::upstream_role_arn_defect(
+                Some(resolved_upstream_registry.as_str()),
+                &input.upstream_registry_url,
+                input.custom_role_arn.as_deref(),
+            ) {
+                return Err(
+                    CreatePullThroughCacheRuleErrorModeled::InvalidParameterException(
+                        InvalidParameterException {
+                            message: Some(defect.message().to_string()),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
         // The upstream prefix the rule prepends is stored as the request supplied it, for
         // the same reason `upstreamRegistry` is: both are optional members of this input,
         // and the registry reports back what the caller wrote. "When this field isn't
@@ -359,6 +399,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             registry_id: Some(crate::state::registry_id().to_string()),
             credential_arn: input.credential_arn,
             custom_role_arn: input.custom_role_arn,
+            upstream_role_arn: input.upstream_role_arn,
             upstream_repository_prefix,
             upstream_registry,
             // `updatedAt` is "the date and time ... when the pull through cache rule was
@@ -378,6 +419,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             upstream_registry: rule.upstream_registry.clone(),
             credential_arn: rule.credential_arn.clone(),
             custom_role_arn: rule.custom_role_arn.clone(),
+            upstream_role_arn: rule.upstream_role_arn.clone(),
             upstream_repository_prefix: rule.upstream_repository_prefix.clone(),
         };
         store.pull_through_cache_rules.insert(key, rule);

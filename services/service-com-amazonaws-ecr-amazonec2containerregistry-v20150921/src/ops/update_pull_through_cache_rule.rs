@@ -68,6 +68,12 @@
 //! * `registryId` (RegistryId, pattern ^[0-9]{12}$) — The Amazon Web Services account ID
 //!   associated with the registry associated with the pull through cache rule. If you do not
 //!   specify a registry, the default registry is assumed.
+//! * `upstreamRoleArn` (CustomRoleArn, len 0..2048) — The Amazon Resource Name (ARN) of the
+//!   IAM role in the aws partition that Amazon ECR assumes through customRoleArn to
+//!   authenticate to the Amazon ECR Public Premium upstream registry. You can use this
+//!   parameter only for the Amazon ECR Public Premium upstream registry, and it requires
+//!   customRoleArn. If you omit both customRoleArn and upstreamRoleArn, Amazon ECR uses its
+//!   service-linked role.
 //!
 //! ## Output
 //!
@@ -87,6 +93,8 @@
 //! * `upstreamRepositoryPrefix` (PullThroughCacheRuleRepositoryPrefix, len 2..30, pattern
 //!   ^([a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*\/?|ROOT)$) —
 //!   The upstream repository prefix associated with the pull through cache rule.
+//! * `upstreamRoleArn` (CustomRoleArn, len 0..2048) — The ARN of the IAM role that Amazon ECR
+//!   assumes to authenticate to the Amazon ECR Public Premium upstream registry.
 //!
 //! ## Errors
 //!
@@ -301,8 +309,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // than turning that rule into an authenticated one. The two members this
             // operation takes ARE the rule's credentials, so either of them is such a
             // request.
-            let updates_credentials =
-                input.credential_arn.is_some() || input.custom_role_arn.is_some();
+            let updates_credentials = input.credential_arn.is_some()
+                || input.custom_role_arn.is_some()
+                || input.upstream_role_arn.is_some();
             let authenticated = rule.credential_arn.is_some() || rule.custom_role_arn.is_some();
             if updates_credentials && !authenticated {
                 return Err(refusal(
@@ -320,6 +329,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+
+            // `upstreamRoleArn` states its own two preconditions — it is the role ECR
+            // assumes THROUGH `customRoleArn` to authenticate to the Amazon ECR Public
+            // Premium upstream, "you can use this parameter only for the Amazon ECR Public
+            // Premium upstream registry, and it requires customRoleArn" — judged by the one
+            // reading of them this service takes
+            // ([`crate::state::upstream_role_arn_defect`], which
+            // `CreatePullThroughCacheRule` asks of the same members). They are asked of the
+            // upstream the STORED rule caches from, which is fixed at creation, and of the
+            // `customRoleArn` the rule would carry after this update: the one the request
+            // supplies, or the one already stored for a request that supplies none.
+            if input
+                .upstream_role_arn
+                .as_deref()
+                .is_some_and(|role| !role.trim().is_empty())
+            {
+                if let Some(defect) = crate::state::upstream_role_arn_defect(
+                    rule.upstream_registry.as_deref(),
+                    rule.upstream_registry_url.as_deref().unwrap_or_default(),
+                    input
+                        .custom_role_arn
+                        .as_deref()
+                        .or(rule.custom_role_arn.as_deref()),
+                ) {
+                    return Err(refusal(
+                        "the upstreamRoleArn preconditions are not met",
+                        &caller_akid,
+                        UpdatePullThroughCacheRuleErrorModeled::InvalidParameterException(
+                            InvalidParameterException {
+                                message: Some(defect.message().to_string()),
+                            },
+                        ),
+                    )
+                    .into());
+                }
+            }
         }
 
         // What the request asks the rule to STORE is judged next, with no lock of this
@@ -336,14 +381,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Manager's fact to state ([`crate::state::credential_secret_defect`]) and is what
         // this operation's `SecretNotFoundException` answers. Without this the rule would
         // be stored pointing at a secret no pull through it could ever read.
-        if let Some(role) = input
-            .custom_role_arn
-            .as_deref()
-            .filter(|role| !role.trim().is_empty())
-        {
+        // Both role members name "the IAM role to be assumed by Amazon ECR", so each is read
+        // the same way: a value that is no IAM role ARN names no role to assume.
+        for (reason, role) in [
+            (
+                "the customRoleArn is not an IAM role ARN",
+                input.custom_role_arn.as_deref(),
+            ),
+            (
+                "the upstreamRoleArn is not an IAM role ARN",
+                input.upstream_role_arn.as_deref(),
+            ),
+        ] {
+            let Some(role) = role.filter(|role| !role.trim().is_empty()) else {
+                continue;
+            };
             if !crate::state::is_iam_role_arn(role) {
                 return Err(refusal(
-                    "the customRoleArn is not an IAM role ARN",
+                    reason,
                     &caller_akid,
                     UpdatePullThroughCacheRuleErrorModeled::InvalidParameterException(
                         InvalidParameterException {
@@ -397,11 +452,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // value the rule already carries, so an update never silently drops a credential.
         let replaces_credential_arn = input.credential_arn.is_some();
         let replaces_custom_role_arn = input.custom_role_arn.is_some();
+        let replaces_upstream_role_arn = input.upstream_role_arn.is_some();
         if let Some(credential_arn) = input.credential_arn {
             rule.credential_arn = Some(credential_arn);
         }
         if let Some(custom_role_arn) = input.custom_role_arn {
             rule.custom_role_arn = Some(custom_role_arn);
+        }
+        if let Some(upstream_role_arn) = input.upstream_role_arn {
+            rule.upstream_role_arn = Some(upstream_role_arn);
         }
         rule.updated_at = Some(crate::state::reported_instant(now));
 
@@ -417,6 +476,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             registry_id = %crate::state::registry_id(),
             credential_arn_replaced = replaces_credential_arn,
             custom_role_arn_replaced = replaces_custom_role_arn,
+            upstream_role_arn_replaced = replaces_upstream_role_arn,
             "pull through cache rule updated"
         );
 
@@ -428,6 +488,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_at: rule.updated_at,
             credential_arn: rule.credential_arn.clone(),
             custom_role_arn: rule.custom_role_arn.clone(),
+            upstream_role_arn: rule.upstream_role_arn.clone(),
             upstream_repository_prefix: rule.upstream_repository_prefix.clone(),
         })
     }
