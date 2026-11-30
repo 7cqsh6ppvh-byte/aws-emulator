@@ -20,8 +20,10 @@
 //! operations reach (`types::shared_types`, which is rendered from the model with
 //! a hash map and is rewritten whenever the model is refreshed). Everything else
 //! about them — the member names, the member order, the shape ids and the targets
-//! — still comes from the model. `types/mod.rs` re-exports this module like every
-//! other, so both shapes resolve unchanged wherever they are named.
+//! — still comes from the model, and that module declares neither, so the holders
+//! rendered there (`JobOperation`, `S3CopyObjectOperation`) resolve these two
+//! through its own `use super::*`. `types/mod.rs` re-exports this module like
+//! every other, so both shapes resolve unchanged wherever they are named.
 #![allow(unused_imports)]
 
 use super::*;

@@ -31,7 +31,7 @@ const LOCAL_SHAPES: [&str; 2] = [
 const DEFAULT_TRAIT: &str = "smithy.api#default";
 
 /// The `shapes` object of one model file of this crate, keyed by shape id.
-fn shapes_of(path: &str) -> Map<String, Value> {
+pub(crate) fn shapes_of(path: &str) -> Map<String, Value> {
     let text = std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR")))
         .unwrap_or_else(|error| panic!("case {path}: the model file reads back: {error}"));
     let parsed: Value = serde_json::from_str(&text)
@@ -43,7 +43,11 @@ fn shapes_of(path: &str) -> Map<String, Value> {
 }
 
 /// The published snapshot this crate's wire shapes come from.
-fn snapshot() -> Map<String, Value> {
+///
+/// `pub(crate)` with [`members_of`] below because the sibling suite
+/// `local_shape_declarations` reads the same snapshot and the same member lists,
+/// rather than standing up a second loader.
+pub(crate) fn snapshot() -> Map<String, Value> {
     shapes_of("smithy-model/com-amazonaws-s3control-awss3controlservicev20180820.json")
 }
 
@@ -55,7 +59,11 @@ fn overlay() -> Map<String, Value> {
 /// The members one shape declares, in declaration order: `(name, target)` pairs.
 /// The ORDER is part of the wire — it is the member index the codec reads — so it
 /// is compared rather than a set.
-fn members_of(case: &str, shapes: &Map<String, Value>, shape_id: &str) -> Vec<(String, String)> {
+pub(crate) fn members_of(
+    case: &str,
+    shapes: &Map<String, Value>,
+    shape_id: &str,
+) -> Vec<(String, String)> {
     shapes
         .get(shape_id)
         .and_then(|shape| shape.get("members"))

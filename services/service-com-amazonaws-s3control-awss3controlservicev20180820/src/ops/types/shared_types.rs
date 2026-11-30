@@ -119,11 +119,14 @@ pub struct JobOperation {
     pub s3_update_object_encryption: Option<S3UpdateObjectEncryptionOperation>,
 }
 
-// `com.amazonaws.s3control#LambdaInvokeOperation` is NOT declared here: it
-// carries a caller-supplied map a job's own document echoes, whose entry ORDER a
-// read reports, so it is declared over an ordered map in `batch_job_maps.rs`,
-// which this model refresh does not rewrite. `types/mod.rs` re-exports it like
-// every other shape, so it resolves unchanged.
+// `LambdaInvokeOperation` is NOT declared here, although `JobOperation` reaches
+// it: the arguments a `LambdaInvoke` job hands every task are echoed verbatim by
+// every answer about that job, so the ORDER their entries are written in is part
+// of what a read reports and the shape has to hold an ORDERED map, which this
+// module's derive renders as a hash map (see `batch_job_maps` for the whole
+// note). `types/mod.rs` re-exports it, so `use super::types::*` — and the
+// declaration of `JobOperation` just above — resolves it from here as it does any
+// other shape.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3control#S3CopyObjectOperation")]
 #[derive(Debug, Clone, Default)]
@@ -166,8 +169,12 @@ pub struct S3Grantee {
     pub display_name: Option<String>,
 }
 
-// `com.amazonaws.s3control#S3ObjectMetadata` is NOT declared here either, and
-// for the same reason as `LambdaInvokeOperation` above: see `batch_job_maps.rs`.
+// `S3ObjectMetadata` is NOT declared here, although `S3CopyObjectOperation`
+// reaches it: the metadata a copy job writes is a caller-supplied map echoed
+// verbatim by every answer about that job, so it is held in an ORDERED map for
+// the same reason `LambdaInvokeOperation` is, and is declared in
+// `batch_job_maps` (see that module's own note). `types/mod.rs` re-exports it, so
+// `use super::types::*` resolves it from here as it does any other shape.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3control#S3Tag")]
 #[derive(Debug, Clone, Default)]
@@ -486,13 +493,16 @@ pub struct StorageLensGroupFilter {
     pub or: Option<StorageLensGroupOrOperator>,
 }
 
-// `com.amazonaws.s3control#MatchObjectAge` and
-// `com.amazonaws.s3control#MatchObjectSize` are NOT declared here: a bound
-// neither condition was given stays absent from what a read reports, which the
-// bare field a `@default` renders as cannot express — so both are declared in
-// `storage_lens_group_conditions.rs`, which this model refresh does not rewrite.
-// `types/mod.rs` re-exports them like every other shape, so both resolve
-// unchanged.
+// `MatchObjectAge` and `MatchObjectSize` are NOT declared here, although
+// `StorageLensGroupFilter` above and the two logical operators below all reach
+// them: every bound of either condition carries a modelled `@default` of 0, and a
+// member with a default is one the codec always writes, so a bound the submitted
+// document never carried would be reported as a range the group does not filter
+// on. Both are declared in `storage_lens_group_conditions`, from the overlay model
+// that restates them without that trait (see `smithy-model/LOCAL-ADDITIONS.md`).
+// `types/mod.rs` re-exports them, so `use super::types::*` — and the three
+// declarations around this note — resolves them from here as it does any other
+// shape.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3control#StorageLensGroupAndOperator")]
 #[derive(Debug, Clone, Default)]
@@ -975,13 +985,15 @@ pub struct StorageLensTag {
     pub value: String,
 }
 
-// `com.amazonaws.s3control#AccessPoint` is NOT declared here: every answer that
-// reports an access point reports what kind of access point it is, and this
-// model declares no member for that on this shape — so it is declared in
-// `access_point_wire.rs`, which this model refresh does not rewrite, with the
-// schema and codec `types::unmodelled_member_wire` emits in the derive's place.
-// `types/mod.rs` re-exports it like every other shape, so `AccessPoint`
-// resolves unchanged.
+// `AccessPoint` is NOT declared here, although `ListAccessPoints` and
+// `ListAccessPointsForDirectoryBuckets` report their entries as it: every answer
+// that reports an access point reports what KIND of access point it is
+// (`AccessPointType`), a member the on-disk model does not declare on the shape,
+// so it cannot be declared through this module's derive at all. The shape is
+// declared in `access_point_wire`, with its schema and codecs written out instead
+// (see that module's own note, and `unmodelled_member_wire`). `types/mod.rs`
+// re-exports it, so `use super::types::*` resolves it from here as it does any
+// other shape.
 
 /// The values `AsyncOperationName` accepts on the wire.
 pub const ASYNC_OPERATION_NAME_VALUES: &[&str] = &["CreateMultiRegionAccessPoint", "DeleteMultiRegionAccessPoint", "PutMultiRegionAccessPointPolicy"];
@@ -1028,7 +1040,7 @@ pub const GENERATED_MANIFEST_FORMAT_VALUES: &[&str] = &["S3InventoryReport_CSV_2
 
 
 /// The values `GranteeType` accepts on the wire.
-pub const GRANTEE_TYPE_VALUES: &[&str] = &["DIRECTORY_GROUP", "DIRECTORY_USER", "IAM"];
+pub const GRANTEE_TYPE_VALUES: &[&str] = &["ATTRIBUTE", "DIRECTORY_GROUP", "DIRECTORY_USER", "IAM"];
 
 
 /// The values `InstanceScope` accepts on the wire.

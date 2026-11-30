@@ -461,7 +461,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `GET /v20180820/accessgrantsinstance/grants -> 200`
 - **Traits:** @paginated(inputToken=NextToken, outputToken=NextToken, items=?)
-- **Input:** `AccountId` (string, len 0..64, pattern ^\d{12}$, @httpHeader(x-amz-account-id), required), `NextToken` (string, @httpQuery(nextToken)), `MaxResults` (integer, range 0..1000, default 0, @httpQuery(maxResults), required), `GranteeType` (GranteeType, one of: DIRECTORY_GROUP | DIRECTORY_USER | IAM, @httpQuery(granteetype)), `GranteeIdentifier` (string, @httpQuery(granteeidentifier)), `Permission` (Permission, one of: READ | READWRITE | WRITE, @httpQuery(permission)), `GrantScope` (string, len 1..2000, pattern ^.+$, @httpQuery(grantscope)), `ApplicationArn` (string, len 10..1224, pattern ^arn:[^:]+:sso::\d{12}:application/.*$, @httpQuery(application_arn))
+- **Input:** `AccountId` (string, len 0..64, pattern ^\d{12}$, @httpHeader(x-amz-account-id), required), `NextToken` (string, @httpQuery(nextToken)), `MaxResults` (integer, range 0..1000, default 0, @httpQuery(maxResults), required), `GranteeType` (GranteeType, one of: ATTRIBUTE | DIRECTORY_GROUP | DIRECTORY_USER | IAM, @httpQuery(granteetype)), `GranteeIdentifier` (string, @httpQuery(granteeidentifier)), `Permission` (Permission, one of: READ | READWRITE | WRITE, @httpQuery(permission)), `GrantScope` (string, len 1..2000, pattern ^.+$, @httpQuery(grantscope)), `ApplicationArn` (string, len 10..1224, pattern ^arn:[^:]+:sso::\d{12}:application/.*$, @httpQuery(application_arn))
 - **Output:** `NextToken` (string), `AccessGrantsList` (list<ListAccessGrantEntry>)
 - **Errors:** (none)
 

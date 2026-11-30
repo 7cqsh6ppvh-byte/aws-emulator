@@ -38,13 +38,17 @@ use service_com_amazonaws_s3control_awss3controlservicev20180820::ops::types::{
 };
 
 /// One row: the pairs to insert, in the order they are inserted.
-struct MapCase {
-    case: &'static str,
+///
+/// `pub(crate)` with its table below because the sibling suite
+/// `local_shape_declarations` runs the shapes that HOLD these two maps over the
+/// same rows rather than restating them.
+pub(crate) struct MapCase {
+    pub(crate) case: &'static str,
     inserted: &'static [(&'static str, &'static str)],
 }
 
 /// The rows every assertion below runs over.
-fn map_cases() -> Vec<MapCase> {
+pub(crate) fn map_cases() -> Vec<MapCase> {
     vec![
         MapCase {
             case: "one pair, the minimum the modelled UserArguments length admits",
@@ -100,7 +104,7 @@ impl MapCase {
     /// The pairs as the map the two shapes hold, populated in the row's own
     /// insertion order. The map type is the shapes' own: a declaration holding a
     /// hashed map would not compile against this.
-    fn map(&self) -> BTreeMap<String, String> {
+    pub(crate) fn map(&self) -> BTreeMap<String, String> {
         self.inserted
             .iter()
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
@@ -108,7 +112,7 @@ impl MapCase {
     }
 
     /// The sequence the entries must be written in: ordered by key.
-    fn expected(&self) -> Vec<(String, String)> {
+    pub(crate) fn expected(&self) -> Vec<(String, String)> {
         let mut pairs: Vec<(String, String)> = self
             .inserted
             .iter()
@@ -121,7 +125,15 @@ impl MapCase {
 
 /// `value` written through the `restXml` codec, as the document a response
 /// carries it in.
-fn written_document(case: &str, schema: &Schema, value: &dyn SerializableStruct) -> String {
+///
+/// `pub(crate)` because the sibling suite `local_shape_declarations` writes the
+/// shapes that HOLD these two maps through the same codec rather than standing up
+/// a second copy of this.
+pub(crate) fn written_document(
+    case: &str,
+    schema: &Schema,
+    value: &dyn SerializableStruct,
+) -> String {
     let mut serializer = XmlShapeSerializer::new(None);
     serializer
         .write_struct(schema, value)
@@ -133,7 +145,9 @@ fn written_document(case: &str, schema: &Schema, value: &dyn SerializableStruct)
 /// The map entries a document carries, in the order it carries them: the
 /// `restXml` wrapped-map layout is
 /// `<entry><key>..</key><value>..</value></entry>…`.
-fn entries_of(case: &str, document: &str) -> Vec<(String, String)> {
+///
+/// `pub(crate)` for the same reason as [`written_document`].
+pub(crate) fn entries_of(case: &str, document: &str) -> Vec<(String, String)> {
     let mut entries = Vec::new();
     let mut rest = document;
     while let Some(start) = rest.find("<entry>") {

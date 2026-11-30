@@ -84,7 +84,11 @@ fn fully_populated() -> AccessPoint {
 /// The names of the elements one element DIRECTLY contains, in document order: a
 /// member of the written structure, where a nested structure's own children are
 /// not.
-fn member_elements(document: &str) -> Vec<String> {
+///
+/// `pub(crate)` because the sibling suite `local_shape_declarations` reads the
+/// member list of the other shapes this crate declares itself the same way,
+/// rather than standing up a second copy of this.
+pub(crate) fn member_elements(document: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut depth = 0usize;
     let mut rest = document;

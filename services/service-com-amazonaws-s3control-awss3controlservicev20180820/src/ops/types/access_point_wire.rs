@@ -15,8 +15,10 @@
 //! the other shapes several operations reach (`types::shared_types`, which is
 //! rendered from the model and rewritten whenever the model is refreshed): a
 //! declaration that has to carry a member the model does not have cannot survive
-//! in a generated file. `types/mod.rs` re-exports this module like every other,
-//! so `AccessPoint` resolves unchanged wherever it is named.
+//! in a generated file. That module declares every other shape several
+//! operations reach but not this one, so the two listings rendered there resolve
+//! it through their own `use super::*`. `types/mod.rs` re-exports this module
+//! like every other, so `AccessPoint` resolves unchanged wherever it is named.
 //!
 //! What the extra member CARRIES is not decided here: it is the stored access
 //! point's own recorded type ([`crate::state::AccessPointRecord::summary`]), so

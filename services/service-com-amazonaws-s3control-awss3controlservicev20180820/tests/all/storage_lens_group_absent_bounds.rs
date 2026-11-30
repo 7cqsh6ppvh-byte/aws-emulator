@@ -93,6 +93,19 @@ fn rows() -> Vec<(Group, Vec<&'static str>)> {
             vec!["DaysLessThan"],
         ),
         (
+            // The other condition below the same operator: `Or` holds both
+            // conditions, so a size range partial below it must be reported the
+            // same way an age range partial is.
+            Group {
+                case: "an Or of a prefix and a size condition with only its lower bound",
+                leaves: vec![
+                    leaf("Filter/Or/MatchAnyPrefix/Prefix", "staging/"),
+                    leaf("Filter/Or/MatchObjectSize/BytesGreaterThan", "8388608"),
+                ],
+            },
+            vec!["BytesGreaterThan"],
+        ),
+        (
             Group {
                 case: "an And whose size and age conditions each carry one bound",
                 leaves: vec![

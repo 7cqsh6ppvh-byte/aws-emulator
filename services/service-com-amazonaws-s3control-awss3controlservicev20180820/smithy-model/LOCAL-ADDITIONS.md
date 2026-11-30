@@ -37,18 +37,24 @@ same mechanism is used by
   snapshot's own types (`integer` and `long`) — without that trait, so each bound
   is an `Option` the codec writes only when the stored document carries it.
   `src/ops/types/shared_types.rs` — which is rendered from the snapshot —
-  therefore declares every other multi-operation shape but not these two, and
-  `types/mod.rs` re-exports the local declarations like any other, so both
-  resolve unchanged wherever they are named.
+  therefore declares every other multi-operation shape but not these two, with a
+  note in their place, so the filter and the two logical operators rendered
+  there resolve them through that module's own `use super::*`; `types/mod.rs`
+  re-exports the local declarations like any other, so both resolve unchanged
+  wherever they are named.
 - **What the members carry**: exactly what the create or update request carried,
   held on the stored group record and echoed by `GetStorageLensGroup` and
   `ListStorageLensGroups`; nothing is derived here.
 
 `tests/all/storage_lens_group_absent_bounds.rs` pins the rule on the wire, over
-the documents a group can be written with. If the snapshot is ever refreshed with
-those members no longer defaulted, the local declaration should give way to the
-modelled shapes: delete `storage_lens_group_conditions.rs` and its overlay
-entries and let `shared_types.rs` declare them again.
+the documents a group can be written with, and
+`tests/all/local_shape_declarations.rs` pins that no module rendered from the
+snapshot declares a shape this crate declares in its own source — the state a
+model refresh restores, and the one that makes the holders rendered beside it
+bind the wrong declaration. If the snapshot is ever refreshed with those members
+no longer defaulted, the local declaration should give way to the modelled
+shapes: delete `storage_lens_group_conditions.rs` and its overlay entries and let
+`shared_types.rs` declare them again.
 
 ## What else is in the overlay
 
