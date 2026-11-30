@@ -3,11 +3,11 @@
 //! What the VALUE half of a boundary constraint clause states, over the whole numeric
 //! domain a member's declared `@range` refuses.
 //!
-//! The rule: a refusal of a numeric value outside its member's modelled `@range` names the
-//! member it sat at and the bound it broke, and quotes NO number — whatever the magnitude or
-//! sign of the number submitted, nothing of it reaches the sentence. The rule is the
-//! constraint CLASS's: it holds for every `@range` member of this service's surface, where
-//! every other class still states the value it was handed.
+//! The rule: a refusal of a numeric value outside its member's modelled `@range` quotes the
+//! number the request submitted and names the member it sat at and the bound it broke —
+//! whatever the magnitude or sign of that number, it reaches the sentence as the request
+//! wrote it. The rule is the constraint CLASS's: it holds for every `@range` member of this
+//! service's surface, as it does for every other scalar class.
 //!
 //! This suite is the domain sweep behind the sibling table in
 //! `tests/all/range_refusal_wording.rs`, whose helpers it states the clause with: that table
@@ -16,9 +16,10 @@
 //! varies — exhaustively through the integers either side of each bound, then out to the
 //! extremes an `integer` member admits — at a top-level member of both listings and at a
 //! member nested under a list element. The bound check widens a value to compare it, so an
-//! extreme magnitude is where a RENDERING of it could leak into the sentence (a thousands
-//! separator, an exponent, a truncated or re-rounded number) while the neighbourhood of the
-//! bound still looked right; here no magnitude may leak anything at all.
+//! extreme magnitude is where a RENDERING of it could diverge from what the request wrote (a
+//! thousands separator, an exponent, a truncated or re-rounded number) while the
+//! neighbourhood of the bound still looked right; here every magnitude is quoted exactly as
+//! submitted.
 //!
 //! Sources for the bounds: `smithy_query(query="closure",
 //! operation="ListDashboards,ListScheduledReports,CreateDashboard")` — `MaxResults` range
@@ -66,11 +67,11 @@ pub(crate) fn outside(min: i64, max: i64) -> Vec<(i64, String)> {
 }
 
 #[tokio::test]
-async fn a_page_size_outside_its_range_is_stated_with_no_number_at_all() {
+async fn a_page_size_outside_its_range_is_stated_with_the_number_submitted() {
     let router = router();
 
-    // The same member on both listings: the value half is dropped for the class, not for
-    // one operation's reading of it.
+    // The same member on both listings: the value half belongs to the class, not to one
+    // operation's reading of it.
     for operation in ["ListDashboards", "ListScheduledReports"] {
         for (submitted, requirement) in outside(1, 100) {
             let (status, body) = call(&router, operation, &json!({"maxResults": submitted})).await;
@@ -88,31 +89,26 @@ async fn a_page_size_outside_its_range_is_stated_with_no_number_at_all() {
             let message = error_message(&body);
             assert_eq!(
                 message,
-                one_error(&range_clause("maxResults", &requirement)),
-                "case {operation} maxResults {submitted}: expected the clause to state the \
-                 member and the bound, got {message:?}"
+                one_error(&range_clause(submitted, "maxResults", &requirement)),
+                "case {operation} maxResults {submitted}: expected the clause to quote the \
+                 number beside the member and the bound, got {message:?}"
             );
             assert!(
-                message.contains(&format!("{VALUELESS_OPENING}maxResults'")),
-                "case {operation} maxResults {submitted}: the clause must name the member it \
-                 refused with no value half, got {body}"
+                message.contains(&format!("{VALUE_HALF_OPENING}{submitted}' at 'maxResults'")),
+                "case {operation} maxResults {submitted}: the clause must quote the number it \
+                 refused at the member it refused, got {body}"
             );
             assert!(
-                !message.contains(VALUE_HALF_OPENING),
-                "case {operation} maxResults {submitted}: the refusal must quote no number, \
-                 got {body}"
-            );
-            assert!(
-                !message.contains(&submitted.to_string()),
-                "case {operation} maxResults {submitted}: nothing of the submitted number may \
-                 reach the sentence, got {body}"
+                !message.contains(VALUELESS_OPENING),
+                "case {operation} maxResults {submitted}: the refusal must not elide the value \
+                 half, got {body}"
             );
         }
     }
 }
 
 #[tokio::test]
-async fn a_nested_member_outside_its_range_quotes_no_number_either() {
+async fn a_nested_member_outside_its_range_quotes_its_number_too() {
     let router = router();
 
     // The rule holds wherever a `@range` member sits: a widget's `width` (2..6) and
@@ -148,19 +144,19 @@ async fn a_nested_member_outside_its_range_quotes_no_number_either() {
                 let path = format!("widgets.1.member.{member}");
                 assert_eq!(
                     message,
-                    one_error(&range_clause(&path, &requirement)),
-                    "case {operation} {member} {submitted}: expected the clause to state the \
-                     nested member and the bound, got {message:?}"
+                    one_error(&range_clause(submitted, &path, &requirement)),
+                    "case {operation} {member} {submitted}: expected the clause to quote the \
+                     number beside the nested member and the bound, got {message:?}"
                 );
                 assert!(
-                    message.contains(&format!("{VALUELESS_OPENING}{path}'")),
-                    "case {operation} {member} {submitted}: the clause must name the member it \
-                     refused with no value half, got {body}"
+                    message.contains(&format!("{VALUE_HALF_OPENING}{submitted}' at '{path}'")),
+                    "case {operation} {member} {submitted}: the clause must quote the number it \
+                     refused at the member it refused, got {body}"
                 );
                 assert!(
-                    !message.contains(VALUE_HALF_OPENING),
-                    "case {operation} {member} {submitted}: the refusal must quote no number, \
-                     got {body}"
+                    !message.contains(VALUELESS_OPENING),
+                    "case {operation} {member} {submitted}: the refusal must not elide the \
+                     value half, got {body}"
                 );
             }
         }

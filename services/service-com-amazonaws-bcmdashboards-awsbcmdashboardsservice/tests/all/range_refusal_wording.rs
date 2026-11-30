@@ -3,16 +3,18 @@
 //! How this service states a NUMERIC value outside its member's declared range, over the
 //! wire.
 //!
-//! The rule: a boundary refusal of a value outside a member's modelled `@range` names the
-//! member it sat at and the bound that member's values have to respect, and quotes NO number —
-//! `Value at '<member path>' failed to satisfy constraint: Member must have value
-//! {less,greater} than or equal to <bound>`. The member path comes from the request and the
-//! bound from the member's declared range, so the sentence reads the same way at whichever end
-//! of the range and on whichever member. The rule holds for the CLASS, not for an operation or
-//! a member: every `@range` member of this service's surface is stated that way, where every
-//! OTHER constraint class still quotes the value it was handed. Everything else
-//! about the refusal is the framework's and unchanged: HTTP 400, `ValidationException`, the
-//! `N validation error(s) detected: ` envelope, and the member path including a list index.
+//! The rule: a boundary refusal of a value outside a member's modelled `@range` states the
+//! standard validation clause IN FULL — the number the request submitted, quoted, then the
+//! member it sat at and the bound that member's values have to respect — `Value '<submitted>'
+//! at '<member path>' failed to satisfy constraint: Member must have value {less,greater} than
+//! or equal to <bound>`. The value and the member path come from the request and the bound
+//! from the member's declared range, so the sentence reads the same way at whichever end of
+//! the range and on whichever member. The rule holds for the CLASS, not for an operation or a
+//! member: every `@range` member of this service's surface is stated that way, as is every
+//! other SCALAR constraint class — only a COLLECTION over its `@length`, which has no scalar
+//! rendering to quote, states no value. Everything else about the refusal is the framework's
+//! and unchanged: HTTP 400, `ValidationException`, the `N validation error(s) detected: `
+//! envelope, and the member path including a list index.
 //!
 //! The suite is a TABLE over every `@range`-constrained member of this service's surface —
 //! `maxResults` on both listings (range 1..100) and a widget's `width` (2..6) and `height`
@@ -24,21 +26,19 @@
 //! 1..100, `WidgetWidth` 2..6, `WidgetHeight` 4..10; they are the only `@range` members the
 //! model declares.
 //!
-//! Two neighbouring tests pin the SCOPE of the rule: another constraint class still states the
-//! value it was given, and a request that breaks a range AND a length states both clauses
-//! under one envelope, each in its own voice.
+//! Two neighbouring tests pin the SCOPE of the rule: another constraint class states the
+//! value it was given the same way, and a request that breaks a range AND a length states
+//! both clauses under one envelope.
 //!
 //! One test states the rule as an INVARIANT rather than row by row: the sentence is a
-//! function of the member path and the modelled bound ALONE, so every number outside a
-//! member's range and every operation carrying that member are answered with the same one
-//! sentence.
+//! function of the submitted number, the member path and the modelled bound ALONE, so every
+//! operation carrying that member answers one number with the same one sentence.
 //!
 //! A last table varies the COUNT: the clause is built per VIOLATION, so a request that breaks
-//! several declared ranges at once is answered with one valueless clause per violated
-//! member under the counted envelope — two ranges on one widget, one range on each of several
-//! widgets, both ends of both widget members on an update — and a request that breaks a range
-//! and another class quotes a value in the OTHER class's clause alone, whatever the number of
-//! clauses stated.
+//! several declared ranges at once is answered with one clause per violated member under the
+//! counted envelope — two ranges on one widget, one range on each of several widgets, both
+//! ends of both widget members on an update — each quoting the number submitted at its own
+//! member, whatever the number of clauses stated.
 //!
 //! Every call goes through the real router, so what these tests assert is what an SDK client
 //! sees.
@@ -67,18 +67,18 @@ pub(crate) fn one_error(clause: &str) -> String {
     format!("1 validation error detected: {clause}")
 }
 
-/// The clause a `@range` violation states: the member path the value sat at and the bound that
-/// member's values have to respect, with no value quoted.
-pub(crate) fn range_clause(path: &str, requirement: &str) -> String {
-    format!("Value at '{path}' failed to satisfy constraint: {requirement}")
+/// The clause a `@range` violation states: the number the request submitted, quoted, then the
+/// member path it sat at and the bound that member's values have to respect.
+pub(crate) fn range_clause(submitted: i64, path: &str, requirement: &str) -> String {
+    valued_clause(&submitted.to_string(), path, requirement)
 }
 
-/// The opening of a clause that states NO value: `Value` runs straight into `at` — what every
-/// `@range` clause of this service reads like.
+/// The opening of a clause that states NO value: `Value` runs straight into `at` — what a
+/// COLLECTION over its `@length` reads like, and what no scalar class of this service does.
 pub(crate) const VALUELESS_OPENING: &str = "Value at '";
 
-/// The opening of the half of a clause that QUOTES the value the request submitted — what the
-/// constraint classes OTHER than `@range` carry.
+/// The opening of the half of a clause that QUOTES the value the request submitted — what
+/// every scalar constraint class carries, `@range` among them.
 pub(crate) const VALUE_HALF_OPENING: &str = "Value '";
 
 /// The requirement a value above `max` broke, as the framework words that class.
@@ -249,7 +249,7 @@ fn range_cases() -> Vec<RangeCase> {
 }
 
 #[tokio::test]
-async fn a_range_refusal_states_the_member_and_the_bound_and_no_value() {
+async fn a_range_refusal_quotes_the_number_it_refused_beside_the_member_and_the_bound() {
     let router = router();
 
     for case in range_cases() {
@@ -276,20 +276,19 @@ async fn a_range_refusal_states_the_member_and_the_bound_and_no_value() {
         let message = error_message(&body);
         assert_eq!(
             message,
-            one_error(&range_clause(path, &requirement)),
-            "case {label:?}: expected the clause to state the member and the bound, got \
-             {message:?}"
+            one_error(&range_clause(submitted, path, &requirement)),
+            "case {label:?}: expected the clause to quote {submitted} beside the member and \
+             the bound, got {message:?}"
         );
-        // The clause names the member it refused and quotes nothing of the number the
-        // request carried.
+        // The clause opens with the number the request carried and then names the member it
+        // refused: the value half is there, so the valueless opening is not.
         assert!(
-            message.contains(&format!("{VALUELESS_OPENING}{path}'")),
-            "case {label:?}: the clause must name {path} with no value half, got {body}"
+            message.contains(&format!("{VALUE_HALF_OPENING}{submitted}' at '{path}'")),
+            "case {label:?}: the clause must quote {submitted} at {path}, got {body}"
         );
         assert!(
-            !message.contains(VALUE_HALF_OPENING),
-            "case {label:?}: the clause must quote no value, and {submitted} was submitted, \
-             got {body}"
+            !message.contains(VALUELESS_OPENING),
+            "case {label:?}: the clause must not elide the value half, got {body}"
         );
     }
 }
@@ -367,17 +366,17 @@ fn range_members() -> Vec<RangeMember> {
 }
 
 /// The rule as an INVARIANT: the sentence a `@range` violation is stated with is a function
-/// of the member path and the modelled bound ALONE.
+/// of the number submitted, the member path and the modelled bound ALONE.
 ///
-/// The table above pins that sentence row by row; this one holds the member fixed and varies
-/// everything the sentence must NOT depend on — which of the numbers outside the range was
-/// submitted (the whole domain sweep of `tests/all/refused_value_echo.rs`, whose spread the
-/// recorded probe's value is one of) and which operation carried it — then asserts that all
-/// of those refusals stated the SAME one sentence. Were the value position to come back for
-/// this class, or were one operation to word the class its own way, the set of sentences
-/// collected here would hold more than that one.
+/// The table above pins that sentence row by row; this one holds the member fixed and sweeps
+/// the numbers outside its range (the whole domain sweep of `tests/all/refused_value_echo.rs`,
+/// whose spread the recorded probe's value is one of), asserting for each that every
+/// operation carrying the member stated the SAME one sentence — the clause that quotes that
+/// number. Were the value position to go away for this class, or were one operation to word
+/// the class its own way, the set of sentences collected for a number would hold something
+/// else than that one.
 #[tokio::test]
-async fn one_sentence_states_a_range_whatever_number_and_operation_broke_it() {
+async fn one_sentence_states_a_range_whatever_operation_carried_the_number() {
     let router = router();
 
     for member in range_members() {
@@ -390,9 +389,9 @@ async fn one_sentence_states_a_range_whatever_number_and_operation_broke_it() {
             request,
         } = member;
 
-        // Collected per requirement — the two ends of a range state different bounds, and
-        // each end has to state ONE sentence over every number and every operation.
-        let mut stated: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        // Collected per number submitted — each number is quoted in its own clause, and each
+        // has to state ONE sentence over every operation carrying the member.
+        let mut stated: BTreeMap<(i64, String), BTreeSet<String>> = BTreeMap::new();
         for (number, requirement) in outside(min, max) {
             for operation in operations {
                 let (status, body) = call(&router, operation, &request(operation, number)).await;
@@ -408,19 +407,18 @@ async fn one_sentence_states_a_range_whatever_number_and_operation_broke_it() {
                     error_code(&body)
                 );
                 stated
-                    .entry(requirement.clone())
+                    .entry((number, requirement.clone()))
                     .or_default()
                     .insert(error_message(&body));
             }
         }
 
-        for (requirement, sentences) in stated {
-            let expected = BTreeSet::from([one_error(&range_clause(path, &requirement))]);
+        for ((number, requirement), sentences) in stated {
+            let expected = BTreeSet::from([one_error(&range_clause(number, path, &requirement))]);
             assert_eq!(
                 sentences, expected,
-                "case {label} against {requirement:?}: every number outside the range and \
-                 every operation carrying the member must state that one sentence, got \
-                 {sentences:?}"
+                "case {label} {number} against {requirement:?}: every operation carrying the \
+                 member must state that one sentence, got {sentences:?}"
             );
         }
     }
@@ -554,8 +552,8 @@ async fn every_published_bound_is_still_served() {
 async fn another_constraint_class_states_the_value_it_was_given() {
     let router = router();
 
-    // The scope of the rule: the value half is dropped for the `@range` class alone, and
-    // every other class still quotes what it was handed. `nextToken` targets
+    // The scope of the rule: the value half is there for every scalar class, and a class
+    // other than `@range` quotes what it was handed the same way. `nextToken` targets
     // `NextPageToken`, length 1..8192, so the empty token breaks the length minimum and is
     // stated with the (empty) value it submitted.
     let (status, body) = call(&router, "ListDashboards", &json!({"nextToken": ""})).await;
@@ -576,13 +574,12 @@ async fn another_constraint_class_states_the_value_it_was_given() {
 }
 
 #[tokio::test]
-async fn a_request_breaking_a_range_and_a_length_states_each_in_its_own_voice() {
+async fn a_request_breaking_a_range_and_a_length_states_each_with_its_own_value() {
     let router = router();
 
     // One request, two classes: the page size is past its maximum and the cursor is under
-    // its length minimum. Both clauses are stated under one envelope, each in its own voice —
-    // the range names its member and bound alone, the length quotes the empty string it was
-    // given.
+    // its length minimum. Both clauses are stated under one envelope, each quoting what it
+    // was given — the page size the number it refused, the length the empty string.
     let (status, body) = call(
         &router,
         "ListScheduledReports",
@@ -600,7 +597,7 @@ async fn a_request_breaking_a_range_and_a_length_states_each_in_its_own_voice() 
          clauses, got {message:?}"
     );
     for clause in [
-        range_clause("maxResults", &at_most(100)),
+        range_clause(101, "maxResults", &at_most(100)),
         "Value '' at 'nextToken' failed to satisfy constraint: \
          Member must have length greater than or equal to 1"
             .to_string(),
@@ -613,9 +610,9 @@ async fn a_request_breaking_a_range_and_a_length_states_each_in_its_own_voice() 
     }
 }
 
-/// The clause a class OTHER than `@range` states: the value the request submitted, quoted,
+/// The clause a class states for a value it quotes: the value the request submitted, quoted,
 /// then the member path and the requirement that value broke.
-fn valued_clause(value: &str, path: &str, requirement: &str) -> String {
+pub(crate) fn valued_clause(value: &str, path: &str, requirement: &str) -> String {
     format!("{VALUE_HALF_OPENING}{value}' at '{path}' failed to satisfy constraint: {requirement}")
 }
 
@@ -632,8 +629,8 @@ struct ClauseSetCase {
     request: Value,
     /// Every clause the refusal must state, in no particular order.
     clauses: Vec<String>,
-    /// How many of those clauses quote the value the request submitted — none of the `@range`
-    /// clauses, and one per violation of any other class.
+    /// How many of those clauses quote the value the request submitted — one per violation of
+    /// any scalar class, `@range` included.
     value_halves: usize,
 }
 
@@ -650,10 +647,10 @@ fn clause_set_cases() -> Vec<ClauseSetCase> {
                 ]
             }),
             clauses: vec![
-                range_clause("widgets.1.member.width", &at_most(6)),
-                range_clause("widgets.2.member.height", &at_most(10)),
+                range_clause(7, "widgets.1.member.width", &at_most(6)),
+                range_clause(11, "widgets.2.member.height", &at_most(10)),
             ],
-            value_halves: 0,
+            value_halves: 2,
         },
         ClauseSetCase {
             label: "one widget past both of its members' ends",
@@ -663,10 +660,10 @@ fn clause_set_cases() -> Vec<ClauseSetCase> {
                 "widgets": [widget("Spend", json!({"width": 1, "height": 11}))]
             }),
             clauses: vec![
-                range_clause("widgets.1.member.width", &at_least(2)),
-                range_clause("widgets.1.member.height", &at_most(10)),
+                range_clause(1, "widgets.1.member.width", &at_least(2)),
+                range_clause(11, "widgets.1.member.height", &at_most(10)),
             ],
-            value_halves: 0,
+            value_halves: 2,
         },
         ClauseSetCase {
             label: "three widgets, three ranges across both members and both ends",
@@ -680,11 +677,11 @@ fn clause_set_cases() -> Vec<ClauseSetCase> {
                 ]
             }),
             clauses: vec![
-                range_clause("widgets.1.member.width", &at_most(6)),
-                range_clause("widgets.2.member.height", &at_least(4)),
-                range_clause("widgets.3.member.width", &at_least(2)),
+                range_clause(7, "widgets.1.member.width", &at_most(6)),
+                range_clause(3, "widgets.2.member.height", &at_least(4)),
+                range_clause(1, "widgets.3.member.width", &at_least(2)),
             ],
-            value_halves: 0,
+            value_halves: 3,
         },
         ClauseSetCase {
             label: "four ranges over two widgets, on an update",
@@ -698,17 +695,17 @@ fn clause_set_cases() -> Vec<ClauseSetCase> {
                 ]
             }),
             clauses: vec![
-                range_clause("widgets.1.member.width", &at_most(6)),
-                range_clause("widgets.1.member.height", &at_most(10)),
-                range_clause("widgets.2.member.width", &at_least(2)),
-                range_clause("widgets.2.member.height", &at_least(4)),
+                range_clause(7, "widgets.1.member.width", &at_most(6)),
+                range_clause(11, "widgets.1.member.height", &at_most(10)),
+                range_clause(1, "widgets.2.member.width", &at_least(2)),
+                range_clause(3, "widgets.2.member.height", &at_least(4)),
             ],
-            value_halves: 0,
+            value_halves: 4,
         },
         ClauseSetCase {
             // The scope of the rule under the same envelope as a range: `description`
             // targets `Description`, length 1..200, so the empty description quotes its
-            // (empty) value beside the widget's valueless range clause.
+            // (empty) value beside the widget's range clause, which quotes its number.
             label: "a widget range and an empty description, on a create",
             operation: "CreateDashboard",
             request: json!({
@@ -718,9 +715,9 @@ fn clause_set_cases() -> Vec<ClauseSetCase> {
             }),
             clauses: vec![
                 valued_clause("", "description", &length_at_least(1)),
-                range_clause("widgets.1.member.width", &at_most(6)),
+                range_clause(7, "widgets.1.member.width", &at_most(6)),
             ],
-            value_halves: 1,
+            value_halves: 2,
         },
     ]
 }
@@ -745,7 +742,7 @@ fn stated_clauses(label: &str, message: &str, expected: usize) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn several_ranges_in_one_request_each_state_their_member_and_bound() {
+async fn several_ranges_in_one_request_each_quote_their_own_number() {
     let router = router();
 
     for case in clause_set_cases() {
@@ -777,8 +774,9 @@ async fn several_ranges_in_one_request_each_state_their_member_and_bound() {
             stated, expected,
             "case {label:?}: expected one clause per violated member, got {message:?}"
         );
-        // No clause of the `@range` class quotes a value, however many of them one envelope
-        // carries, and a clause of another class under the same envelope still does.
+        // Every clause of the `@range` class quotes the number submitted at its own member,
+        // however many of them one envelope carries, and a clause of another class under the
+        // same envelope quotes its own value too.
         assert_eq!(
             message.matches(VALUE_HALF_OPENING).count(),
             value_halves,
