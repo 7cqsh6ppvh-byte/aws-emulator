@@ -403,6 +403,48 @@ pub(crate) fn return_values(
             attributes.insert(S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE.to_string(), arn.clone());
             (arn, attributes)
         }
+        // "Ref returns the table ARN", and that ARN NESTS inside the ARN of the table bucket
+        // that holds the table (`bucket/<bucket>/table/<id>`), so it is resolved once that
+        // bucket's identity is known ([`resolve_dependent_identities`]). Amazon S3 Tables
+        // MINTS the id in it — a table keeps that id across a rename, so it is no function of
+        // the table's name — and the version token and the warehouse location are that
+        // service's to report as well: what is computed here is an ARN of the published shape
+        // with a stand-in id derived from the resource's name, and a stand-in for each of the
+        // other two. This is also the type `super::provisioning` creates in Amazon S3 Tables
+        // itself, which reports the ARN, the token and the location IT answered — and THOSE,
+        // not these, are what the stack reports for a table that service created.
+        S3TABLES_TABLE => {
+            let bucket = declared_table_bucket(properties, scope, budget);
+            match bucket {
+                Some(bucket) => {
+                    let arn = ::emulator_server::emulator_arn(
+                        S3TABLES_ARN_NAMESPACE,
+                        region,
+                        &format!(
+                            "{S3TABLES_BUCKET_SEGMENT}{bucket}/{S3TABLES_TABLE_SEGMENT}{}",
+                            generated_uuid(resource_type, name)
+                        ),
+                    );
+                    attributes.insert(S3TABLES_TABLE_ARN_ATTRIBUTE.to_string(), arn.clone());
+                    attributes.insert(
+                        S3TABLES_TABLE_VERSION_TOKEN_ATTRIBUTE.to_string(),
+                        service_assigned_document(
+                            name,
+                            S3TABLES_TABLE_VERSION_TOKEN_ATTRIBUTE,
+                        ),
+                    );
+                    attributes.insert(
+                        S3TABLES_TABLE_WAREHOUSE_LOCATION_ATTRIBUTE.to_string(),
+                        service_assigned_document(
+                            name,
+                            S3TABLES_TABLE_WAREHOUSE_LOCATION_ATTRIBUTE,
+                        ),
+                    );
+                    (arn, attributes)
+                }
+                None => (name.to_string(), attributes),
+            }
+        }
         // "Ref returns the vector bucket ARN": this type's primary identifier is its
         // `VectorBucketArn`, which is also its one published `Fn::GetAtt` attribute. It is
         // the type `super::provisioning` creates in Amazon S3 Vectors itself, which then

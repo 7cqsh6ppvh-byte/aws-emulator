@@ -222,6 +222,14 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
             "WebsiteURL",
         ],
         S3TABLES_TABLE_BUCKET => &[S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE],
+        // The TABLE in one of those buckets, publishing the three values Amazon S3 Tables
+        // reports for it: the ARN it minted, the version token of the table and the warehouse
+        // location its files live under.
+        S3TABLES_TABLE => &[
+            S3TABLES_TABLE_ARN_ATTRIBUTE,
+            S3TABLES_TABLE_VERSION_TOKEN_ATTRIBUTE,
+            S3TABLES_TABLE_WAREHOUSE_LOCATION_ATTRIBUTE,
+        ],
         S3VECTORS_VECTOR_BUCKET => &["VectorBucketArn"],
         S3VECTORS_INDEX => &["IndexArn"],
         "AWS::DynamoDB::Table" => &["Arn", "StreamArn"],
@@ -1902,6 +1910,15 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // identifiers the naming rules compute for one are stand-ins until the create has
         // answered ([`crate::state::provisioner::lex_bots`]).
         || lex_bots::kind_of(resource_type).is_some()
+        // An Amazon S3 Tables TABLE is one more: `CreateTable` takes the table's NAME and no
+        // identifier, and answers the ARN that service minted for it — whose `table/<id>`
+        // segment carries an id of S3 Tables' own that a renamed table keeps, so the ARN "Ref
+        // returns" is no function of the name the declaration states. That ARN is also the
+        // `tableArn` handle its reads, its policy calls and its catalog take, so the identity
+        // in force is the one the create answered ([`super::provisioner::s3_table_buckets`])
+        // and the ARN computed here is the stand-in a declaration is resolved against until
+        // then.
+        || resource_type == S3TABLES_TABLE
 }
 
 /// Whether `resource_type` is one of the six Amazon Bedrock AgentCore types whose identity is
@@ -3730,16 +3747,40 @@ pub(super) fn declared_vector_bucket(
 /// The bucket name an Amazon S3 Vectors vector-bucket ARN carries:
 /// `arn:aws:s3vectors:<region>:<account>:bucket/<name>` names `<name>`.
 ///
-/// `None` for anything that is not one — the resource portion past the fifth `:` has to be
-/// exactly one `bucket/<name>` segment, which is what that model's `VectorBucketArn`
-/// pattern fixes — so an index's ARN is never nested inside a value that is not a vector
-/// bucket's.
+/// `None` for anything that is not one — the resource portion has to be exactly one
+/// `bucket/<name>` segment, which is what that model's `VectorBucketArn` pattern fixes — so an
+/// index's ARN is never nested inside a value that is not a vector bucket's.
 pub(super) fn vector_bucket_of_arn(arn: &str) -> Option<String> {
-    let bucket = arn
-        .splitn(6, ':')
-        .nth(5)?
-        .strip_prefix(S3VECTORS_BUCKET_SEGMENT)?;
-    (!bucket.is_empty() && !bucket.contains('/')).then(|| bucket.to_string())
+    crate::state::provisioner::arn_bucket_of(arn, S3VECTORS_BUCKET_SEGMENT)
+}
+
+/// The table bucket an `AWS::S3Tables::Table` declares its table in, as its NAME: that type
+/// states the bucket by ARN alone (`TableBucketARN`, which is the handle every Amazon S3
+/// Tables operation on a table bucket takes), and the table's own ARN nests inside it.
+///
+/// `None` where the declaration names no bucket, or names one this module could not evaluate:
+/// there is then no bucket to nest the table's ARN inside.
+pub(super) fn declared_table_bucket(
+    properties: &Value,
+    scope: &Scope<'_>,
+    budget: &mut Budget,
+) -> Option<String> {
+    properties
+        .get(S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE)
+        .and_then(|value| text(value, scope, 0, budget))
+        .as_deref()
+        .and_then(table_bucket_of_arn)
+}
+
+/// The bucket name an Amazon S3 Tables table-bucket ARN carries:
+/// `arn:aws:s3tables:<region>:<account>:bucket/<name>` names `<name>`.
+///
+/// Read through the same ONE reading of a bucket-segmented ARN the vector bucket above is read
+/// through ([`crate::state::provisioner::arn_bucket_of`]): a table bucket's ARN and a vector
+/// bucket's differ only in the ARN namespace their own services publish, so the two cannot
+/// come to read one differently.
+pub(super) fn table_bucket_of_arn(arn: &str) -> Option<String> {
+    crate::state::provisioner::arn_bucket_of(arn, S3TABLES_BUCKET_SEGMENT)
 }
 
 /// A service-assigned identifier of the canonical UUID form, derived from `name` under

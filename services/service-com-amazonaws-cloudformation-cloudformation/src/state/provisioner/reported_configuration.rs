@@ -122,6 +122,11 @@ impl Provisioner {
             }
             // Read back by the same pair the delete addresses the namespace by.
             Self::S3TablesNamespace => describe_namespace(ctx, region, resource).await,
+            // Read back by the ARN Amazon S3 Tables minted for the table, which is this
+            // resource's physical id.
+            Self::S3TablesTable => {
+                describe_table(ctx, region, physical_resource_id).await
+            }
             Self::S3VectorsVectorBucket => {
                 describe_vector_bucket(ctx, region, physical_resource_id).await
             }

@@ -109,6 +109,24 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // different group, which CloudFormation replaces. (A subnet group needs no entry:
         // both of its properties beside the name are `UpdateSubnetGroup`'s own members.)
         MEMORYDB_PARAMETER_GROUP => &["Description", "Family"],
+        // An Amazon S3 Tables TABLE keeps the place and the shape it was created with: the
+        // table bucket and the namespace are the labels `CreateTable` is bound to, the open
+        // table format is that create's `format` member, and the metadata the create writes —
+        // or the switch that asks for a table without any — is the table's first metadata
+        // file. No call of that service moves a table to another bucket or namespace, changes
+        // its format or rewrites the metadata a create laid down (`UpdateTableMetadataLocation`
+        // points a table at a file an engine wrote, which is not the declaration's to state),
+        // so a declaration restating any of them asks for a DIFFERENT table, which
+        // CloudFormation replaces. (Its maintenance configurations are each applied by a put
+        // of that service's own, so a change to either reaches the table in place; its NAME is
+        // in this position through [`name_is_create_only`].)
+        S3TABLES_TABLE => &[
+            S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE,
+            S3TABLES_NAMESPACE_PROPERTY,
+            crate::state::provisioner::s3_table_buckets::S3TABLES_OPEN_TABLE_FORMAT,
+            crate::state::provisioner::s3_table_buckets::S3TABLES_ICEBERG_METADATA,
+            crate::state::provisioner::s3_table_buckets::S3TABLES_WITHOUT_METADATA,
+        ],
         // An `AWS::LakeFormation::DataCellsFilter` keeps the CELLS it was created selecting:
         // the resource provider of that type publishes no update handler at all, every
         // property of it carrying "Update requires: `Replacement`" — so a declaration

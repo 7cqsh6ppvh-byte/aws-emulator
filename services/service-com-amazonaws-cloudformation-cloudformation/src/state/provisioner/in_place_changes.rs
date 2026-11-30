@@ -436,6 +436,12 @@ impl Provisioner {
             Self::S3TablesTableBucket => {
                 update_table_bucket(ctx, region, resource, declared).await
             }
+            // `PutTableMaintenanceConfiguration` "creates a new maintenance configuration or
+            // replaces an existing maintenance configuration for a table", so a changed
+            // `Compaction` or `SnapshotManagement` is applied to the table the stack created —
+            // which keeps the ARN that is its physical id and everything it holds — rather
+            // than replacing it ([`update_table`]).
+            Self::S3TablesTable => update_table(ctx, region, resource, declared).await,
             // Amazon EC2 Auto Scaling's own `UpdateAutoScalingGroup` is the call that
             // "updates the configuration for the specified Auto Scaling group", so a changed
             // declaration reaches the group through it — under the name the group was created

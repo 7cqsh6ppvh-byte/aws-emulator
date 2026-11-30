@@ -557,7 +557,10 @@ use super::template::{
     ROUTE53_CIDR_COLLECTION, ROUTE53_DELEGATION_SET, ROUTE53_TRAFFIC_POLICY,
     ROUTE53_RECORD_SET, ROUTE53_RECORD_SET_GROUP,
     S3TABLES_BUCKET_SEGMENT, S3TABLES_NAMESPACE, S3TABLES_NAMESPACE_IDENTITY,
-    S3TABLES_NAMESPACE_PROPERTY, S3TABLES_TABLE_BUCKET, S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE,
+    S3TABLES_NAMESPACE_PROPERTY, S3TABLES_TABLE,
+    S3TABLES_TABLE_BUCKET, S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE,
+    S3TABLES_TABLE_NAME_PROPERTY, S3TABLES_TABLE_VERSION_TOKEN_ATTRIBUTE,
+    S3TABLES_TABLE_WAREHOUSE_LOCATION_ATTRIBUTE,
     S3VECTORS_BUCKET_SEGMENT, S3VECTORS_INDEX,
     S3VECTORS_VECTOR_BUCKET, SAGEMAKER_MODEL_PACKAGE_GROUP, SCHEDULER_SCHEDULE,
     SCHEDULER_SCHEDULE_GROUP, SES_CONFIGURATION_SET, SES_EMAIL_IDENTITY, SES_RECEIPT_RULE,
@@ -819,6 +822,14 @@ pub(super) enum Provisioner {
     /// That service addresses one by the bucket's ARN and the namespace's name together,
     /// which is this type's composite physical id and what the arms read the pair off.
     S3TablesNamespace,
+    /// `AWS::S3Tables::Table`: the table Amazon S3 Tables' `CreateTable` creates in the
+    /// namespace the declaration names, inside the table bucket it names, and `DeleteTable`
+    /// removes from it. That service MINTS the table's ARN, which is this type's physical id
+    /// and what its reads and its policy calls take, while the bucket, the namespace and the
+    /// table's own name are the three labels every call that addresses one by place takes —
+    /// so the arms read that triple off the declaration and report the ARN the create
+    /// answered.
+    S3TablesTable,
     S3VectorsVectorBucket,
     S3VectorsIndex,
     EmrCluster,
@@ -1967,6 +1978,7 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         S3_BUCKET_POLICY => Some(Provisioner::S3BucketPolicy),
         S3TABLES_TABLE_BUCKET => Some(Provisioner::S3TablesTableBucket),
         S3TABLES_NAMESPACE => Some(Provisioner::S3TablesNamespace),
+        S3TABLES_TABLE => Some(Provisioner::S3TablesTable),
         S3VECTORS_VECTOR_BUCKET => Some(Provisioner::S3VectorsVectorBucket),
         S3VECTORS_INDEX => Some(Provisioner::S3VectorsIndex),
         EMR_CLUSTER => Some(Provisioner::EmrCluster),
@@ -2414,6 +2426,10 @@ impl Provisioner {
             // The namespace is addressed by the PAIR S3 Tables keys one by — the table bucket
             // holding it and its own name — which the resource's own declaration carries.
             Self::S3TablesNamespace => delete_namespace(ctx, region, resource).await,
+            // The table is addressed by the three labels every Amazon S3 Tables call on one
+            // by place takes — the bucket, the namespace and the table's own name — which the
+            // resource's own declaration carries.
+            Self::S3TablesTable => delete_table(ctx, region, resource).await,
             Self::S3VectorsVectorBucket => {
                 delete_vector_bucket(ctx, region, physical_resource_id).await
             }
@@ -3715,8 +3731,11 @@ pub(in crate::state) mod ec2_in_place;
 /// concern of its own.
 mod eks_cluster_workloads;
 /// The Amazon S3 Tables arms: the table bucket a stack creates in that service, which is
-/// keyed by its own ARN rather than by a name.
-mod s3_table_buckets;
+/// keyed by its own ARN rather than by a name, the namespace it holds and the TABLE inside
+/// that namespace. Visible to the rest of this service's state because the table type's own
+/// property names live here, beside the arms that carry each of them to that service
+/// ([`super::template::replacement_properties`] reads which of them are create-only).
+pub(in crate::state) mod s3_table_buckets;
 mod ssm_associations;
 /// The AWS Systems Manager MAINTENANCE WINDOW arms: visible to the rest of this service's
 /// state because both types' own NAMES live here, beside the arms that provision them.

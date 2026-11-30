@@ -99,6 +99,10 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // The Amazon S3 Tables table bucket, identified by its own ARN — the `tableBucketARN`
         // every operation of that service on a table bucket takes.
         S3TABLES_TABLE_BUCKET => S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE,
+        // The TABLE inside such a bucket, identified by the ARN Amazon S3 Tables minted for
+        // it — the `tableArn` its reads and its policy calls take; the table's own
+        // `TableName` is only what it is called, and a rename does not change the ARN.
+        S3TABLES_TABLE => S3TABLES_TABLE_ARN_ATTRIBUTE,
         // The Amazon S3 Vectors types, each identified by its own ARN.
         S3VECTORS_VECTOR_BUCKET => "VectorBucketArn",
         S3VECTORS_INDEX => "IndexArn",

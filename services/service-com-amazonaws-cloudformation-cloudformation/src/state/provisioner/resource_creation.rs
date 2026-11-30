@@ -133,6 +133,9 @@ impl Provisioner {
             // `AWS::S3Tables::Namespace` publishes no `Tags` property and `CreateNamespace`
             // takes none, so no tags are propagated to a namespace.
             Self::S3TablesNamespace => create_namespace(ctx, region, resource).await,
+            // `AWS::S3Tables::Table` publishes no `Tags` property, so no tags are propagated
+            // to a table — `CreateTable` takes a tag map the type does not declare.
+            Self::S3TablesTable => create_table(ctx, region, resource).await,
             Self::S3VectorsVectorBucket => {
                 create_vector_bucket(ctx, region, resource, propagated).await
             }

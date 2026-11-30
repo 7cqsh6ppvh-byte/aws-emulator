@@ -1550,6 +1550,34 @@ pub const S3TABLES_NAMESPACE_IDENTITY: &[&str] = &[
     S3TABLES_NAMESPACE_PROPERTY,
 ];
 
+/// The type of an Amazon S3 Tables TABLE: the table `CreateTable` creates IN the namespace of
+/// the table bucket its declaration names and `DeleteTable` removes from it.
+///
+/// Its primary identifier is the table's own ARN, which `Ref` returns — the `tableArn` that
+/// service addresses one by. Amazon S3 Tables MINTS it: the ARN's resource portion is
+/// `bucket/<bucket>/table/<id>`, where the id is that service's own and no function of the
+/// table's name (a renamed table keeps its ARN), so the identifier in force is the one
+/// `CreateTable` answered ([`identity_is_service_assigned`]).
+pub const S3TABLES_TABLE: &str = "AWS::S3Tables::Table";
+
+/// The property an `AWS::S3Tables::Table` states the table's own NAME as, which the owning
+/// service takes as `CreateTable`'s `name` member.
+pub const S3TABLES_TABLE_NAME_PROPERTY: &str = "TableName";
+
+/// The segment a TABLE occupies in the ARN of the table bucket that holds it, from the
+/// `TableARN` pattern that model declares
+/// (`…:s3tables:<region>:<account>:bucket/<bucket>/table/<id>`).
+pub const S3TABLES_TABLE_SEGMENT: &str = "table/";
+
+/// The three `Fn::GetAtt` attributes an `AWS::S3Tables::Table` publishes, each spelled as that
+/// type's own return values section does: the table's ARN with the upper-case `ARN` its model
+/// spells the member with (`tableARN`), the version token that create answers, and the
+/// warehouse location its read reports. All three are Amazon S3 Tables' to report, so each
+/// stands in until that service has answered it.
+pub const S3TABLES_TABLE_ARN_ATTRIBUTE: &str = "TableARN";
+pub const S3TABLES_TABLE_VERSION_TOKEN_ATTRIBUTE: &str = "VersionToken";
+pub const S3TABLES_TABLE_WAREHOUSE_LOCATION_ATTRIBUTE: &str = "WarehouseLocation";
+
 /// Amazon S3 Tables' ARN namespace, which is its model's own `awsService.arnNamespace`
 /// (`s3tables`) rather than the `S3Tables` its resource types are spelled with.
 pub const S3TABLES_ARN_NAMESPACE: &str = "s3tables";

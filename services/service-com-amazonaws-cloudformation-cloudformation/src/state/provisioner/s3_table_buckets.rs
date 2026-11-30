@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The per-type provisioning arms of Amazon S3 Tables: the `AWS::S3Tables::TableBucket` a
-//! stack creates there, and the `AWS::S3Tables::Namespace` it creates INSIDE one. One file
-//! of [`super`]'s per-type arms, dispatched to by its `Provisioner`.
+//! stack creates there, the `AWS::S3Tables::Namespace` it creates INSIDE one, and the
+//! `AWS::S3Tables::Table` it creates inside that namespace. One file of [`super`]'s per-type
+//! arms, dispatched to by its `Provisioner`.
 //!
 //! This is the THIRD bucket variant, beside Amazon S3's own bucket
 //! ([`super::data_and_storage`]) and the Amazon S3 Vectors vector bucket
@@ -580,5 +581,610 @@ fn namespace_uri(table_bucket_arn: &str, namespace: &str) -> String {
         "{}/{}",
         namespaces_uri(table_bucket_arn),
         percent_encoded(namespace)
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Amazon S3 Tables: AWS::S3Tables::Table
+// ---------------------------------------------------------------------------
+
+/// The URI the tables OF one table bucket are bound to (`/tables/{tableBucketARN}`), from
+/// that model's `@http` traits: `CreateTable` is `PUT /tables/{tableBucketARN}/{namespace}`,
+/// `DeleteTable` and `PutTableMaintenanceConfiguration` address one table under it, and
+/// `ListTables` reads the bucket's tables off it.
+const S3TABLES_TABLES_URI: &str = "/tables";
+
+/// The URI `GetTable` is bound to (`GET /get-table`), which is no path under the bucket at
+/// all: that read takes every member as a QUERY parameter, so a table is read by the ARN
+/// Amazon S3 Tables minted for it through [`S3TABLES_TABLE_ARN_QUERY`].
+const S3TABLES_GET_TABLE_URI: &str = "/get-table";
+
+/// The query parameter `GetTable` binds a table's own ARN as (`tableArn`, the spelling that
+/// operation's input uses).
+const S3TABLES_TABLE_ARN_QUERY: &str = "tableArn";
+
+/// The operations this type's arms call, as Amazon S3 Tables' own model names them.
+const S3TABLES_CREATE_TABLE: &str = "CreateTable";
+const S3TABLES_GET_TABLE: &str = "GetTable";
+const S3TABLES_PUT_TABLE_MAINTENANCE_CONFIGURATION: &str = "PutTableMaintenanceConfiguration";
+
+/// Every property `AWS::S3Tables::Table` publishes that these arms carry to Amazon S3
+/// Tables: the bucket and the namespace that locate the table, which are two of
+/// `CreateTable`'s `@httpLabel`s, its own name and open table format, which are that create's
+/// `name` and `format` members, the Iceberg metadata the create writes as the table's first
+/// metadata file — or the switch that asks for a table without any — and the two maintenance
+/// tasks, which are no member of that create at all but a
+/// `PutTableMaintenanceConfiguration` each ([`S3TABLES_TABLE_MAINTENANCE`]).
+///
+/// A declaration naming anything else is REFUSED ([`refuse_unmapped_properties`]) rather than
+/// deployed with the property dropped, so a stack never reports a table configured
+/// differently from its declaration.
+const S3TABLES_TABLE_PROPERTIES: &[&str] = &[
+    S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE,
+    S3TABLES_NAMESPACE_PROPERTY,
+    S3TABLES_TABLE_NAME_PROPERTY,
+    S3TABLES_OPEN_TABLE_FORMAT,
+    S3TABLES_ICEBERG_METADATA,
+    S3TABLES_WITHOUT_METADATA,
+    S3TABLES_COMPACTION,
+    S3TABLES_SNAPSHOT_MANAGEMENT,
+];
+
+/// The property that type states the table's open table format as, which `CreateTable` takes
+/// as its `format` member (`OpenTableFormat`, `@required`).
+pub(in crate::state) const S3TABLES_OPEN_TABLE_FORMAT: &str = "OpenTableFormat";
+
+/// The property that type states the table's Iceberg metadata as, which `CreateTable` takes
+/// as the `iceberg` member of its `TableMetadata` union.
+pub(in crate::state) const S3TABLES_ICEBERG_METADATA: &str = "IcebergMetadata";
+
+/// The property that type asks for a table with NO metadata file with, which carries no
+/// member of that create: a create that sends no `metadata` is exactly the table without one
+/// ("a table carries a metadata file only once one exists for it"), so what this property
+/// does is leave the member out.
+pub(in crate::state) const S3TABLES_WITHOUT_METADATA: &str = "WithoutMetadata";
+
+/// The value that switch is stated as, which is the only one it takes.
+const S3TABLES_WITHOUT_METADATA_YES: &str = "Yes";
+
+/// The members the metadata declaration nests the table's columns under: that type publishes
+/// the schema under `IcebergSchema` and its columns under `SchemaFieldList`, while
+/// `IcebergMetadata`'s own members are `schema` and `fields`
+/// (`smithy_query(query="shape", shape="IcebergMetadata,IcebergSchema")` on that service's
+/// model).
+const S3TABLES_ICEBERG_SCHEMA: &str = "IcebergSchema";
+const S3TABLES_SCHEMA_FIELD_LIST: &str = "SchemaFieldList";
+const S3TABLES_ICEBERG_METADATA_MEMBER: &str = "iceberg";
+const S3TABLES_SCHEMA_MEMBER: &str = "schema";
+const S3TABLES_FIELDS_MEMBER: &str = "fields";
+
+/// One declared column against the members `SchemaField` spells them with: that type
+/// publishes the name and the type with the upper-case initial CloudFormation spells members
+/// with, while that structure's own members are `name` and `type`
+/// (`smithy_query(query="shape", shape="SchemaField")`).
+const S3TABLES_SCHEMA_FIELD_MEMBERS: &[(&str, &str)] = &[("Name", "name"), ("Type", "type")];
+
+/// The remaining member of that structure, which is a BOOLEAN rather than text
+/// (`SchemaField$required`, "whether values are required for each row in this field").
+const S3TABLES_SCHEMA_FIELD_REQUIRED: &str = "Required";
+const S3TABLES_SCHEMA_FIELD_REQUIRED_MEMBER: &str = "required";
+
+/// One maintenance task `AWS::S3Tables::Table` publishes a property for, and how it reaches
+/// Amazon S3 Tables.
+#[derive(Clone, Copy, Debug)]
+struct MaintenanceTask {
+    /// The property that type states the task under.
+    property: &'static str,
+    /// The `TableMaintenanceType` that applies it, which is both the `{type}` label of
+    /// `PutTableMaintenanceConfiguration`'s URI and the member of the
+    /// `TableMaintenanceSettings` union the task's settings travel in.
+    maintenance_type: &'static str,
+    /// The counts the property states, against the members the task's own settings structure
+    /// spells them with (`smithy_query(query="shape",
+    /// shape="IcebergCompactionSettings,IcebergSnapshotManagementSettings")`).
+    counts: &'static [(&'static str, &'static str)],
+}
+
+/// The two maintenance tasks that type publishes, each as the put that applies it.
+const S3TABLES_TABLE_MAINTENANCE: &[MaintenanceTask] = &[
+    MaintenanceTask {
+        property: S3TABLES_COMPACTION,
+        maintenance_type: "icebergCompaction",
+        counts: &[("TargetFileSizeMB", "targetFileSizeMB")],
+    },
+    MaintenanceTask {
+        property: S3TABLES_SNAPSHOT_MANAGEMENT,
+        maintenance_type: "icebergSnapshotManagement",
+        counts: &[
+            ("MinSnapshotsToKeep", "minSnapshotsToKeep"),
+            ("MaxSnapshotAgeHours", "maxSnapshotAgeHours"),
+        ],
+    },
+];
+
+/// The two properties those tasks are declared under.
+const S3TABLES_COMPACTION: &str = "Compaction";
+const S3TABLES_SNAPSHOT_MANAGEMENT: &str = "SnapshotManagement";
+
+/// Create the table an `AWS::S3Tables::Table` declares, in the namespace of the table bucket
+/// its declaration names — so a client that deployed the stack and then calls
+/// `s3tables GetTable` with the ARN the stack publishes, or `ListTables` on that bucket,
+/// reads the table the stack reported created rather than a `NotFoundException` for one
+/// nothing made.
+///
+/// `CreateTable` "creates a new table associated with the given namespace in a table bucket",
+/// and Amazon S3 Tables MINTS the table's ARN: its `table/<id>` segment carries an id of that
+/// service's own, so the ARN cannot be computed from the declaration. It is this resource's
+/// physical id and its published `TableARN` alike, both taken from that create's own answer
+/// — and the two values the type publishes beside it, the version token and the warehouse
+/// location, are read back off that service's own record of the table, so every value the
+/// stack reports for it is one Amazon S3 Tables really holds.
+///
+/// The two maintenance tasks the declaration states reach that service through the put it
+/// publishes for them ([`put_table_maintenance`]), made right after the create, so the table
+/// a completed stack publishes runs the compaction and the snapshot management its
+/// declaration asked for.
+pub(super) async fn create_table(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<Created, Refusal> {
+    refuse_unmapped_properties(resource, S3TABLES_TABLE_PROPERTIES)?;
+    let (table_bucket_arn, namespace, name) = table_place(resource)?;
+    let mut request = Map::new();
+    request.insert("name".to_string(), Value::String(name.clone()));
+    request.insert(
+        "format".to_string(),
+        Value::String(required_property(resource, S3TABLES_OPEN_TABLE_FORMAT)?),
+    );
+    if let Some(metadata) = declared_table_metadata(resource)? {
+        request.insert("metadata".to_string(), metadata);
+    }
+    let answered = call_rest_json_named(
+        ctx,
+        S3TABLES_SIGNING_NAME,
+        region,
+        S3TABLES_CREATE_TABLE,
+        "PUT",
+        &namespace_tables_uri(&table_bucket_arn, &namespace),
+        Some(&Value::Object(request)),
+    )
+    .await?;
+    let table_arn = answered
+        .get("tableARN")
+        .and_then(Value::as_str)
+        .filter(|arn| !arn.is_empty())
+        .ok_or_else(|| Refusal {
+            code: "InternalFailure".to_string(),
+            message: format!(
+                "Amazon S3 Tables answered {S3TABLES_CREATE_TABLE} without a tableARN"
+            ),
+        })?
+        .to_string();
+    // The table EXISTS from here on, so a step that fails after the create takes it back
+    // out: a create that failed reports no resource, and a table left behind in the
+    // namespace would also keep the stack's own rollback from deleting that namespace. The
+    // compensating delete is best effort — what the stack reports is the refusal that failed
+    // the create, not whatever the cleanup answered.
+    match configured_table(ctx, region, resource, (&table_bucket_arn, &namespace, &name), &table_arn)
+        .await
+    {
+        Ok(attributes) => Ok(Created {
+            physical_resource_id: Some(table_arn),
+            attributes,
+        }),
+        Err(refusal) => {
+            let _ = delete_table(ctx, region, resource).await;
+            Err(refusal)
+        }
+    }
+}
+
+/// Finish the table the create just made: write the maintenance configurations its
+/// declaration states, and report the attributes the type publishes for it.
+///
+/// Everything here is about a table that EXISTS, which is why it is one step: its caller
+/// takes the table back out if any of it fails.
+///
+/// The two values the type publishes beside the ARN are Amazon S3 Tables' own
+/// (`GetTable$versionToken` and `GetTable$warehouseLocation`, both `@required`), so they are
+/// read off that service's own record of the table rather than computed here — and a table its
+/// read does not answer is a table nothing created, which is a failure rather than a resource
+/// the stack reports.
+async fn configured_table(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    place: (&str, &str, &str),
+    table_arn: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    for task in S3TABLES_TABLE_MAINTENANCE {
+        if let Some(declared) = resource.properties.get(task.property) {
+            put_table_maintenance(ctx, region, place, task, declared).await?;
+        }
+    }
+    let record = read_table(ctx, region, table_arn).await?.ok_or_else(|| Refusal {
+        code: "InternalFailure".to_string(),
+        message: format!("Amazon S3 Tables answered {S3TABLES_GET_TABLE} with no table"),
+    })?;
+    let mut attributes: BTreeMap<String, String> =
+        super::template::arn_attributes(&resource.resource_type, table_arn)
+            .into_iter()
+            .collect();
+    for (attribute, member) in [
+        (S3TABLES_TABLE_VERSION_TOKEN_ATTRIBUTE, "versionToken"),
+        (
+            S3TABLES_TABLE_WAREHOUSE_LOCATION_ATTRIBUTE,
+            "warehouseLocation",
+        ),
+    ] {
+        let reported = record
+            .get(member)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| Refusal {
+                code: "InternalFailure".to_string(),
+                message: format!(
+                    "Amazon S3 Tables answered {S3TABLES_GET_TABLE} without a {member}"
+                ),
+            })?;
+        attributes.insert(attribute.to_string(), reported.to_string());
+    }
+    Ok(attributes)
+}
+
+/// Apply a CHANGED `AWS::S3Tables::Table` declaration to the table the stack already has,
+/// through the one call Amazon S3 Tables publishes for a property of a table that exists.
+///
+/// `PutTableMaintenanceConfiguration` "creates a new maintenance configuration or replaces an
+/// existing maintenance configuration for a table", so a changed `Compaction` or
+/// `SnapshotManagement` — another status, another target file size, another snapshot bound —
+/// is applied to the table the stack created rather than replacing it: the resource keeps the
+/// ARN that is its physical id and the table keeps its data.
+///
+/// Everything else about a table is fixed when it is created
+/// ([`super::template::replacement_properties`]), which a change to replaces the resource
+/// before this is reached. A declaration that DROPS a maintenance block S3 Tables publishes
+/// no call to remove is reported as a change that was NOT applied rather than as a success
+/// that dropped it.
+pub(super) async fn update_table(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Option<Created>, Refusal> {
+    if table_fixed_properties(&resource.properties) != table_fixed_properties(declared) {
+        return Ok(None);
+    }
+    let (table_bucket_arn, namespace, name) = table_place(resource)?;
+    for task in S3TABLES_TABLE_MAINTENANCE {
+        let held = resource.properties.get(task.property);
+        let now = declared.get(task.property);
+        if held == now {
+            continue;
+        }
+        let Some(now) = now else {
+            return Ok(None);
+        };
+        put_table_maintenance(
+            ctx,
+            region,
+            (&table_bucket_arn, &namespace, &name),
+            task,
+            now,
+        )
+        .await?;
+    }
+    Ok(Some(Created::default()))
+}
+
+/// One table declaration less the properties a call of their own carries: the half of it no
+/// Amazon S3 Tables call can change on a table that already exists, so a declaration that
+/// states one of these differently is reported as not applied.
+fn table_fixed_properties(properties: &Value) -> Map<String, Value> {
+    match properties {
+        Value::Object(object) => object
+            .iter()
+            .filter(|(property, _)| {
+                !S3TABLES_TABLE_MAINTENANCE
+                    .iter()
+                    .any(|task| task.property == property.as_str())
+            })
+            .map(|(property, value)| (property.clone(), value.clone()))
+            .collect(),
+        _ => Map::new(),
+    }
+}
+
+/// Delete the table a stack created, addressed by the three labels every Amazon S3 Tables
+/// call on one by place takes: the table bucket, the namespace and the table's own name,
+/// which the resource's own declaration carries.
+///
+/// A table that service no longer holds — and a bucket or a namespace it no longer holds,
+/// which took the table with it — answers `NotFoundException`, judged on the CODE and never
+/// on a message that carries the request's own name, and is already in the state the delete
+/// asks for.
+pub(super) async fn delete_table(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<(), Refusal> {
+    let (table_bucket_arn, namespace, name) = table_place(resource)?;
+    match call_rest_json(
+        ctx,
+        S3TABLES_SIGNING_NAME,
+        region,
+        "DELETE",
+        &table_uri(&table_bucket_arn, &namespace, &name),
+        None,
+    )
+    .await
+    {
+        Ok(_) => Ok(()),
+        Err(refusal) if refusal.code == S3TABLES_NOT_FOUND => Ok(()),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// The table's configuration as Amazon S3 Tables reports it, for drift detection:
+/// `GetTable`'s own record, read by the ARN that service minted — this resource's physical
+/// id. One it no longer holds (`NotFoundException`) was deleted.
+///
+/// The properties its read reports under the names this type declares are the table's own
+/// name and the namespace holding it (answered as the one-element list the model declares, so
+/// the name itself is what is reported); the bucket is the ARN the table's own nests inside
+/// rather than something the answer carries, and a property the read does not report is not
+/// evidence of anything ([`super::drift`]).
+pub(super) async fn describe_table(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Option<Value>, Refusal> {
+    let Some(record) = read_table(ctx, region, physical_resource_id).await? else {
+        return Ok(None);
+    };
+    let mut reported = Map::new();
+    if let Some(name) = record.get("name") {
+        reported.insert(S3TABLES_TABLE_NAME_PROPERTY.to_string(), name.clone());
+    }
+    if let Some(namespace) = answered_namespace(&record) {
+        reported.insert(
+            S3TABLES_NAMESPACE_PROPERTY.to_string(),
+            Value::String(namespace),
+        );
+    }
+    Ok(Some(Value::Object(reported)))
+}
+
+/// Amazon S3 Tables' own record of the table of `table_arn`, through the read that addresses
+/// one by its ARN (`GetTable`, which takes every member as a query parameter). `None` for a
+/// table that service does not hold (`NotFoundException`).
+async fn read_table(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    table_arn: &str,
+) -> Result<Option<Value>, Refusal> {
+    let uri = format!(
+        "{S3TABLES_GET_TABLE_URI}?{S3TABLES_TABLE_ARN_QUERY}={}",
+        percent_encoded(table_arn)
+    );
+    match call_rest_json_named(
+        ctx,
+        S3TABLES_SIGNING_NAME,
+        region,
+        S3TABLES_GET_TABLE,
+        "GET",
+        &uri,
+        None,
+    )
+    .await
+    {
+        Ok(record) => Ok(Some(record)),
+        Err(refusal) if refusal.code == S3TABLES_NOT_FOUND => Ok(None),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// Write one maintenance configuration a declaration states onto the table `place` locates,
+/// through the put Amazon S3 Tables publishes for a table's maintenance.
+///
+/// That one call "creates a new maintenance configuration or replaces an existing maintenance
+/// configuration for a table", so it is each of these properties' path at CREATE and at
+/// UPDATE alike — and the configuration a later `GetTableMaintenanceConfiguration` reports
+/// for the task is exactly what the declaration asked for.
+async fn put_table_maintenance(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    place: (&str, &str, &str),
+    task: &MaintenanceTask,
+    declared: &Value,
+) -> Result<(), Refusal> {
+    let (table_bucket_arn, namespace, name) = place;
+    let value = table_maintenance_value(task, declared)?;
+    let uri = format!(
+        "{}/{S3TABLES_MAINTENANCE_SEGMENT}/{}",
+        table_uri(table_bucket_arn, namespace, name),
+        task.maintenance_type
+    );
+    call_rest_json_named(
+        ctx,
+        S3TABLES_SIGNING_NAME,
+        region,
+        S3TABLES_PUT_TABLE_MAINTENANCE_CONFIGURATION,
+        "PUT",
+        &uri,
+        Some(&serde_json::json!({ S3TABLES_MAINTENANCE_VALUE_MEMBER: value })),
+    )
+    .await
+    .map(|_answered| ())
+}
+
+/// The `TableMaintenanceConfigurationValue` one maintenance declaration states: the task's
+/// `status`, and its `settings` — the `TableMaintenanceSettings` union, whose member is the
+/// task itself and carries the counts the declaration spells with an upper-case initial.
+///
+/// A member the declaration leaves out is not sent, so the task runs it under the setting
+/// Amazon S3 Tables itself decides; a declaration that is no structure at all states no
+/// configuration this property can carry and is refused rather than deployed as an empty one.
+fn table_maintenance_value(task: &MaintenanceTask, declared: &Value) -> Result<Value, Refusal> {
+    let Some(stated) = declared.as_object() else {
+        return Err(Refusal {
+            code: "ValidationException".to_string(),
+            message: format!(
+                "the {property} property of {S3TABLES_TABLE} states a \
+                 {S3TABLES_MAINTENANCE_STATUS} and the settings of the task",
+                property = task.property,
+            ),
+        });
+    };
+    let mut settings = Map::new();
+    let maintenance_type = task.maintenance_type;
+    for (stated_property, member) in task.counts {
+        if let Some(count) = stated.get(*stated_property) {
+            // Each count is an INTEGER member of that settings structure, so a template that
+            // states one as the text a parameter reference resolves to carries the number
+            // itself; a value that is no number travels as written, and that service's own
+            // refusal of it is what the stack reports.
+            settings.insert(
+                (*member).to_string(),
+                declared_number(count).unwrap_or_else(|| count.clone()),
+            );
+        }
+    }
+    let mut value = Map::new();
+    if let Some(status) = stated.get(S3TABLES_MAINTENANCE_STATUS) {
+        value.insert(
+            S3TABLES_MAINTENANCE_STATUS_MEMBER.to_string(),
+            Value::String(maintenance_status(&attribute_text(status))),
+        );
+    }
+    if !settings.is_empty() {
+        value.insert(
+            S3TABLES_MAINTENANCE_SETTINGS_MEMBER.to_string(),
+            serde_json::json!({ maintenance_type: Value::Object(settings) }),
+        );
+    }
+    Ok(Value::Object(value))
+}
+
+/// The `TableMetadata` an `AWS::S3Tables::Table` declaration states, or `None` for one that
+/// asks for a table WITHOUT a metadata file — the create then sends no `metadata` member,
+/// which is exactly the table that has none.
+///
+/// The declaration nests its columns one level deeper than that union does
+/// ([`S3TABLES_ICEBERG_SCHEMA`]), and spells each column's members with the upper-case
+/// initial CloudFormation spells members with, so the document is carried onto the members
+/// `IcebergMetadata` and `SchemaField` really declare. A declaration that states the metadata
+/// as something other than a schema of columns states no metadata this property can carry and
+/// is refused rather than deployed as an empty one.
+///
+/// The two properties state the SAME thing two ways, so a declaration that states both is
+/// refused rather than deployed with one of them dropped — and so is one whose
+/// `WithoutMetadata` is any value but the single one that property admits.
+fn declared_table_metadata(resource: &StoredResource) -> Result<Option<Value>, Refusal> {
+    let declared = resource.properties.get(S3TABLES_ICEBERG_METADATA);
+    let without_metadata = match resource.properties.get(S3TABLES_WITHOUT_METADATA) {
+        None => false,
+        Some(stated) if attribute_text(stated).eq_ignore_ascii_case(S3TABLES_WITHOUT_METADATA_YES) => {
+            true
+        }
+        Some(_) => {
+            return Err(Refusal {
+                code: "ValidationException".to_string(),
+                message: format!(
+                    "the {S3TABLES_WITHOUT_METADATA} property of {S3TABLES_TABLE} states \
+                     {S3TABLES_WITHOUT_METADATA_YES}"
+                ),
+            })
+        }
+    };
+    if without_metadata && declared.is_some() {
+        return Err(Refusal {
+            code: "ValidationException".to_string(),
+            message: format!(
+                "{S3TABLES_TABLE} states the {S3TABLES_ICEBERG_METADATA} property or the \
+                 {S3TABLES_WITHOUT_METADATA} property, not both"
+            ),
+        });
+    }
+    let Some(declared) = declared else {
+        return Ok(None);
+    };
+    let fields = declared
+        .get(S3TABLES_ICEBERG_SCHEMA)
+        .and_then(|schema| schema.get(S3TABLES_SCHEMA_FIELD_LIST))
+        .and_then(Value::as_array)
+        .ok_or_else(|| Refusal {
+            code: "ValidationException".to_string(),
+            message: format!(
+                "the {S3TABLES_ICEBERG_METADATA} property of {S3TABLES_TABLE} states an \
+                 {S3TABLES_ICEBERG_SCHEMA} whose {S3TABLES_SCHEMA_FIELD_LIST} are the \
+                 table's columns"
+            ),
+        })?;
+    let columns: Vec<Value> = fields.iter().map(schema_field).collect();
+    Ok(Some(serde_json::json!({
+        S3TABLES_ICEBERG_METADATA_MEMBER: {
+            S3TABLES_SCHEMA_MEMBER: { S3TABLES_FIELDS_MEMBER: columns },
+        },
+    })))
+}
+
+/// One declared column as the `SchemaField` that create takes: its name and its type under
+/// the members that structure spells them with, and the flag that says whether the column
+/// admits null values.
+fn schema_field(declared: &Value) -> Value {
+    let mut field = Map::new();
+    if let Some(stated) = declared.as_object() {
+        copy_members(stated, S3TABLES_SCHEMA_FIELD_MEMBERS, &mut field);
+        if let Some(required) = stated.get(S3TABLES_SCHEMA_FIELD_REQUIRED) {
+            // That member is a BOOLEAN, so a template that states the flag as the text a
+            // parameter reference resolves to carries the flag itself; a value that is no
+            // boolean travels as written, and that service's own refusal of it is what the
+            // stack reports.
+            field.insert(
+                S3TABLES_SCHEMA_FIELD_REQUIRED_MEMBER.to_string(),
+                declared_flag(stated, S3TABLES_SCHEMA_FIELD_REQUIRED)
+                    .map_or_else(|| required.clone(), Value::Bool),
+            );
+        }
+    }
+    Value::Object(field)
+}
+
+/// The triple that locates one table: the table bucket holding it, the namespace inside that
+/// bucket, and its own name — the three `@httpLabel`s every Amazon S3 Tables operation that
+/// addresses a table by place binds, and three required properties of the type.
+///
+/// A declaration missing one of them names no table that could be created or addressed, so it
+/// is refused here rather than with a request Amazon S3 Tables would reject.
+fn table_place(resource: &StoredResource) -> Result<(String, String, String), Refusal> {
+    Ok((
+        required_property(resource, S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE)?,
+        required_property(resource, S3TABLES_NAMESPACE_PROPERTY)?,
+        required_property(resource, S3TABLES_TABLE_NAME_PROPERTY)?,
+    ))
+}
+
+/// The URI the tables of ONE namespace are bound to
+/// (`/tables/{tableBucketARN}/{namespace}`), with each `@httpLabel` written as the single
+/// path segment one is ([`percent_encoded`]).
+fn namespace_tables_uri(table_bucket_arn: &str, namespace: &str) -> String {
+    format!(
+        "{S3TABLES_TABLES_URI}/{}/{}",
+        percent_encoded(table_bucket_arn),
+        percent_encoded(namespace)
+    )
+}
+
+/// The URI that addresses ONE table (`/tables/{tableBucketARN}/{namespace}/{name}`): the
+/// three `@httpLabel`s of every operation that addresses a table by place, each
+/// percent-encoded, as a non-greedy label is sent — a table bucket ARN carries both `:` and
+/// `/`, so it reaches that service as one value rather than as extra URI structure.
+fn table_uri(table_bucket_arn: &str, namespace: &str, name: &str) -> String {
+    format!(
+        "{}/{}",
+        namespace_tables_uri(table_bucket_arn, namespace),
+        percent_encoded(name)
     )
 }

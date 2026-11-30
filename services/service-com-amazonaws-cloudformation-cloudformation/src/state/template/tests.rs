@@ -58,6 +58,11 @@ fn computed_attributes(resource_type: &str) -> BTreeMap<String, String> {
             // The vector bucket an `AWS::S3Vectors::Index` declares its index in,
             // whose ARN that index's own ARN nests inside.
             "VectorBucketName": "a-vector-bucket",
+            // The table bucket an `AWS::S3Tables::Table` declares its table in, whose ARN
+            // that table's own ARN nests inside.
+            "TableBucketARN": format!(
+                "arn:{PARTITION}:s3tables:us-east-1:000000000000:bucket/a-table-bucket"
+            ),
             // The CodeArtifact domain an `AWS::CodeArtifact::Repository` declares its
             // repository in, whose ARN that repository's own ARN nests inside.
             "DomainName": "a-domain",

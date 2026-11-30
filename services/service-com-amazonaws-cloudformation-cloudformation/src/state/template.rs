@@ -2176,6 +2176,10 @@ fn identity_depends_on_another_resource(resource_type: &str) -> bool {
             | ELB_LISTENER
             | ELB_LISTENER_RULE
             | S3VECTORS_INDEX
+            // An Amazon S3 Tables TABLE is in exactly the position that index is: its ARN
+            // nests inside the ARN of the table bucket its declaration names, so the table's
+            // identity is settled only once that bucket has one.
+            | S3TABLES_TABLE
             | CODEARTIFACT_REPOSITORY
             | LAMBDA_VERSION
             | LAMBDA_ALIAS
@@ -3405,6 +3409,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     ROUTE53_TRAFFIC_POLICY,
     S3_BUCKET,
     S3TABLES_TABLE_BUCKET,
+    // The TABLE one of those buckets holds, publishing the ARN Amazon S3 Tables minted for
+    // it beside the version token and the warehouse location that service reports.
+    S3TABLES_TABLE,
     S3VECTORS_INDEX,
     S3VECTORS_VECTOR_BUCKET,
     // The Amazon SageMaker AI types `provisioner::sagemaker_resources` creates: each
