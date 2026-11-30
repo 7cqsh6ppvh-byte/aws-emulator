@@ -543,6 +543,53 @@ pub struct SessionS3LoggingConfiguration {
     pub log_types: Option<std::collections::HashMap<String, Vec<String>>>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.emr#SystemTablesConfigurationSummary")]
+#[derive(Debug, Clone, Default)]
+pub struct SystemTablesConfigurationSummary {
+    pub platform: String,
+    pub system_tables: SystemTablesSelection,
+    pub encryption_configuration: Option<SystemTablesEncryptionConfiguration>,
+    pub tables: Vec<SystemTable>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.emr#SystemTablesSelection")]
+#[derive(Debug, Clone, Default)]
+pub struct SystemTablesSelection {
+    pub mode: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.emr#SystemTablesEncryptionConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SystemTablesEncryptionConfiguration {
+    pub kms_key_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.emr#SystemTable")]
+#[derive(Debug, Clone, Default)]
+pub struct SystemTable {
+    pub table_type: String,
+    pub status: String,
+    pub status_reason: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.emr#AccessDeniedException")]
+#[derive(Debug, Clone, Default)]
+pub struct AccessDeniedException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.emr#ThrottlingException")]
+#[derive(Debug, Clone, Default)]
+pub struct ThrottlingException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.emr#ValidationException")]
+#[derive(Debug, Clone, Default)]
+pub struct ValidationException {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.emr#EbsBlockDevice")]
 #[derive(Debug, Clone, Default)]
 pub struct EbsBlockDevice {
@@ -777,6 +824,22 @@ pub const STEP_STATE_VALUES: &[&str] = &["CANCELLED", "CANCEL_PENDING", "COMPLET
 
 /// The values `StepStateChangeReasonCode` accepts on the wire.
 pub const STEP_STATE_CHANGE_REASON_CODE_VALUES: &[&str] = &["NONE"];
+
+
+/// The values `SystemTableStatus` accepts on the wire.
+pub const SYSTEM_TABLE_STATUS_VALUES: &[&str] = &["ACTIVE", "DISABLED", "FAILED", "PROVISIONING"];
+
+
+/// The values `SystemTableType` accepts on the wire.
+pub const SYSTEM_TABLE_TYPE_VALUES: &[&str] = &["JOB_LIFECYCLE", "JOB_RUNS", "SESSIONS", "SESSION_LIFECYCLE"];
+
+
+/// The values `SystemTablesMode` accepts on the wire.
+pub const SYSTEM_TABLES_MODE_VALUES: &[&str] = &["ALL", "NONE"];
+
+
+/// The values `SystemTablesPlatform` accepts on the wire.
+pub const SYSTEM_TABLES_PLATFORM_VALUES: &[&str] = &["EMR_EC2", "EMR_EKS", "EMR_SERVERLESS"];
 
 
 /// The values `Unit` accepts on the wire.

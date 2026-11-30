@@ -50,6 +50,11 @@ use crate::ops::types::{
 mod instance_catalog;
 pub use instance_catalog::*;
 
+/// The account's system tables configuration, one record per Amazon EMR platform, split out
+/// of this root as its own concern and re-exported the same way.
+mod system_tables;
+pub use system_tables::*;
+
 /// The configuration classifications Amazon EMR applies, split out of this root as its own
 /// concern and re-exported the same way.
 mod configuration_classifications;
@@ -2160,6 +2165,12 @@ pub struct ComAmazonawsEmrElasticmapreduceState {
     /// always exists: `PutBlockPublicAccessConfiguration` REPLACES it and
     /// `GetBlockPublicAccessConfiguration` reports it.
     pub block_public_access: BlockPublicAccessRecord,
+    /// The account's system tables configuration, keyed by Amazon EMR platform
+    /// ([`SystemTablesRecord`]): what the last `PutSystemTablesConfiguration` naming that
+    /// platform left, which `GetSystemTablesConfiguration` reports. A platform no put has
+    /// named holds no entry and is reported from the documented never-configured default,
+    /// so the map holds at most one entry per value of the model's own platform enum.
+    pub system_tables: BTreeMap<String, SystemTablesRecord>,
     /// The persistent application user interfaces, keyed by the id
     /// `CreatePersistentAppUI` minted for each. `DescribePersistentAppUI` projects a
     /// record onto the `PersistentAppUI` wire shape
@@ -2254,6 +2265,7 @@ impl Default for ComAmazonawsEmrElasticmapreduceState {
             notebook_executions: BTreeMap::new(),
             next_notebook_execution_seq: 0,
             block_public_access: BlockPublicAccessRecord::account_default(SystemTime::now()),
+            system_tables: BTreeMap::new(),
             persistent_app_uis: BTreeMap::new(),
             next_persistent_app_ui_seq: 0,
             security_configurations: BTreeMap::new(),

@@ -14,9 +14,10 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
-// The schema and codec macros a structure needs when the wire carries a member the on-disk
-// model does not declare — see that module's own note. `#[macro_use]`, and declared FIRST, so
-// the macros are in the textual scope of every `*_types` module below.
+// Where the schema and the codec of a structure whose WIRE carries a member the on-disk
+// model does not declare are built — see that module's own note. `#[macro_use]`, and
+// declared FIRST, so what it declares is in the textual scope of every `*_types` module
+// below.
 #[macro_use]
 pub mod recorded_member_wire;
 
@@ -49,6 +50,7 @@ pub mod get_persistent_app_ui_presigned_url_types;
 pub mod get_session_endpoint_types;
 pub mod get_session_types;
 pub mod get_studio_session_mapping_types;
+pub mod get_system_tables_configuration_types;
 pub mod list_bootstrap_actions_types;
 pub mod list_clusters_types;
 pub mod list_instance_fleets_types;
@@ -69,6 +71,7 @@ pub mod put_auto_scaling_policy_types;
 pub mod put_auto_termination_policy_types;
 pub mod put_block_public_access_configuration_types;
 pub mod put_managed_scaling_policy_types;
+pub mod put_system_tables_configuration_types;
 pub mod remove_auto_scaling_policy_types;
 pub mod remove_auto_termination_policy_types;
 pub mod remove_managed_scaling_policy_types;
@@ -146,6 +149,8 @@ pub use get_session_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_studio_session_mapping_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_system_tables_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_bootstrap_actions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_clusters_types::*;
@@ -185,6 +190,8 @@ pub use put_auto_termination_policy_types::*;
 pub use put_block_public_access_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_managed_scaling_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_system_tables_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use remove_auto_scaling_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

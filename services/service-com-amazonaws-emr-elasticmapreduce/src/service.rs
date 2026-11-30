@@ -134,11 +134,13 @@ const COLLECTION_STEP: &str = "member";
 
 /// The operations whose modelled error set declares NO [`INVALID_REQUEST_EXCEPTION`]:
 /// the legacy job-flow family and the policy put/get/remove family, which declare only
-/// `InternalServerError` (HTTP 500) or no error at all. Naming EMR's client-input error
-/// on one of them would answer with an identity that operation cannot return, so the
-/// generic request validator's [`VALIDATION_EXCEPTION`] stands there — which is what EMR
-/// is recorded answering for `RunJobFlow` and for `PutAutoScalingPolicy`. Every other
-/// operation of this service declares it.
+/// `InternalServerError` (HTTP 500) or no error at all, and the system-tables family,
+/// whose client-input error IS `com.amazonaws.emr#ValidationException`. Naming EMR's
+/// `InvalidRequestException` on one of them would answer with an identity that operation
+/// cannot return, so the generic request validator's [`VALIDATION_EXCEPTION`] stands there —
+/// which is what EMR is recorded answering for `RunJobFlow` and for `PutAutoScalingPolicy`,
+/// and what the system-tables operations model. Every other operation of this service
+/// declares `InvalidRequestException`.
 ///
 /// Read off each operation's modelled error set, which the crate root's `OPERATIONS.md`
 /// lists for every operation at once, generated from the same Smithy model as the
@@ -152,10 +154,12 @@ const NO_INVALID_REQUEST_EXCEPTION: &[&str] = &[
     "DescribeJobFlows",
     "GetAutoTerminationPolicy",
     "GetManagedScalingPolicy",
+    "GetSystemTablesConfiguration",
     "ModifyInstanceGroups",
     "PutAutoScalingPolicy",
     "PutAutoTerminationPolicy",
     "PutManagedScalingPolicy",
+    "PutSystemTablesConfiguration",
     "RemoveAutoScalingPolicy",
     "RemoveAutoTerminationPolicy",
     "RemoveManagedScalingPolicy",

@@ -650,6 +650,7 @@ dependencies = [
  "service-com-amazonaws-costandusagereportservice-awsorigamiservicegatewayservice",
  "service-com-amazonaws-costexplorer-awsinsightsindexservice",
  "service-com-amazonaws-costoptimizationhub-costoptimizationhubservice",
+ "service-com-amazonaws-credentialbroker-awstesseradataplane",
  "service-com-amazonaws-customerprofiles-customerprofiles-20200815",
  "service-com-amazonaws-databasemigrationservice-amazondmsv20160101",
  "service-com-amazonaws-databrew-awsgluedatabrew",
@@ -14296,6 +14297,30 @@ dependencies = [
  "http",
  "serde_json",
  "service-com-amazonaws-computeoptimizer-computeoptimizerservice",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "service-com-amazonaws-credentialbroker-awstesseradataplane"
+version = "0.1.0"
+dependencies = [
+ "automod",
+ "aws-emulator-build-support",
+ "aws-emulator-emulator-telemetry",
+ "aws-emulator-engine",
+ "aws-emulator-server",
+ "aws-emulator-smithy-macros",
+ "aws-emulator-smithy-schema-server",
+ "aws-emulator-smithy-server-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 0.2.1",
+ "aws-smithy-types",
+ "bytes",
+ "hex",
+ "http",
+ "serde_json",
  "sha2 0.10.9",
  "tokio",
  "tracing",
