@@ -164,19 +164,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // The parameters a run carries are the ones its pipeline DECLARES, resolved
-        // against what the start call assigned — so the definition is read from the store
-        // rather than taken from the request. A pipeline here carries exactly one version,
-        // the one creating it minted, so the stored definition IS the one the run was
-        // started from; a service that versioned definitions would have to keep the run's
-        // own. An execution whose pipeline record is gone is unreachable while
-        // `remove_pipeline` takes a pipeline's executions with it.
+        // The parameters a run carries are the ones the definition IT WAS STARTED FROM
+        // declares, resolved against what the start call assigned — so both come off the
+        // run itself rather than from the request or from whatever version the pipeline
+        // carries now, since a later `UpdatePipeline` mints a new version and changes
+        // nothing about a run already started.
         let assigned = execution.parameters.clone();
-        let definition = store
-            .pipelines
-            .get(&execution.pipeline_name)
-            .map(|pipeline| pipeline.definition.clone())
-            .unwrap_or_default();
+        let definition = execution.definition.clone();
         drop(store);
 
         let parameters = crate::state::pipeline_execution_parameters(&definition, &assigned);

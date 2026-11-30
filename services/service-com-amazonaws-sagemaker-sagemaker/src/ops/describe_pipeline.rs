@@ -195,11 +195,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         };
-        // A pipeline created here carries exactly one version, the one creating it
-        // minted; no other version id names anything this account holds.
+        // A read may name the version to describe by ID, and a version id this pipeline
+        // does not hold names nothing this account holds.
         if let Some(version) = input
             .pipeline_version_id
-            .filter(|version| *version != crate::state::PIPELINE_INITIAL_VERSION)
+            .filter(|version| pipeline.definition_of(*version).is_none())
         {
             return Err(DescribePipelineErrorModeled::ResourceNotFound(ResourceNotFound {
                 message: Some(crate::state::pipeline_version_id_not_found(
@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // A version may be named by ALIAS instead: "if no version of the pipeline has this
         // alias, the request fails with a `ResourceNotFound` error". Resolved against the
-        // aliases the pipeline's versions HOLD, so an alias the create assigned resolves and
+        // aliases the pipeline's versions HOLD, so an alias a call assigned resolves and
         // any other name does not.
         if let Some(alias) = input
             .pipeline_version_alias
@@ -226,12 +226,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
+        // Which version this call describes: the one its `PipelineVersionId` names, the one
+        // the alias it named is assigned to, and the pipeline's latest where it named
+        // neither.
+        let version = input
+            .pipeline_version_id
+            .or_else(|| {
+                input
+                    .pipeline_version_alias
+                    .as_deref()
+                    .and_then(|alias| pipeline.version_of_alias(alias))
+            })
+            .unwrap_or_else(|| pipeline.version_id());
 
         Ok(DescribePipelineOutput {
             pipeline_arn: Some(pipeline.arn.clone()),
             pipeline_name: Some(pipeline.name.clone()),
             pipeline_display_name: Some(pipeline.display_name.clone()),
-            pipeline_definition: Some(pipeline.definition.clone()),
+            // The definition the version this call describes carries — resolved just
+            // above, so a read of an older version reports what THAT version holds.
+            pipeline_definition: pipeline.definition_of(version).map(str::to_string),
             pipeline_description: pipeline.description.clone(),
             role_arn: Some(pipeline.role_arn.clone()),
             pipeline_status: Some(pipeline.status.clone()),
@@ -247,10 +261,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Set by the pipeline-version operations, none of which runs yet.
             pipeline_version_display_name: None,
             pipeline_version_description: None,
-            // The aliases the version this call describes holds, as the create assigned
-            // them; a version with no alias reports none.
-            pipeline_version_aliases: pipeline
-                .version_aliases_of(crate::state::PIPELINE_INITIAL_VERSION),
+            // The aliases the version this call describes holds, as the call that minted
+            // that version assigned them; a version with no alias reports none.
+            pipeline_version_aliases: pipeline.version_aliases_of(version),
         })
     }
 }

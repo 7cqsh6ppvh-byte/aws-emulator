@@ -412,24 +412,10 @@ fn start_run(
         })
         .into());
     };
-    // A pipeline here carries exactly one version, the one creating it minted, so no
-    // other version id names anything this account holds — the same resolution
-    // `DescribePipeline` makes of the same member.
-    let version = input
-        .pipeline_version_id
-        .unwrap_or(crate::state::PIPELINE_INITIAL_VERSION);
-    if version != crate::state::PIPELINE_INITIAL_VERSION {
-        return Err(StartPipelineExecutionErrorModeled::ResourceNotFound(ResourceNotFound {
-            message: Some(crate::state::pipeline_version_id_not_found(
-                &pipeline.arn,
-                version,
-            )),
-        })
-        .into());
-    }
-    // The version to run may be named by ALIAS instead: "if no version of the pipeline has
-    // this alias, the request fails with a `ResourceNotFound` error". Resolved against the
-    // aliases the pipeline's versions hold, the way its describe resolves the same member.
+    // The version to run may be named by ALIAS instead of by id: "if no version of the
+    // pipeline has this alias, the request fails with a `ResourceNotFound` error". Resolved
+    // against the aliases the pipeline's versions hold, the way its describe resolves the
+    // same member.
     if let Some(alias) = input
         .pipeline_version_alias
         .as_deref()
@@ -443,8 +429,29 @@ fn start_run(
         })
         .into());
     }
+    // Which version this run performs, resolved ONCE: the one the request's
+    // `PipelineVersionId` names, else the one the alias it named is assigned to, else the
+    // pipeline's latest. A version id the pipeline does not hold names nothing this account
+    // holds — the same resolution `DescribePipeline` makes of the same member.
+    let version = input
+        .pipeline_version_id
+        .or_else(|| {
+            input
+                .pipeline_version_alias
+                .as_deref()
+                .and_then(|alias| pipeline.version_of_alias(alias))
+        })
+        .unwrap_or_else(|| pipeline.version_id());
+    let Some(definition) = pipeline.definition_of(version).map(str::to_string) else {
+        return Err(StartPipelineExecutionErrorModeled::ResourceNotFound(ResourceNotFound {
+            message: Some(crate::state::pipeline_version_id_not_found(
+                &pipeline.arn,
+                version,
+            )),
+        })
+        .into());
+    };
     let pipeline_arn = pipeline.arn.clone();
-    let definition = pipeline.definition.clone();
     // The reason was resolved against the role the pipeline carried a moment ago, with
     // the guard dropped. It travels on this run only if the pipeline STILL carries that
     // very role, so a pipeline whose role changed in between is never failed over a
@@ -573,6 +580,7 @@ fn start_run(
         None => crate::state::dispatch_pipeline_steps(
             &to_perform,
             &parameter_values,
+            &arn,
             &region,
             now,
         ),
@@ -596,6 +604,9 @@ fn start_run(
             parallelism_configuration,
             selective_execution_config: input.selective_execution_config,
             pipeline_version_id: version,
+            // The run keeps the definition it started with: a later `UpdatePipeline`
+            // mints a new version and changes nothing about this run.
+            definition: definition.clone(),
             mlflow_experiment_name: input.mlflow_experiment_name,
             client_request_token: input.client_request_token,
             created_by,

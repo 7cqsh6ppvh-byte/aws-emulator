@@ -239,9 +239,10 @@ fn ask_to_stop(
     execution.last_modified_time = now;
     execution.stops_at = Some(now + crate::state::PIPELINE_EXECUTION_STOPS_AFTER);
     // Every step of this run still waiting for its token is owed the additional message,
-    // and the pipeline whose definition carries those steps' arguments is read next — so
-    // what the run holds is taken off it before the store is reached again.
-    let pipeline_name = execution.pipeline_name.clone();
+    // and the arguments that message repeats are the step's own — read from the definition
+    // the run WAS STARTED FROM, which the run itself holds, rather than from whatever
+    // version the pipeline carries now.
+    let definition = execution.definition.clone();
     let waiting: Vec<(String, String, String)> = execution
         .steps
         .iter()
@@ -255,13 +256,6 @@ fn ask_to_stop(
             ))
         })
         .collect();
-    // The arguments the additional message repeats are the step's own, read from the
-    // definition the run was started from rather than invented here.
-    let definition = store
-        .pipelines
-        .get(&pipeline_name)
-        .map(|pipeline| pipeline.definition.clone())
-        .unwrap_or_default();
     let declared = crate::state::pipeline_definition_step_declarations(&definition);
     Ok(waiting
         .into_iter()
@@ -276,7 +270,11 @@ fn ask_to_stop(
             // queue addresses nothing is one the dispatch already failed, so it is not
             // waiting and never reaches here.
             Some(crate::state::CallbackDelivery {
-                message: crate::state::callback_stop_message(&token, arguments.as_ref()),
+                message: crate::state::callback_stop_message(
+                    execution_arn,
+                    &token,
+                    arguments.as_ref(),
+                ),
                 step_name,
                 queue_url: crate::state::callback_queue_address(region, &declared_url)?,
             })

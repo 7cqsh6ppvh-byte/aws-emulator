@@ -226,16 +226,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let settled = execution.settle_status(now);
         let reported = execution.clone();
-        // The steps the run performs are the ones the pipeline it runs declares. The
-        // definition is read from the store rather than from the request, so what is
-        // listed is what the account holds. A pipeline here carries exactly one version
-        // (`state::PIPELINE_INITIAL_VERSION`) because `UpdatePipeline` mints no further
-        // one yet, so the stored definition IS the one the run was started from; a service
-        // that versions definitions would have to keep the run's own.
-        let definition = store
-            .pipelines
-            .get(&reported.pipeline_name)
-            .map(|pipeline| pipeline.definition.clone());
         drop(store);
 
         if settled {
@@ -249,34 +239,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what became of it — or where the run DISPATCHED it, which is a step really
         // executing (see `state::pipeline_run`).
         let step_status = crate::state::step_status_of_execution(&reported.status);
-        let mut steps: Vec<crate::state::PipelineStepDeclaration> = match &definition {
-            Some(definition) => {
-                let declared = crate::state::pipeline_definition_step_declarations(definition);
-                match &reported.selective_execution_config {
-                    // `SelectiveExecutionConfig$SelectedSteps` is "a list of pipeline
-                    // steps to run", so a selective run performs those steps and no
-                    // other: the steps it did not select have no step execution in THIS
-                    // run. The selection was resolved against this same definition when
-                    // the run started, so every name in it declares a step.
-                    Some(selective) => {
-                        let selected: ::std::collections::BTreeSet<&str> = selective
-                            .selected_steps
-                            .iter()
-                            .map(|step| step.step_name.as_str())
-                            .collect();
-                        declared
-                            .into_iter()
-                            .filter(|step| selected.contains(step.name.as_str()))
-                            .collect()
-                    }
-                    None => declared,
+        // The steps the run performs are the ones the definition IT WAS STARTED FROM
+        // declares — the run's own snapshot of it, not whatever version the pipeline
+        // carries now, since a later `UpdatePipeline` mints a new version and changes
+        // nothing about a run already under way.
+        let declared = crate::state::pipeline_definition_step_declarations(&reported.definition);
+        let mut steps: Vec<crate::state::PipelineStepDeclaration> =
+            match &reported.selective_execution_config {
+                // `SelectiveExecutionConfig$SelectedSteps` is "a list of pipeline
+                // steps to run", so a selective run performs those steps and no
+                // other: the steps it did not select have no step execution in THIS
+                // run. The selection was resolved against this same definition when
+                // the run started, so every name in it declares a step.
+                Some(selective) => {
+                    let selected: ::std::collections::BTreeSet<&str> = selective
+                        .selected_steps
+                        .iter()
+                        .map(|step| step.step_name.as_str())
+                        .collect();
+                    declared
+                        .into_iter()
+                        .filter(|step| selected.contains(step.name.as_str()))
+                        .collect()
                 }
-            }
-            // An execution whose pipeline record is gone — unreachable while
-            // `remove_pipeline` takes a pipeline's executions with it, and a store that
-            // broke that invariant has no definition to report steps from either.
-            None => Vec::new(),
-        };
+                None => declared,
+            };
         // A step the run did not REACH has no step execution in it: a condition step handed
         // control to its other branch, so nothing ran that step and nothing was to. It is
         // left out rather than reported with the run's own status, which would report an

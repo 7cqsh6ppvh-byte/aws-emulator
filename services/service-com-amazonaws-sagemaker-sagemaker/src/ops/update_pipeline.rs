@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdatePipeline
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdatePipeline`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdatePipeline::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: replaces the parts of a stored pipeline the request names and mints a new
+//! VERSION of its definition where the request supplies one. This is the ONLY file to touch
+//! for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +149,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdatePipeline` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdatePipelineErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdatePipeline"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // Every member but `PipelineName` is optional, so an update supplies NO definition
+        // just as readily as one: it then changes the pipeline's other members and mints no
+        // version. Where it does supply one it comes from exactly one of the two members,
+        // the way `CreatePipeline` reads the same pair.
+        let definition = match (&input.pipeline_definition, &input.pipeline_definition_s3_location)
+        {
+            (None, None) => None,
+            (Some(definition), None) => Some(definition.clone()),
+            (None, Some(_)) => {
+                // Honest about the gap: retrieving the definition from S3 is not written
+                // yet, and a 200 here would mint a version whose definition nothing read.
+                return Err(crate::scaffolded::Scaffolded::not_implemented(
+                    "UpdatePipeline with PipelineDefinitionS3Location",
+                ));
+            }
+            (Some(_), Some(_)) => {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    "Only one of PipelineDefinition and PipelineDefinitionS3Location may be \
+                     supplied",
+                ));
+            }
+        };
+        // The step graph is resolved when a version is WRITTEN, exactly as the create
+        // resolves it, so a definition naming a step it does not declare mints no version
+        // and the stored pipeline is left as it was.
+        if let Some(violation) = definition
+            .as_deref()
+            .and_then(crate::state::pipeline_definition_violation)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(violation));
+        }
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        // Read from STS's and IAM's own records — other services' stores on the same engine
+        // — BEFORE this service's store is reached. The ROLE is not resolved here, for the
+        // reason `CreatePipeline` gives: nothing assumes it until a step of a run runs as
+        // it, which is where `StartPipelineExecution` resolves it.
+        let modified_by = crate::state::caller_user_context(&*self.engine, ctx);
+
+        let mut store = state.lock();
+        let Some(pipeline) = store.pipelines.get_mut(&input.pipeline_name) else {
+            // Never a 200 for a name nothing resolves: a deleted pipeline is exactly as
+            // unresolvable as one nobody created.
+            return Err(UpdatePipelineErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::does_not_exist(
+                    crate::state::PIPELINE_ENTITY,
+                    &crate::state::resource_arn(
+                        &region,
+                        crate::state::PIPELINE_ARN_KIND,
+                        &input.pipeline_name,
+                    ),
+                )),
+            })
+            .into());
+        };
+        // An update that supplied a definition mints the NEXT version of this pipeline and
+        // that version carries it; one that supplied none leaves every version as it was,
+        // and the version this call answers is the one the pipeline already holds.
+        let version = match definition {
+            Some(definition) => {
+                if pipeline.definitions.len() >= crate::state::PIPELINE_VERSIONS_PER_PIPELINE {
+                    return Err(crate::scaffolded::Scaffolded::validation(format!(
+                        "Pipeline {} holds the {} pipeline versions one pipeline may hold, so \
+                         no further version can be minted for it.",
+                        input.pipeline_name,
+                        crate::state::PIPELINE_VERSIONS_PER_PIPELINE
+                    )));
+                }
+                let version = pipeline.version_id() + 1;
+                pipeline.definitions.insert(version, definition);
+                version
+            }
+            None => pipeline.version_id(),
+        };
+        // Each remaining member is replaced only where the request named it: "the display
+        // name of the pipeline", "the description of the pipeline" and the rest are what
+        // this call changes, and a member it left out is not a request to clear the value
+        // the pipeline holds.
+        if let Some(display_name) = input.pipeline_display_name {
+            pipeline.display_name = display_name;
+        }
+        if let Some(description) = input.pipeline_description {
+            pipeline.description = Some(description);
+        }
+        if let Some(role_arn) = input.role_arn {
+            pipeline.role_arn = role_arn;
+        }
+        if let Some(parallelism_configuration) = input.parallelism_configuration {
+            pipeline.parallelism_configuration = Some(parallelism_configuration);
+        }
+        // "The version aliases to assign to the new version of the pipeline": they are
+        // assigned to the version this call answers, so a pipeline's older versions keep
+        // the aliases they were minted with.
+        if let Some(aliases) = input.pipeline_version_aliases {
+            pipeline.version_aliases.insert(version, aliases);
+        }
+        // The identity this call signed with is the last one to have changed the pipeline,
+        // and this instant is when it did.
+        pipeline.last_modified_by = modified_by;
+        pipeline.last_modified_time = now;
+        let arn = pipeline.arn.clone();
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdatePipelineOutput {
+            pipeline_arn: Some(arn),
+            pipeline_version_id: Some(version),
+        })
     }
 }

@@ -218,23 +218,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // assigned to, and that version is what the page is then filtered by.
         let selected_version = match input.pipeline_version_alias.as_deref() {
             None => None,
-            Some(alias) if pipeline.has_version_alias(alias) => {
-                Some(crate::state::PIPELINE_INITIAL_VERSION)
-            }
-            Some(alias) => {
-                return Err(ListPipelineExecutionsErrorModeled::ResourceNotFound(
-                    ResourceNotFound {
-                        message: Some(crate::state::pipeline_version_alias_not_found(
-                            &pipeline.arn,
-                            alias,
-                        )),
-                    },
-                )
-                .into());
-            }
+            Some(alias) => match pipeline.version_of_alias(alias) {
+                Some(version) => Some(version),
+                None => {
+                    return Err(ListPipelineExecutionsErrorModeled::ResourceNotFound(
+                        ResourceNotFound {
+                            message: Some(crate::state::pipeline_version_alias_not_found(
+                                &pipeline.arn,
+                                alias,
+                            )),
+                        },
+                    )
+                    .into());
+                }
+            },
         };
-        // The aliases that version holds, reported on every summary of a run of it.
-        let version_aliases = pipeline.version_aliases_of(crate::state::PIPELINE_INITIAL_VERSION);
+        // The aliases the version each summary reports a run of holds, read per version so a
+        // run of an older version reports that version's aliases.
+        let version_aliases: ::std::collections::BTreeMap<i64, Vec<String>> =
+            pipeline.version_aliases.clone();
 
         // The one write this report may make: each run's own due terminal status, owed at
         // the stored instant whether or not anybody called — the same move
@@ -349,7 +351,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // "The aliases currently assigned to the pipeline version that the
                         // execution ran", read off the pipeline now, the same way the
                         // execution's own reader reports them.
-                        pipeline_version_aliases: version_aliases.clone(),
+                        pipeline_version_aliases: version_aliases
+                            .get(&execution.pipeline_version_id)
+                            .filter(|aliases| !aliases.is_empty())
+                            .cloned(),
                     })
                     .collect(),
             ),

@@ -627,6 +627,101 @@ async fn a_callback_token_settles_its_step_exactly_once() {
     );
 }
 
+/// RULE: every callback message a run sends names the EXECUTION the waiting step belongs to,
+/// so a worker draining one queue that serves many runs can tell which run each message — and
+/// each token it is holding — belongs to.
+#[tokio::test]
+async fn every_callback_message_names_the_execution_its_step_belongs_to() {
+    let emulator = Emulator::new();
+    // ONE queue serving the callback steps of several runs: the arrangement that makes the
+    // execution the message names the only thing a worker can correlate by.
+    let queue_url = emulator.given_queue("callbacks-shared").await;
+    let role = given_role(&emulator, "pipeexec-shared").await;
+
+    // Rows differ along the run and along what its step hands over.
+    let rows: Vec<(&str, &str, Value)> = vec![
+        (
+            "a step with arguments",
+            "sharedpipeone",
+            json!({ "ticket": "signoff" }),
+        ),
+        (
+            "a step with an empty argument object",
+            "sharedpipetwo",
+            json!({}),
+        ),
+    ];
+    // What each run is: the case naming it, the ARN its start answered, and the token its
+    // step was dispatched with.
+    let mut runs: Vec<(&str, String, String)> = Vec::new();
+    for (case, pipeline, arguments) in rows {
+        let execution = emulator
+            .given_run(
+                pipeline,
+                &role,
+                json!([callback_step("HandOver", &queue_url, arguments)]),
+            )
+            .await;
+        let step = sole_step(case, &emulator.steps(&execution).await);
+        let dispatched = str_field(&callback_metadata(case, &step), "CallbackToken");
+        runs.push((case, execution, dispatched));
+    }
+
+    let delivered = emulator.messages(&queue_url).await;
+    assert_eq!(
+        delivered.len(),
+        runs.len(),
+        "case \"the shared queue\": one message per dispatched step, got {delivered:?}"
+    );
+    let bodies: Vec<Value> = delivered
+        .iter()
+        .map(|body| serde_json::from_str(body).expect("the callback message is JSON"))
+        .collect();
+    for (case, execution, dispatched) in &runs {
+        let body = bodies
+            .iter()
+            .find(|body| str_field(body, "token") == *dispatched)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the queue holds this step's message, got {bodies:?}")
+            });
+        assert_eq!(
+            body.get("pipelineExecutionArn").and_then(Value::as_str),
+            Some(execution.as_str()),
+            "case {case:?}: the message names the execution its step belongs to, got {body}"
+        );
+    }
+
+    // The ADDITIONAL message a stop sends for a still-waiting step names the same execution:
+    // a worker correlates the stop with its run exactly as it correlated the dispatch.
+    let (case, execution, dispatched) = runs[0].clone();
+    emulator
+        .sagemaker_ok(
+            "StopPipelineExecution",
+            &json!({
+                "PipelineExecutionArn": execution,
+                "ClientRequestToken": token("stop-shared"),
+            }),
+        )
+        .await;
+    let after_stop = emulator.messages(&queue_url).await;
+    assert_eq!(
+        after_stop.len(),
+        1,
+        "case {case:?}: the stop tells the waiting step once, got {after_stop:?}"
+    );
+    let stopping: Value =
+        serde_json::from_str(&after_stop[0]).expect("the stop message is JSON");
+    assert_eq!(
+        (
+            stopping.get("token").and_then(Value::as_str),
+            stopping.get("pipelineExecutionArn").and_then(Value::as_str),
+        ),
+        (Some(dispatched.as_str()), Some(execution.as_str())),
+        "case {case:?}: the stop message repeats the token and names its execution, got \
+         {stopping}"
+    );
+}
+
 /// RULE: a run that performs no step hands no work over to any queue — one whose `RoleArn`
 /// resolves to nothing, one whose steps are of a kind this emulator has no runtime for, and
 /// one whose callback step names no queue of this account — and each ends `Failed`: the STEP

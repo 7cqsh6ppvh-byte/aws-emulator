@@ -181,6 +181,13 @@ const DEFAULT_FILTER_OPERATOR: &str = "Equals";
 const OPERATOR_EXISTS: &str = "Exists";
 const OPERATOR_NOT_EXISTS: &str = "NotExists";
 
+/// The one `Operator` member whose `Value` carries SEVERAL values rather than one: "The
+/// value of Name is one of the comma delimited strings in Value."
+const OPERATOR_IN: &str = "In";
+
+/// The `Operator` member that asks for a substring of the property's text.
+const OPERATOR_CONTAINS: &str = "Contains";
+
 /// `CrossAccountFilterOption`'s two members.
 const CROSS_ACCOUNT: &str = "CrossAccount";
 const SAME_ACCOUNT: &str = "SameAccount";
@@ -213,6 +220,28 @@ const VISIBILITY_CONDITION_PREFIX: &str = "Tags.";
 fn unknown_property(name: &str) -> SearchError {
     crate::scaffolded::Scaffolded::validation(format!("Unknown property name: {name}"))
 }
+
+/// What a refusal says about a TIMESTAMP-typed property whose `Value` names no instant.
+///
+/// `Filter$Value`'s doc states the rule it breaks: "For timestamp properties, Value must be
+/// an ISO 8601 date-time string of the following format: YYYY-mm-dd'T'HH:MM:SS". Fixed text
+/// but for the property name, which is the filter's own `Name` — the value the caller has to
+/// correct is the one it wrote under that name.
+fn unparsable_date(name: &str) -> SearchError {
+    crate::scaffolded::Scaffolded::validation(format!(
+        "{name} cannot be parsed into a Date value."
+    ))
+}
+
+/// What `Search` refuses a `NextToken` it never issued, and one it issued for a boundary
+/// the result set no longer holds, with: the two are the same fact to the caller — the token
+/// resolves to no page of this result set.
+///
+/// FIXED text carrying nothing of the value presented. `Search` words this refusal in its
+/// own terms rather than in the ones this service's paginated LISTINGS use
+/// ([`crate::state::STALE_PAGE_TOKEN`]): the wording belongs to the operation that answers
+/// it, and `Search`'s is the one stated here.
+const UNUSABLE_NEXT_TOKEN: &str = "Invalid or Expired NextToken";
 
 // ---------------------------------------------------------------------------
 // One resource, as `Search` judges and reports it.
@@ -267,11 +296,64 @@ fn declared_member(
     entity: Option<&'static ::aws_smithy_schema::Schema>,
     segment: &str,
 ) -> Option<&'static str> {
-    entity?.members().iter().find_map(|member| {
-        let name = member.member_name()?;
-        let published = crate::ops::get_search_suggestions::published_facet(name);
-        (name == segment || published == segment).then_some(name)
+    declared_member_schema(entity, segment)?.member_name()
+}
+
+/// The member SCHEMA [`declared_member`] answers the name of, which also carries the shape
+/// type the member targets — what tells a timestamp-typed property from any other
+/// ([`timestamp_property`]).
+fn declared_member_schema(
+    entity: Option<&'static ::aws_smithy_schema::Schema>,
+    segment: &str,
+) -> Option<&'static ::aws_smithy_schema::Schema> {
+    entity?
+        .members()
+        .iter()
+        .find(|member| {
+            member.member_name().is_some_and(|name| {
+                let published = crate::ops::get_search_suggestions::published_facet(name);
+                name == segment || published == segment
+            })
+        })
+        .copied()
+}
+
+/// Whether `path` names a property whose value the record renders as a TAGGED scalar — a
+/// union of scalar alternatives, read through by [`Scalar::of`].
+///
+/// Decided from the MODEL, which is as far as a path is resolved against it
+/// ([`property_path`]): a member the record declares as a union IS such a value, and an
+/// ENTRY of a member it declares as a map is one where that map's values are (the
+/// `Parameters.<key>` form `Filter$Name` documents, whose values are
+/// `TrialComponentParameterValue`). Everything else — a structure, a member of a structure,
+/// an element of a list — is not, so a one-member structure never becomes a comparable
+/// scalar.
+fn tagged_scalar_property(entity: Option<&'static ::aws_smithy_schema::Schema>, path: &str) -> bool {
+    let segments = path_segments(path);
+    let Some(head) = segments.first() else {
+        return false;
+    };
+    declared_member_schema(entity, head).is_some_and(|member| match member.shape_type() {
+        ::aws_smithy_schema::ShapeType::Union => segments.len() == 1,
+        ::aws_smithy_schema::ShapeType::Map => segments.len() == 2,
+        _ => false,
     })
+}
+
+/// Whether `path` names a property the record's modelled shape declares as a TIMESTAMP,
+/// which is what makes the filter value written for it a date-time rather than free text.
+///
+/// Only a path that IS the member is one: a longer path addresses something nested inside
+/// the member it names, and a timestamp has nothing nested inside it.
+fn timestamp_property(entity: Option<&'static ::aws_smithy_schema::Schema>, path: &str) -> bool {
+    let segments = path_segments(path);
+    segments.len() == 1
+        && declared_member_schema(entity, segments[0]).is_some_and(|member| {
+            matches!(
+                member.shape_type(),
+                ::aws_smithy_schema::ShapeType::Timestamp
+            )
+        })
 }
 
 /// `path` as the segments it addresses in a rendered resource, or `None` when its first
@@ -353,11 +435,24 @@ enum Scalar {
 impl Scalar {
     /// One document value as a comparable scalar, or `None` for a structure or a list,
     /// which no operator compares.
-    fn of(value: &::serde_json::Value) -> Option<Self> {
+    ///
+    /// `through_tag` is for the one value shape that is a scalar WRAPPED: where a property's
+    /// modelled value is a union of scalar alternatives, the document renders it as one
+    /// object member whose NAME says which alternative was set and whose value is the
+    /// property's own value — a trial component's `Parameters.<key>` is such a value
+    /// (`smithy_query(query="shape",shape="TrialComponentParameterValue")`: `StringValue`
+    /// or `NumberValue`). What a filter compares such a property against is that value, so
+    /// the one member is read through, ONCE, rather than treated as a structure no operator
+    /// compares. Which properties those are is decided from the MODEL
+    /// ([`tagged_scalar_property`]), never from the shape of the rendered document.
+    fn of(value: &::serde_json::Value, through_tag: bool) -> Option<Self> {
         match value {
             ::serde_json::Value::String(text) => Some(Self::Text(text.clone())),
             ::serde_json::Value::Number(number) => number.as_f64().map(Self::Number),
             ::serde_json::Value::Bool(flag) => Some(Self::Boolean(*flag)),
+            ::serde_json::Value::Object(members) if through_tag && members.len() == 1 => {
+                Self::of(members.values().next()?, false)
+            }
             _ => None,
         }
     }
@@ -496,8 +591,8 @@ fn validate_expression(
 }
 
 /// Refuse a filter whose property the record's shape does not declare, whose operator is
-/// not a modelled `Operator`, or which carries no value for an operator that compares
-/// one.
+/// not a modelled `Operator`, which carries no value for an operator that compares one, or
+/// whose value names no instant where the property it compares is a timestamp.
 fn validate_filter(
     filter: &Filter,
     entity: Option<&'static ::aws_smithy_schema::Schema>,
@@ -518,6 +613,21 @@ fn validate_filter(
             "Filter {} with operator {operator} must carry a Value.",
             filter.name
         )));
+    }
+    // "For timestamp properties, Value must be an ISO 8601 date-time string of the
+    // following format: YYYY-mm-dd'T'HH:MM:SS" (`Filter$Value`): the bound a timestamp
+    // property is COMPARED against is parsed here, before any resource is read, because a
+    // value naming no instant is a filter the service cannot apply — answering it with the
+    // resources that satisfy the rest of the expression would report "nothing matches this
+    // window" for a window nobody could read. `In` and `Contains` are "only supported for
+    // text properties" by the same doc, so they compare no instant and parse none.
+    let compares_an_instant =
+        compares_a_value && operator != OPERATOR_IN && operator != OPERATOR_CONTAINS;
+    if compares_an_instant
+        && timestamp_property(entity, &filter.name)
+        && as_number(filter.value.as_deref().unwrap_or_default()).is_none()
+    {
+        return Err(unparsable_date(&filter.name));
     }
     Ok(())
 }
@@ -619,7 +729,13 @@ fn filter_holds(
     let Some(wanted) = filter.value.as_deref() else {
         return false;
     };
-    let scalars: Vec<Scalar> = values.iter().filter_map(|value| Scalar::of(value)).collect();
+    // Whether this property's values are tagged scalars is a question about the MODEL, so it
+    // is asked once per filter rather than once per value.
+    let tagged = tagged_scalar_property(entity, &filter.name);
+    let scalars: Vec<Scalar> = values
+        .iter()
+        .filter_map(|value| Scalar::of(value, tagged))
+        .collect();
     match operator {
         "Equals" => scalars.iter().any(|scalar| scalar.equals(wanted)),
         // "The value of Name doesn't equal Value": a property the resource does not
@@ -643,9 +759,9 @@ fn filter_holds(
                 Some(::std::cmp::Ordering::Less | ::std::cmp::Ordering::Equal)
             )
         }),
-        "Contains" => scalars.iter().any(|scalar| scalar.contains(wanted)),
+        OPERATOR_CONTAINS => scalars.iter().any(|scalar| scalar.contains(wanted)),
         // "The value of Name is one of the comma delimited strings in Value."
-        "In" => wanted
+        OPERATOR_IN => wanted
             .split(',')
             .map(str::trim)
             .any(|item| scalars.iter().any(|scalar| scalar.equals(item))),
@@ -679,9 +795,12 @@ fn visibility_holds(
             return true;
         }
         let wanted = condition.value.as_deref().unwrap_or_default();
+        // The same reading of the property's value a filter makes, so a visibility
+        // condition and a filter on one property compare one value.
+        let tagged = tagged_scalar_property(entity, key);
         values
             .iter()
-            .filter_map(|value| Scalar::of(value))
+            .filter_map(|value| Scalar::of(value, tagged))
             .any(|scalar| scalar.equals(wanted))
     })
 }
@@ -695,7 +814,10 @@ fn sort_value(
     let segments = property_path(entity, sort_by)?;
     let mut values = Vec::new();
     resolve(document, &segments, &mut values);
-    values.iter().find_map(|value| Scalar::of(value))
+    // A sort property is ordered by the same scalar a filter compares, tagged values
+    // included, so one record is never ordered by a value another record is filtered on.
+    let tagged = tagged_scalar_property(entity, sort_by);
+    values.iter().find_map(|value| Scalar::of(value, tagged))
 }
 
 /// How two records order under one sort property. A record carrying no value for it
@@ -1651,7 +1773,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let resumed_after = crate::state::decode_page_token(token)
                     .and_then(|key| matching.iter().position(|candidate| candidate.key == key))
                     .ok_or_else(|| {
-                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                        crate::scaffolded::Scaffolded::validation(UNUSABLE_NEXT_TOKEN)
                     })?;
                 resumed_after + 1
             }

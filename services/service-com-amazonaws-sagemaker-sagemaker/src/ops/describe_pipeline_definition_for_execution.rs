@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribePipelineDefinitionForExecution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribePipelineDefinitionForExecution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribePipelineDefinitionForExecution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: answers the pipeline definition the execution the request names WAS STARTED
+//! FROM, beside the instant its pipeline was created. This is the ONLY file to touch for
+//! this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -138,18 +132,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribePipelineDefinitionForExecution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribePipelineDefinitionForExecutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribePipelineDefinitionForExecution"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+        let _ = ctx;
+
+        let store = state.lock();
+        // The run is this call's subject, so it is resolved first: never a 200 for an ARN
+        // nothing resolves.
+        let Some(execution) = store.pipeline_executions.get(&input.pipeline_execution_arn) else {
+            return Err(
+                DescribePipelineDefinitionForExecutionErrorModeled::ResourceNotFound(
+                    ResourceNotFound {
+                        message: Some(crate::state::does_not_exist(
+                            crate::state::PIPELINE_EXECUTION_ENTITY,
+                            &input.pipeline_execution_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        // "The JSON pipeline definition" of THIS execution: the one it was started from,
+        // which the run itself holds — so an `UpdatePipeline` that minted a later version
+        // leaves what this call answers untouched.
+        let definition = execution.definition.clone();
+        // "The time when the pipeline was created" — the pipeline's own instant, read from
+        // the pipeline this run belongs to, so it is the one `DescribePipeline` reports.
+        let creation_time = store
+            .pipelines
+            .get(&execution.pipeline_name)
+            .map(|pipeline| pipeline.creation_time);
+        drop(store);
+
+        Ok(DescribePipelineDefinitionForExecutionOutput {
+            pipeline_definition: Some(definition),
+            creation_time: creation_time.map(crate::state::timestamp),
+        })
     }
 }

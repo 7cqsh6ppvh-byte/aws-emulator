@@ -92,6 +92,16 @@ const CALLBACK_MESSAGE_TOKEN: &str = "token";
 /// needs to do the work the step handed it.
 const CALLBACK_MESSAGE_ARGUMENTS: &str = "arguments";
 
+/// The member of a callback message naming the EXECUTION the waiting step belongs to, as
+/// the Amazon SQS message SageMaker Pipelines sends spells it.
+///
+/// One queue serves the callback steps of many executions, and the token a message carries
+/// is a name for one step of one of them: a worker draining that queue correlates what it
+/// read with the run it is answering for by this ARN — the very
+/// `PipelineExecutionArn` the start answered and the two settling calls take back — so
+/// every callback message a run sends carries it.
+const CALLBACK_MESSAGE_EXECUTION_ARN: &str = "pipelineExecutionArn";
+
 /// The member the ADDITIONAL message a stop sends carries, as `StopPipelineExecution`'s own
 /// doc spells it: "the body of the SQS message contains a \"Status\" field which is set to
 /// \"Stopping\"".
@@ -266,7 +276,8 @@ pub fn callback_queue_address(region: &str, declared: &str) -> Option<String> {
 }
 
 /// Dispatch the steps `declared` declares, at `now`, for a request addressing `region`,
-/// with `parameters` the values this run resolved its pipeline's parameters to.
+/// with `parameters` the values this run resolved its pipeline's parameters to, on behalf of
+/// the execution `execution_arn`.
 ///
 /// The steps are walked in declaration order, which is the order a condition step is
 /// reached before the steps of its branches: a step declared inside a branch runs only when
@@ -294,6 +305,7 @@ pub fn callback_queue_address(region: &str, declared: &str) -> Option<String> {
 pub fn dispatch_pipeline_steps(
     declared: &[PipelineStepDeclaration],
     parameters: &BTreeMap<String, ::serde_json::Value>,
+    execution_arn: &str,
     region: &str,
     now: SystemTime,
 ) -> PipelineStepDispatch {
@@ -393,7 +405,7 @@ pub fn dispatch_pipeline_steps(
             Some(address) => dispatch.deliveries.push(CallbackDelivery {
                 step_name: step.name.clone(),
                 queue_url: address,
-                message: callback_message(&token, step.arguments.as_ref()),
+                message: callback_message(execution_arn, &token, step.arguments.as_ref()),
             }),
             None => run.settle(
                 now,
@@ -479,25 +491,30 @@ pub fn mint_callback_token() -> String {
 }
 
 /// The body of the message a dispatched callback step sends: the token the step was
-/// dispatched with and the step's own `Arguments`, under the two members the Amazon SQS
-/// message SageMaker Pipelines sends carries.
+/// dispatched with, the execution the step belongs to and the step's own `Arguments`, under
+/// the three members the Amazon SQS message SageMaker Pipelines sends carries.
 ///
 /// A step declaring no arguments still carries the member, as the empty object: the worker
 /// reads one shape whatever the step declared.
 #[must_use]
-pub fn callback_message(token: &str, arguments: Option<&::serde_json::Value>) -> String {
+pub fn callback_message(
+    execution_arn: &str,
+    token: &str,
+    arguments: Option<&::serde_json::Value>,
+) -> String {
     let arguments = arguments
         .cloned()
         .unwrap_or_else(|| ::serde_json::Value::Object(::serde_json::Map::new()));
     ::serde_json::json!({
         CALLBACK_MESSAGE_TOKEN: token,
         CALLBACK_MESSAGE_ARGUMENTS: arguments,
+        CALLBACK_MESSAGE_EXECUTION_ARN: execution_arn,
     })
     .to_string()
 }
 
 /// The body of the ADDITIONAL message a stop sends to a waiting callback step's queue: the
-/// same token and arguments the dispatch sent, plus the `Status` field set to
+/// same token, execution and arguments the dispatch sent, plus the `Status` field set to
 /// [`CALLBACK_STATUS_STOPPING`].
 ///
 /// `StopPipelineExecution`'s own doc: "A pipeline execution won't stop while a callback step
@@ -507,13 +524,18 @@ pub fn callback_message(token: &str, arguments: Option<&::serde_json::Value>) ->
 /// `SendPipelineExecutionStepSuccess`/`Failure`, and "only when SageMaker Pipelines receives
 /// one of these calls will it stop the pipeline execution".
 #[must_use]
-pub fn callback_stop_message(token: &str, arguments: Option<&::serde_json::Value>) -> String {
+pub fn callback_stop_message(
+    execution_arn: &str,
+    token: &str,
+    arguments: Option<&::serde_json::Value>,
+) -> String {
     let arguments = arguments
         .cloned()
         .unwrap_or_else(|| ::serde_json::Value::Object(::serde_json::Map::new()));
     ::serde_json::json!({
         CALLBACK_MESSAGE_TOKEN: token,
         CALLBACK_MESSAGE_ARGUMENTS: arguments,
+        CALLBACK_MESSAGE_EXECUTION_ARN: execution_arn,
         CALLBACK_MESSAGE_STATUS: CALLBACK_STATUS_STOPPING,
     })
     .to_string()
@@ -689,6 +711,13 @@ mod tests {
         BTreeMap::new()
     }
 
+    /// The execution a dispatch is made on behalf of, in the form
+    /// `crate::state::pipeline_execution_arn` mints.
+    fn execution_arn() -> String {
+        "arn:aws:sagemaker:us-east-1:000000000000:pipeline/a-pipeline/execution/0123456789ab"
+            .to_string()
+    }
+
     /// RULE: a callback step whose declared queue addresses a queue of this account is
     /// dispatched — a token minted, a run recorded `Executing`, and a message owed to the
     /// address this emulator's own Amazon SQS takes it at; one that names no such queue is
@@ -712,7 +741,13 @@ mod tests {
             declaration("Second", PIPELINE_CALLBACK_STEP_TYPE, Some(&queue("three"))),
         ];
         let now = SystemTime::now();
-        let dispatch = dispatch_pipeline_steps(&declared, &no_parameters(), "us-east-1", now);
+        let dispatch = dispatch_pipeline_steps(
+            &declared,
+            &no_parameters(),
+            &execution_arn(),
+            "us-east-1",
+            now,
+        );
 
         let recorded: Vec<(&str, &str)> = dispatch
             .runs
@@ -876,7 +911,13 @@ mod tests {
 
         let now = SystemTime::now();
         for (case, declared, expected_runs, expected_skipped, expected_undispatched) in rows {
-            let dispatch = dispatch_pipeline_steps(&declared, &no_parameters(), "us-east-1", now);
+            let dispatch = dispatch_pipeline_steps(
+                &declared,
+                &no_parameters(),
+                &execution_arn(),
+                "us-east-1",
+                now,
+            );
             let recorded: Vec<(&str, &str)> = dispatch
                 .runs
                 .iter()
@@ -975,8 +1016,8 @@ mod tests {
     }
 
     /// RULE: the message a dispatched callback step sends carries the token it was
-    /// dispatched with and the step's own arguments, and the arguments member is present
-    /// even for a step that declares none.
+    /// dispatched with, the ARN of the execution the step belongs to and the step's own
+    /// arguments, and the arguments member is present even for a step that declares none.
     #[test]
     fn a_callback_message_carries_the_token_and_the_steps_arguments() {
         // Rows differ along what the step declares as its arguments.
@@ -994,19 +1035,35 @@ mod tests {
             ("a step with no arguments", None, ::serde_json::json!({})),
         ];
         for (case, arguments, expected) in rows {
-            let rendered = callback_message("0123456789", arguments.as_ref());
-            let parsed: ::serde_json::Value =
-                ::serde_json::from_str(&rendered).expect("the message is JSON");
-            assert_eq!(
-                parsed.get(CALLBACK_MESSAGE_TOKEN).and_then(|token| token.as_str()),
-                Some("0123456789"),
-                "case {case:?}: the message carries the token, got {rendered}"
-            );
-            assert_eq!(
-                parsed.get(CALLBACK_MESSAGE_ARGUMENTS),
-                Some(&expected),
-                "case {case:?}: the message carries the step's arguments, got {rendered}"
-            );
+            for (body, rendered) in [
+                ("dispatch", callback_message(&execution_arn(), "0123456789", arguments.as_ref())),
+                (
+                    "stop",
+                    callback_stop_message(&execution_arn(), "0123456789", arguments.as_ref()),
+                ),
+            ] {
+                let parsed: ::serde_json::Value =
+                    ::serde_json::from_str(&rendered).expect("the message is JSON");
+                assert_eq!(
+                    parsed.get(CALLBACK_MESSAGE_TOKEN).and_then(|token| token.as_str()),
+                    Some("0123456789"),
+                    "case {case:?}/{body}: the message carries the token, got {rendered}"
+                );
+                assert_eq!(
+                    parsed.get(CALLBACK_MESSAGE_ARGUMENTS),
+                    Some(&expected),
+                    "case {case:?}/{body}: the message carries the step's arguments, got \
+                     {rendered}"
+                );
+                assert_eq!(
+                    parsed
+                        .get(CALLBACK_MESSAGE_EXECUTION_ARN)
+                        .and_then(|arn| arn.as_str()),
+                    Some(execution_arn().as_str()),
+                    "case {case:?}/{body}: the message names the execution the step belongs \
+                     to, got {rendered}"
+                );
+            }
         }
     }
 }

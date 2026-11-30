@@ -279,7 +279,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 display_name: input
                     .pipeline_display_name
                     .unwrap_or_else(|| input.pipeline_name.clone()),
-                definition,
+                // The one version this create mints carries the definition it was created
+                // with; `UpdatePipeline` mints every later one.
+                definitions: ::std::collections::BTreeMap::from([(
+                    crate::state::PIPELINE_INITIAL_VERSION,
+                    definition,
+                )]),
                 description: input.pipeline_description,
                 role_arn: input.role_arn,
                 // A created pipeline is usable at once: `Active` is the status SageMaker
@@ -299,7 +304,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 last_run_time: None,
                 // "The aliases to assign to the first version of the pipeline": the one
                 // version this create mints carries exactly what the request assigned it.
-                version_aliases: input.pipeline_version_aliases.unwrap_or_default(),
+                version_aliases: ::std::collections::BTreeMap::from([(
+                    crate::state::PIPELINE_INITIAL_VERSION,
+                    input.pipeline_version_aliases.unwrap_or_default(),
+                )]),
             },
         );
         drop(store);

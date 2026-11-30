@@ -1799,7 +1799,13 @@ pub struct Pipeline {
     /// pipeline displayed under its `PipelineName`, so the member is resolved ONCE where
     /// the record is written and every reader replays the resolved value.
     pub display_name: String,
-    pub definition: String,
+    /// Every VERSION of this pipeline's definition, keyed by the version id that minted it.
+    /// `CreatePipeline` mints [`PIPELINE_INITIAL_VERSION`], and each `UpdatePipeline` that
+    /// supplies a definition mints the next one, so a read or a run that names a version id
+    /// resolves it to the definition that version carries
+    /// ([`Pipeline::definition_of`]) and one that names none reads the latest
+    /// ([`Pipeline::definition`]).
+    pub definitions: BTreeMap<i64, String>,
     pub description: Option<String>,
     pub role_arn: String,
     pub status: String,
@@ -1818,27 +1824,73 @@ pub struct Pipeline {
     /// When an execution of this pipeline last started, which is what
     /// `StartPipelineExecution` stamps; `None` until one has.
     pub last_run_time: Option<SystemTime>,
-    /// The aliases assigned to the pipeline's one version — "you can use an alias instead
+    /// The aliases each version of this pipeline holds — "you can use an alias instead
     /// of a pipeline version ID to start an execution, describe the pipeline, or list its
-    /// executions" — as the create assigned them to the first version. Empty for a
-    /// pipeline whose create assigned none, which has no alias to report or resolve.
-    pub version_aliases: Vec<String>,
+    /// executions" — as the call that minted that version assigned them. A version whose
+    /// call assigned none holds none, which has no alias to report or resolve.
+    pub version_aliases: BTreeMap<i64, Vec<String>>,
 }
 
+/// The most versions one pipeline may hold, after which `UpdatePipeline` mints no further
+/// one.
+///
+/// The emulator's OWN bound rather than a published quota: each version keeps the whole
+/// definition it was minted with (`PipelineDefinition` admits a megabyte), so a caller
+/// updating one pipeline without end would grow the store without end. It sits far above
+/// the version count any pipeline an emulator serves reaches.
+pub const PIPELINE_VERSIONS_PER_PIPELINE: usize = 100;
+
 impl Pipeline {
+    /// The id of the version a read or a run that names none resolves to: the LATEST this
+    /// pipeline holds, which is what the last call to mint one minted.
+    #[must_use]
+    pub fn version_id(&self) -> i64 {
+        self.definitions
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(PIPELINE_INITIAL_VERSION)
+    }
+
+    /// The definition the version `version` of this pipeline carries, or `None` for a
+    /// version id it does not hold.
+    #[must_use]
+    pub fn definition_of(&self, version: i64) -> Option<&str> {
+        self.definitions.get(&version).map(String::as_str)
+    }
+
+    /// The definition of this pipeline's latest version — what a read or a run that names
+    /// no version reads.
+    #[must_use]
+    pub fn definition(&self) -> &str {
+        self.definition_of(self.version_id()).unwrap_or_default()
+    }
+
     /// The aliases assigned to the version `version` of this pipeline, as a read reports
-    /// them: the pipeline carries exactly one version, so its aliases are that version's,
-    /// and no other version id has any. A version with no alias reports none rather than
-    /// an empty list.
+    /// them. A version with no alias reports none rather than an empty list.
+    #[must_use]
     pub fn version_aliases_of(&self, version: i64) -> Option<Vec<String>> {
-        (version == PIPELINE_INITIAL_VERSION && !self.version_aliases.is_empty())
-            .then(|| self.version_aliases.clone())
+        self.version_aliases
+            .get(&version)
+            .filter(|aliases| !aliases.is_empty())
+            .cloned()
     }
 
     /// Whether `alias` is assigned to a version of this pipeline, which is what resolving
-    /// an alias to a version id comes down to while the pipeline carries one version.
+    /// an alias to a version id comes down to.
+    #[must_use]
     pub fn has_version_alias(&self, alias: &str) -> bool {
-        self.version_aliases.iter().any(|held| held == alias)
+        self.version_of_alias(alias).is_some()
+    }
+
+    /// The version `alias` is assigned to, or `None` where no version of this pipeline
+    /// holds it.
+    #[must_use]
+    pub fn version_of_alias(&self, alias: &str) -> Option<i64> {
+        self.version_aliases
+            .iter()
+            .find(|(_, aliases)| aliases.iter().any(|held| held == alias))
+            .map(|(version, _)| *version)
     }
 }
 
@@ -1869,6 +1921,13 @@ pub struct PipelineExecution {
     pub parallelism_configuration: Option<ParallelismConfiguration>,
     pub selective_execution_config: Option<SelectiveExecutionConfig>,
     pub pipeline_version_id: i64,
+    /// The pipeline definition this run was STARTED from: the one the version it runs
+    /// carried at that instant, kept on the run itself. "A pipeline execution keeps the
+    /// definition it started with" is what makes this a snapshot rather than a reference —
+    /// a later `UpdatePipeline` mints a new version and changes nothing about a run already
+    /// under way, so the steps it performs, the parameters it carries and the arguments its
+    /// callback steps hand over are all read from here.
+    pub definition: String,
     /// The `MlflowExperimentName` the start call supplied, which is the only member of
     /// the reported `MLflowConfig` this emulator knows: it serves no MLflow tracking
     /// server, so no resource ARN is invented beside it.
