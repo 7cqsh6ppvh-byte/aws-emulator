@@ -2,16 +2,17 @@
 
 //! Every list operation reads its `nextToken` by the SAME rule.
 //!
-//! The rule these suites assert: a `nextToken` this service issued is the inclusive key
-//! the page resumes at, and a `nextToken` this service did not issue is a refused
-//! request — HTTP 400 `ValidationException`, worded as this service words a refused
-//! request value, with the token as the request spelled it — rather than an arbitrary
-//! start key or a silently empty page.
+//! The rule these suites assert: a `nextToken` THIS listing issued is the inclusive key
+//! the page resumes at, and any other `nextToken` — one this service never issued, or one
+//! a sibling listing of this service issued, which names no position in this listing's
+//! collection — is a refused request: HTTP 400 `ValidationException`, worded as this
+//! service words a refused request value, with the token as the request spelled it,
+//! rather than an arbitrary start key or a silently empty page.
 //!
 //! Source: `smithy_query(query="shape", shape="PaginationToken")` — the member is the
 //! "token or cursor used in paginated operations", which "the service returns results
 //! from where the previous response left off" for, so the only values it accepts are the
-//! ones the service itself handed out.
+//! ones that listing itself handed out.
 //!
 //! The rule generalises over WHICH list operation reads the cursor and over the form a
 //! foreign token takes, so the tables below span every paginated operation this service
@@ -24,6 +25,7 @@
 // further copy of each.
 use crate::error_type_header_form::{answer, emulator, label, minimal_create};
 use serde_json::Value;
+use service_com_amazonaws_docdbelastic_chimeradblionfishservicelambda::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// Every paginated list operation of this service: its name, its path, and the output
@@ -114,9 +116,8 @@ fn cursor_of(response: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// A cursor this service really issued, taken from a one-record page of the cluster
-/// listing — the same tagged, hex-encoded cursor every list operation of this service
-/// issues over the cluster keyspace.
+/// A cursor the CLUSTER listing really issued, taken from a one-record page of it — the
+/// tagged, hex-encoded cursor that listing hands out over the cluster keyspace.
 async fn issued_cursor(router: &MultiServiceRouter) -> String {
     let response = page(router, "an issued cursor", "/clusters?maxResults=1").await;
     cursor_of(&response).expect("a store holding more clusters than the page size issues a cursor")
@@ -190,17 +191,40 @@ async fn every_list_operation_refuses_a_cursor_this_service_did_not_issue() {
 }
 
 #[tokio::test]
-async fn every_list_operation_accepts_a_cursor_this_service_issued() {
+async fn every_list_operation_accepts_a_cursor_it_issued_itself() {
     let router = emulator();
     let cluster = create_cluster(&router, "resumealpha").await;
     create_cluster(&router, "resumebravo").await;
-    create_snapshot(&router, &cluster, "resumealpha-one").await;
+    let snapshot = create_snapshot(&router, &cluster, "resumealpha-one").await;
 
-    // The cursor is this service's own, so every list operation reading one takes it:
-    // none of them answers the refused-request error for it.
-    let cursor = issued_cursor(&router).await;
-    for (operation, path, items) in LIST_OPERATIONS {
-        let case = format!("{operation} / a cursor this service issued");
+    // A cursor is a position in ONE listing's walk, so each listing is fed the cursor it
+    // issues ITSELF: the cluster listing's comes off the wire, and the other two are
+    // minted through the same encoder their handlers issue with, under their own tag,
+    // because neither hands one out over this fixture — the snapshot listing's smallest
+    // page is larger than it, and no cluster here has a maintenance action pending.
+    let rows: Vec<(&str, &str, &str, String)> = vec![
+        (
+            "ListClusters",
+            "/clusters",
+            "clusters",
+            issued_cursor(&router).await,
+        ),
+        (
+            "ListClusterSnapshots",
+            "/cluster-snapshots",
+            "snapshots",
+            state::encode_page_token(state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG, &snapshot),
+        ),
+        (
+            "ListPendingMaintenanceActions",
+            "/pending-actions",
+            "resourcePendingMaintenanceActions",
+            state::encode_page_token(state::PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG, &cluster),
+        ),
+    ];
+
+    for (operation, path, items, cursor) in rows {
+        let case = format!("{operation} / a cursor this listing issued");
         let response = page(&router, &case, &format!("{path}?nextToken={cursor}")).await;
         assert!(
             response.get(items).is_some(),

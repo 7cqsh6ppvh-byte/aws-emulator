@@ -154,11 +154,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The cursor names the key the next page starts at, and a token this service
-        // did not issue is a bad request rather than an empty page: both are the shared
-        // rule in `state`, which every list operation reads its cursor through.
-        let first = state::page_start_bound(input.next_token.as_deref())
-            .map_err(ListPendingMaintenanceActionsErrorModeled::ValidationException)?;
+        // The cursor names the key the next page starts at, and it is a position in THIS
+        // listing's walk: a token this listing did not issue — one a sibling listing of
+        // this service handed out included — is a bad request rather than an empty page.
+        // Both are the shared rule in `state`, which every list operation reads its
+        // cursor through under its own tag.
+        let first = state::page_start_bound(
+            state::PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG,
+            input.next_token.as_deref(),
+        )
+        .map_err(ListPendingMaintenanceActionsErrorModeled::ValidationException)?;
         // `maxResults` is modelled range(1, 100), so the boundary validator has already
         // refused anything outside it by the time this runs.
         let page_size = input.max_results.unwrap_or(state::DEFAULT_PAGE_SIZE) as usize;
@@ -174,7 +179,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             if resource_pending_maintenance_actions.len() == page_size {
-                next_token = Some(state::encode_page_token(cluster_arn));
+                next_token = Some(state::encode_page_token(
+                    state::PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG,
+                    cluster_arn,
+                ));
                 break;
             }
             resource_pending_maintenance_actions

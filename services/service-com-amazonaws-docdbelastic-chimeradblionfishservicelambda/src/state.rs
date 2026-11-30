@@ -624,39 +624,56 @@ pub fn docdb_elastic_arn(region: &str, resource: &str) -> String {
 pub const DATA_PLANE_UNAVAILABLE: &str =
     "The elastic cluster's connection endpoint could not be opened.";
 
-/// The tag this service stamps on every pagination cursor it issues, so a token it
-/// did not issue is rejected rather than read as an arbitrary start key.
-const PAGE_TOKEN_TAG: &str = "docdb-elastic/clusters#";
+/// The tag `ListClusters` stamps on the cursors it issues.
+///
+/// A cursor is a position in ONE listing's walk, so every listing has its own tag and
+/// no two tags are a prefix of one another: a token carries the tag of the listing
+/// that issued it, and that listing alone reads it as a start key.
+pub const CLUSTERS_PAGE_TOKEN_TAG: &str = "docdb-elastic/clusters#";
 
-/// Encode a pagination cursor: the key the NEXT page starts at.
+/// The tag `ListClusterSnapshots` stamps on the cursors it issues.
+pub const CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG: &str = "docdb-elastic/cluster-snapshots#";
+
+/// The tag `ListPendingMaintenanceActions` stamps on the cursors it issues.
+pub const PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG: &str =
+    "docdb-elastic/pending-maintenance-actions#";
+
+/// Encode a pagination cursor for the listing tagged `tag`: the key the NEXT page of
+/// THAT listing starts at.
 ///
 /// Tagged, then hex-encoded, so the token a caller gets back is opaque, round-trips
 /// through a URI query parameter unchanged whatever the key contains, and is
-/// distinguishable from any other string a caller might send.
-pub fn encode_page_token(next_key: &str) -> String {
-    ::hex::encode(format!("{PAGE_TOKEN_TAG}{next_key}").as_bytes())
+/// distinguishable both from any other string a caller might send and from the cursors
+/// this service's other listings issue.
+pub fn encode_page_token(tag: &str, next_key: &str) -> String {
+    ::hex::encode(format!("{tag}{next_key}").as_bytes())
 }
 
-/// Decode a cursor produced by [`encode_page_token`]; `None` when it is not one.
-pub fn decode_page_token(token: &str) -> Option<String> {
+/// Decode a cursor produced by [`encode_page_token`] under `tag`; `None` when the
+/// token is not one of this service's cursors, or carries another listing's tag and so
+/// names no position in this one's walk.
+pub fn decode_page_token(tag: &str, token: &str) -> Option<String> {
     let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    decoded.strip_prefix(PAGE_TOKEN_TAG).map(str::to_string)
+    decoded.strip_prefix(tag).map(str::to_string)
 }
 
 /// The key range a list operation's page starts at, from the `nextToken` the request
-/// carried.
+/// carried and the tag of the listing reading it.
 ///
 /// Every list operation reads its cursor the same way, so the rule lives here once: a
-/// `nextToken` this service issued ([`encode_page_token`]) names the key the page starts
-/// at, INCLUSIVE, and a token this service did not issue is a refused request — a
-/// `ValidationException` (HTTP 400) — rather than an arbitrary start key or a silently
-/// empty page. A request naming no token starts at the first key the store holds.
+/// `nextToken` THIS listing issued ([`encode_page_token`] under the same `tag`) names
+/// the key the page starts at, INCLUSIVE, and any other token — one a caller made up, or
+/// one a sibling listing of this service handed out, which names no position in this
+/// listing's collection — is a refused request, a `ValidationException` (HTTP 400),
+/// rather than an arbitrary start key or a silently empty page. A request naming no token
+/// starts at the first key the store holds.
 pub fn page_start_bound(
+    tag: &str,
     next_token: Option<&str>,
 ) -> Result<std::ops::Bound<String>, ValidationException> {
     match next_token {
         None => Ok(std::ops::Bound::Unbounded),
-        Some(token) => decode_page_token(token)
+        Some(token) => decode_page_token(tag, token)
             .map(std::ops::Bound::Included)
             .ok_or_else(|| {
                 invalid_input(

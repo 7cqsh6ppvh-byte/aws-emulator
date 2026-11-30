@@ -177,11 +177,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map_err(ListClusterSnapshotsErrorModeled::ValidationException)?,
             ),
         };
-        // The cursor names the key the next page starts at, and a token this service
-        // did not issue is a bad request rather than an empty page: both are the shared
-        // rule in `state`, which every list operation reads its cursor through.
-        let first = state::page_start_bound(input.next_token.as_deref())
-            .map_err(ListClusterSnapshotsErrorModeled::ValidationException)?;
+        // The cursor names the key the next page starts at, and it is a position in THIS
+        // listing's walk over the snapshots: a token this listing did not issue — one a
+        // sibling listing of this service handed out included — is a bad request rather
+        // than an empty page. Both are the shared rule in `state`, which every list
+        // operation reads its cursor through under its own tag.
+        let first = state::page_start_bound(
+            state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG,
+            input.next_token.as_deref(),
+        )
+        .map_err(ListClusterSnapshotsErrorModeled::ValidationException)?;
         // `maxResults` is modelled range(20, 100), so the boundary validator has
         // already refused anything outside it by the time this runs; a request naming
         // none gets the largest page the member can ask for.
@@ -197,7 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if snapshots.len() == page_size {
                 // The next page resumes at this key and re-applies the filters, so a
                 // record a filter skips is neither lost nor listed twice.
-                next_token = Some(state::encode_page_token(snapshot_arn));
+                next_token = Some(state::encode_page_token(
+                    state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG,
+                    snapshot_arn,
+                ));
                 break;
             }
             if input
