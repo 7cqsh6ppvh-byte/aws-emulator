@@ -582,7 +582,10 @@ async fn receive_now(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<
 
 /// One `ReceiveMessage` at `url`, each message DELETED, so a later look does not count a delivery
 /// twice.
-async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<String> {
+///
+/// Shared from here with the sibling suites that watch a queue a pipe delivers to, so one reading
+/// of "what has arrived" is written once.
+pub(crate) async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<String> {
     let (status, received) = sqs(
         router,
         "ReceiveMessage",
@@ -615,7 +618,7 @@ async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<String
 
 /// Every body delivered to `url`, collected until there are at least `want` of them or [`BUDGET`]
 /// lapses.
-async fn collect_at_least(
+pub(crate) async fn collect_at_least(
     router: &MultiServiceRouter,
     case: &str,
     url: &str,

@@ -60,3 +60,43 @@ Code corroboration: services/service-com-amazonaws-pipes-pipes/src/ops/update_pi
 7. UpdatePipe(Name=<p>, RoleArn=<role>, DesiredState="RUNNING") -> 200; poll DescribePipe until DesiredState == "RUNNING" and CurrentState == "RUNNING"; ReceiveMessage on the target until the withheld body arrives. If it never arrives, the resume does not stand the poller back up — this is the other half of the defect.
 8. DeletePipe(Name=<p>) and poll DescribePipe until NotFoundException (404).
 9. Re-replay pipes.update-pipe-desired-state-halts-then-resumes-delivery to confirm the fix.
+
+## Resolution
+
+Cause 1's requirement — a record sent while the pipe rests `STOPPED` is WITHHELD (absent from the
+target, still available and counted on the source) and the whole withheld backlog is DELIVERED once
+the pipe rests `RUNNING` again — holds on this emulator, and neither hypothesis this filing names is
+open: the run gate is read immediately before EVERY read of the source, for every source kind
+(`move_one_batch`, `services/service-com-amazonaws-pipes-pipes/src/state/data_plane.rs`), and a
+poller gives its claim up inside the same critical section that read the record it gave up on, so a
+resuming `UpdatePipe` either keeps the poller that still holds the claim (which then sees `UPDATING`
+towards `RUNNING` and keeps polling) or claims a new one, never neither.
+
+What was left was COVERAGE of the half this check grades across its hold: every suite that spans the
+toggle read the pipe's own record ONCE after the stop had settled, so none of them said what a client
+polling that record over the whole withholding span is told. That is pinned now by
+`core/router/tests/all/pipes_stopped_pipe_holds_its_state_under_repeated_reads.rs`: three rows
+differing in which reporting operation the client polls (`DescribePipe`, `ListPipes`, both
+alternating), how many reads it takes (12, 8, 10), the `BatchSize` the pipe polls under and the
+backlog it withholds (one, three and two records, in JSON, plain-text and whitespace spellings).
+Every read is answered `DesiredState` `STOPPED` and `CurrentState` `STOPPED`, every reading of the
+source counts the whole backlog with nothing in flight, the listing's own state filters select the
+pipe by the states its record holds, and the resume delivers every payload byte for byte before the
+source empties. Beside it,
+`core/router/tests/all/pipes_desired_state_toggle_under_long_polling_consumers.rs` drives the toggle
+for a client whose every queue read is a long poll,
+`core/router/tests/all/pipes_desired_state_toggle_on_a_started_emulator.rs` drives it against the
+started binary over TLS, and
+`services/service-com-amazonaws-pipes-pipes/tests/all/pipe_desired_state.rs` spans the toggle and the
+open-batching-window case in process.
+
+Why the replay verdict is unchanged: the recorded check is killed at the harness's 60.0 s cap inside
+its OWN fixed waiting, as this filing's caveat anticipated — about 85 s of client waits (a ~40 s
+re-read of `CurrentState` after the stop settles plus a ~45 s receive-all drain window) that no
+server answer shortens — and its verdict carries no frame, so none of its five assertions is ever
+evaluated. The cut-off has MOVED as the emulator gained this behaviour: the filing taken when the
+service had no data plane at all recorded this check timing out at `_receive_until#11`, its
+positive-control wait, and it now times out at `_receive_all#19` — past the positive control, past
+the stop settling and past the 40 s hold. Measured against this checkout the whole sequence the
+check drives costs about two seconds of work per run: the three rows above, 30 readings of the
+record among them, run in 5.1 s.

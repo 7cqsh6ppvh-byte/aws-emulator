@@ -16,7 +16,11 @@
 //!
 //! Three crates have to agree for that to hold — EventBridge Pipes runs the pipe, Amazon SQS holds
 //! both queues and decides each long poll, IAM holds the role whose policies admit every stage's
-//! call — so the suite lives here rather than in any one of them.
+//! call — so the suite lives here rather than in any one of them. The harness that stands those
+//! three up and speaks their three wires is shared from here with the sibling suite that watches
+//! the same toggle through repeated reads of the pipe's own record
+//! (`core/router/tests/all/pipes_stopped_pipe_holds_its_state_under_repeated_reads.rs`), so one
+//! client of these services is written once.
 //!
 //! What is new here is the CONSUMER: the suites that already span this toggle
 //! (`services/service-com-amazonaws-pipes-pipes/tests/all/pipe_desired_state.rs`, and
@@ -44,17 +48,17 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::query_wire::{form_encode, opt_element};
 
 /// The Region every call below is signed for, which is what each handler reads its Region from.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The `PipeState` the pipe rests in under each `DesiredState`, and the `RequestedPipeState`
 /// values `UpdatePipe` asks for — `RUNNING` and `STOPPED`, the two values of that enum.
-const RUNNING: &str = "RUNNING";
-const STOPPED: &str = "STOPPED";
+pub(crate) const RUNNING: &str = "RUNNING";
+pub(crate) const STOPPED: &str = "STOPPED";
 
 /// How long work the pipe does on its own is given before a case fails. Far above the data plane's
 /// own poll interval and the span a pipe takes to settle, so a case fails only when the pipe did
 /// not do the work at all. Nothing is asserted about how much of it is used.
-const BUDGET: Duration = Duration::from_secs(60);
+pub(crate) const BUDGET: Duration = Duration::from_secs(60);
 
 /// How long the pipe is left RESTING in `STOPPED` before it is resumed, and how long the target is
 /// watched over that span. Long enough to cover a whole long poll of the client plus the span the
@@ -62,28 +66,28 @@ const BUDGET: Duration = Duration::from_secs(60);
 const REST: Duration = Duration::from_secs(3);
 
 /// How often a pipe is looked at again while waiting for a state it is moving towards.
-const LOOK_AGAIN: Duration = Duration::from_millis(50);
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// `TargetParameters.InputTemplate`: the one placeholder that selects the record's payload as a
 /// whole, so a delivery carries the producer's own text and can be attributed to its record.
-const BODY_TEMPLATE: &str = "<$.body>";
+pub(crate) const BODY_TEMPLATE: &str = "<$.body>";
 
 /// The calls an Amazon SQS source's stage makes on the SOURCE, and the one a target's stage makes
 /// on the TARGET. Source: AWS's documented required permissions for an Amazon SQS pipe source.
-const RECEIVE: &str = "sqs:ReceiveMessage";
-const DELETE: &str = "sqs:DeleteMessage";
-const GET_ATTRIBUTES: &str = "sqs:GetQueueAttributes";
-const SEND: &str = "sqs:SendMessage";
+pub(crate) const RECEIVE: &str = "sqs:ReceiveMessage";
+pub(crate) const DELETE: &str = "sqs:DeleteMessage";
+pub(crate) const GET_ATTRIBUTES: &str = "sqs:GetQueueAttributes";
+pub(crate) const SEND: &str = "sqs:SendMessage";
 
 /// "ApproximateNumberOfMessages — the approximate number of messages available for retrieval from
 /// the queue" (`GetQueueAttributes$AttributeNames`): what a record no consumer has taken is
 /// counted in, which is where a record a stopped pipe withheld has to be.
-const AVAILABLE: &str = "ApproximateNumberOfMessages";
+pub(crate) const AVAILABLE: &str = "ApproximateNumberOfMessages";
 
 /// "ApproximateNumberOfMessagesNotVisible — the approximate number of messages that are in
 /// flight": the records a consumer has taken and not deleted. A stopped pipe takes none, so this
 /// stays at zero over the whole stopped span.
-const IN_FLIGHT: &str = "ApproximateNumberOfMessagesNotVisible";
+pub(crate) const IN_FLIGHT: &str = "ApproximateNumberOfMessagesNotVisible";
 
 /// One row of the toggle table.
 struct Row {
@@ -264,7 +268,7 @@ async fn run_row(row: &Row) {
 }
 
 /// Pipes, Amazon SQS and IAM on ONE engine, exactly as `core/router/src/lib.rs` mounts them.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -285,7 +289,7 @@ fn emulator() -> MultiServiceRouter {
 /// A SigV4 `Authorization` header whose credential scope names `service` in [`REGION`], which is
 /// what routes the request. The signature is never checked: this router runs with request
 /// authentication off.
-fn authorization(service: &str) -> String {
+pub(crate) fn authorization(service: &str) -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{REGION}/{service}/aws4_request, \
          SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
@@ -293,7 +297,11 @@ fn authorization(service: &str) -> String {
 }
 
 /// One Amazon SQS call over its `awsJson1.0` wire.
-async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn sqs(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -315,11 +323,23 @@ async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16
 }
 
 /// One EventBridge Pipes call over its `restJson1` wire, on the URI the operation's `@http`
-/// binding declares (`/v1/pipes/{Name}`).
-async fn pipes(
+/// binding declares for ONE pipe (`/v1/pipes/{Name}`).
+pub(crate) async fn pipes(
     router: &MultiServiceRouter,
     method: &str,
     name: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    pipes_at(router, method, &format!("/v1/pipes/{name}"), body).await
+}
+
+/// [`pipes`] for an operation whose `@http` binding is not one pipe's path: the URI is passed
+/// whole, so a suite reading the collection (`/v1/pipes`) can carry the `@httpQuery` members that
+/// select what it lists.
+pub(crate) async fn pipes_at(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
     body: Option<Value>,
 ) -> (u16, Value) {
     let payload = body
@@ -327,7 +347,7 @@ async fn pipes(
         .unwrap_or_default();
     let request = http::Request::builder()
         .method(method)
-        .uri(format!("/v1/pipes/{name}"))
+        .uri(uri)
         .header("host", format!("pipes.{REGION}.amazonaws.com"))
         .header("content-type", "application/json")
         .header("authorization", authorization("pipes"))
@@ -341,7 +361,11 @@ async fn pipes(
 
 /// One IAM call: IAM speaks `awsQuery`, so its parameters travel as a form body and its answer
 /// comes back as XML.
-async fn iam(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> (u16, String) {
+pub(crate) async fn iam(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> (u16, String) {
     let mut body = format!("Action={action}&Version=2010-05-08");
     for (name, value) in params {
         body.push('&');
@@ -364,7 +388,11 @@ async fn iam(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)])
 
 /// A queue called `name`, answered with its url and the ARN a pipe and a policy statement name it
 /// by.
-async fn given_queue(router: &MultiServiceRouter, case: &str, name: &str) -> (String, String) {
+pub(crate) async fn given_queue(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+) -> (String, String) {
     let (status, created) = sqs(router, "CreateQueue", &json!({ "QueueName": name })).await;
     assert_eq!(
         status, 200,
@@ -393,7 +421,7 @@ async fn given_queue(router: &MultiServiceRouter, case: &str, name: &str) -> (St
 
 /// A role trusting EventBridge Pipes — the service that acts as a pipe's `RoleArn` — carrying
 /// `statements` as its one inline policy. Answered with the ARN IAM persisted.
-async fn given_role(
+pub(crate) async fn given_role(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -475,7 +503,7 @@ async fn given_pipe(
 
 /// `UpdatePipe` carrying the state the caller wants the pipe in — and `RoleArn`, which the request
 /// requires — which is how a client that declares `DesiredState` toggles a pipe.
-async fn update(
+pub(crate) async fn update(
     router: &MultiServiceRouter,
     case: &str,
     role_arn: &str,
@@ -491,7 +519,7 @@ async fn update(
 }
 
 /// What `DescribePipe` reports about the pipe of this case right now.
-async fn describe(router: &MultiServiceRouter, case: &str) -> Value {
+pub(crate) async fn describe(router: &MultiServiceRouter, case: &str) -> Value {
     let (status, described) = pipes(router, "GET", case, None).await;
     assert_eq!(
         status, 200,
@@ -502,7 +530,7 @@ async fn describe(router: &MultiServiceRouter, case: &str) -> Value {
 
 /// The `CurrentState` the pipe of this case reports once it is `want`, or whatever it reported
 /// last when [`BUDGET`] lapses first.
-async fn wait_for_state(router: &MultiServiceRouter, case: &str, want: &str) -> String {
+pub(crate) async fn wait_for_state(router: &MultiServiceRouter, case: &str, want: &str) -> String {
     let deadline = Instant::now() + BUDGET;
     loop {
         let described = describe(router, case).await;
@@ -518,7 +546,7 @@ async fn wait_for_state(router: &MultiServiceRouter, case: &str, want: &str) -> 
 }
 
 /// `SendMessage` of `body` to the queue at `url`.
-async fn send(router: &MultiServiceRouter, case: &str, url: &str, body: &str) {
+pub(crate) async fn send(router: &MultiServiceRouter, case: &str, url: &str, body: &str) {
     let (status, sent) = sqs(
         router,
         "SendMessage",
@@ -609,7 +637,12 @@ async fn while_resting(
 }
 
 /// One attribute of the queue at `url`, as the count `GetQueueAttributes` reports for it.
-async fn count(router: &MultiServiceRouter, case: &str, url: &str, attribute: &str) -> i64 {
+pub(crate) async fn count(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    attribute: &str,
+) -> i64 {
     let (status, answered) = sqs(
         router,
         "GetQueueAttributes",
@@ -629,7 +662,7 @@ async fn count(router: &MultiServiceRouter, case: &str, url: &str, attribute: &s
 
 /// The two counts of the queue at `url`: what is available on it and what is in flight with a
 /// consumer.
-async fn counts(router: &MultiServiceRouter, case: &str, url: &str) -> (i64, i64) {
+pub(crate) async fn counts(router: &MultiServiceRouter, case: &str, url: &str) -> (i64, i64) {
     (
         count(router, case, url, AVAILABLE).await,
         count(router, case, url, IN_FLIGHT).await,
@@ -638,7 +671,12 @@ async fn counts(router: &MultiServiceRouter, case: &str, url: &str) -> (i64, i64
 
 /// Wait until the queue at `url` HOLDS `want` records — the ones waiting on it plus the ones in
 /// flight with a consumer — answering what it held last.
-async fn wait_for_held(router: &MultiServiceRouter, case: &str, url: &str, want: i64) -> i64 {
+pub(crate) async fn wait_for_held(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    want: i64,
+) -> i64 {
     let deadline = Instant::now() + BUDGET;
     loop {
         let (available, in_flight) = counts(router, case, url).await;
