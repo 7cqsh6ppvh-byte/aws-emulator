@@ -15,6 +15,10 @@
 //! ([`Prehash`]) while the scheme's own hashing — the `dom2` prefix, the nonce and the
 //! challenge of RFC 8032 — stays SHA-512, exactly as it is when the library hashes the
 //! message itself. Nothing cryptographic is composed here.
+//!
+//! The hash function and the digest traits come from the signing library's OWN
+//! re-exports ([`Sha512`] and the traits beside it), so the generation this module
+//! presents its prehash through is the one that library speaks.
 
 use ::ed25519_dalek::ed25519::signature::digest::consts::U64;
 use ::ed25519_dalek::ed25519::signature::digest::{

@@ -66,7 +66,8 @@ fn message_of(len: usize) -> Vec<u8> {
 }
 
 /// The SHA-512 digest of `message`: what a caller submits under the prehashed algorithm,
-/// computed here by the test's own hash so the digest does not come from the service's.
+/// computed here by the signing library's own hash — the one the verifying side below is
+/// driven from — rather than by the service's.
 fn prehash(message: &[u8]) -> Vec<u8> {
     Sha512::digest(message).to_vec()
 }
