@@ -40,9 +40,20 @@ pub const DIALOG_ACTION_CONFIRM_INTENT: &str = "ConfirmIntent";
 ///
 /// What is wrong is the KIND of name, not the member that carried it: a state
 /// names intents and slots of those intents in more than one place, and an
-/// undeclared name is the same fault wherever it is written.
-#[derive(Debug, Clone, Copy)]
-pub enum SeedRefused {
+/// undeclared name is the same fault wherever it is written. The NAME itself
+/// travels with the refusal, because it is the one datum a refusal of this class
+/// can state, and the operations that word it that way take it from the request.
+#[derive(Debug, Clone)]
+pub struct SeedRefused {
+    /// Which half of the seed wrote the name.
+    kind: SeededName,
+    /// The undeclared name, exactly as the request spelled it.
+    name: String,
+}
+
+/// Which half of a seeded dialog state wrote a name the locale does not define.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeededName {
     /// A name the state gives an INTENT is not an intent of the locale:
     /// `sessionState.intent.name`, or a first-level key of
     /// `sessionState.runtimeHints.slotHints`.
@@ -55,19 +66,72 @@ pub enum SeedRefused {
 }
 
 impl SeedRefused {
-    /// The sentence Amazon Lex V2 answers with — one fixed sentence per member,
-    /// naming which half of the seed is wrong.
-    ///
-    /// The intent's sentence is the one a recorded refusal carries. The slot's
-    /// is stated in the same form for the sibling member, since no recording of
-    /// that refusal is held here: a later recording would word this one, not the
-    /// rule it refuses under.
-    pub fn message(&self) -> String {
-        match self {
-            Self::Intent => "The intent is invalid.".to_string(),
-            Self::Slot => "The slot is invalid.".to_string(),
+    /// The state names an INTENT the locale does not declare.
+    pub fn intent(name: &str) -> Self {
+        Self {
+            kind: SeededName::Intent,
+            name: name.to_string(),
         }
     }
+
+    /// The state names a SLOT the intent it names it under does not declare.
+    pub fn slot(name: &str) -> Self {
+        Self {
+            kind: SeededName::Slot,
+            name: name.to_string(),
+        }
+    }
+
+    /// The sentence the operations that SET a session's dialog state answer
+    /// with — `PutSession`, and the configuration event that opens a
+    /// `StartConversation`: one fixed sentence per member, naming which half of
+    /// the seed is wrong and no name.
+    ///
+    /// The intent's sentence is the one a recorded refusal of that door carries.
+    /// The slot's is stated in the same form for the sibling member, since no
+    /// recording of that refusal is held here: a later recording would word this
+    /// one, not the rule it refuses under.
+    pub fn message(&self) -> String {
+        match self.kind {
+            SeededName::Intent => "The intent is invalid.".to_string(),
+            SeededName::Slot => "The slot is invalid.".to_string(),
+        }
+    }
+
+    /// The sentence the operations that take a dialog state ALONGSIDE AN
+    /// UTTERANCE answer with — `RecognizeText` and `RecognizeUtterance`: the
+    /// fixed sentence of this refusal class with the offending name written into
+    /// it, so the refusal states which name it rejected and a client can read it
+    /// back off the message.
+    ///
+    /// The name is the one the REQUEST spelled, reported as it was written: it
+    /// is the only variable part of either sentence.
+    ///
+    /// The intent's sentence is the one a recorded refusal of that door carries.
+    /// The slot's is stated in the same form for the sibling member, since no
+    /// recording of that refusal is held here.
+    pub fn turn_message(&self) -> String {
+        let name = &self.name;
+        match self.kind {
+            SeededName::Intent => format!(
+                "Invalid Request: The intent name {name} isn't valid. \
+                 Provide a valid intent and try the request again."
+            ),
+            SeededName::Slot => format!(
+                "Invalid Request: The slot name {name} isn't valid. \
+                 Provide a valid slot and try the request again."
+            ),
+        }
+    }
+}
+
+/// Which of the undeclared `names` a refusal states: the first in name order.
+///
+/// A map can be keyed by more than one undeclared name, and the sentence that
+/// states a name may not depend on how that map happens to be iterated, so the
+/// name reported is the same whichever order the keys come out in.
+fn stated_first(names: Vec<&str>) -> Option<&str> {
+    names.into_iter().min()
 }
 
 impl BotLocaleModel {
@@ -97,14 +161,16 @@ impl BotLocaleModel {
         let Some(named) = state.intent.as_ref() else {
             return Ok(());
         };
-        let intent = self.intent(&named.name).ok_or(SeedRefused::Intent)?;
+        let intent = self
+            .intent(&named.name)
+            .ok_or_else(|| SeedRefused::intent(&named.name))?;
         let elicited = state
             .dialog_action
             .as_ref()
             .filter(|action| action.r#type == DIALOG_ACTION_ELICIT_SLOT)
             .and_then(|action| action.slot_to_elicit.as_deref());
-        if elicited.is_some_and(|slot| intent.slot(slot).is_none()) {
-            return Err(SeedRefused::Slot);
+        if let Some(undeclared) = elicited.filter(|slot| intent.slot(slot).is_none()) {
+            return Err(SeedRefused::slot(undeclared));
         }
         Ok(())
     }
@@ -121,21 +187,34 @@ impl BotLocaleModel {
     ///
     /// The intent names are checked FIRST, over the whole map, so a map with more
     /// than one undeclared name is refused for the same reason however the map
-    /// happens to be iterated.
+    /// happens to be iterated — and which undeclared name the refusal states is
+    /// settled the same way ([`stated_first`]).
     fn check_runtime_hints(&self, hints: &RuntimeHints) -> Result<(), SeedRefused> {
         let Some(slot_hints) = hints.slot_hints.as_ref() else {
             return Ok(());
         };
         let mut hinted: Vec<(&ModelIntent, &HashMap<String, RuntimeHintDetails>)> = Vec::new();
+        let mut undeclared_intents: Vec<&str> = Vec::new();
         for (intent_name, hinted_slots) in slot_hints {
-            let intent = self.intent(intent_name).ok_or(SeedRefused::Intent)?;
-            hinted.push((intent, hinted_slots));
+            match self.intent(intent_name) {
+                Some(intent) => hinted.push((intent, hinted_slots)),
+                None => undeclared_intents.push(intent_name),
+            }
         }
+        if let Some(name) = stated_first(undeclared_intents) {
+            return Err(SeedRefused::intent(name));
+        }
+        let mut undeclared_slots: Vec<&str> = Vec::new();
         for (intent, hinted_slots) in hinted {
             for (slot_name, details) in hinted_slots {
-                let slot = intent.slot(slot_name).ok_or(SeedRefused::Slot)?;
-                check_sub_slot_hints(slot, details)?;
+                match intent.slot(slot_name) {
+                    Some(slot) => undeclared_slots.extend(undeclared_sub_slots(slot, details)),
+                    None => undeclared_slots.push(slot_name),
+                }
             }
+        }
+        if let Some(name) = stated_first(undeclared_slots) {
+            return Err(SeedRefused::slot(name));
         }
         Ok(())
     }
@@ -223,44 +302,38 @@ impl BotLocaleModel {
     }
 }
 
-/// Refuse a hint nested under `slot` that names a constituent sub slot it does
-/// not declare: "the constituent sub slot names must exist", and the names a
-/// composite slot declares are its `subSlotSetting`'s
-/// ([`ModelSlot::sub_slot`]).
-fn check_sub_slot_hints(
-    slot: &ModelSlot,
-    details: &RuntimeHintDetails,
-) -> Result<(), SeedRefused> {
-    let Some(sub_slot_hints) = details.sub_slot_hints.as_ref() else {
-        return Ok(());
-    };
-    for (name, nested) in sub_slot_hints {
-        if slot.sub_slot(name).is_none() {
-            return Err(SeedRefused::Slot);
-        }
-        refuse_nested_sub_slot_hints(nested)?;
-    }
-    Ok(())
-}
-
-/// Refuse hints nested below a CONSTITUENT sub slot: "only sub slot hints are
-/// supported for composite slots", and a constituent sub slot of a composite
-/// slot is not itself composite — it declares no sub slots — so a NAME hinted
-/// below one is a name the locale could not declare.
+/// Every name hinted below `slot` that the locale does not declare.
+///
+/// A name hinted directly below a composite slot has to be one of its
+/// constituent sub slots — "the constituent sub slot names must exist", and the
+/// names a composite slot declares are its `subSlotSetting`'s
+/// ([`ModelSlot::sub_slot`]). Below a constituent sub slot there is nothing the
+/// locale could declare: "only sub slot hints are supported for composite
+/// slots", and a constituent sub slot of a composite slot is not itself
+/// composite, so every name hinted below one is undeclared.
 ///
 /// What is refused is a name, so an EMPTY map below a sub slot names nothing and
 /// is accepted, exactly as an empty `slotHints` or an empty map of hinted slots
 /// is: every level of this check refuses the names it is given, never the
 /// presence of the member.
-fn refuse_nested_sub_slot_hints(details: &RuntimeHintDetails) -> Result<(), SeedRefused> {
-    let names_a_sub_slot = details
-        .sub_slot_hints
-        .as_ref()
-        .is_some_and(|nested| !nested.is_empty());
-    if names_a_sub_slot {
-        return Err(SeedRefused::Slot);
+fn undeclared_sub_slots<'a>(slot: &ModelSlot, details: &'a RuntimeHintDetails) -> Vec<&'a str> {
+    let Some(sub_slot_hints) = details.sub_slot_hints.as_ref() else {
+        return Vec::new();
+    };
+    let mut undeclared: Vec<&str> = Vec::new();
+    for (name, nested) in sub_slot_hints {
+        if slot.sub_slot(name).is_none() {
+            undeclared.push(name.as_str());
+            continue;
+        }
+        undeclared.extend(
+            nested
+                .sub_slot_hints
+                .iter()
+                .flat_map(|below| below.keys().map(String::as_str)),
+        );
     }
-    Ok(())
+    undeclared
 }
 
 #[cfg(test)]
@@ -404,7 +477,8 @@ mod tests {
     }
 
     /// RULE: a seeded session state names resources the locale defines; one that
-    /// names an intent, or an elicited slot, it does not is refused.
+    /// names an intent, or an elicited slot, it does not is refused, and the
+    /// refusal carries the name that was rejected.
     #[test]
     fn a_seed_is_checked_against_the_locale() {
         // (case, seed, the refusal owed — None where the seed is accepted)
@@ -418,12 +492,12 @@ mod tests {
             (
                 "an intent the locale does not declare",
                 seed(Some((DIALOG_ACTION_CLOSE, None)), Some("NoSuchIntent")),
-                Some(SeedRefused::Intent.message()),
+                Some(SeedRefused::intent("NoSuchIntent").turn_message()),
             ),
             (
                 "an intent differing from a declared one only in case",
                 seed(Some((DIALOG_ACTION_CLOSE, None)), Some("ordershake")),
-                Some(SeedRefused::Intent.message()),
+                Some(SeedRefused::intent("ordershake").turn_message()),
             ),
             (
                 "eliciting a slot of that intent",
@@ -439,7 +513,7 @@ mod tests {
                     Some((DIALOG_ACTION_ELICIT_SLOT, Some("Size"))),
                     Some("OrderShake"),
                 ),
-                Some(SeedRefused::Slot.message()),
+                Some(SeedRefused::slot("Size").turn_message()),
             ),
             (
                 "a slot named by a dialog action that elicits nothing",
@@ -457,7 +531,7 @@ mod tests {
             let actual = locale()
                 .check_session_state(&state)
                 .err()
-                .map(|refused| refused.message());
+                .map(|refused| refused.turn_message());
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
@@ -490,17 +564,17 @@ mod tests {
             (
                 "an intent the locale does not declare",
                 hint_seed(&[("NoSuchIntent", "Flavor", &[])]),
-                Some(SeedRefused::Intent.message()),
+                Some(SeedRefused::intent("NoSuchIntent").turn_message()),
             ),
             (
                 "an intent differing from a declared one only in case",
                 hint_seed(&[("ordershake", "Flavor", &[])]),
-                Some(SeedRefused::Intent.message()),
+                Some(SeedRefused::intent("ordershake").turn_message()),
             ),
             (
                 "a slot the intent does not declare",
                 hint_seed(&[("OrderShake", "NoSuchSlot", &[])]),
-                Some(SeedRefused::Slot.message()),
+                Some(SeedRefused::slot("NoSuchSlot").turn_message()),
             ),
             (
                 "an undeclared intent beside a declared one",
@@ -508,7 +582,7 @@ mod tests {
                     ("OrderShake", "Flavor", &[]),
                     ("NoSuchIntent", "Flavor", &[]),
                 ]),
-                Some(SeedRefused::Intent.message()),
+                Some(SeedRefused::intent("NoSuchIntent").turn_message()),
             ),
             (
                 "two slots of one intent, one of them undeclared",
@@ -516,7 +590,7 @@ mod tests {
                     ("OrderShake", "Flavor", &[]),
                     ("OrderShake", "NoSuchSlot", &[]),
                 ]),
-                Some(SeedRefused::Slot.message()),
+                Some(SeedRefused::slot("NoSuchSlot").turn_message()),
             ),
             (
                 "the constituent sub slots a composite slot declares",
@@ -526,17 +600,17 @@ mod tests {
             (
                 "a sub slot that composite slot does not declare",
                 hint_seed(&[("OrderShake", "Pickup", &["Weekday"])]),
-                Some(SeedRefused::Slot.message()),
+                Some(SeedRefused::slot("Weekday").turn_message()),
             ),
             (
                 "sub slots named under a slot that declares none",
                 hint_seed(&[("OrderShake", "Flavor", &["Date"])]),
-                Some(SeedRefused::Slot.message()),
+                Some(SeedRefused::slot("Date").turn_message()),
             ),
             (
                 "a hint nested below a constituent sub slot, which declares none",
                 nested_hint_seed(&["Time"]),
-                Some(SeedRefused::Slot.message()),
+                Some(SeedRefused::slot("Time").turn_message()),
             ),
             (
                 "an empty hint map below a constituent sub slot, naming nothing",
@@ -549,7 +623,7 @@ mod tests {
             let actual = locale()
                 .check_session_state(&state)
                 .err()
-                .map(|refused| refused.message());
+                .map(|refused| refused.turn_message());
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
@@ -613,6 +687,54 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: one refusal class is worded as the OPERATION that answers it words
+    /// it, and a wording with a variable part takes that part from the request —
+    /// here the undeclared name, which is why the sentence changes with the name
+    /// while its fixed text does not.
+    #[test]
+    fn each_door_words_the_refusal_as_that_operation_does() {
+        // (case, the refusal, the seeding doors' sentence, the recognitions')
+        let rows: Vec<(&str, SeedRefused, &str, String)> = vec![
+            (
+                "an undeclared intent",
+                SeedRefused::intent("CancelRoom"),
+                "The intent is invalid.",
+                "Invalid Request: The intent name CancelRoom isn't valid. \
+                 Provide a valid intent and try the request again."
+                    .to_string(),
+            ),
+            (
+                "another undeclared intent, which only the name differs by",
+                SeedRefused::intent("OrderShake2"),
+                "The intent is invalid.",
+                "Invalid Request: The intent name OrderShake2 isn't valid. \
+                 Provide a valid intent and try the request again."
+                    .to_string(),
+            ),
+            (
+                "an undeclared slot",
+                SeedRefused::slot("Size"),
+                "The slot is invalid.",
+                "Invalid Request: The slot name Size isn't valid. \
+                 Provide a valid slot and try the request again."
+                    .to_string(),
+            ),
+        ];
+
+        for (case, refused, seeded, turn) in rows {
+            let actual = refused.message();
+            assert_eq!(
+                actual, seeded,
+                "case {case:?}: expected {seeded:?}, got {actual:?}"
+            );
+            let actual = refused.turn_message();
+            assert_eq!(
+                actual, turn,
+                "case {case:?}: expected {turn:?}, got {actual:?}"
             );
         }
     }

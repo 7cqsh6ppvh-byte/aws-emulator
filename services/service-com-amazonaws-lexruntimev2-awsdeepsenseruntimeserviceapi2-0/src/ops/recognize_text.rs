@@ -160,11 +160,15 @@ fn store_full(error: SessionStoreFull) -> RecognizeTextError {
 
 /// A dialog state the caller supplied that names something the addressed bot
 /// locale does not define, so it describes a dialog that bot could never be in:
-/// the same refusal the sibling `PutSession` gives the same state, since the
-/// reason is a property of the state and not of the door it came through.
+/// the same rule the sibling `PutSession` applies to the same state, since the
+/// reason is a property of the state and not of the door it came through, worded
+/// as THIS operation words it — a recognition states the name it rejected
+/// ([`SeedRefused::turn_message`]), taken from the request's `sessionState`,
+/// while the operations that set a session's state answer their own fixed
+/// sentence.
 fn seed_refused(error: SeedRefused) -> RecognizeTextError {
     RecognizeTextErrorModeled::ValidationException(ValidationException {
-        message: error.message(),
+        message: error.turn_message(),
     })
     .into()
 }

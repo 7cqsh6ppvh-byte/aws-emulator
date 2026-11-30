@@ -299,10 +299,13 @@ fn locale_unavailable(
 
 /// A dialog state the caller supplied that names something the addressed bot
 /// locale does not define, so it describes a dialog that bot could never be in:
-/// the same refusal the siblings give the same state, since the reason is a
-/// property of the state and not of the door it came through.
+/// the same rule the siblings apply to the same state, since the reason is a
+/// property of the state and not of the door it came through, worded as THIS
+/// operation words it — the recognitions state the name they rejected
+/// ([`SeedRefused::turn_message`]), while the operations that set a session's
+/// state answer their own fixed sentence.
 fn seed_refused(error: SeedRefused) -> RecognizeUtteranceError {
-    invalid(error.message())
+    invalid(error.turn_message())
 }
 
 /// A turn this service would not take, in this operation's own error channel.

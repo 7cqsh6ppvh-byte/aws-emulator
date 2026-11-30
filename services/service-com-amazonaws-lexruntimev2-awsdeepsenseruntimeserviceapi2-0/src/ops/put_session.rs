@@ -190,7 +190,10 @@ fn locale_unavailable(
 }
 
 /// A seeded dialog state naming something the addressed bot locale does not
-/// define: the caller's to fix, so the modelled `ValidationException`.
+/// define: the caller's to fix, so the modelled `ValidationException`, worded as
+/// this operation words it ([`SeedRefused::message`]) — the recognitions, which
+/// carry a state alongside an utterance, word the same refusal with the name
+/// they rejected.
 fn seed_refused(error: SeedRefused) -> PutSessionError {
     PutSessionErrorModeled::ValidationException(ValidationException {
         message: error.message(),

@@ -29,7 +29,7 @@
 use serde_json::{json, Value};
 
 use crate::caller_supplied_session_state::{
-    deliver, DOORS, INTENT_REFUSED, SLOT_REFUSED, UNDECLARED_INTENT, UNDECLARED_SLOT,
+    deliver, Undeclared, DOORS, UNDECLARED_INTENT, UNDECLARED_SLOT,
 };
 use crate::harness::{Bot, Emulator, DRAFT, TEST_ALIAS};
 
@@ -221,8 +221,8 @@ async fn bot_with_a_composite_slot(emulator: &Emulator) -> Bot {
 #[tokio::test]
 async fn runtime_hints_must_name_what_the_locale_declares() {
     let lowercased = HINT_INTENT.to_lowercase();
-    // (case, runtimeHints, the sentence owed — None where the hints are stored)
-    let rows: Vec<(&str, Value, Option<&str>)> = vec![
+    // (case, runtimeHints, the refusal owed — None where the hints are stored)
+    let rows: Vec<(&str, Value, Option<Undeclared>)> = vec![
         ("hints naming no slot at all", json!({}), None),
         ("an empty slot hint map", json!({"slotHints": {}}), None),
         (
@@ -246,12 +246,12 @@ async fn runtime_hints_must_name_what_the_locale_declares() {
         (
             "an intent the locale does not declare",
             json!({"slotHints": {UNDECLARED_INTENT: {PLAIN_SLOT: phrases("chocolate")}}}),
-            Some(INTENT_REFUSED),
+            Some(Undeclared::Intent(UNDECLARED_INTENT)),
         ),
         (
             "an intent differing from a declared one only in case",
-            json!({"slotHints": {lowercased: {PLAIN_SLOT: phrases("chocolate")}}}),
-            Some(INTENT_REFUSED),
+            json!({"slotHints": {lowercased.clone(): {PLAIN_SLOT: phrases("chocolate")}}}),
+            Some(Undeclared::Intent(&lowercased)),
         ),
         (
             "an undeclared intent beside a declared one",
@@ -259,12 +259,12 @@ async fn runtime_hints_must_name_what_the_locale_declares() {
                 HINT_INTENT: {PLAIN_SLOT: phrases("chocolate")},
                 UNDECLARED_INTENT: {PLAIN_SLOT: phrases("chocolate")},
             }}),
-            Some(INTENT_REFUSED),
+            Some(Undeclared::Intent(UNDECLARED_INTENT)),
         ),
         (
             "a slot the intent does not declare",
             json!({"slotHints": {HINT_INTENT: {UNDECLARED_SLOT: phrases("chocolate")}}}),
-            Some(SLOT_REFUSED),
+            Some(Undeclared::Slot(UNDECLARED_SLOT)),
         ),
         (
             "an undeclared slot beside a declared one",
@@ -272,12 +272,12 @@ async fn runtime_hints_must_name_what_the_locale_declares() {
                 PLAIN_SLOT: phrases("chocolate"),
                 UNDECLARED_SLOT: phrases("chocolate"),
             }}}),
-            Some(SLOT_REFUSED),
+            Some(Undeclared::Slot(UNDECLARED_SLOT)),
         ),
         (
             "a slot of another declared intent, which declares none",
             json!({"slotHints": {FALLBACK_INTENT: {PLAIN_SLOT: phrases("chocolate")}}}),
-            Some(SLOT_REFUSED),
+            Some(Undeclared::Slot(PLAIN_SLOT)),
         ),
         (
             "the constituent sub slots the composite slot declares",
@@ -298,21 +298,24 @@ async fn runtime_hints_must_name_what_the_locale_declares() {
             json!({"slotHints": {HINT_INTENT: {
                 COMPOSITE_SLOT: sub_slot_hints(&["Weekday"]),
             }}}),
-            Some(SLOT_REFUSED),
+            Some(Undeclared::Slot("Weekday")),
         ),
         (
             "sub slots named under a slot that declares none",
             json!({"slotHints": {HINT_INTENT: {
                 PLAIN_SLOT: sub_slot_hints(&SUB_SLOTS),
             }}}),
-            Some(SLOT_REFUSED),
+            // Both names are undeclared below that slot, and the one the
+            // sentence states is settled by name order rather than by how the
+            // hint map happens to be iterated.
+            Some(Undeclared::Slot(SUB_SLOTS[0])),
         ),
         (
             "a hint nested below a constituent sub slot, which declares none",
             json!({"slotHints": {HINT_INTENT: {COMPOSITE_SLOT: {"subSlotHints": {
                 SUB_SLOTS[0]: {"subSlotHints": {SUB_SLOTS[1]: {}}},
             }}}}}),
-            Some(SLOT_REFUSED),
+            Some(Undeclared::Slot(SUB_SLOTS[1])),
         ),
     ];
 
@@ -344,7 +347,7 @@ async fn runtime_hints_must_name_what_the_locale_declares() {
                         read.status
                     );
                 }
-                Some(expected) => {
+                Some(undeclared) => {
                     assert_eq!(
                         reply.status,
                         400,
@@ -360,10 +363,11 @@ async fn runtime_hints_must_name_what_the_locale_declares() {
                          {error_type:?}",
                         door.name()
                     );
+                    let expected = undeclared.sentence(door);
                     let message = reply.error_message();
                     assert_eq!(
                         message,
-                        *expected,
+                        expected,
                         "case {case:?} through {}: expected {expected:?}, got {message:?}",
                         door.name()
                     );

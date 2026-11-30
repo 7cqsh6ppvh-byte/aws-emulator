@@ -244,6 +244,10 @@ fn refused_attributes(error: AttributesRefused) -> StartConversationErrorModeled
 }
 
 /// A configuration naming a dialog the addressed bot locale does not define.
+///
+/// The configuration event SETS the conversation's dialog state, as `PutSession`
+/// does, so the refusal is worded the way those operations word it
+/// ([`SeedRefused::message`]).
 fn refused_seed(error: SeedRefused) -> StartConversationErrorModeled {
     invalid(error.message())
 }

@@ -18,7 +18,9 @@
 //! 1. The state names resources the addressed bot locale declares: the intent it
 //!    names has to be an intent of that locale, and the slot an `ElicitSlot`
 //!    elicits has to be a slot of that intent. One that does not is HTTP 400
-//!    `ValidationException` in Amazon Lex V2's own words, and stores nothing — so
+//!    `ValidationException` in Amazon Lex V2's own words — the sentence the
+//!    operation that answered it words, which for a recognition names the
+//!    rejected name itself ([`Undeclared::sentence`]) — and stores nothing, so
 //!    no session comes into existence for it. The same rule over the names the
 //!    state's `runtimeHints` are keyed by is driven through these same doors in
 //!    `runtime_hint_names.rs`.
@@ -49,11 +51,43 @@ pub(crate) const UNDECLARED_INTENT: &str = "NoSuchIntent";
 /// A name no slot of the fixture bot's intent declares.
 pub(crate) const UNDECLARED_SLOT: &str = "NoSuchSlot";
 
-/// The sentence Amazon Lex V2 answers a state naming an intent the bot does not
-/// declare with, and the one for the slot ([`SLOT_REFUSED`]).
-pub(crate) const INTENT_REFUSED: &str = "The intent is invalid.";
-/// See [`INTENT_REFUSED`].
-pub(crate) const SLOT_REFUSED: &str = "The slot is invalid.";
+/// Which half of a caller-supplied `sessionState` named something the locale
+/// does not define, and the name it wrote: together, the refusal a row owes.
+///
+/// The two are kept together because the SENTENCE a door answers depends on
+/// both: `PutSession` states the half, the recognitions state the name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Undeclared<'a> {
+    /// The state names an intent the locale does not declare.
+    Intent(&'a str),
+    /// The state names a slot the intent it names it under does not declare.
+    Slot(&'a str),
+}
+
+impl Undeclared<'_> {
+    /// The sentence `door` answers this refusal with.
+    ///
+    /// `PutSession` "sets the state of the session with the user" and answers one
+    /// fixed sentence per half of the state. The recognitions, which carry a
+    /// state alongside an utterance, answer the longer sentence that NAMES what
+    /// was rejected, with the name taken from the request — so the same state is
+    /// refused for the same reason at every door, worded as the operation that
+    /// answered it words it.
+    pub(crate) fn sentence(self, door: Door) -> String {
+        match (door, self) {
+            (Door::PutSession, Self::Intent(_)) => "The intent is invalid.".to_string(),
+            (Door::PutSession, Self::Slot(_)) => "The slot is invalid.".to_string(),
+            (_, Self::Intent(name)) => format!(
+                "Invalid Request: The intent name {name} isn't valid. \
+                 Provide a valid intent and try the request again."
+            ),
+            (_, Self::Slot(name)) => format!(
+                "Invalid Request: The slot name {name} isn't valid. \
+                 Provide a valid slot and try the request again."
+            ),
+        }
+    }
+}
 
 /// Every door a caller-supplied `sessionState` arrives through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,18 +165,22 @@ pub(crate) async fn deliver(emulator: &Emulator, path: &str, door: Door, state: 
 }
 
 /// Rule 1: the states a bot locale admits and the ones it refuses, at every
-/// door.
+/// door, each refused in the words the door that answered it uses.
 ///
 /// The rows differ along everything the rule generalises over: whether the state
 /// names an intent at all, whether that intent is one the locale declares (the
 /// bot's own, the fallback intent the locale was created with, one it does not
 /// declare, one differing from a declared name only in case), whether the step
-/// elicits a slot, and whether the slot it names is one of that intent.
+/// elicits a slot, and whether the slot it names is one of that intent — and the
+/// undeclared names differ from row to row, which is what shows the name in the
+/// sentence is the request's.
 #[tokio::test]
 async fn a_supplied_dialog_state_must_name_what_the_locale_declares() {
     let lowercased = INTENT.to_lowercase();
-    // (case, sessionState, the sentence owed — None where the state is stored)
-    let rows: Vec<(&str, Value, Option<&str>)> = vec![
+    // A second undeclared name, so no row's sentence can be a constant.
+    let another_undeclared_intent = "CancelRoom";
+    // (case, sessionState, the refusal owed — None where the state is stored)
+    let rows: Vec<(&str, Value, Option<Undeclared>)> = vec![
         (
             "no intent named at all",
             json!({"dialogAction": {"type": "Delegate"}}),
@@ -161,12 +199,20 @@ async fn a_supplied_dialog_state_must_name_what_the_locale_declares() {
         (
             "an intent the locale does not declare",
             json!({"intent": {"name": UNDECLARED_INTENT, "state": "InProgress"}}),
-            Some(INTENT_REFUSED),
+            Some(Undeclared::Intent(UNDECLARED_INTENT)),
+        ),
+        (
+            "another intent the locale does not declare",
+            json!({
+                "dialogAction": {"type": "Delegate"},
+                "intent": {"name": another_undeclared_intent},
+            }),
+            Some(Undeclared::Intent(another_undeclared_intent)),
         ),
         (
             "an intent differing from a declared one only in case",
             json!({"intent": {"name": lowercased}}),
-            Some(INTENT_REFUSED),
+            Some(Undeclared::Intent(&lowercased)),
         ),
         (
             "eliciting a slot of the intent it names",
@@ -182,7 +228,15 @@ async fn a_supplied_dialog_state_must_name_what_the_locale_declares() {
                 "dialogAction": {"type": "ElicitSlot", "slotToElicit": UNDECLARED_SLOT},
                 "intent": {"name": INTENT, "state": "InProgress"},
             }),
-            Some(SLOT_REFUSED),
+            Some(Undeclared::Slot(UNDECLARED_SLOT)),
+        ),
+        (
+            "eliciting another slot the intent does not declare",
+            json!({
+                "dialogAction": {"type": "ElicitSlot", "slotToElicit": "Crust"},
+                "intent": {"name": INTENT, "state": "InProgress"},
+            }),
+            Some(Undeclared::Slot("Crust")),
         ),
         (
             "an undeclared slot named by a step that elicits nothing",
@@ -225,7 +279,7 @@ async fn a_supplied_dialog_state_must_name_what_the_locale_declares() {
                         read.status
                     );
                 }
-                Some(expected) => {
+                Some(undeclared) => {
                     assert_eq!(
                         reply.status,
                         400,
@@ -241,10 +295,11 @@ async fn a_supplied_dialog_state_must_name_what_the_locale_declares() {
                          {error_type:?}",
                         door.name()
                     );
+                    let expected = undeclared.sentence(door);
                     let message = reply.error_message();
                     assert_eq!(
                         message,
-                        *expected,
+                        expected,
                         "case {case:?} through {}: expected {expected:?}, got {message:?}",
                         door.name()
                     );
