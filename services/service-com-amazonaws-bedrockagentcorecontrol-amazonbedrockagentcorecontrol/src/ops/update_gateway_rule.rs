@@ -199,28 +199,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::resource_not_found(crate::state::RESOURCE_GATEWAY),
             )
         })?;
-        // An update reconfigures a rule the gateway ALREADY holds, it does not
-        // mint one, so a `ruleId` naming no rule of this gateway is the modelled
-        // 404 for the rule — named by the id the path carried, in the one sentence
-        // every operation that resolves a rule reports a missing one with. The
-        // child the path names is resolved before the gateway's own lifecycle
-        // status is judged, the way this service's other update of a gateway's
-        // children resolves it.
-        let stored = gateway.rules.get(&input.rule_id).ok_or_else(|| {
-            UpdateGatewayRuleErrorModeled::ResourceNotFoundException(
-                crate::state::gateway_rule_not_found(&input.rule_id),
-            )
-        })?;
         // A rule decides how the gateway ROUTES the requests it fronts, so the
         // gateway has to be routable before its rules are written: the one
         // precondition `crate::state` puts on every write of a gateway's rules, so
         // the create and this change cannot disagree about which gateway takes
-        // one.
+        // one. It is a precondition on the PARENT the path named, so it is judged
+        // before the child id is resolved — a gateway that takes no rule write
+        // refuses this one whether or not it holds the rule asked for, which is
+        // the order every operation on a gateway's children follows.
         if let Some(refusal) =
             crate::state::refusal_for_gateway_rule_write(&input.gateway_identifier, gateway, now)
         {
             return Err(UpdateGatewayRuleErrorModeled::ValidationException(refusal).into());
         }
+        // An update reconfigures a rule the gateway ALREADY holds, it does not
+        // mint one, so a `ruleId` naming no rule of this gateway is the modelled
+        // 404 for the rule — named by the id the path carried, in the one sentence
+        // every operation that resolves a rule reports a missing one with.
+        let stored = gateway.rules.get(&input.rule_id).ok_or_else(|| {
+            UpdateGatewayRuleErrorModeled::ResourceNotFoundException(
+                crate::state::gateway_rule_not_found(&input.rule_id),
+            )
+        })?;
         // The rule's own last write has to have taken effect before the next one
         // is accepted: a change arriving while the clock still owes the rule a
         // transition collides with the write already under way, which is the

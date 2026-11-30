@@ -184,29 +184,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::resource_not_found(crate::state::RESOURCE_GATEWAY),
                 )
             })?;
-        // A delete removes a rule the gateway ALREADY holds, so a `ruleId` naming
-        // no rule of this gateway is the modelled 404 for the rule — named by the
-        // id the path carried, in the one sentence every operation that resolves a
-        // rule reports a missing one with. That is also what a delete answers once
-        // the removal of an already-deleted rule has come due. The child the path
-        // names is resolved before the gateway's own lifecycle status is judged,
-        // the way this service's other writes of a gateway's rules resolve it.
-        if !gateway.rules.contains_key(&input.rule_id) {
-            return Err(DeleteGatewayRuleErrorModeled::ResourceNotFoundException(
-                crate::state::gateway_rule_not_found(&input.rule_id),
-            )
-            .into());
-        }
         // A rule decides how the gateway ROUTES the requests it fronts, so the
         // gateway has to be routable before its rules are written: the one
         // precondition `crate::state` puts on every write of a gateway's rules, so
         // the create, the change and this removal cannot disagree about which
-        // gateway takes one.
+        // gateway takes one. It is a precondition on the PARENT the path named, so
+        // it is judged before the child id is resolved — a gateway that takes no
+        // rule write refuses this one whether or not it holds the rule asked for,
+        // which is the order every operation on a gateway's children follows.
         if let Some(refusal) =
             crate::state::refusal_for_gateway_rule_write(&input.gateway_identifier, gateway, now)
         {
             return Err(DeleteGatewayRuleErrorModeled::ValidationException(refusal).into());
         }
+        // A delete removes a rule the gateway ALREADY holds, so a `ruleId` naming
+        // no rule of this gateway is the modelled 404 for the rule — named by the
+        // id the path carried, in the one sentence every operation that resolves a
+        // rule reports a missing one with. That is also what a delete answers once
+        // the removal of an already-deleted rule has come due.
+        //
         // The deletion is ACCEPTED here (202) and the rule reports `DELETING` from
         // now on; the record is removed when the span the clock owes passes, so a
         // caller that deletes and then polls sees `DELETING` and then the modelled

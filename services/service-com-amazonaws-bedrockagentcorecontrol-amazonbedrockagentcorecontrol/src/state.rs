@@ -4257,17 +4257,21 @@ pub fn inline_tool_definitions(configuration: &TargetConfiguration) -> Option<&[
 ///   inside of would refuse that delete for a wait this emulator invented, with
 ///   no remedy the client controls.
 ///
-/// So the span stays of the order of a REQUEST to this endpoint rather than of
-/// the handful of calls a client makes between its own create and its next visit
-/// to the resource: long enough that one call cannot outrun it, short enough
-/// that a sequence of them does. It is no wait a caller has to sleep out, and
-/// each resource family of this service chooses its own
-/// ([`RUNTIME_SETTLE_DELAY`], [`MEMORY_SETTLE_DELAY`],
+/// Between those two bounds the span is the WIDEST the upper one admits, and not
+/// the narrowest: a window of the order of a single call makes which answer a
+/// client hears depend on how fast its calls are dispatched, so a caller that
+/// mutates a child of the gateway a few calls after the create would be refused
+/// on one host and served on another. Taking the whole width the upper bound
+/// allows makes every precondition keyed on a gateway's status decided the same
+/// way on a fast host and on a slow one, while still being over before a client
+/// that went off to do other work comes back to the gateway. It is no wait a
+/// caller has to sleep out, and each resource family of this service chooses its
+/// own ([`RUNTIME_SETTLE_DELAY`], [`MEMORY_SETTLE_DELAY`],
 /// [`REGISTRY_SETTLE_DELAY`]).
 ///
 /// It is stored as a due instant and never slept on
 /// ([`GatewayRecord::status_at`]), so no handler blocks on it.
-pub const GATEWAY_SETTLE_DELAY: Duration = Duration::from_millis(50);
+pub const GATEWAY_SETTLE_DELAY: Duration = Duration::from_millis(100);
 
 /// The ARN resource type of a capacity provider: `CapacityProviderArn` is
 /// `arn:aws…:bedrock-agentcore:…:capacity-provider/{capacityProviderId}`
