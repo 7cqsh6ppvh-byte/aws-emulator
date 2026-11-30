@@ -198,32 +198,22 @@ fn minted_asset(case: &str, created: &Value) -> String {
         .to_string()
 }
 
-/// The media type this service reports for a stored file, as the rule states it: the type
-/// of the content it holds — a JSON document is `application/json`, other text is
-/// markdown, and bytes are an opaque stream.
+/// The media type this service reports for a stored file, as the rule states it: the form
+/// the file was stored in — text is markdown, bytes are an opaque stream — whatever the
+/// stored bytes themselves read as.
 ///
 /// Written out here from the rule rather than read off the service, so a suite asserting
 /// a file's served metadata states the expectation independently; what each content kind
 /// maps to is pinned case by case in
-/// [`a_files_media_type_follows_the_content_it_holds`].
+/// [`a_files_media_type_follows_the_form_it_was_stored_in`].
 pub(crate) fn served_media_type(content: &Value) -> &'static str {
-    let text = content.get("text").and_then(Value::as_str);
-    let bytes: Vec<u8> = match (text, content.get("bytes").and_then(Value::as_str)) {
-        (Some(text), _) => text.as_bytes().to_vec(),
-        (None, Some(encoded)) => aws_smithy_types::base64::decode(encoded)
-            .unwrap_or_else(|error| panic!("content bytes are not base64 ({error}): {content}")),
+    match (
+        content.get("text").and_then(Value::as_str),
+        content.get("bytes").and_then(Value::as_str),
+    ) {
+        (Some(_), _) => MEDIA_TYPE_MARKDOWN,
+        (None, Some(_)) => MEDIA_TYPE_OCTET_STREAM,
         (None, None) => panic!("a file's content is text or bytes, got {content}"),
-    };
-    let is_json_document = matches!(
-        serde_json::from_slice::<Value>(&bytes),
-        Ok(Value::Object(_) | Value::Array(_))
-    );
-    if is_json_document {
-        "application/json"
-    } else if text.is_some() {
-        MEDIA_TYPE_MARKDOWN
-    } else {
-        MEDIA_TYPE_OCTET_STREAM
     }
 }
 
@@ -991,13 +981,13 @@ struct MediaTypeRow {
     media_type: &'static str,
 }
 
-/// RULE: the media type this service reports for a stored file is the type of the CONTENT
-/// it holds — content the service can read as a JSON document is `application/json`,
-/// other text is the markdown this service's assets are authored in, and bytes it can
-/// read as nothing are an opaque stream — so the name the file is stored under does not
-/// decide it, and a media type the caller described for the file is kept as they wrote it.
+/// RULE: the media type this service reports for a stored file is the one of the FORM the
+/// file was stored in — a file written as text is the markdown this service's assets are
+/// authored in, and one written as bytes is an opaque stream — so neither the name the
+/// file is stored under nor what its bytes happen to read as decides it, and a media type
+/// the caller described for the file is kept as they wrote it.
 #[tokio::test]
-async fn a_files_media_type_follows_the_content_it_holds() {
+async fn a_files_media_type_follows_the_form_it_was_stored_in() {
     // The rows differ along what the rule generalises over: what the content IS (a JSON
     // object, a JSON array, a JSON document arriving as bytes, markdown text, a bare JSON
     // scalar, empty content, opaque bytes), the body variant it arrived in, and what the
@@ -1010,14 +1000,14 @@ async fn a_files_media_type_follows_the_content_it_holds() {
             media_type: MEDIA_TYPE_MARKDOWN,
         },
         MediaTypeRow {
-            // The content IS a JSON document, and the name says markdown: the content
-            // decides.
+            // The content reads as a JSON document and the name says markdown: the file
+            // was stored as text, so neither of them re-types it.
             path: "settings.md",
             content: json!({"text": "{\"stage\": \"published\", \"replicas\": 2}"}),
-            media_type: "application/json",
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         MediaTypeRow {
-            // Markdown text at a name that says JSON: the content decides here too.
+            // Markdown text at a name that says JSON.
             path: "data.json",
             content: json!({"text": "# not json at all"}),
             media_type: MEDIA_TYPE_MARKDOWN,
@@ -1025,16 +1015,16 @@ async fn a_files_media_type_follows_the_content_it_holds() {
         MediaTypeRow {
             path: "rows.json",
             content: json!({"text": "[1, 2, 3]"}),
-            media_type: "application/json",
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         MediaTypeRow {
-            // A JSON document that arrived as BYTES is still a JSON document.
+            // Content that reads as a JSON document but arrived as BYTES.
             path: "packed/manifest",
             content: json!({"bytes": aws_smithy_types::base64::encode(b"{\"packed\": true}")}),
-            media_type: "application/json",
+            media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         MediaTypeRow {
-            // A bare scalar is valid JSON text but no document, so it is not JSON.
+            // A bare scalar: valid JSON text, stored as text.
             path: "count.json",
             content: json!({"text": "42"}),
             media_type: MEDIA_TYPE_MARKDOWN,

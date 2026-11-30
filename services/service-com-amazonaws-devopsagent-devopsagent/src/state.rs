@@ -1507,35 +1507,20 @@ pub const METADATA_MIME_TYPE_FIELD: &str = "mimeType";
 
 /// The media type of one stored file's content.
 ///
-/// A file's media type follows from the CONTENT the service holds for it, not from the
-/// name it is stored under: content it can read as a JSON document is
-/// `application/json`, other text is the markdown this service's assets are authored in,
-/// and bytes it can read as nothing are an opaque stream, because nothing about them says
-/// what they are. The read is a real parse, by the JSON parser this crate already
-/// carries, so a file is typed by what its content IS and a name that suggests another
-/// format does not change it.
+/// A file's media type follows the FORM the file was stored in, not the bytes it
+/// happens to hold and not the name it is stored under: a file written as text is the
+/// markdown this service's assets are authored in, and one written as bytes is an
+/// opaque stream, because nothing about them says what they are. The bytes are never
+/// parsed to re-type the file, so content that reads as some other format — a text
+/// file holding a JSON document, bytes holding markdown — does not change the type
+/// reported for it; a caller that describes a media type of its own keeps it
+/// ([`metadata_with_maintained`]).
 pub fn file_media_type(body: &AssetFileBody) -> &'static str {
-    if is_json_document(body_content(body)) {
-        return MEDIA_TYPE_JSON;
-    }
     match body {
         AssetFileBody::Text(_) => MEDIA_TYPE_MARKDOWN,
         AssetFileBody::Bytes(_) => MEDIA_TYPE_OCTET_STREAM,
     }
 }
-
-/// Whether `content` is a JSON document: an object or an array, which is what a document
-/// of structured data is. A bare scalar is valid JSON text but is no document, so a file
-/// holding a number or a quoted word is not typed as JSON.
-fn is_json_document(content: &[u8]) -> bool {
-    matches!(
-        ::serde_json::from_slice::<::serde_json::Value>(content),
-        Ok(::serde_json::Value::Object(_) | ::serde_json::Value::Array(_))
-    )
-}
-
-/// The media type of content an asset holds as a JSON document.
-pub const MEDIA_TYPE_JSON: &str = "application/json";
 
 /// The media type of text content an asset holds.
 pub const MEDIA_TYPE_MARKDOWN: &str = "text/markdown";
@@ -1863,11 +1848,17 @@ const AGENT_SPACE_IDENTIFIER_CONTEXT: &str = "devopsagent/agent-space-identifier
 /// The bytes an opaque identifier is rendered from: a UUID's own width.
 const OPAQUE_ID_BYTES: usize = 16;
 
-/// The characters a minted `assetId` carries: the canonical UUID text's
-/// `8-4-4-4-12` hexadecimal digits and its four hyphens. Inside `ResourceId`'s
-/// published 1..128 bound, and its `^[a-zA-Z0-9_.-]+$` charset, by construction — as
-/// is a minted `agentSpaceId` inside `AgentSpaceId`'s `^[a-zA-Z0-9-]{1,64}$`.
-pub const ASSET_ID_LEN: usize = 36;
+/// What the asset plane's identifiers begin with: the fixed text every `assetId`
+/// carries ahead of its opaque body, which is what tells an asset identifier apart
+/// from the identifier of the AgentSpace that holds the asset.
+pub const ASSET_ID_PREFIX: &str = "ki-";
+
+/// The characters a minted `assetId` carries: [`ASSET_ID_PREFIX`] followed by the
+/// canonical UUID text's `8-4-4-4-12` hexadecimal digits and its four hyphens.
+/// Inside `ResourceId`'s published 1..128 bound, and its `^[a-zA-Z0-9_.-]+$`
+/// charset, by construction — as is a minted `agentSpaceId` inside `AgentSpaceId`'s
+/// `^[a-zA-Z0-9-]{1,64}$`, which carries the UUID text alone.
+pub const ASSET_ID_LEN: usize = ASSET_ID_PREFIX.len() + 36;
 
 /// 64 bits of entropy this process did not choose, telling one
 /// [`OpaqueIdentifierMint`] apart from another.
@@ -1913,10 +1904,14 @@ impl ComAmazonawsDevopsagentDevopsagentState {
     ///
     /// The model pins no form for `Asset$assetId` beyond `ResourceId`
     /// (`^[a-zA-Z0-9_.-]+$`, 1..128), and what it promises is "the unique identifier
-    /// for this asset", so what is minted is an opaque UUID: no prefix of this
-    /// emulator's own invention, and no counter.
+    /// for this asset", so the form comes from the asset plane's own behaviour: the
+    /// fixed [`ASSET_ID_PREFIX`] the plane names its own resources with, followed by
+    /// an opaque lowercase UUID body — no counter, and nothing of the request.
     pub fn mint_asset_id(&mut self) -> String {
-        self.identifiers.next(ASSET_IDENTIFIER_CONTEXT)
+        format!(
+            "{ASSET_ID_PREFIX}{}",
+            self.identifiers.next(ASSET_IDENTIFIER_CONTEXT)
+        )
     }
 
     /// Mint a fresh `agentSpaceId`.

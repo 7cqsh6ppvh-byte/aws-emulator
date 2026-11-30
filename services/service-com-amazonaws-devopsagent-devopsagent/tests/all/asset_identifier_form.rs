@@ -3,9 +3,10 @@
 //! End-to-end HTTP tests for the IDENTIFIER `CreateAsset` mints.
 //!
 //! The rule under test: the asset plane names an asset by an opaque identifier of
-//! its own — the canonical UUID text, and nothing else — drawn per asset, so what
-//! names one asset carries nothing about the other resources the store holds and the
-//! same call sequence against two stores does not name one asset twice.
+//! its own — the plane's own fixed prefix and the canonical UUID text, and nothing
+//! else — drawn per asset, so what names one asset carries nothing about the other
+//! resources the store holds and the same call sequence against two stores does not
+//! name one asset twice.
 //!
 //! The INVARIANTS of that identifier are asserted over drawn creates at the end of
 //! this file: whatever a create carries, the identifier it answers stays inside the
@@ -24,9 +25,9 @@ use rand::{Rng, SeedableRng};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The characters a minted asset identifier carries, as the service's own state
-/// publishes that form.
-use service_com_amazonaws_devopsagent_devopsagent::state::ASSET_ID_LEN;
+/// The prefix and the characters a minted asset identifier carries, as the service's
+/// own state publishes that form.
+use service_com_amazonaws_devopsagent_devopsagent::state::{ASSET_ID_LEN, ASSET_ID_PREFIX};
 
 /// A SigV4 credential scope naming this service's signing name (`aidevops`), which
 /// is how the router resolves which service claims a request. Signature
@@ -220,14 +221,18 @@ fn asset_request(asset_type: &str, path: &str) -> Value {
 }
 
 /// Whether `value` is an opaque asset identifier of the asset plane's form: the
-/// canonical UUID text — lowercase hexadecimal in `8-4-4-4-12` groups, carrying the
-/// version digit `4` and a variant digit of `8`, `9`, `a` or `b`, which is what 16
-/// opaque bytes rendered as a UUID come out as.
+/// plane's fixed identifier prefix, then the canonical UUID text — lowercase
+/// hexadecimal in `8-4-4-4-12` groups, carrying the version digit `4` and a variant
+/// digit of `8`, `9`, `a` or `b`, which is what 16 opaque bytes rendered as a UUID
+/// come out as.
 fn is_opaque_asset_identifier(value: &str) -> bool {
     /// The hexadecimal digits each hyphen-separated group of the canonical text has.
     const GROUP_LENGTHS: [usize; 5] = [8, 4, 4, 4, 12];
 
-    let mut groups = value.split('-');
+    let Some(body) = value.strip_prefix(ASSET_ID_PREFIX) else {
+        return false;
+    };
+    let mut groups = body.split('-');
     let mut seen: Vec<&str> = Vec::new();
     for length in GROUP_LENGTHS {
         let Some(group) = groups.next() else {
@@ -257,8 +262,8 @@ fn is_opaque_asset_identifier(value: &str) -> bool {
 fn assert_asset_identifier(case: &str, asset_id: &str) {
     assert!(
         is_opaque_asset_identifier(asset_id),
-        "case {case:?}: expected an opaque asset identifier of {ASSET_ID_LEN} characters in \
-         the canonical UUID form, got {asset_id:?}"
+        "case {case:?}: expected an opaque asset identifier of {ASSET_ID_LEN} characters — \
+         {ASSET_ID_PREFIX:?} and the canonical UUID form — got {asset_id:?}"
     );
     assert_within_resource_id(case, asset_id);
 }
@@ -572,7 +577,7 @@ async fn asset_identifier_is_stable_and_resolves_only_its_own_asset() {
 
     // An identifier of the asset plane's own form that this store never minted names
     // no asset: the form admits a value, it does not resolve one.
-    let absent = "00000000-0000-4000-8000-000000000000";
+    let absent = "ki-00000000-0000-4000-8000-000000000000";
     assert!(
         is_opaque_asset_identifier(absent) && !minted.iter().any(|id| id == absent),
         "the absent-identifier case must use an identifier of the right form that was \

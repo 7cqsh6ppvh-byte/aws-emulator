@@ -141,10 +141,10 @@ struct FileCase {
 
 /// RULE: the `metadata` document this service serves for an asset file carries the
 /// members the caller described it with, completed with the member the SERVICE
-/// maintains — the media type of the content it holds, under `mimeType`: content the
-/// service can read as a JSON document is `application/json`, other text is markdown,
-/// and bytes are an opaque stream — and a member the caller described is never
-/// replaced.
+/// maintains — the media type of the content it holds, under `mimeType`: a file
+/// written as text is the markdown this plane's assets are authored in and one written
+/// as bytes is an opaque stream, whatever the bytes themselves read as — and a member
+/// the caller described is never replaced.
 #[tokio::test]
 async fn served_file_metadata_carries_the_media_type_of_its_content() {
     // The rows differ along what the rule generalises over: the body variant the
@@ -173,7 +173,7 @@ async fn served_file_metadata_carries_the_media_type_of_its_content() {
             path: "settings.md",
             content: json!({"text": "{\"stage\": \"published\"}"}),
             described: None,
-            media_type: "application/json",
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         FileCase {
             name: "text body at a path with no extension",
