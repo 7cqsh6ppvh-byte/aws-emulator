@@ -26,7 +26,11 @@ use smithy_server_runtime::MultiServiceRouter;
 
 /// `ConnectionMode`'s values, from the model's enum
 /// (`smithy_query(query="shape",shape="ConnectionMode")`): exactly these two.
-const CONNECTION_MODES: [&str; 2] = ["direct", "tenant-only"];
+///
+/// `pub(crate)` with the two readers below, so a sibling suite that has to show a
+/// distribution is in NEITHER partition of the store asks the same two listings this one
+/// partitions it with rather than growing a copy of them.
+pub(crate) const CONNECTION_MODES: [&str; 2] = ["direct", "tenant-only"];
 
 /// One row: a configuration, and the connection mode it is therefore listed under.
 #[derive(Debug, Clone, Copy)]
@@ -109,7 +113,11 @@ fn config_xml(caller_reference: &str, config_extra: &str) -> String {
 /// One `ListDistributionsByConnectionMode` call: `GET
 /// /2020-05-31/distributionsByConnectionMode/{ConnectionMode}` plus the query the caller
 /// pages with.
-async fn list_by_mode(router: &MultiServiceRouter, mode: &str, query: &str) -> Answer {
+pub(crate) async fn list_by_mode(
+    router: &MultiServiceRouter,
+    mode: &str,
+    query: &str,
+) -> Answer {
     call(
         router,
         "GET",
@@ -128,7 +136,7 @@ fn summaries(list: &Node) -> Vec<&Node> {
 }
 
 /// The ids of a `DistributionList` answer, in document order.
-fn listed_ids(list: &Node) -> Vec<String> {
+pub(crate) fn listed_ids(list: &Node) -> Vec<String> {
     summaries(list)
         .into_iter()
         .map(|summary| summary.text_at("Id").unwrap_or_default().to_string())
