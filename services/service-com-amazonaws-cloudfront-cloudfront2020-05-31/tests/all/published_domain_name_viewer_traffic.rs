@@ -198,7 +198,10 @@ impl Served {
 
 /// The value of the `name` header out of an answer's head, read case-insensitively as a field
 /// name is compared.
-fn header_value(head: &str, name: &str) -> String {
+///
+/// `pub(crate)` so every suite that reads a header off an answer that came back on a CONNECTION
+/// reads it the same way rather than carrying its own copy of this scan.
+pub(crate) fn header_value(head: &str, name: &str) -> String {
     head.lines()
         .filter_map(|line| line.split_once(':'))
         .find(|(field, _)| field.trim().eq_ignore_ascii_case(name))

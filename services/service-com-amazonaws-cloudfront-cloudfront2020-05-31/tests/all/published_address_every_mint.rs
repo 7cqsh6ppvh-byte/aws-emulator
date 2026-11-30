@@ -44,11 +44,16 @@ use crate::published_edge_address::dial_as;
 /// The path a viewer fetches through each published address. The origin below is this
 /// service's own control-plane endpoint, so this is an object the origin really serves and
 /// what comes back is the origin's own answer.
-const VIEWER_PATH: &str = "/2020-05-31/distribution";
+///
+/// `pub(crate)` so a sibling suite that fetches through a published address asks for the same
+/// object of the same origin rather than naming its own.
+pub(crate) const VIEWER_PATH: &str = "/2020-05-31/distribution";
 
 /// The element the origin's answer carries, which is how the test tells an origin answer
 /// from an answer the edge produced by itself.
-const ORIGIN_DOCUMENT: &str = "DistributionList";
+///
+/// `pub(crate)` for the same reason as [`VIEWER_PATH`].
+pub(crate) const ORIGIN_DOCUMENT: &str = "DistributionList";
 
 // ---------------------------------------------------------------------------
 // The operations that mint a distribution
@@ -100,7 +105,10 @@ struct Minted {
 /// The configuration every row submits: one origin, which is this service's own
 /// control-plane endpoint — an origin this emulator really serves, so a viewer request
 /// through the published address is answered with the origin's own document.
-fn served_origin_config(reference: &str) -> Config {
+///
+/// `pub(crate)` so a sibling suite over the same rule submits the same configuration rather
+/// than carrying its own copy of it.
+pub(crate) fn served_origin_config(reference: &str) -> Config {
     Config {
         origins: vec![("primary".to_string(), HOST.to_string())],
         ..config("published-address", reference)
