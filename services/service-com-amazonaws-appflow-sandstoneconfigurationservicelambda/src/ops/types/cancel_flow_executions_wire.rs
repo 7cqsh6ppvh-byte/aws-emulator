@@ -216,15 +216,18 @@ impl DeserializableStruct for CancelFlowExecutionsOutput {
 /// One run a cancellation could not cancel, with the context the answer reports for it.
 ///
 /// A shape the published model does not declare at all, so the whole structure lives in
-/// [`RECORDED_NAMESPACE`]. `executionId` is the run the request named — the same id the
-/// answer also carries in `invalidExecutions` — and `errorCode` / `errorMessage` are why
-/// this flow could not cancel it (`crate::state::NamedRunCancellation::to_invalid_execution`),
-/// which is the whole of what this entry says that the bare id does not.
+/// [`RECORDED_NAMESPACE`]. The entry carries exactly the three members AppFlow reports for
+/// such a run: `executionId` is the run the request named — the same id the answer also
+/// carries in `invalidExecutions` — and `errorCode` / `message` are why this flow could not
+/// cancel it (`crate::state::NamedRunCancellation::to_invalid_execution`), which is the whole
+/// of what this entry says that the bare id does not. `message` is named as AppFlow names
+/// it, the same way every error sentence this service reports is carried in a `message`
+/// member.
 #[derive(Debug, Clone, Default)]
 pub struct InvalidExecutionWithContext {
     pub execution_id: Option<String>,
     pub error_code: Option<String>,
-    pub error_message: Option<String>,
+    pub message: Option<String>,
 }
 
 impl InvalidExecutionWithContext {
@@ -256,9 +259,9 @@ impl InvalidExecutionWithContext {
         ShapeType::String,
         1,
     );
-    pub const M_ERROR_MESSAGE: Schema = Self::member(
-        "com.amazonaws.appflow.recorded#InvalidExecutionWithContext$errorMessage",
-        "errorMessage",
+    pub const M_MESSAGE: Schema = Self::member(
+        "com.amazonaws.appflow.recorded#InvalidExecutionWithContext$message",
+        "message",
         ShapeType::String,
         2,
     );
@@ -270,11 +273,7 @@ impl InvalidExecutionWithContext {
             "InvalidExecutionWithContext",
         ),
         ShapeType::Structure,
-        &[
-            &Self::M_EXECUTION_ID,
-            &Self::M_ERROR_CODE,
-            &Self::M_ERROR_MESSAGE,
-        ],
+        &[&Self::M_EXECUTION_ID, &Self::M_ERROR_CODE, &Self::M_MESSAGE],
     );
 }
 
@@ -288,8 +287,8 @@ impl SerializableStruct for InvalidExecutionWithContext {
         if let Some(value) = self.error_code.as_ref() {
             s.write_string(&Self::M_ERROR_CODE, value.as_str())?;
         }
-        if let Some(value) = self.error_message.as_ref() {
-            s.write_string(&Self::M_ERROR_MESSAGE, value.as_str())?;
+        if let Some(value) = self.message.as_ref() {
+            s.write_string(&Self::M_MESSAGE, value.as_str())?;
         }
         Ok(())
     }
@@ -302,7 +301,7 @@ impl DeserializableStruct for InvalidExecutionWithContext {
             match member.member_index() {
                 Some(0) => entry.execution_id = Some(d.read_string(&Self::M_EXECUTION_ID)?),
                 Some(1) => entry.error_code = Some(d.read_string(&Self::M_ERROR_CODE)?),
-                Some(2) => entry.error_message = Some(d.read_string(&Self::M_ERROR_MESSAGE)?),
+                Some(2) => entry.message = Some(d.read_string(&Self::M_MESSAGE)?),
                 _ => {}
             }
             Ok(())

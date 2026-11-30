@@ -298,51 +298,53 @@ impl NamedRunCancellation {
     /// The entry the answer reports for a run this flow could not cancel, or `None` for a
     /// run whose cancellation started and so has nothing to report.
     ///
-    /// `errorCode` names the modelled error the same failure is reported as when a request
-    /// addresses the resource on its own — the run is not there
-    /// ([`EXECUTION_NOT_FOUND_CODE`]), or it is there in a status that cannot be cancelled
-    /// ([`EXECUTION_NOT_CANCELLABLE_CODE`]) — and `errorMessage` states it in one sentence:
-    /// fixed text plus the run id the request named and the status the store holds for it.
-    /// Built here, once, so the context a cancellation reports cannot be worded two ways.
+    /// `errorCode` names the ERROR CLASS the same failure belongs to, as a bare token — the
+    /// run is not there ([`EXECUTION_NOT_FOUND_CODE`]), or it is there in a status that
+    /// cannot be cancelled ([`EXECUTION_NOT_CANCELLABLE_CODE`]) — and `message` states it in
+    /// one sentence: fixed text plus the run id the request named and the status the store
+    /// holds for it. Built here, once, so the context a cancellation reports cannot be worded
+    /// two ways.
     pub fn to_invalid_execution(
         self,
         execution_id: &str,
     ) -> Option<crate::ops::types::InvalidExecutionWithContext> {
-        let (error_code, error_message) = match self {
+        let (error_code, message) = match self {
             Self::Started => return None,
             Self::NoSuchRun => (
                 EXECUTION_NOT_FOUND_CODE,
-                format!("No Flow Execution with execution id found: {execution_id}"),
+                no_record_for_execution(execution_id),
             ),
             Self::AlreadyFinished(status) => (
                 EXECUTION_NOT_CANCELLABLE_CODE,
-                format!(
-                    "Flow Execution {execution_id} is not in progress: {}",
-                    status.as_str()
-                ),
+                execution_not_in_progress(execution_id, status.as_str()),
             ),
         };
         Some(crate::ops::types::InvalidExecutionWithContext {
             execution_id: Some(execution_id.to_string()),
             error_code: Some(error_code.to_string()),
-            error_message: Some(error_message),
+            message: Some(message),
         })
     }
 }
 
-/// The error a cancellation names for a run it has no record of: the modelled shape this
-/// operation refuses a request that addresses a resource the account does not hold with
-/// (`smithy_query(query="operation", operation="CancelFlowExecutions")` lists
-/// `ResourceNotFoundException` among its errors), which a run id naming none of this flow's
-/// runs is.
-pub const EXECUTION_NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+/// The error class a cancellation names for a run it has no record of, as the bare token the
+/// per-run context carries.
+///
+/// The context an answer reports a refused run with names the error CLASS, not the modelled
+/// exception shape the same failure is raised as when a request addresses the resource on its
+/// own: the token is that class's name without the shape's `Exception` suffix — recorded
+/// behaviour, since neither the entry nor its members are in the published model. A run id
+/// naming none of this flow's runs is the resource-not-found class.
+pub const EXECUTION_NOT_FOUND_CODE: &str = "ResourceNotFound";
 
-/// The error a cancellation names for a run of this flow that had already finished: the
-/// modelled shape this service refuses a request that conflicts with the state a resource is
-/// in with (`smithy_query(query="shape", shape="ConflictException")` — "There was a conflict
-/// when processing the request"), which is what a run outside the window it can be cancelled
-/// in is.
-pub const EXECUTION_NOT_CANCELLABLE_CODE: &str = "ConflictException";
+/// The error class a cancellation names for a run of this flow that had already finished, as
+/// the bare token the per-run context carries.
+///
+/// Same rule as [`EXECUTION_NOT_FOUND_CODE`]: the class name with no `Exception` suffix. A
+/// run outside the window it can be cancelled in conflicts with the state the resource is in
+/// (`smithy_query(query="shape", shape="ConflictException")` — "There was a conflict when
+/// processing the request"), so it is the conflict class.
+pub const EXECUTION_NOT_CANCELLABLE_CODE: &str = "Conflict";
 
 /// What the clock owes a run when its span elapses: the status it ends in and the
 /// result it reports.

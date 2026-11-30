@@ -8,6 +8,11 @@
 //! — the flow a read cannot find and the flow a run cannot find are the same absence, and
 //! say so with the same sentence.
 //!
+//! The same goes for a reason an operation reports INSIDE a successful answer rather than
+//! raising — the per-run context a cancellation carries for a run it could not cancel
+//! ([`no_record_for_execution`], [`execution_not_in_progress`]): it is a sentence this
+//! service words for one class of failure, so it is stated here with the rest of them.
+//!
 //! Every sentence below is FIXED text plus the values the request and the store supply:
 //! the flow name a request named, never anything about one particular call.
 
@@ -54,6 +59,29 @@ pub fn no_such_flow(flow_name: &str) -> String {
 /// which is where a client parsing it out looks.
 pub fn no_flow_definition(flow_name: &str) -> String {
     format!("No Flow Definition with flow name found: {flow_name}")
+}
+
+/// The sentence a `CancelFlowExecutions` reports beside a run id the named flow has no run
+/// for, in the per-run context its answer carries
+/// ([`super::NamedRunCancellation::to_invalid_execution`]).
+///
+/// Fixed text plus the run id, taken verbatim from the request's `executionIds` and placed at
+/// the END of the sentence, after the colon, which is where a client parsing it out looks —
+/// the same way [`no_flow_definition`] states the flow name this operation looked for. It is
+/// not a refusal of the request: the id comes back inside a 200 answer.
+pub fn no_record_for_execution(execution_id: &str) -> String {
+    format!("No record found for ExecutionId: {execution_id}")
+}
+
+/// The sentence a `CancelFlowExecutions` reports beside a run of the named flow that had
+/// already reached a terminal status, so there was nothing left to cancel — a run is
+/// cancellable "only when the run is in progress"
+/// (`smithy_query(query="doc", shape="CancelFlowExecutions")`).
+///
+/// Fixed text plus the two variable parts: the run id the request named and the status the
+/// store holds for that run.
+pub fn execution_not_in_progress(execution_id: &str, execution_status: &str) -> String {
+    format!("Flow Execution {execution_id} is not in progress: {execution_status}")
 }
 
 /// The message of the `ValidationException` a `CancelFlowExecutions` is refused with when it

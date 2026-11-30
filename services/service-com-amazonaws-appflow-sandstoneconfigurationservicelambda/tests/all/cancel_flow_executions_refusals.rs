@@ -80,7 +80,7 @@ fn ids(answer: &Answer, member: &str) -> Vec<String> {
     reported
 }
 
-/// The context entries a served answer reported, as (errorCode, errorMessage) keyed by the
+/// The context entries a served answer reported, as (errorCode, message) keyed by the
 /// run id — the pairing is what the member is for, so it is read as a map.
 fn context_by_id(answer: &Answer) -> BTreeMap<String, (String, String)> {
     answer
@@ -92,7 +92,7 @@ fn context_by_id(answer: &Answer) -> BTreeMap<String, (String, String)> {
                 .filter_map(|entry| {
                     let id = entry.get("executionId").and_then(Value::as_str)?;
                     let code = entry.get("errorCode").and_then(Value::as_str)?;
-                    let message = entry.get("errorMessage").and_then(Value::as_str)?;
+                    let message = entry.get("message").and_then(Value::as_str)?;
                     Some((id.to_string(), (code.to_string(), message.to_string())))
                 })
                 .collect()
@@ -147,7 +147,7 @@ fn flow_definition(flow_name: &str) -> Value {
 fn no_such_run(execution_id: &str) -> (String, String) {
     (
         EXECUTION_NOT_FOUND_CODE.to_string(),
-        format!("No Flow Execution with execution id found: {execution_id}"),
+        format!("No record found for ExecutionId: {execution_id}"),
     )
 }
 
