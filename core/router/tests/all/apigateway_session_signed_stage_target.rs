@@ -37,7 +37,10 @@
 //! repeated here: `apigateway_iam_authenticated_invoke` pins WHICH credentials authenticate at
 //! all, `apigateway_iam_authorized_invoke` pins WHICH grant shapes the gate admits, and
 //! `apigateway_iam_authorization_debug_lifecycle` pins the whole debugging lifecycle over a
-//! Lambda-proxy integration reading DynamoDB.
+//! Lambda-proxy integration reading DynamoDB. The session minting, the signing of a written
+//! target and the reading of an answer below are `pub(crate)` so the suite that asks one
+//! RE-SIGNED request again ([`crate::apigateway_iam_invoke_decision_is_repeatable_and_live`])
+//! drives this same wire rather than keeping a second copy of it.
 //!
 //! Assembling the router costs stack, so it runs on an explicitly sized thread for the same
 //! reason `boot_serve.rs` does.
@@ -143,10 +146,15 @@ const LOOK: Duration = Duration::from_millis(100);
 const LOOKS: usize = 600;
 
 /// One answered request: its status, the error class it named, and its body.
-struct Answered {
-    status: u16,
-    error_type: Option<String>,
-    text: String,
+///
+/// `pub(crate)` with its readers, for the reason the module header gives: the sibling suite that
+/// asks one signed request AGAIN
+/// ([`crate::apigateway_iam_invoke_decision_is_repeatable_and_live`]) reads an answer of this
+/// plane through them rather than keeping a second reading of one.
+pub(crate) struct Answered {
+    pub(crate) status: u16,
+    pub(crate) error_type: Option<String>,
+    pub(crate) text: String,
 }
 
 impl Answered {
@@ -171,7 +179,10 @@ impl Answered {
 }
 
 /// Dispatch one request through the assembled router, as it arrives on the wire.
-async fn dispatch(router: &MultiServiceRouter, request: http::Request<Vec<u8>>) -> Answered {
+pub(crate) async fn dispatch(
+    router: &MultiServiceRouter,
+    request: http::Request<Vec<u8>>,
+) -> Answered {
     let (parts, body) = request.into_parts();
     let response = router
         .dispatch(http::Request::from_parts(parts, bytes::Bytes::from(body)))
@@ -287,16 +298,20 @@ fn account_trust_policy() -> String {
 }
 
 /// The credential of one assumed-role session, and the role it speaks for.
-struct Session {
-    role: String,
-    key_id: String,
+pub(crate) struct Session {
+    pub(crate) role: String,
+    pub(crate) key_id: String,
     secret: String,
     token: String,
 }
 
 /// Create a role under [`ROLE_PATH`] holding `grant` as its one inline document, assume it, and
 /// answer the session credential STS minted.
-async fn session(router: &MultiServiceRouter, role: &str, grant: Option<&str>) -> Session {
+pub(crate) async fn session(
+    router: &MultiServiceRouter,
+    role: &str,
+    grant: Option<&str>,
+) -> Session {
     let created = query(
         router,
         "iam",
@@ -341,7 +356,7 @@ async fn session(router: &MultiServiceRouter, role: &str, grant: Option<&str>) -
 }
 
 /// One identity-based document allowing `INVOKE_ACTION` on `resource`.
-fn allow(resource: &str) -> String {
+pub(crate) fn allow(resource: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{ "Effect": "Allow", "Action": INVOKE_ACTION, "Resource": resource }],
@@ -379,7 +394,11 @@ fn normalised(target: &str) -> String {
 
 /// The request one row sends: built over the target the client wrote, signed with `session` over
 /// the NORMALISED target, and sent with the written one.
-fn signed_request(session: &Session, host: &str, target: &str) -> http::Request<Vec<u8>> {
+pub(crate) fn signed_request(
+    session: &Session,
+    host: &str,
+    target: &str,
+) -> http::Request<Vec<u8>> {
     let built = http::Request::builder()
         .method("GET")
         .uri(format!("https://{host}{}", normalised(target)))

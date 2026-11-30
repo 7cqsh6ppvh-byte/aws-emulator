@@ -27,10 +27,12 @@
 //! Assembling the router costs stack, so it runs on an explicitly sized thread for the same
 //! reason `boot_serve.rs` does.
 //!
-//! The harness below is `pub(crate)` because the sibling suite that drives the OTHER half of
+//! The harness below is `pub(crate)` because the sibling suites that drive the OTHER halves of
 //! the same rule — WHICH ARNs a grant's `Resource` covers
-//! ([`crate::apigateway_invoke_grant_arn_matching`]) — vends its sessions and stands its api up
-//! through it, so the two suites cannot disagree about either.
+//! ([`crate::apigateway_invoke_grant_arn_matching`]), and whether the decision is the same for
+//! every repeat of one request and follows the documents live
+//! ([`crate::apigateway_iam_invoke_decision_is_repeatable_and_live`]) — vend their sessions and
+//! stand their apis up through it, so none of them can disagree about either.
 
 use std::sync::Arc;
 
@@ -71,10 +73,17 @@ const SERVED_BODY: &str = r#"{"served":"orders"}"#;
 /// The API Gateway version every awsQuery call to IAM carries.
 const IAM_VERSION: &str = "2010-05-08";
 
+/// The header a client reads the error class of a refused `execute-api` request out of,
+/// lowercased as HTTP header names compare.
+pub(crate) const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
+
 /// One request dispatched through the router, and what came back.
 pub(crate) struct Answer {
     pub(crate) status: u16,
     pub(crate) text: String,
+    /// The error class the answer named in [`ERROR_TYPE_HEADER`], where it carried one — what a
+    /// client branches on, as against the prose of the sentence.
+    pub(crate) error_type: Option<String>,
 }
 
 impl Answer {
@@ -120,8 +129,17 @@ pub(crate) async fn dispatch(
         .expect("the test request is well formed");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
+    let error_type = response
+        .headers()
+        .get(ERROR_TYPE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let text = String::from_utf8_lossy(&response.into_body()).to_string();
-    Answer { status, text }
+    Answer {
+        status,
+        text,
+        error_type,
+    }
 }
 
 /// The credential scope a signed SDK request carries, for `access_key_id`. The signature is
@@ -174,7 +192,15 @@ async fn identity(
 }
 
 /// One awsQuery call to IAM, which must succeed.
-async fn iam(router: &MultiServiceRouter, action: &str, parameters: &[(&str, &str)]) -> String {
+///
+/// `pub(crate)` for the reason the module header gives: a sibling suite writes and deletes the
+/// inline document of a role vended here between two invokes of one deployed method, and must
+/// reach IAM the one way this harness does.
+pub(crate) async fn iam(
+    router: &MultiServiceRouter,
+    action: &str,
+    parameters: &[(&str, &str)],
+) -> String {
     let authorization = credential_scope(ACCOUNT_KEY_ID, "iam");
     let mut form = format!("Action={action}&Version={IAM_VERSION}");
     for (name, value) in parameters {
@@ -284,6 +310,16 @@ pub(crate) fn policy_document(effect: &str, action: &str, resource: &str) -> Str
     )
 }
 
+/// The role [`vended_session`] creates for the pool named `name`, which is what a caller that
+/// rewrites that role's documents between two invokes names.
+pub(crate) fn vended_role_name(name: &str) -> String {
+    format!("{name}-role")
+}
+
+/// The name the one inline document [`vended_session`] attaches is written under, and so the
+/// name a later delete of it names.
+pub(crate) const INLINE_POLICY_NAME: &str = "invoke";
+
 /// Vend a session of a fresh role of a fresh identity pool, the way a client reaches it:
 /// `iam:CreateRole`, `cognito-identity:SetIdentityPoolRoles`, then the unsigned `GetId` and
 /// `GetCredentialsForIdentity` a browser client sends. Answers the session's access key id.
@@ -304,7 +340,7 @@ pub(crate) async fn vended_session(
     .await;
     let pool_id = as_str("CreateIdentityPool", &pool, "IdentityPoolId");
 
-    let role_name = format!("{name}-role");
+    let role_name = vended_role_name(name);
     let created = iam(
         router,
         "CreateRole",
@@ -321,7 +357,7 @@ pub(crate) async fn vended_session(
             "PutRolePolicy",
             &[
                 ("RoleName", &role_name),
-                ("PolicyName", "invoke"),
+                ("PolicyName", INLINE_POLICY_NAME),
                 ("PolicyDocument", &document),
             ],
         )

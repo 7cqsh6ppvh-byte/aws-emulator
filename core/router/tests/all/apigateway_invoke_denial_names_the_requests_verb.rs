@@ -31,7 +31,10 @@
 //! verb the ARN itself names — over five verbs of one `ANY` method, a method put on its own
 //! verb beside them, and the three grant spellings of a verb (its own, `ANY`, a wildcard).
 //! Its harness is that first suite's, so the three cannot disagree about how a session is
-//! vended or an api stood up.
+//! vended or an api stood up. The ARN and sentence readers below are `pub(crate)` for the same
+//! reason, so the suite that asserts the decision over REPEATS of one request
+//! ([`crate::apigateway_iam_invoke_decision_is_repeatable_and_live`]) spells a method ARN and
+//! its refusal the one way.
 //!
 //! Assembling the router costs stack, so it runs on an explicitly sized thread for the same
 //! reason the sibling suites do.
@@ -48,12 +51,12 @@ use crate::apigateway_iam_authorized_invoke::{
 };
 
 /// The stage the api is deployed to.
-const STAGE: &str = "beta";
+pub(crate) const STAGE: &str = "beta";
 
 /// The literal collection, and the PATH PARAMETER under it carrying the one method every verb
 /// of this suite is served by: the `ANY` catch-all.
-const COLLECTION: &str = "data-agreements";
-const ITEM_TEMPLATE: &str = "{agreementId}";
+pub(crate) const COLLECTION: &str = "data-agreements";
+pub(crate) const ITEM_TEMPLATE: &str = "{agreementId}";
 
 /// Two sibling values of that parameter: distinct resources of ONE deployed method.
 const ITEM: &str = "dua-benchmark-001";
@@ -74,7 +77,7 @@ const SERVED_VERBS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
 
 /// The body the `MOCK` integration behind every method answers an admitted request with — what
 /// proves the request reached the integration, so a refusal must never carry it.
-const SERVED_BODY: &str = r#"{"served":"agreement"}"#;
+pub(crate) const SERVED_BODY: &str = r#"{"served":"agreement"}"#;
 
 /// The account every ARN of this emulator names.
 const ACCOUNT: &str = ::engine::EMULATOR_ACCOUNT_ID;
@@ -114,12 +117,16 @@ struct Row {
 
 /// The method ARN of `verb` on the path `within` names inside [`STAGE`] of `api`: the resource
 /// a statement names such a call by, and the one a decision about it is taken about.
-fn method_arn(api: &str, verb: &str, within: &str) -> String {
+///
+/// `pub(crate)` for the sibling suite that asserts the same reading over REPEATS of one request
+/// ([`crate::apigateway_iam_invoke_decision_is_repeatable_and_live`]), so the two cannot drift
+/// on how a method ARN is spelled.
+pub(crate) fn method_arn(api: &str, verb: &str, within: &str) -> String {
     format!("arn:aws:execute-api:{REGION}:{ACCOUNT}:{api}/{STAGE}/{verb}/{within}")
 }
 
 /// The same resource as a refusal REPORTS it, with the account masked down to its last digits.
-fn reported_resource(api: &str, verb: &str, within: &str) -> String {
+pub(crate) fn reported_resource(api: &str, verb: &str, within: &str) -> String {
     let masked = format!(
         "{mask}{tail}",
         mask = "*".repeat(ACCOUNT.len().saturating_sub(UNMASKED_ACCOUNT_DIGITS)),
@@ -130,7 +137,7 @@ fn reported_resource(api: &str, verb: &str, within: &str) -> String {
 
 /// The whole sentence an invoke nothing allows is refused with: who was refused, the action,
 /// the resource, and the clause naming the document class that withheld the grant.
-fn implicit_deny_sentence(principal: &str, reported: &str) -> String {
+pub(crate) fn implicit_deny_sentence(principal: &str, reported: &str) -> String {
     format!(
         "User: {principal} is not authorized to perform: {INVOKE_ACTION} on resource: \
          {reported} because no identity-based policy allows the {INVOKE_ACTION} action"
@@ -139,7 +146,7 @@ fn implicit_deny_sentence(principal: &str, reported: &str) -> String {
 
 /// The `Arn` `sts:GetCallerIdentity` answers for `access_key_id`: the principal that
 /// credential speaks for, and so the one a refusal of a request signed with it must blame.
-async fn caller_arn(router: &MultiServiceRouter, access_key_id: &str) -> String {
+pub(crate) async fn caller_arn(router: &MultiServiceRouter, access_key_id: &str) -> String {
     let authorization = credential_scope(access_key_id, "sts");
     let answer = dispatch(
         router,
@@ -173,7 +180,12 @@ async fn caller_arn(router: &MultiServiceRouter, access_key_id: &str) -> String 
 
 /// Put one `AWS_IAM` method on `resource_id` under `verb`, answered by a `MOCK` integration
 /// that serves [`SERVED_BODY`].
-async fn mock_method(router: &MultiServiceRouter, api: &str, resource_id: &str, verb: &str) {
+pub(crate) async fn mock_method(
+    router: &MultiServiceRouter,
+    api: &str,
+    resource_id: &str,
+    verb: &str,
+) {
     let method = format!("/restapis/{api}/resources/{resource_id}/methods/{verb}");
     control_plane(
         router,
@@ -214,7 +226,7 @@ async fn mock_method(router: &MultiServiceRouter, api: &str, resource_id: &str, 
 }
 
 /// One resource under `parent` of `api` carrying `path_part`; answers its id.
-async fn resource_under(
+pub(crate) async fn resource_under(
     router: &MultiServiceRouter,
     api: &str,
     parent: &str,

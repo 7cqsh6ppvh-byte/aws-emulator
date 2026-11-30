@@ -7,6 +7,38 @@ Issue-Commit: 70eb2a3dfdc5763d75751d1a0ee4a95a331f97e0
 
 # apigateway__dynamodb__iam__lambda: the IAM-authorization debugging lifecycle reaches no verdict — the signed GET on an AWS_IAM REST method never settles on the 403 AccessDeniedException, so the check is cut off at the harness budget (1 cause)
 
+> _Resolution: the cause as REPORTED — the hypothesis that "AWS_IAM authorization is not
+> applied on the deployed REST stage at all, so the restricted role's GET is answered by the
+> integration (a non-403) and the predicate never holds" — is not present at this commit. The
+> signed GET of a role whose only `execute-api:Invoke` grant names another verb settles on
+> `403` with `x-amzn-ErrorType: AccessDeniedException` and the sentence `User:
+> <session-arn> is not authorized to perform: execute-api:Invoke on resource: <method-arn>
+> because no identity-based policy allows the execute-api:Invoke action`, and a correctly
+> scoped role is served the integration's own 200 through the same URL — including the
+> spelling with an empty segment after the stage, which selects the same
+> `/data-agreements/{agreementId}` method and is judged about the same method ARN. The two
+> properties this check's bounded waits rest on, and which no neighbouring suite drove, are now
+> pinned by `core/router/tests/all/`
+> `apigateway_iam_invoke_decision_is_repeatable_and_live.rs`: one identical request asked again
+> is answered identically (same status, same error class, same body — so a refusal a client
+> probes for twice in a row stays that refusal and an admitted invoke is served its integration
+> again), and the decision follows the documents LIVE, so a grant written after a refusal
+> admits the very next request by the same credential, deleting it refuses the one after that,
+> and a role created only after the refusal is served on its first request. Both tests settle in
+> 0.4 s. What remains of the recorded failure is the harness's own WALL CLOCK, as the two earlier
+> reports of this same replay key found
+> (`20261110T155738Z-apigateway-dynamodb-iam-lambda-the-rest-api-iam.md` and
+> `20261121T070203Z-apigateway-dynamodb-iam-lambda-the-iam-authorization-lifecycle-on-a-deployed-rest.md`):
+> of the 60 s cap, some 40 s go to the check's own client-side waiters — `table_exists` and
+> `table_not_exists` look again only every 20 s, around a created and a deleted table's
+> `CREATING`/`DELETING` spans that the project's own transition rule requires to be non-zero —
+> before the `_await` helper's own 1-3 s probe intervals and the two consecutive matching answers
+> it wants per leg, and the replay's own frame for this key (`_reap_log_group` … `return`) is in
+> the teardown, past every graded leg. The report states no AWS-published latency for any step,
+> so no AWS rule shortens it, and nothing on the emulator's side is left to shorten: the whole
+> lifecycle, teardown included, settles in 10.1 s against the assembled emulator
+> (`core/router/tests/all/apigateway_iam_authorization_debug_lifecycle.rs`)._
+
 > _Note: this issue was identified against the code base at commit `70eb2a3dfdc5763d75751d1a0ee4a95a331f97e0`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
