@@ -359,20 +359,6 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     ))
 }
 
-/// The principal ARN a refusal of THIS request names: the identity the credentials it
-/// presented speak for, as `sts:GetCallerIdentity` reports it.
-///
-/// The same reading [`refusal`] blames, exposed so a refusal decided from the request's own
-/// resource field (a resource ARN naming another account, which no document of this account
-/// can grant over) names the caller the same way a policy decision does.
-#[must_use]
-pub fn caller_arn<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-) -> String {
-    caller(engine, ctx).arn
-}
-
 /// The principal a request speaks for, and everything the decision is made from.
 #[derive(Debug, Clone, Default)]
 struct Caller {

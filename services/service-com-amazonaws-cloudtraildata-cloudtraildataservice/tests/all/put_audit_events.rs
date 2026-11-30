@@ -1005,9 +1005,10 @@ async fn repeated_event_ids_fail_the_whole_request() {
 
 /// Ownership and the channel's external id: a channel whose resource policy includes an
 /// external id requires the request to carry exactly that value, and a channel in
-/// another account is not the caller's to ingest into — which authorization decides on
-/// the ARN, before the registration is read at all (the table spanning that rule lives
-/// in `tests/all/channel_arn_refusals.rs`).
+/// another account is not the caller's to ingest into — which is the error this service's
+/// model declares for an ownership mismatch, decided on the ARN's own account segment
+/// before the registration is read at all (the table spanning that rule lives in
+/// `tests/all/channel_arn_refusals.rs`).
 #[tokio::test]
 async fn ownership_and_external_id_decide_permission() {
     let harness = Harness::new();
@@ -1022,8 +1023,8 @@ async fn ownership_and_external_id_decide_permission() {
             .requiring_external_id("secret-123"),
     );
 
-    // A channel owned by another account. Naming it by ARN is refused by authorization,
-    // ahead of everything this service knows about the registration.
+    // A channel owned by another account. Naming it by ARN is refused on the ARN's own
+    // account segment, ahead of everything this service knows about the registration.
     let foreign =
         "arn:aws:cloudtrail:us-east-1:111122223333:channel/25364758-697a-4b8c-8d9e-0f1021324354"
             .to_string();
@@ -1064,15 +1065,15 @@ async fn ownership_and_external_id_decide_permission() {
             "a channel in another account",
             &foreign,
             None,
-            403,
-            "AccessDeniedException",
+            400,
+            "ChannelInsufficientPermission",
         ),
         (
             "a channel in another account, external id sent",
             &foreign,
             Some("secret-123"),
-            403,
-            "AccessDeniedException",
+            400,
+            "ChannelInsufficientPermission",
         ),
     ];
 

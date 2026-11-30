@@ -7,8 +7,10 @@
 //! calling principal's identity-based IAM policies by the gate in FRONT of this operation
 //! (see [`crate::service::authorization`]) before anything of the request is read, the
 //! channel is then resolved from `channelArn`
-//! (full ARN or ARN suffix), a channel ARN naming another account is
-//! denied before the channel is looked up, the caller's account and the channel's
+//! (full ARN or ARN suffix), a channel the caller's account does not own is refused as
+//! insufficient permission on the channel — read off the ARN's own account segment before
+//! the channel is looked up, or off the registration's owner for a reference that named no
+//! account — and the channel's
 //! external-id requirement (stated by the channel's resource policy, which the
 //! CloudTrail control plane's `PutResourcePolicy` / `DeleteResourcePolicy` carry into
 //! this service's registry) are checked, the batch is rejected as a whole when it asks to
@@ -24,9 +26,10 @@
 //! Each refusal states the message the service words for its class: the sentence the
 //! model documents for the error shape, which carries no caller value where that wording
 //! leaves no slot for one (`InvalidChannelARN`) and names the channel the request asked
-//! about where it does (`ChannelNotFound`). An authorization denial is built from the
-//! request too: it names the principal, the action and the resource ARN, and carries
-//! neither `successful` nor `failed`.
+//! about where it does (`ChannelNotFound`). A refusal this service's model declares a
+//! shape for travels as that shape, under the status the model gives it; the
+//! identity-based denial the gate in front of this operation takes is the only answer here
+//! that does not, and it carries neither `successful` nor `failed`.
 //!
 //! The channel's ingest log is the emulator's own record of what it accepted, bounded by
 //! the retention limits in [`crate::state`] (oldest evicted first) so repeated calls
@@ -226,26 +229,25 @@ pub(crate) const CHANNEL_ARN_MEMBER: &str = "channelArn";
 /// from.
 pub(crate) const OPERATION_NAME: &str = "PutAuditEvents";
 
-/// The IAM action this operation is authorized under, as a policy and a denial spell one:
-/// this service's action namespace and the operation's own name, composed by
-/// [`crate::service::authorization::action_for`] so the namespace has one source of truth.
-fn put_audit_events_action() -> String {
-    crate::service::authorization::action_for(OPERATION_NAME)
-}
+/// The error code the wire carries for a channel the caller's account does not own: the
+/// shape this service's model declares for that fault, named beside the handler so the
+/// access record and the answer cannot disagree about it.
+pub const CHANNEL_INSUFFICIENT_PERMISSION_CODE: &str = "ChannelInsufficientPermission";
 
-/// The denial for a call whose resource field names an account no document of this account
-/// can grant over: who it spoke for, what it asked to do, and which resource it named —
-/// built from the request, and saying nothing about whether that resource exists.
+/// The refusal of a channel the caller's account does not own, as the model declares it:
+/// `ChannelInsufficientPermission` (HTTP 400) carrying the sentence the model documents
+/// for the shape.
 ///
-/// The principal is the identity the presented credentials speak for
-/// ([`crate::service::authorization::caller_arn`]), so this refusal and the policy decision
-/// ahead of it blame the same caller.
-fn not_authorized_message(principal: &str, resource: &str) -> String {
-    ::service_common::iam_authorization::not_authorized_by_resource_policy(
-        principal,
-        &put_audit_events_action(),
-        resource,
-    )
+/// The ONE place that fault is answered, reached from both ways a request can name a
+/// channel — the account segment of a full ARN and the owner of the registration a bare
+/// id resolves to — so one fault cannot reach callers as two error classes. The sentence
+/// has no slot for a caller value, so it discloses nothing about what the registry holds
+/// and can be stated before the channel is looked up.
+fn channel_not_owned() -> PutAuditEventsError {
+    PutAuditEventsErrorModeled::ChannelInsufficientPermission(ChannelInsufficientPermission {
+        message: Some(CHANNEL_NOT_OWNED_MESSAGE.to_string()),
+    })
+    .into()
 }
 
 /// The base64-SHA256 checksum of `event_data`, which is what
@@ -664,27 +666,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A channel ARN whose account segment is another account's is covered by no
-        // document of THIS account, so the call is denied on the request's own resource
-        // field, with no policy evaluation to make: that is a fact about the reference
-        // rather than about the caller's grants. Taken BEFORE the channel is looked up, so
-        // the answer is the same whether or not such a channel is registered here — a
-        // denial that reported "not found" instead would tell another account's caller
-        // which of its channels exist.
+        // A channel ARN whose account segment is another account's names a channel this
+        // caller's account does not own, which is exactly the fault the model declares
+        // `ChannelInsufficientPermission` for ("The caller's account ID must be the same as
+        // the channel owner's account ID."), so that modelled error is the answer rather
+        // than a code this service's model does not declare. Taken BEFORE the channel is
+        // looked up, so the answer is the same whether or not such a channel is registered
+        // here — a refusal that reported "not found" instead would tell another account's
+        // caller which of its channels exist — and its sentence carries no caller value, so
+        // stating it that early discloses nothing either.
         if let crate::state::ChannelRef::Arn(arn) = &channel_ref {
             if arn.account_id != ::engine::emulator_account_id() {
                 record_access(
                     ctx,
                     &input.channel_arn,
-                    crate::scaffolded::ACCESS_DENIED_CODE,
+                    CHANNEL_INSUFFICIENT_PERMISSION_CODE,
                     "the channel ARN names another account",
                 );
-                return Err(crate::scaffolded::Scaffolded::access_denied(
-                    not_authorized_message(
-                        &crate::service::authorization::caller_arn(&*self.engine, ctx),
-                        &arn.arn,
-                    ),
-                ));
+                return Err(channel_not_owned());
             }
         }
 
@@ -709,23 +708,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Ownership, for a reference that carried no account of its own: `channelArn` is
         // documented as "The ARN or ID (the ARN suffix) of a channel", and the bare-id
-        // form names no account for the authorization gate above to judge, so a
-        // registration owned by another account is refused here on what the store holds.
+        // form names no account to read the fault off, so a registration owned by another
+        // account is refused here on what the store holds — under the same modelled error
+        // the ARN form is refused with above.
         if channel.owner_account_id != ::engine::emulator_account_id() {
             record_access(
                 ctx,
                 &input.channel_arn,
-                "ChannelInsufficientPermission",
+                CHANNEL_INSUFFICIENT_PERMISSION_CODE,
                 "the channel is owned by another account",
             );
-            return Err(
-                PutAuditEventsErrorModeled::ChannelInsufficientPermission(
-                    ChannelInsufficientPermission {
-                        message: Some(CHANNEL_NOT_OWNED_MESSAGE.to_string()),
-                    },
-                )
-                .into(),
-            );
+            return Err(channel_not_owned());
         }
 
         // `externalId` is "conditionally required when the channel's resource policy
@@ -735,7 +728,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record_access(
                 ctx,
                 &input.channel_arn,
-                "ChannelInsufficientPermission",
+                CHANNEL_INSUFFICIENT_PERMISSION_CODE,
                 "externalId is absent or does not match the channel's resource policy",
             );
             return Err(

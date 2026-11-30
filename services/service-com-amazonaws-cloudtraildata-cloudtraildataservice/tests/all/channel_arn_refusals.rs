@@ -3,9 +3,10 @@
 //! How `PutAuditEvents` refuses a call it cannot serve, driven over HTTP through the
 //! same `MultiServiceRouter` the emulator serves with.
 //!
-//! Four rules, each asserted over a TABLE whose rows differ along what the rule
+//! Five rules, each asserted over a TABLE whose rows differ along what the rule
 //! generalises over — the form of the channel reference, the account it names, whether
-//! the channel it names is registered here, and what else the same request got wrong:
+//! the channel it names is registered here, the fault class the request carries, and what
+//! else the same request got wrong:
 //!
 //! 1. A refusal states the message AWS words for its class: the sentence the model
 //!    documents, with nothing interpolated where that wording leaves no slot for a
@@ -13,13 +14,17 @@
 //! 2. A channel reference outside the modelled `@pattern` of `ChannelArn` is refused by
 //!    the SERVICE, under the error its model declares for that fault, rather than by the
 //!    generic constraint walk under a code this service's model does not contain.
-//! 3. A channel ARN in another account is refused by authorization, with HTTP 403 and
-//!    the common `AccessDeniedException` code, before the channel is looked up — so the
+//! 3. A channel the caller's account does not own is refused under the error this
+//!    service's model declares for that fault — HTTP 400 `ChannelInsufficientPermission`
+//!    with the sentence the model documents — before the channel is looked up, so the
 //!    answer is the same whether or not such a channel is registered here.
 //! 4. Both ways this service can state a refusal found before its handler ran — the
 //!    wrapper that serves the operation, and the service's own refusal seam — take ONE
 //!    decision about a channel reference, so the same violation set is answered the same
 //!    way whichever of them answers it.
+//! 5. Every fault this operation's model declares a shape for is answered under THAT
+//!    shape — its code, its modelled status and its `message` member — so a generated
+//!    client, which has a handler for those shapes and for nothing else, can read it.
 //!
 //! The client is this crate's one test harness, reached from the suite that owns it.
 
@@ -45,8 +50,16 @@ fn channel_not_found(reference: &str) -> String {
 const DUPLICATED_AUDIT_EVENT_ID: &str =
     "Two or more entries in the request have the same event ID.";
 
-/// The error code the authorization layer names, and the status it answers with.
-const ACCESS_DENIED: (u16, &str) = (403, "AccessDeniedException");
+/// The status and the error code the model declares for a channel the caller's account
+/// does not own (`smithy_query(query="operation", operation="PutAuditEvents")`:
+/// `ChannelInsufficientPermission`, `httpError` 400).
+const CHANNEL_INSUFFICIENT_PERMISSION: (u16, &str) = (400, "ChannelInsufficientPermission");
+
+/// The sentence `ChannelInsufficientPermission` carries for that fault, as the model
+/// documents the shape (`smithy_query(query="shape",
+/// shape="ChannelInsufficientPermission")`).
+const CHANNEL_NOT_OWNED: &str =
+    "The caller's account ID must be the same as the channel owner's account ID.";
 
 /// A JSON audit event that passes per-event validation, so nothing but the channel
 /// reference decides these calls: the one payload carrying the content CloudTrail's open
@@ -63,19 +76,6 @@ pub fn message_of(reply: &Reply) -> String {
         }
     }
     String::new()
-}
-
-/// The denial AWS words for a call no policy allows: who the request spoke for, the
-/// action it asked for, and the resource it named. The principal is the one identity this
-/// emulator publishes (what `sts:GetCallerIdentity` answers with), and the resource is
-/// the ARN from the request — nothing here is a literal from a recording.
-fn denial(resource: &str) -> String {
-    format!(
-        "User: {} is not authorized to perform: cloudtrail-data:PutAuditEvents on \
-         resource: {resource} because no resource-based policy allows the \
-         cloudtrail-data:PutAuditEvents action",
-        engine::emulator_arn("iam", "", "user/emulator")
-    )
 }
 
 /// One refusal to assert.
@@ -299,14 +299,15 @@ async fn a_channel_reference_outside_the_modelled_pattern_is_the_services_own_re
     }
 }
 
-/// A channel ARN in another account is refused by AUTHORIZATION — HTTP 403,
-/// `AccessDeniedException`, and a `Message` naming the principal, the action and the
-/// resource — taken before the channel is resolved, so the answer cannot report whether
-/// that channel exists. Spans several foreign accounts and regions, a channel registered
-/// here under a foreign ARN and one that is not, with the caller's own account as the
-/// control.
+/// A channel the caller's account does not own is refused under the error this service's
+/// model declares for that fault — HTTP 400 `ChannelInsufficientPermission` with the
+/// sentence the model documents — and never under a code this model does not declare. The
+/// refusal is taken before the channel is resolved, and its sentence has no slot for a
+/// caller value, so the answer cannot report whether that channel exists. Spans several
+/// foreign accounts and regions, a channel registered here under a foreign ARN and one
+/// that is not, with the caller's own account as the control.
 #[tokio::test]
-async fn a_channel_arn_in_another_account_is_denied_without_disclosing_existence() {
+async fn a_channel_another_account_owns_is_the_modelled_insufficient_permission() {
     let harness = Harness::new();
 
     // (case name, account, region, channel id, registered in this emulator?)
@@ -341,7 +342,7 @@ async fn a_channel_arn_in_another_account_is_denied_without_disclosing_existence
         ),
     ];
 
-    let mut redacted_bodies: Vec<(&str, String)> = Vec::new();
+    let mut bodies: Vec<(&str, String)> = Vec::new();
     for (case, account, region, channel_id, registered) in &rows {
         let arn = format!("arn:aws:cloudtrail:{region}:{account}:channel/{channel_id}");
         if *registered {
@@ -350,48 +351,69 @@ async fn a_channel_arn_in_another_account_is_denied_without_disclosing_existence
         let reply = harness.put(&arn, None, &[ev("evt-1", GOOD_EVENT)]).await;
         assert_eq!(
             (reply.status, reply.error_code().as_str()),
-            ACCESS_DENIED,
-            "case {case:?}: expected {ACCESS_DENIED:?}, got {} with body {}",
+            CHANNEL_INSUFFICIENT_PERMISSION,
+            "case {case:?}: expected {CHANNEL_INSUFFICIENT_PERMISSION:?}, got {} with \
+             body {}",
             reply.status,
             reply.body
         );
         let stated = message_of(&reply);
         assert_eq!(
-            stated,
-            denial(&arn),
-            "case {case:?}: expected the denial naming the principal, the action and the \
-             resource, got {stated:?}"
+            stated, CHANNEL_NOT_OWNED,
+            "case {case:?}: expected the documented sentence {CHANNEL_NOT_OWNED:?}, got \
+             {stated:?}"
         );
+        // The sentence leaves no slot for a caller value, so nothing the request carried
+        // reaches it — neither the reference nor the account it named.
+        for echoed in [arn.as_str(), account, channel_id] {
+            assert!(
+                !stated.contains(echoed),
+                "case {case:?}: the message must not echo {echoed:?}, got {stated:?}"
+            );
+        }
         assert!(
             harness.ingest_log(&arn).is_empty(),
-            "case {case:?}: a denied call must persist nothing, got {:?}",
+            "case {case:?}: a refused call must persist nothing, got {:?}",
             harness.ingest_log(&arn)
         );
-        // The denial is the same answer whichever channel the ARN names, so collect it
-        // with the one request-derived value removed and compare the set below.
-        redacted_bodies.push((case, reply.body.to_string().replace(&arn, "<resource>")));
+        // The refusal is the same answer whichever channel the ARN names and whether or
+        // not this emulator holds it, so collect the bodies and compare the set below.
+        bodies.push((case, reply.body.to_string()));
     }
 
-    let (first_case, first) = &redacted_bodies[0];
-    for (case, body) in &redacted_bodies[1..] {
+    let (first_case, first) = &bodies[0];
+    for (case, body) in &bodies[1..] {
         assert_eq!(
             body, first,
-            "case {case:?}: the denial must not differ from case {first_case:?} by \
-             anything but the resource it names, got {body}"
+            "case {case:?}: the refusal must not differ from case {first_case:?} at all, \
+             got {body}"
         );
     }
 
     // The control: the SAME call in the caller's own account is served by the service,
-    // which does report that it holds no such channel.
+    // which does report that it holds no such channel — so the two 400s are told apart by
+    // their codes, and the ownership refusal is keyed on the account the ARN names.
     let own = channel_arn("55555555-6666-7777-8888-999999999999");
     let reply = harness.put(&own, None, &[ev("evt-1", GOOD_EVENT)]).await;
     assert_eq!(
         (reply.status, reply.error_code()),
         (400, "ChannelNotFound".to_string()),
-        "case \"the caller's own account\": the gate is keyed on the account the ARN \
+        "case \"the caller's own account\": the refusal is keyed on the account the ARN \
          names, got {} with body {}",
         reply.status,
         reply.body
+    );
+
+    // And a channel the caller's account DOES own, registered here, is served: the
+    // ownership refusal covers only an account that is not the caller's.
+    let held = channel_arn("66666666-7777-8888-9999-aaaaaaaaaaaa");
+    harness.register(Channel::from_arn(&held, "Custom").expect("a channel ARN"));
+    let reply = harness.put(&held, None, &[ev("evt-1", GOOD_EVENT)]).await;
+    assert_eq!(
+        reply.status, 200,
+        "case \"a channel the caller's account owns\": expected HTTP 200, got {} with \
+         body {}",
+        reply.status, reply.body
     );
 }
 
@@ -646,6 +668,178 @@ async fn one_decision_answers_a_channel_reference_fault_on_both_refusal_paths() 
             stated, row.answer,
             "case {case:?}: the seam must take the same decision the wrapper takes, got \
              {answered:?}"
+        );
+    }
+}
+
+/// The error codes this operation's model declares, which are the only codes a fault it
+/// models may reach a caller under: the shapes bound to the operation
+/// (`smithy_query(query="operation", operation="PutAuditEvents")` — its `errors` are
+/// `ChannelInsufficientPermission`, `ChannelNotFound`, `ChannelUnsupportedSchema`,
+/// `DuplicatedAuditEventId`, `InvalidChannelARN` and `UnsupportedOperationException`, and
+/// the same six are this service's `common_errors`). A generated client has a handler for
+/// these and for nothing else.
+const MODELLED_ERROR_CODES: &[&str] = &[
+    "ChannelInsufficientPermission",
+    "ChannelNotFound",
+    "ChannelUnsupportedSchema",
+    "DuplicatedAuditEventId",
+    "InvalidChannelARN",
+    "UnsupportedOperationException",
+];
+
+/// The status every one of those shapes is modelled with (`httpError` 400 on each, from
+/// the same query), so a fault the model declares is answered with 400 whichever shape it
+/// is.
+const MODELLED_ERROR_STATUS: u16 = 400;
+
+/// One fault the model declares a shape for.
+struct ModelledFault {
+    case: &'static str,
+    /// The channel reference the request carries.
+    channel: String,
+    /// A channel to register before the call, with the external id its resource policy
+    /// requires when it has one.
+    register: Option<(String, Option<&'static str>)>,
+    external_id: Option<&'static str>,
+    events: Vec<Ev>,
+    code: &'static str,
+}
+
+/// A fault this operation's model declares an error shape for is answered under THAT
+/// shape — its own code and the HTTP 400 the model gives it — never under a code the model
+/// does not declare, and the answer carries the shape's `message` member.
+///
+/// The rows span the fault CLASSES the model declares a shape for, and the spellings each
+/// class arrives in: a reference the member's expression rejects and one that passes it
+/// but names no channel, a channel this emulator does not hold, a channel whose owner is
+/// not the caller's account (registered here and not), a channel whose resource policy
+/// requires an external id the request does not carry, a batch repeating an event id and
+/// an event declaring no schema. One fault class per row, so a class answered under a code
+/// the model does not declare — or under the wrong status — fails on its own row.
+#[tokio::test]
+async fn a_fault_the_model_declares_is_answered_under_the_shape_it_declares() {
+    let harness = Harness::new();
+
+    let held = channel_arn("7d8e9f01-1223-4344-8556-677889900aab");
+    let guarded = channel_arn("8e9f0112-2334-4455-8667-78899a00bbcc");
+    let foreign_held =
+        "arn:aws:cloudtrail:us-east-1:222233334444:channel/9f011223-3445-4566-8778-899aab00ccdd"
+            .to_string();
+    let foreign_unheld =
+        "arn:aws:cloudtrail:eu-west-3:555566667777:channel/01122334-4556-4677-8889-9aabbc00ddee"
+            .to_string();
+    // An `eventData` payload that declares no audit event schema: the base payload with
+    // its `version` member removed.
+    let no_schema = crate::put_audit_events::audit_event_with(serde_json::json!({
+        "version": serde_json::Value::Null
+    }));
+
+    let rows: Vec<ModelledFault> = vec![
+        ModelledFault {
+            case: "a reference outside the member's modelled expression",
+            channel: "no-arn-at-all".to_string(),
+            register: None,
+            external_id: None,
+            events: vec![ev("evt-1", GOOD_EVENT)],
+            code: "InvalidChannelARN",
+        },
+        ModelledFault {
+            case: "an arn: value that names no channel",
+            channel: "arn:aws:s3:::a-bucket-name".to_string(),
+            register: None,
+            external_id: None,
+            events: vec![ev("evt-1", GOOD_EVENT)],
+            code: "InvalidChannelARN",
+        },
+        ModelledFault {
+            case: "a channel ARN this emulator does not hold",
+            channel: channel_arn("1223344a-5566-4778-8899-aabbccddeeff"),
+            register: None,
+            external_id: None,
+            events: vec![ev("evt-1", GOOD_EVENT)],
+            code: "ChannelNotFound",
+        },
+        ModelledFault {
+            case: "a channel another account owns, registered here",
+            channel: foreign_held.clone(),
+            register: Some((foreign_held.clone(), None)),
+            external_id: None,
+            events: vec![ev("evt-1", GOOD_EVENT)],
+            code: "ChannelInsufficientPermission",
+        },
+        ModelledFault {
+            case: "a channel another account owns, not registered here",
+            channel: foreign_unheld,
+            register: None,
+            external_id: None,
+            events: vec![ev("evt-1", GOOD_EVENT)],
+            code: "ChannelInsufficientPermission",
+        },
+        ModelledFault {
+            case: "a channel whose policy requires an external id the request omits",
+            channel: guarded.clone(),
+            register: Some((guarded.clone(), Some("a-passphrase"))),
+            external_id: None,
+            events: vec![ev("evt-1", GOOD_EVENT)],
+            code: "ChannelInsufficientPermission",
+        },
+        ModelledFault {
+            case: "a batch repeating an event id",
+            channel: held.clone(),
+            register: Some((held.clone(), None)),
+            external_id: None,
+            events: vec![ev("evt-1", GOOD_EVENT), ev("evt-1", GOOD_EVENT)],
+            code: "DuplicatedAuditEventId",
+        },
+        ModelledFault {
+            case: "an event whose payload declares no audit event schema",
+            channel: held.clone(),
+            register: Some((held.clone(), None)),
+            external_id: None,
+            events: vec![ev("evt-1", no_schema.as_str())],
+            code: "ChannelUnsupportedSchema",
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        if let Some((arn, external_id)) = &row.register {
+            let channel = Channel::from_arn(arn, "Custom").expect("a channel ARN");
+            harness.register(match external_id {
+                Some(required) => channel.requiring_external_id(*required),
+                None => channel,
+            });
+        }
+        let reply = harness.put(&row.channel, row.external_id, &row.events).await;
+        assert!(
+            MODELLED_ERROR_CODES.contains(&reply.error_code().as_str()),
+            "case {case:?}: a fault this model declares must be answered under one of \
+             {MODELLED_ERROR_CODES:?}, got body {}",
+            reply.body
+        );
+        assert_eq!(
+            (reply.status, reply.error_code().as_str()),
+            (MODELLED_ERROR_STATUS, row.code),
+            "case {case:?}: expected the modelled ({MODELLED_ERROR_STATUS}, {:?}), got {} \
+             with body {}",
+            row.code,
+            reply.status,
+            reply.body
+        );
+        // The modelled shapes spell their prose member `message`; the layer that answers
+        // an unmodelled refusal spells it `Message`, so the member's own spelling is part
+        // of the answer being the modelled shape.
+        let stated = reply
+            .body
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            !stated.is_empty(),
+            "case {case:?}: the modelled shape states its sentence in `message`, got body \
+             {}",
+            reply.body
         );
     }
 }
