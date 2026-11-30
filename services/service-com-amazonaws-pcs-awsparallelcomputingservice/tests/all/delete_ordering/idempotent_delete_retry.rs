@@ -342,57 +342,6 @@ async fn a_delete_token_naming_another_queue_conflicts() {
 }
 
 #[tokio::test]
-async fn a_replayed_delete_leaves_a_requeued_queue_alone() {
-    // A retry "has no additional effect": once the name is free again and a NEW queue
-    // holds it, the retry still answers the first call's result and deletes nothing.
-    let case = "a queue created again under the deleted queue's name";
-    let router = emulator();
-    let cluster = active_cluster(&router, case, "requeue-cluster").await;
-    let first_queue = active_queue(&router, case, &cluster.name, "requeue-queue").await;
-
-    let token = shortest_token();
-    let (status, deleted) = call(
-        &router,
-        "DeleteQueue",
-        &delete_queue(&cluster.name, &first_queue.name, Some(&token)),
-    )
-    .await;
-    assert_empty_success(case, status, &deleted);
-
-    let second_queue = active_queue(&router, case, &cluster.name, &first_queue.name).await;
-    assert_ne!(
-        second_queue.id, first_queue.id,
-        "case {case}: the queue created again must carry an id of its own, got \
-         {second_queue:?}"
-    );
-
-    let (status, replayed) = call(
-        &router,
-        "DeleteQueue",
-        &delete_queue(&cluster.name, &first_queue.name, Some(&token)),
-    )
-    .await;
-    assert_empty_success(case, status, &replayed);
-
-    let (status, read) = call(
-        &router,
-        "GetQueue",
-        &json!({"clusterIdentifier": cluster.name, "queueIdentifier": second_queue.name}),
-    )
-    .await;
-    assert_eq!(
-        (
-            status,
-            read["queue"]["id"].as_str(),
-            read["queue"]["status"].as_str()
-        ),
-        (200, Some(second_queue.id.as_str()), Some("ACTIVE")),
-        "case {case}: expected the replay to leave the queue created again alone, got \
-         {status} with {read}"
-    );
-}
-
-#[tokio::test]
 async fn a_token_another_operation_used_is_a_delete_of_its_own() {
     // A token is remembered per OPERATION, so the same string on `CreateQueue` and then on
     // `DeleteQueue` is two requests, not a retry: the delete is carried out.

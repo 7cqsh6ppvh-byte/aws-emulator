@@ -839,8 +839,12 @@ pub struct RememberedCreate {
 }
 
 impl RememberedCreate {
-    /// Whether `identifier` names the resource this entry was remembered for — by the
-    /// generated id, or by the name a remembered delete also kept.
+    /// Whether `identifier` names the resource this entry was remembered for, for an
+    /// identifier that resolves to NO stored resource — by the generated id, or by the name
+    /// a remembered delete also kept. While a resource holds the identifier, which resource
+    /// a request addresses is that resource and not the text
+    /// ([`ComAmazonawsPcsAwsparallelcomputingserviceState::remembered_delete`]): a name is
+    /// reusable, so matching it as text would answer for whichever resource holds it now.
     fn names(&self, identifier: &str) -> bool {
         self.resource_id == identifier || self.resource_name.as_deref() == Some(identifier)
     }
@@ -1119,23 +1123,66 @@ impl ComAmazonawsPcsAwsparallelcomputingserviceState {
     }
 
     /// How a retry of `operation` presenting `token` on the resource `identifier` names
-    /// inside `cluster_id` must be answered, or `None` when no delete has used that token
-    /// (the request is not a retry, so it is a delete of its own).
+    /// inside `cluster_id` must be answered, or `None` when the request is no retry of a
+    /// remembered delete — none has used that token, or the entry no longer identifies the
+    /// resource it was remembered for — so it is a delete of its own.
     ///
-    /// A token the SAME delete used for the same resource replays; one a delete of another
-    /// resource used conflicts, the way a reused create token does.
+    /// A replay is owed only to a request addressing the resource the remembered call
+    /// ACTUALLY deleted, and which resource a request addresses is decided by `resolve`:
+    /// how an identifier of the kind this operation deletes is resolved, right now, to the
+    /// id of the resource holding it ([`Self::cluster_id_for`] for a cluster, the cluster's
+    /// own child lookup for a queue or a compute node group). Three cases follow:
+    ///
+    /// * it resolves to the resource that delete took out — by the generated id, or by a
+    ///   name that is still the one that resource carries — so the request is that call
+    ///   again: replay.
+    /// * it resolves to nothing, the case the entry keeps both forms for
+    ///   ([`RememberedCreate::resource_name`]): either form replays, and anything else
+    ///   names another resource, so it conflicts the way a reused create token does.
+    /// * it resolves to a resource the remembered call never acted on. A NAME is reusable,
+    ///   so once a resource created after that delete holds the name the entry kept, the
+    ///   entry can no longer tell that call's retry from a delete of the resource now
+    ///   holding the name: it is stale, and is dropped so the request is answered on the
+    ///   state this service holds, exactly as a create token whose resource is gone is
+    ///   ([`Self::remembered_action`]). Otherwise the token was used on a resource that is
+    ///   still identifiable and this request is not asking for it, which conflicts.
+    ///
+    /// The staleness is what a deterministic token needs — one derived from the resource's
+    /// name rather than generated per call, as provisioning tools send on every
+    /// delete/recreate/delete cycle: without it the first delete's success would be
+    /// replayed for every later delete of that name and the resource the caller named
+    /// would never be taken out.
     pub fn remembered_delete(
-        &self,
+        &mut self,
         operation: &str,
         token: Option<&String>,
         cluster_id: Option<&str>,
         identifier: &str,
+        resolve: impl Fn(&Self, &str) -> Option<String>,
     ) -> Option<RememberedDelete> {
-        let remembered = self.remembered_create(operation, token)?;
-        if remembered.cluster_id.as_deref() == cluster_id && remembered.names(identifier) {
+        let remembered = self.remembered_create(operation, token)?.clone();
+        // A token used inside another cluster addresses none of the resources this request
+        // can reach, and the names of that cluster are a set of their own.
+        if remembered.cluster_id.as_deref() != cluster_id {
+            return Some(RememberedDelete::Conflict(remembered));
+        }
+        let replays = match resolve(self, identifier) {
+            Some(addressed) => addressed == remembered.resource_id,
+            None => remembered.names(identifier),
+        };
+        if replays {
             return Some(RememberedDelete::Replay);
         }
-        Some(RememberedDelete::Conflict(remembered.clone()))
+        let name_reused = remembered
+            .resource_name
+            .as_deref()
+            .and_then(|name| resolve(self, name))
+            .is_some_and(|holder| holder != remembered.resource_id);
+        if name_reused {
+            self.forget(operation, token);
+            return None;
+        }
+        Some(RememberedDelete::Conflict(remembered))
     }
 
     /// Store `record` under `operation` and `token`, the shared body of

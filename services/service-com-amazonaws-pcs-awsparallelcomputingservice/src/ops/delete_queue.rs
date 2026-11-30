@@ -215,12 +215,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // out is exactly what a retry can no longer find. The token is remembered with the
         // queue that call deleted, so the same token naming another queue is a conflict
         // rather than a second delete; a request carrying no token is no retry at all (the
-        // SDK generates a fresh one per call), so it is answered on its own.
+        // SDK generates a fresh one per call), so it is answered on its own. WHICH queue
+        // the identifier addresses is resolved through the cluster, so a queue created
+        // under a deleted queue's name is a queue of its own rather than the one the
+        // remembered token took out.
         match state.remembered_delete(
             Self::NAME,
             input.client_token.as_ref(),
             Some(&cluster_id),
             &input.queue_identifier,
+            |state, identifier| {
+                state
+                    .clusters
+                    .get(&cluster_id)
+                    .and_then(|cluster| cluster.queue(identifier))
+                    .map(|queue| queue.id.clone())
+            },
         ) {
             Some(crate::state::RememberedDelete::Replay) => return Ok(DeleteQueueOutput {}),
             Some(crate::state::RememberedDelete::Conflict(remembered)) => {

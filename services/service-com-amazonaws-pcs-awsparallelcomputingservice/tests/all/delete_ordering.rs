@@ -47,6 +47,12 @@ mod idempotent_delete_retry;
 #[path = "delete_ordering/idempotent_cluster_delete_retry.rs"]
 mod idempotent_cluster_delete_retry;
 
+/// WHICH resource a delete's `clientToken` is answerable for once the name the first delete
+/// freed belongs to a resource created after it — the identity side of the same
+/// `clientToken` reading, over all three deletes this suite orders, declared the same way.
+#[path = "delete_ordering/delete_token_resource_identity.rs"]
+mod delete_token_resource_identity;
+
 /// The region the shared harness signs every call for.
 const REGION: &str = "us-east-1";
 

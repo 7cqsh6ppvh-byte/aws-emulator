@@ -189,11 +189,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // cluster that call deleted, so the same token naming another cluster is a
             // conflict rather than a second delete; a request carrying no token is no retry
             // at all (the SDK generates a fresh one per call), so it is answered on its own.
+            // WHICH cluster the identifier addresses is resolved through the store, so a
+            // cluster created under a deleted cluster's name is a cluster of its own rather
+            // than the one the remembered token took out.
             match state.remembered_delete(
                 Self::NAME,
                 input.client_token.as_ref(),
                 None,
                 &input.cluster_identifier,
+                |state, identifier| state.cluster_id_for(identifier),
             ) {
                 Some(crate::state::RememberedDelete::Replay) => {
                     return Ok(DeleteClusterOutput {})
