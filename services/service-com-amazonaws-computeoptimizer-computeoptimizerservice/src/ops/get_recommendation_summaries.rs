@@ -355,6 +355,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &account_id,
                 crate::state::now_secs(),
             );
+        // The Amazon EC2 instances the account runs, by the crate's one rule for it
+        // ([`crate::state::analysed_instances`]): a summary of the account's instances counts
+        // exactly the instances `GetEC2InstanceRecommendations` reports at this endpoint, at
+        // the findings it reports for them, so the two cannot disagree about how many there
+        // are or about any one's finding, risk or cost. Compute Optimizer is regional, so the
+        // instances summarised are the ones of the region the request was signed for.
+        let instances: Vec<crate::state::AnalysedResource> = crate::state::analysed_instances(
+            &*self.engine,
+            &guard,
+            &crate::state::request_region(ctx),
+            &account_id,
+            crate::state::now_secs(),
+        )
+        .iter()
+        .map(crate::state::ObservedInstance::to_analysed_resource)
+        .collect();
         // The records a caller can read, grouped by resource type: the rightsizing catalog
         // and the idle analysis. A caller sees either only once the analysis its enrollment
         // started is due
@@ -385,6 +401,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         analysed.insert(
             crate::state::SOURCE_TYPE_ECS_SERVICE,
             ecs_services.iter().collect(),
+        );
+        // The Amazon EC2 instance rows are the analysed instances above, for the same reason:
+        // an instance is one the account's Amazon EC2 inventory holds, so the catalog records
+        // none.
+        analysed.insert(
+            crate::state::SOURCE_TYPE_EC2_INSTANCE,
+            instances.iter().collect(),
         );
         let idle = guard.idle_analyses_by_source_type(&account_id);
         // One summary per resource type this service TRACKS — every value of the

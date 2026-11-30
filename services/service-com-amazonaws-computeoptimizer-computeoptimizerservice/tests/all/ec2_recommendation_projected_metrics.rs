@@ -6,40 +6,41 @@
 //! the same `MultiServiceRouter` the emulator binary mounts — so a response that is not
 //! computed from persisted state fails here.
 //!
-//! Compute Optimizer's own analysis of an observed workload is what records an instance, and
-//! no operation of THIS API creates one, so the fixtures below record instances into the
-//! analysis the way that analysis would and then read them back only over the wire. What is
-//! asserted is the RULE the read follows, over a table of inputs rather than one recorded
-//! call:
+//! The instances Compute Optimizer projects for are the ones the account RUNS: Amazon EC2's own
+//! inventory, with the utilization published for each of them. No operation of THIS API creates
+//! either, so the fixtures below put each instance in the store that owns it and the utilization
+//! in the metric store its publisher writes to, and then read the projection back only over the
+//! wire. What is asserted is the RULE the read follows, over a table of inputs rather than one
+//! recorded call:
 //!
 //! * the series spans the requested window at the requested granularity — one data point per
 //!   period that begins inside it;
 //! * each metric is projected onto each recommended instance type: a metric measured as a
 //!   percentage of a resource the instance type sizes (its vCPUs, its memory) scales by the
-//!   ratio of the two types' capacities for THAT resource and cannot pass 100, and those two
-//!   are the only metrics this action reports a series for — an observation of the workload's
-//!   own traffic is projected by no option (a projection that would pass 100 is one of an
-//!   option the analysed peak overshoots, which only a utilization-threshold preference leaves
-//!   reachable, so the ceiling is asserted in `utilization_preference_option_sizing`);
+//!   ratio of the two types' capacities for THAT resource — the capacities Amazon EC2 publishes
+//!   for the two types — and cannot pass 100, and those two are the only metrics this action
+//!   reports a series for: an observation of the workload's own traffic is projected by no
+//!   option;
 //! * `stat` selects which observed statistic is projected, and the CPU vendor architecture
 //!   preference selects which candidates are projected at all;
-//! * an instance the analysis would not move has no option, so there is nothing to project;
+//! * an instance whose own type carries its workload is one the analysis would not move, so it
+//!   has no option and nothing to project;
 //! * an instance this endpoint holds no analysis of has no projection either, which is a
 //!   successful empty list rather than a failure.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    service_state, InstanceConfiguration, ObservedInstance, ObservedInstanceMetric,
-    ANALYSIS_DELAY, CPU_ARCHITECTURE_AWS_ARM64, CPU_ARCHITECTURE_CURRENT, INSTANCE_STATE_RUNNING,
-    MAX_PROJECTED_METRIC_DATA_POINTS, PERFORMANCE_RISK_VERY_LOW,
+    CPU_ARCHITECTURE_AWS_ARM64, CPU_ARCHITECTURE_CURRENT, MAX_PROJECTED_METRIC_DATA_POINTS,
 };
+use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    call, call_in_region, emulator_with_engine, error_code, make_analysis_due, opt_in, ACCOUNT,
+    call, call_in_region, emulator_with_engine, error_code, make_analysis_due, opt_in,
+    record_analysed_instances, AnalysedInstanceSpec, ACCOUNT,
 };
 
 /// The region the harness signs for, and so the regional endpoint every call below addresses
@@ -49,217 +50,164 @@ const REGION: &str = "us-east-1";
 /// The first data point every window below asks for, in epoch seconds.
 const WINDOW_START: i64 = 1_761_000_000;
 
+/// The `MetricName`s measured as a percentage of a resource the instance TYPE sizes.
+const CPU: &str = "Cpu";
+/// See [`CPU`].
+const MEMORY: &str = "Memory";
+
+/// The percentage scale a utilization metric is measured on.
+const PERCENTAGE: f64 = 100.0;
+
+/// How long a wire condition is waited for, and how often it is looked at: generous, because
+/// what is waited for is a CONDITION the service's own clock makes true and not a span of the
+/// wall clock.
+const DEADLINE: Duration = Duration::from_secs(60);
+/// See [`DEADLINE`].
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
 /// An EC2 instance ARN in `region`: `arn:aws:ec2:<region>:<account>:instance/<id>`
 /// (`GetEC2RecommendationProjectedMetrics$instanceArn`).
 fn instance_arn(region: &str, account_id: &str, instance_id: &str) -> String {
     format!("arn:aws:ec2:{region}:{account_id}:instance/{instance_id}")
 }
 
-/// One instance type as the analysis records it: the type, the vCPUs and memory (GiB) it
-/// provides, its on-demand price per hour and its `CpuVendorArchitecture`.
-fn configuration(
-    instance_type: &str,
-    vcpus: f64,
-    memory_gib: f64,
-    hourly_price: f64,
-    architecture: &str,
-) -> InstanceConfiguration {
-    InstanceConfiguration {
-        instance_type: instance_type.to_string(),
-        vcpus,
-        memory_gib,
-        hourly_price,
-        architecture: architecture.to_string(),
-    }
+/// What the Amazon EC2 catalog publishes about one instance type: its vCPUs and its memory in
+/// GiB — the capacities a projection scales a percentage by, read from the service that
+/// publishes instance types.
+#[allow(clippy::cast_precision_loss)]
+fn published(instance_type: &str) -> (f64, f64) {
+    let record = ec2::state::instance_type_record(instance_type)
+        .unwrap_or_else(|| panic!("Amazon EC2 publishes the instance type {instance_type}"));
+    (
+        f64::from(record.default_vcpus),
+        record.memory_mib as f64 / 1_024.0,
+    )
 }
 
-/// One utilization figure as the analysis observed it: a `MetricName`, the `MetricStatistic`
-/// it was observed under, and its value.
-fn metric(name: &str, statistic: &str, value: f64) -> ObservedInstanceMetric {
-    ObservedInstanceMetric {
-        name: name.to_string(),
-        statistic: statistic.to_string(),
-        value,
-    }
+/// One instance the account runs, as this suite declares it: the type Amazon EC2 holds for it
+/// and the utilization published for it, under each statistic.
+struct Analysed {
+    /// The instance id.
+    instance_id: &'static str,
+    /// The type it runs.
+    instance_type: &'static str,
+    /// The peak and the average percentage of its vCPUs the workload used.
+    cpu: (f64, f64),
+    /// The same for its memory, or `None` for an instance nothing published a memory series
+    /// for.
+    memory: Option<(f64, f64)>,
+    /// A COUNT series published for it, as `(the MetricName it is reported as, the per-second
+    /// rate)` — a measurement of the workload's own traffic, which the instance type does not
+    /// size.
+    traffic: Option<(&'static str, f64)>,
 }
 
-/// One analysed instance, as Compute Optimizer's analysis of an observed workload records it.
-fn instance(
-    instance_id: &str,
-    current: InstanceConfiguration,
-    candidates: Vec<InstanceConfiguration>,
-    utilization: Vec<ObservedInstanceMetric>,
-) -> ObservedInstance {
-    ObservedInstance {
-        instance_id: instance_id.to_string(),
-        account_id: ACCOUNT.to_string(),
-        current,
-        candidates,
-        utilization,
-        finding_reason_codes: Vec::new(),
-        current_performance_risk: PERFORMANCE_RISK_VERY_LOW.to_string(),
-        inferred_workload_types: Vec::new(),
-        instance_state: INSTANCE_STATE_RUNNING.to_string(),
-        tags: Vec::new(),
-    }
-}
-
-/// The ids of the analysed instances [`corpus`] records.
+/// The ids of the instances [`corpus`] puts in the Amazon EC2 inventory.
 const SIZED_DOWN: &str = "i-0b1b2c3d4e5f70001";
-const MEMORY_ONLY: &str = "i-0b1b2c3d4e5f70002";
-const FAR_SMALLER: &str = "i-0b1b2c3d4e5f70003";
-const SAME_CAPACITY: &str = "i-0b1b2c3d4e5f70004";
+const MEMORY_BOUND: &str = "i-0b1b2c3d4e5f70002";
+const NEARLY_IDLE: &str = "i-0b1b2c3d4e5f70003";
 const NOT_MOVED: &str = "i-0b1b2c3d4e5f70005";
-const TWO_CANDIDATES: &str = "i-0b1b2c3d4e5f70006";
 const SIZED_UP: &str = "i-0b1b2c3d4e5f70007";
 
-/// The analysis output every fixture below reads: instances whose recommended type is
-/// smaller, larger, far smaller, smaller in ONE dimension only, of the same capacity and
-/// unknown to the analysis altogether, plus one with two candidates of different CPU vendor
-/// architectures.
-///
-/// The vCPU and memory figures are those of the named instance types in the Amazon EC2
-/// instance-type documentation; the prices are their public on-demand Linux prices in
-/// `us-east-1`.
-fn corpus() -> Vec<ObservedInstance> {
+/// The instances every fixture below reads: workloads that leave most of a large instance
+/// unused, one bound by its memory, one nearly idle on a very large instance, one its own type
+/// already carries (so the analysis would move it nowhere) and one that needs more than its type
+/// provides. Two publish a measurement of the workload's own traffic beside the two the instance
+/// type sizes.
+fn corpus() -> Vec<Analysed> {
     vec![
-        // Half the vCPUs and half the memory: every percentage of the instance's own
-        // resources doubles. Its observations span two statistics, so `stat` has something
-        // to select, and one — the workload's own network traffic — is of neither resource
-        // the instance type sizes, so this action reports no series for it.
-        instance(
-            SIZED_DOWN,
-            configuration("c5.4xlarge", 16.0, 32.0, 0.68, CPU_ARCHITECTURE_CURRENT),
-            vec![configuration(
-                "c5.2xlarge",
-                8.0,
-                16.0,
-                0.34,
-                CPU_ARCHITECTURE_CURRENT,
-            )],
-            vec![
-                metric("Cpu", "Maximum", 20.0),
-                metric("Memory", "Maximum", 30.0),
-                metric("NETWORK_IN_BYTES_PER_SECOND", "Maximum", 4_096.0),
-                metric("Cpu", "Average", 11.0),
-            ],
-        ),
-        // The same vCPUs with four times the memory: the CPU percentage is unchanged and the
-        // memory percentage is quartered, because each metric scales by the capacity of the
-        // resource IT measures.
-        instance(
-            MEMORY_ONLY,
-            configuration("t3.small", 2.0, 2.0, 0.0208, CPU_ARCHITECTURE_CURRENT),
-            vec![configuration(
-                "t3.large",
-                2.0,
-                8.0,
-                0.0832,
-                CPU_ARCHITECTURE_CURRENT,
-            )],
-            vec![
-                metric("Cpu", "Maximum", 46.0),
-                metric("Memory", "Maximum", 96.0),
-            ],
-        ),
-        // Far smaller — a twenty-fourth of the capacity — so each percentage of a resource the
-        // instance type sizes is multiplied by that ratio, while the workload's own packet rate
-        // is of neither resource the instance type sizes. The idle workload still FITS on the
-        // candidate with the headroom the service's default utilization preference keeps, which
-        // is what makes the candidate an option at all
-        // (`ObservedInstance::carries_analysed_utilization`).
-        instance(
-            FAR_SMALLER,
-            configuration("r5.12xlarge", 48.0, 384.0, 3.024, CPU_ARCHITECTURE_CURRENT),
-            vec![configuration(
-                "r5.large",
-                2.0,
-                16.0,
-                0.126,
-                CPU_ARCHITECTURE_CURRENT,
-            )],
-            vec![
-                metric("Cpu", "Maximum", 3.0),
-                metric("Memory", "Maximum", 3.0),
-                metric("NETWORK_PACKETS_IN_PER_SECOND", "Maximum", 2_048.0),
-            ],
-        ),
-        // A newer generation at the same capacity: there is a recommendation, and every
-        // percentage is projected unchanged.
-        instance(
-            SAME_CAPACITY,
-            configuration("m5.xlarge", 4.0, 16.0, 0.192, CPU_ARCHITECTURE_CURRENT),
-            vec![configuration(
-                "m6i.xlarge",
-                4.0,
-                16.0,
-                0.1728,
-                CPU_ARCHITECTURE_CURRENT,
-            )],
-            vec![
-                metric("Cpu", "Maximum", 62.5),
-                metric("Memory", "Maximum", 71.0),
-            ],
-        ),
-        // The analysis found nothing to move this instance to: no option, so nothing to
-        // project onto.
-        instance(
-            NOT_MOVED,
-            configuration("m5.large", 2.0, 8.0, 0.096, CPU_ARCHITECTURE_CURRENT),
-            Vec::new(),
-            vec![metric("Cpu", "Maximum", 58.0)],
-        ),
-        // Two candidates of the same capacity and different CPU vendor architectures, in the
-        // analysis' own rank order.
-        instance(
-            TWO_CANDIDATES,
-            configuration("m5.2xlarge", 8.0, 32.0, 0.384, CPU_ARCHITECTURE_CURRENT),
-            vec![
-                configuration("m5.xlarge", 4.0, 16.0, 0.192, CPU_ARCHITECTURE_CURRENT),
-                configuration("m6g.xlarge", 4.0, 16.0, 0.154, CPU_ARCHITECTURE_AWS_ARM64),
-            ],
-            vec![
-                metric("Cpu", "Maximum", 24.0),
-                metric("Memory", "Maximum", 36.0),
-            ],
-        ),
-        // Sized UP by three quarters of the capacity it has: a ratio that is neither a
-        // doubling nor a halving.
-        instance(
-            SIZED_UP,
-            configuration("c5.9xlarge", 36.0, 72.0, 1.53, CPU_ARCHITECTURE_CURRENT),
-            vec![configuration(
-                "c5.12xlarge",
-                48.0,
-                96.0,
-                2.04,
-                CPU_ARCHITECTURE_CURRENT,
-            )],
-            vec![
-                metric("Cpu", "Maximum", 60.0),
-                metric("Memory", "Maximum", 80.0),
-            ],
-        ),
+        Analysed {
+            instance_id: SIZED_DOWN,
+            instance_type: "c5.4xlarge",
+            cpu: (20.0, 11.0),
+            memory: Some((30.0, 30.0)),
+            traffic: Some(("NETWORK_IN_BYTES_PER_SECOND", 4_096.0)),
+        },
+        Analysed {
+            instance_id: MEMORY_BOUND,
+            instance_type: "r5.2xlarge",
+            cpu: (10.0, 10.0),
+            memory: Some((70.0, 70.0)),
+            traffic: None,
+        },
+        Analysed {
+            instance_id: NEARLY_IDLE,
+            instance_type: "r5.12xlarge",
+            cpu: (3.0, 3.0),
+            memory: Some((3.0, 3.0)),
+            traffic: Some(("NETWORK_PACKETS_IN_PER_SECOND", 2_048.0)),
+        },
+        Analysed {
+            instance_id: NOT_MOVED,
+            instance_type: "m5.large",
+            cpu: (58.0, 58.0),
+            memory: Some((60.0, 60.0)),
+            traffic: None,
+        },
+        Analysed {
+            instance_id: SIZED_UP,
+            instance_type: "c5.9xlarge",
+            cpu: (60.0, 60.0),
+            memory: Some((98.0, 98.0)),
+            traffic: None,
+        },
     ]
 }
 
-/// Record `instances` into the analysis this reader reports from, the way Compute Optimizer's
-/// own analysis of an observed workload would.
-fn record(engine: &Arc<engine::InMemoryEngine>, instances: Vec<ObservedInstance>) {
-    let state = service_state(&**engine).expect("the engine bears this service's state");
-    let mut guard = state.lock();
-    for instance in instances {
-        guard.instances.insert(instance.instance_id.clone(), instance);
+impl Analysed {
+    /// The spec [`record_analysed_instances`] puts in the stores that own it.
+    fn spec(&self) -> AnalysedInstanceSpec {
+        let mut spec = AnalysedInstanceSpec::new(self.instance_id, self.instance_type)
+            .observing(CPU, self.cpu.0, self.cpu.1);
+        if let Some((peak, average)) = self.memory {
+            spec = spec.observing(MEMORY, peak, average);
+        }
+        if let Some((metric_name, rate)) = self.traffic {
+            spec = spec.observing_rate(metric_name, rate);
+        }
+        spec
+    }
+
+    /// The utilization published for the resource `metric_name` measures under `statistic`, or
+    /// `None` where nothing published that series.
+    fn observed(&self, metric_name: &str, statistic: &str) -> Option<f64> {
+        let (peak, average) = if metric_name == MEMORY {
+            self.memory?
+        } else {
+            self.cpu
+        };
+        Some(if statistic == "Average" { average } else { peak })
+    }
+
+    /// What `metric_name` is projected to read once the workload runs on `instance_type`: the
+    /// same absolute usage over the capacity THAT type provides of the resource the metric
+    /// measures, and no percentage can pass 100.
+    fn projected(&self, metric_name: &str, statistic: &str, instance_type: &str) -> f64 {
+        let observed = self
+            .observed(metric_name, statistic)
+            .unwrap_or_else(|| panic!("{} published a {metric_name} series", self.instance_id));
+        let (from_vcpus, from_memory) = published(self.instance_type);
+        let (to_vcpus, to_memory) = published(instance_type);
+        let (from, to) = if metric_name == MEMORY {
+            (from_memory, to_memory)
+        } else {
+            (from_vcpus, to_vcpus)
+        };
+        round_hundredths((observed * from / to).clamp(0.0, PERCENTAGE))
     }
 }
 
-/// How many instances the analysis holds.
-fn analysed_instances(engine: &Arc<engine::InMemoryEngine>) -> usize {
-    service_state(&**engine)
-        .expect("the engine bears this service's state")
-        .lock()
-        .instances
-        .len()
+/// Two decimal places, the precision every percentage of this service is reported to.
+fn round_hundredths(value: f64) -> f64 {
+    (value * PERCENTAGE).round() / PERCENTAGE
+}
+
+/// The analysed instance of the corpus with this id.
+fn analysed_instance(instance_id: &str) -> Analysed {
+    corpus()
+        .into_iter()
+        .find(|instance| instance.instance_id == instance_id)
+        .unwrap_or_else(|| panic!("the corpus holds no instance {instance_id}"))
 }
 
 /// Opt the account in and make the analysis its enrollment starts DUE — the gate every
@@ -271,10 +219,13 @@ async fn analysed(router: &MultiServiceRouter, engine: &Arc<engine::InMemoryEngi
     make_analysis_due(engine);
 }
 
-/// An emulator whose account is opted in, whose analysis is due and which holds [`corpus`].
+/// An emulator whose account is opted in, whose analysis is due and whose Amazon EC2 inventory
+/// holds [`corpus`] with the utilization published for it.
 async fn emulator_with_corpus() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let (router, engine) = emulator_with_engine();
-    record(&engine, corpus());
+    let specs: Vec<AnalysedInstanceSpec> =
+        corpus().iter().map(|instance| instance.spec()).collect();
+    record_analysed_instances(&engine, &specs);
     analysed(&router, &engine).await;
     (router, engine)
 }
@@ -313,15 +264,32 @@ fn options_of(case: &str, response: &Value) -> Vec<Value> {
         .clone()
 }
 
-/// The one option a response reports, asserting there is exactly one.
-fn only_option(case: &str, response: &Value) -> Value {
-    let options = options_of(case, response);
-    assert_eq!(
-        options.len(),
-        1,
-        "case {case:?}: the analysis records one candidate, got {response}"
-    );
-    options[0].clone()
+/// The top-ranked option a response reports, asserting there is one.
+fn top_option(case: &str, response: &Value) -> Value {
+    options_of(case, response)
+        .first()
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: expected an option, got {response}"))
+}
+
+/// The instance type one option recommends.
+fn recommended_type(option: &Value) -> String {
+    option["recommendedInstanceType"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The `CpuVendorArchitecture` an instance type runs under: `AWS_ARM64` for a Graviton
+/// (`arm64`) type, `CURRENT` for every other.
+fn architecture_of(instance_type: &str) -> &'static str {
+    let record = ec2::state::instance_type_record(instance_type)
+        .unwrap_or_else(|| panic!("Amazon EC2 publishes the instance type {instance_type}"));
+    if record.architecture.starts_with("arm64") {
+        CPU_ARCHITECTURE_AWS_ARM64
+    } else {
+        CPU_ARCHITECTURE_CURRENT
+    }
 }
 
 /// The projected series of one metric name, or `None` when the option reports none.
@@ -368,6 +336,7 @@ fn close(actual: f64, expected: f64) -> bool {
 #[tokio::test]
 async fn the_series_spans_the_requested_window_at_the_requested_granularity() {
     let (router, _engine) = emulator_with_corpus().await;
+    let instance = analysed_instance(SIZED_DOWN);
 
     // (case, period in seconds, window length in seconds, the data points expected)
     let rows: Vec<(&str, i64, i64, usize)> = vec![
@@ -398,8 +367,8 @@ async fn the_series_spans_the_requested_window_at_the_requested_granularity() {
             ),
         )
         .await;
-        let option = only_option(case, &response);
-        let cpu = series(&option, "Cpu")
+        let option = top_option(case, &response);
+        let cpu = series(&option, CPU)
             .unwrap_or_else(|| panic!("case {case:?}: a projected Cpu series, got {option}"));
         let timestamps = cpu["timestamps"]
             .as_array()
@@ -435,78 +404,36 @@ async fn the_series_spans_the_requested_window_at_the_requested_granularity() {
             timestamps.len(),
             "case {case:?}: one value per timestamp, got {cpu}"
         );
-        // The analysis recorded ONE figure per metric and statistic, so every data point of
-        // the window carries the same projected value.
+        // The analysis folded ONE figure per metric and statistic out of the published window,
+        // so every data point carries the same projected value.
+        let wanted = instance.projected(CPU, "Maximum", &recommended_type(&option));
         assert!(
-            values.iter().all(|value| close(*value, 40.0)),
-            "case {case:?}: 20% of twice the vCPUs is 40% of half of them, got {cpu}"
+            values.iter().all(|value| close(*value, wanted)),
+            "case {case:?}: expected the observed CPU over the option's own vCPUs ({wanted}), \
+             got {cpu}"
         );
     }
 }
 
-/// One row of the projection table: the case, the instance, the statistic asked for, the
-/// instance type the option is expected to name, and the series expected — each metric name
-/// with the value it carries at every data point.
-type ProjectionRow<'a> = (&'a str, &'a str, &'a str, &'a str, Vec<(&'a str, f64)>);
-
 /// The projection rule: a metric measured as a percentage of a resource the instance type
-/// sizes scales by the ratio of the two types' capacities for THAT resource, and a metric
-/// measuring the workload's own traffic is projected unchanged. Each row differs along the
-/// direction and the size of the capacity change, and along which of the two resources changes
-/// at all.
+/// sizes scales by the ratio of the two types' capacities for THAT resource. Each row differs
+/// along the direction and the size of the capacity change, and along which of the two
+/// resources the workload is bound by.
 #[tokio::test]
 async fn each_metric_is_projected_onto_the_recommended_instance_type() {
     let (router, _engine) = emulator_with_corpus().await;
 
-    // (case, instance, stat, recommendedInstanceType, the series expected)
-    let rows: Vec<ProjectionRow> = vec![
-        (
-            "half the capacity doubles each percentage",
-            SIZED_DOWN,
-            "Maximum",
-            "c5.2xlarge",
-            vec![("Cpu", 40.0), ("Memory", 60.0)],
-        ),
-        (
-            "the same instance under the other statistic",
-            SIZED_DOWN,
-            "Average",
-            "c5.2xlarge",
-            vec![("Cpu", 22.0)],
-        ),
-        (
-            "only the memory changes, so only the memory percentage does",
-            MEMORY_ONLY,
-            "Maximum",
-            "t3.large",
-            vec![("Cpu", 46.0), ("Memory", 24.0)],
-        ),
-        (
-            "a far smaller type multiplies each percentage by the capacity ratio",
-            FAR_SMALLER,
-            "Maximum",
-            "r5.large",
-            // 3% of 48 vCPUs is 72% of 2 of them, and 3% of 384 GiB is 72% of 16.
-            vec![("Cpu", 72.0), ("Memory", 72.0)],
-        ),
-        (
-            "the same capacity projects every percentage unchanged",
-            SAME_CAPACITY,
-            "Maximum",
-            "m6i.xlarge",
-            vec![("Cpu", 62.5), ("Memory", 71.0)],
-        ),
-        (
-            "a ratio that is neither a doubling nor a halving",
-            SIZED_UP,
-            "Maximum",
-            "c5.12xlarge",
-            // 60% of 36 vCPUs is 45% of 48, and 80% of 72 GiB is 60% of 96.
-            vec![("Cpu", 45.0), ("Memory", 60.0)],
-        ),
+    // (case, instance, the statistic asked for)
+    let rows: Vec<(&str, &str, &str)> = vec![
+        ("a workload that leaves most of its instance unused", SIZED_DOWN, "Maximum"),
+        ("the same instance under the other statistic", SIZED_DOWN, "Average"),
+        ("a workload bound by its memory", MEMORY_BOUND, "Maximum"),
+        ("a nearly idle workload on a very large instance", NEARLY_IDLE, "Maximum"),
+        ("a workload that needs more than its instance provides", SIZED_UP, "Maximum"),
     ];
 
-    for (case, instance_id, stat, recommended_type, expected) in rows {
+    for (case, instance_id, stat) in rows {
+        let instance = analysed_instance(instance_id);
         let response = projected(
             &router,
             case,
@@ -519,54 +446,69 @@ async fn each_metric_is_projected_onto_the_recommended_instance_type() {
             ),
         )
         .await;
-        let option = only_option(case, &response);
-        assert_eq!(
-            option["recommendedInstanceType"],
-            json!(recommended_type),
-            "case {case:?}: the option names the type the analysis recorded, got {option}"
+        let options = options_of(case, &response);
+        assert!(
+            !options.is_empty(),
+            "case {case:?}: expected an option to project onto, got {response}"
         );
-        assert_eq!(
-            option["rank"],
-            json!(1),
-            "case {case:?}: the one recorded candidate is the first-ranked one, got {option}"
-        );
-        let wanted_names: Vec<String> = expected
-            .iter()
-            .map(|(name, _)| (*name).to_string())
-            .collect();
-        assert_eq!(
-            reported_names(&option),
-            wanted_names,
-            "case {case:?}: expected exactly the metrics observed under {stat:?}, got {option}"
-        );
-        for (metric_name, wanted) in expected {
-            let reported = series(&option, metric_name).unwrap_or_else(|| {
-                panic!("case {case:?}: a projected {metric_name} series, got {option}")
-            });
-            let values = values_of(case, &reported);
+        for (index, option) in options.iter().enumerate() {
+            let instance_type = recommended_type(option);
+            let case = format!("{case}/{instance_type}");
+            // "The projected metric rank correlates to the recommendation option rank": the
+            // top option is ranked 1.
             assert_eq!(
-                values.len(),
-                2,
-                "case {case:?}: two hourly data points were asked for, got {reported}"
+                option["rank"],
+                json!(index as i64 + 1),
+                "case {case:?}: expected rank {}, got {option}",
+                index + 1
             );
-            assert!(
-                values.iter().all(|value| close(*value, wanted)),
-                "case {case:?}: metric {metric_name:?}: expected {wanted} at every data \
-                 point, got {values:?}"
+            // "The `Cpu` and `Memory` metrics are the only projected utilization metrics
+            // returned when you run this action": exactly the series the analysis observed of
+            // the two resources the instance type sizes.
+            let mut wanted_names: Vec<String> = vec![CPU.to_string()];
+            if instance.memory.is_some() {
+                wanted_names.push(MEMORY.to_string());
+            }
+            let mut reported = reported_names(option);
+            reported.sort();
+            wanted_names.sort();
+            assert_eq!(
+                reported, wanted_names,
+                "case {case:?}: expected exactly {wanted_names:?}, got {option}"
             );
+            for metric_name in reported {
+                let wanted = instance.projected(&metric_name, stat, &instance_type);
+                let reported = series(option, &metric_name).unwrap_or_else(|| {
+                    panic!("case {case:?}: a projected {metric_name} series, got {option}")
+                });
+                let values = values_of(&case, &reported);
+                assert_eq!(
+                    values.len(),
+                    2,
+                    "case {case:?}: two hourly data points were asked for, got {reported}"
+                );
+                assert!(
+                    values.iter().all(|value| close(*value, wanted)),
+                    "case {case:?}: metric {metric_name:?}: expected {wanted} at every data \
+                     point, got {values:?}"
+                );
+            }
         }
     }
 }
 
-/// `stat` is "The statistic of the projected metrics": an observation the analysis recorded
-/// under another statistic is not reported under the requested one.
+/// `stat` is "The statistic of the projected metrics": the observation projected is the one the
+/// analysis folded under THAT statistic, so a workload whose peak sits well above its average
+/// projects a different figure under each.
 #[tokio::test]
 async fn the_requested_statistic_selects_the_observations_projected() {
     let (router, _engine) = emulator_with_corpus().await;
+    let instance = analysed_instance(SIZED_DOWN);
 
-    for (case, stat, wanted) in [
-        ("the maximum observations", "Maximum", vec!["Cpu", "Memory"]),
-        ("the average observations", "Average", vec!["Cpu"]),
+    let mut projections: Vec<(String, f64)> = Vec::new();
+    for (case, stat) in [
+        ("the maximum observations", "Maximum"),
+        ("the average observations", "Average"),
     ] {
         let response = projected(
             &router,
@@ -574,42 +516,24 @@ async fn the_requested_statistic_selects_the_observations_projected() {
             request(SIZED_DOWN, stat, 3_600, WINDOW_START, WINDOW_START + 3_600),
         )
         .await;
-        let option = only_option(case, &response);
-        assert_eq!(
-            reported_names(&option),
-            wanted
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect::<Vec<String>>(),
-            "case {case:?}: expected the metrics observed under {stat:?}, got {option}"
+        let option = top_option(case, &response);
+        let instance_type = recommended_type(&option);
+        let cpu = series(&option, CPU)
+            .unwrap_or_else(|| panic!("case {case:?}: a projected Cpu series, got {option}"));
+        let wanted = instance.projected(CPU, stat, &instance_type);
+        let values = values_of(case, &cpu);
+        assert!(
+            values.iter().all(|value| close(*value, wanted)),
+            "case {case:?}: expected the {stat} observation projected ({wanted}), got {values:?}"
         );
+        projections.push((stat.to_string(), wanted));
     }
-
-    // An instance the analysis observed nothing on under the requested statistic still has
-    // its candidate, and that candidate carries no series rather than an empty one.
-    let case = "no observation under the requested statistic";
-    let response = projected(
-        &router,
-        case,
-        request(
-            MEMORY_ONLY,
-            "Average",
-            3_600,
-            WINDOW_START,
-            WINDOW_START + 3_600,
-        ),
-    )
-    .await;
-    let option = only_option(case, &response);
-    assert_eq!(
-        option["recommendedInstanceType"],
-        json!("t3.large"),
-        "case {case:?}: the option is the one the analysis recorded, got {option}"
-    );
+    let maximum = projections[0].1;
+    let average = projections[1].1;
     assert!(
-        option["projectedMetrics"].is_null(),
-        "case {case:?}: nothing was observed under Average, so no series is reported, \
-         got {option}"
+        maximum > average,
+        "the peak this workload reached is above its average, so the two statistics project \
+         different figures, got {maximum} and {average}"
     );
 }
 
@@ -622,15 +546,11 @@ async fn the_requested_statistic_selects_the_observations_projected() {
 async fn only_the_metrics_the_instance_type_sizes_are_projected() {
     let (router, _engine) = emulator_with_corpus().await;
 
-    // (case, instance, the traffic metric the analysis observed on it)
-    for (case, instance_id, traffic) in [
-        ("network bytes", SIZED_DOWN, "NETWORK_IN_BYTES_PER_SECOND"),
-        (
-            "network packets",
-            FAR_SMALLER,
-            "NETWORK_PACKETS_IN_PER_SECOND",
-        ),
-    ] {
+    for (case, instance_id) in [("network bytes", SIZED_DOWN), ("network packets", NEARLY_IDLE)] {
+        let traffic = analysed_instance(instance_id)
+            .traffic
+            .map(|(metric_name, _)| metric_name)
+            .unwrap_or_else(|| panic!("case {case:?}: the corpus publishes a traffic series"));
         for stat in ["Maximum", "Average"] {
             let response = projected(
                 &router,
@@ -647,9 +567,7 @@ async fn only_the_metrics_the_instance_type_sizes_are_projected() {
                      it, got {reported:?}"
                 );
                 assert!(
-                    reported
-                        .iter()
-                        .all(|name| name == "Cpu" || name == "Memory"),
+                    reported.iter().all(|name| name == CPU || name == MEMORY),
                     "case {case:?} at {stat:?}: only Cpu and Memory are projected, got \
                      {reported:?}"
                 );
@@ -660,7 +578,7 @@ async fn only_the_metrics_the_instance_type_sizes_are_projected() {
 
 /// One row of the architecture table: the case, the CPU vendor architectures the request asks
 /// for (`None` where it states no preference), and the instance types expected in rank order.
-type ArchitectureRow<'a> = (&'a str, Option<Vec<&'a str>>, Vec<&'a str>);
+type ArchitectureRow<'a> = (&'a str, Option<Vec<&'a str>>, Vec<String>);
 
 /// `cpuVendorArchitectures` selects which candidates are projected — "Compute Optimizer
 /// returns projected utilization metrics for Graviton instance type recommendations only"
@@ -669,60 +587,66 @@ type ArchitectureRow<'a> = (&'a str, Option<Vec<&'a str>>, Vec<&'a str>);
 #[tokio::test]
 async fn the_requested_cpu_architecture_selects_the_candidates_projected() {
     let (router, _engine) = emulator_with_corpus().await;
+    let window = (WINDOW_START, WINDOW_START + 3_600);
+
+    // The options the analysis found with no preference stated: one per architecture.
+    let unrestricted: Vec<String> = options_of(
+        "no preference",
+        &projected(
+            &router,
+            "no preference",
+            request(SIZED_DOWN, "Maximum", 3_600, window.0, window.1),
+        )
+        .await,
+    )
+    .iter()
+    .map(recommended_type)
+    .collect();
+    assert_eq!(
+        unrestricted.len(),
+        2,
+        "the analysis finds an option of each architecture for this workload, got \
+         {unrestricted:?}"
+    );
+    let of = |architecture: &str| -> Vec<String> {
+        unrestricted
+            .iter()
+            .filter(|instance_type| architecture_of(instance_type) == architecture)
+            .cloned()
+            .collect()
+    };
 
     // (case, the preference asked for, the instance types expected in rank order)
     let rows: Vec<ArchitectureRow> = vec![
-        (
-            "no preference restricts nothing",
-            None,
-            vec!["m5.xlarge", "m6g.xlarge"],
-        ),
+        ("no preference restricts nothing", None, unrestricted.clone()),
         (
             "Graviton only",
             Some(vec![CPU_ARCHITECTURE_AWS_ARM64]),
-            vec!["m6g.xlarge"],
+            of(CPU_ARCHITECTURE_AWS_ARM64),
         ),
         (
             "the architecture the instance runs today",
             Some(vec![CPU_ARCHITECTURE_CURRENT]),
-            vec!["m5.xlarge"],
+            of(CPU_ARCHITECTURE_CURRENT),
         ),
         (
             "both architectures",
             Some(vec![CPU_ARCHITECTURE_CURRENT, CPU_ARCHITECTURE_AWS_ARM64]),
-            vec!["m5.xlarge", "m6g.xlarge"],
+            unrestricted.clone(),
         ),
     ];
 
     for (case, preference, wanted) in rows {
-        let mut body = request(
-            TWO_CANDIDATES,
-            "Maximum",
-            3_600,
-            WINDOW_START,
-            WINDOW_START + 3_600,
-        );
+        let mut body = request(SIZED_DOWN, "Maximum", 3_600, window.0, window.1);
         if let Some(architectures) = &preference {
             body["recommendationPreferences"] =
                 json!({"cpuVendorArchitectures": architectures});
         }
         let response = projected(&router, case, body).await;
         let options = options_of(case, &response);
-        let reported: Vec<String> = options
-            .iter()
-            .map(|option| {
-                option["recommendedInstanceType"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .collect();
+        let reported: Vec<String> = options.iter().map(recommended_type).collect();
         assert_eq!(
-            reported,
-            wanted
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect::<Vec<String>>(),
+            reported, wanted,
             "case {case:?}: expected the candidates {wanted:?}, got {response}"
         );
         let ranks: Vec<i64> = options
@@ -734,25 +658,23 @@ async fn the_requested_cpu_architecture_selects_the_candidates_projected() {
             ranks, expected_ranks,
             "case {case:?}: the top option is ranked 1, got {response}"
         );
-        // Both candidates have half the capacity of the instance, so each doubles the
-        // observed percentages — the projection follows the candidate, not its architecture.
+        // The projection follows the candidate's own capacity, not its architecture.
+        let instance = analysed_instance(SIZED_DOWN);
         for option in &options {
-            let cpu = series(option, "Cpu")
+            let instance_type = recommended_type(option);
+            let cpu = series(option, CPU)
                 .unwrap_or_else(|| panic!("case {case:?}: a projected Cpu series, got {option}"));
+            let expected = instance.projected(CPU, "Maximum", &instance_type);
             assert!(
-                values_of(case, &cpu).iter().all(|value| close(*value, 48.0)),
-                "case {case:?}: 24% of twice the vCPUs is 48% of half of them, got {option}"
+                values_of(case, &cpu)
+                    .iter()
+                    .all(|value| close(*value, expected)),
+                "case {case:?}: expected {expected} on {instance_type}, got {option}"
             );
         }
     }
 
-    let mut body = request(
-        TWO_CANDIDATES,
-        "Maximum",
-        3_600,
-        WINDOW_START,
-        WINDOW_START + 3_600,
-    );
+    let mut body = request(SIZED_DOWN, "Maximum", 3_600, window.0, window.1);
     body["recommendationPreferences"] = json!({"cpuVendorArchitectures": ["Bicycle"]});
     let (status, response) =
         call(&router, "GetEC2RecommendationProjectedMetrics", body.clone()).await;
@@ -764,7 +686,8 @@ async fn the_requested_cpu_architecture_selects_the_candidates_projected() {
 }
 
 /// An instance the analysis would not move has no recommendation option, so there is nothing
-/// to project metrics onto.
+/// to project metrics onto: its own instance type carries the workload observed on it, and no
+/// type that takes a specification down does.
 #[tokio::test]
 async fn an_instance_the_analysis_would_not_move_reports_no_option() {
     let (router, _engine) = emulator_with_corpus().await;
@@ -920,9 +843,9 @@ async fn a_request_that_is_not_a_series_is_refused() {
         ),
     )
     .await;
-    let option = only_option(case, &response);
+    let option = top_option(case, &response);
     assert_eq!(
-        series(&option, "Cpu")
+        series(&option, CPU)
             .and_then(|metric| metric["timestamps"].as_array().map(Vec::len))
             .unwrap_or_default(),
         MAX_PROJECTED_METRIC_DATA_POINTS,
@@ -976,7 +899,9 @@ async fn an_instance_of_another_region_is_not_this_endpoints() {
 #[tokio::test]
 async fn the_read_waits_for_the_enrollment_and_the_analysis() {
     let (router, engine) = emulator_with_engine();
-    record(&engine, corpus());
+    let specs: Vec<AnalysedInstanceSpec> =
+        corpus().iter().map(|instance| instance.spec()).collect();
+    record_analysed_instances(&engine, &specs);
 
     let body = request(
         SIZED_DOWN,
@@ -1010,83 +935,59 @@ async fn the_read_waits_for_the_enrollment_and_the_analysis() {
          {response}"
     );
 
-    tokio::time::sleep(ANALYSIS_DELAY + Duration::from_millis(100)).await;
-    let response = projected(&router, "once the analysis is due", body).await;
-    assert!(
-        !options_of("once the analysis is due", &response).is_empty(),
-        "once the analysis is due the projection is served, got {response}"
-    );
+    // The analysis the enrollment started comes due on the service's own span. What is waited
+    // for is that CONDITION — a projection being served — looked for again until it holds or a
+    // generous deadline passes, so nothing here depends on how fast the host runs.
+    let until = Instant::now() + DEADLINE;
+    loop {
+        let response = projected(&router, "once the analysis is due", body.clone()).await;
+        if !options_of("once the analysis is due", &response).is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "once the analysis is due the projection is served, got {response}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
-/// The instances this emulator has analysed are part of the store's initial value, so the
-/// projection of one is computed from that stored analysis — and a read REPORTS: it must not
-/// change what a later caller sees.
+/// A read REPORTS: the projection of an instance is computed from the inventory and the
+/// published utilization, so reading it twice answers the same thing and changes nothing a
+/// later caller sees.
 #[tokio::test]
-async fn the_analysed_instance_projects_every_candidate_it_records() {
-    let (router, engine) = emulator_with_engine();
-    analysed(&router, &engine).await;
-    let before = analysed_instances(&engine);
-
-    // The instance the analysis would move to half its capacity, with a Graviton candidate
-    // beside it: 22.5% of 8 vCPUs is 45% of 4, and 31% of 32 GiB is 62% of 16. The network
-    // traffic the analysis also observed on it is of neither resource the instance type
-    // sizes, so this action reports no series for it.
-    let body = json!({
-        "instanceArn": instance_arn(REGION, ACCOUNT, "i-0a1b2c3d4e5f60001"),
-        "stat": "Maximum",
-        "period": 3_600,
-        "startTime": WINDOW_START,
-        "endTime": WINDOW_START + 3 * 3_600,
-    });
+async fn reading_a_projection_twice_answers_the_same_thing() {
+    let (router, engine) = emulator_with_corpus().await;
+    let body = request(
+        SIZED_DOWN,
+        "Maximum",
+        3_600,
+        WINDOW_START,
+        WINDOW_START + 3 * 3_600,
+    );
     let case = "the analysed instance";
     let response = projected(&router, case, body.clone()).await;
     let options = options_of(case, &response);
     assert_eq!(
         options.len(),
         2,
-        "case {case:?}: both recorded candidates are projected, got {response}"
+        "case {case:?}: the analysis found an option of each architecture, got {response}"
     );
-    assert_eq!(
-        options[0]["recommendedInstanceType"],
-        json!("m5.xlarge"),
-        "case {case:?}: the top-ranked candidate first, got {response}"
-    );
-    assert_eq!(
-        options[1]["recommendedInstanceType"],
-        json!("m6g.xlarge"),
-        "case {case:?}: the Graviton candidate second, got {response}"
-    );
-    for (name, wanted) in [("Cpu", 45.0), ("Memory", 62.0)] {
-        let reported = series(&options[0], name)
-            .unwrap_or_else(|| panic!("case {case:?}: a projected {name} series, got {response}"));
-        let values = values_of(case, &reported);
-        assert_eq!(
-            values.len(),
-            3,
-            "case {case:?}: three hourly data points, got {reported}"
-        );
-        assert!(
-            values.iter().all(|value| close(*value, wanted)),
-            "case {case:?}: metric {name:?}: expected {wanted} at every data point, got \
-             {values:?}"
-        );
-    }
-
-    assert_eq!(
-        reported_names(&options[0]),
-        vec!["Cpu".to_string(), "Memory".to_string()],
-        "case {case:?}: only the metrics the instance type sizes are projected, got \
-         {response}"
-    );
-
     let again = projected(&router, "the same read again", body).await;
     assert_eq!(
         again, response,
         "a second read must report the same projection, got {again}"
     );
+    // And the instances the account runs are the ones Amazon EC2 still holds: the read added
+    // and dropped none of them.
+    let held = ec2::state::service_state(&*engine)
+        .expect("the engine bears the account's Amazon EC2 store")
+        .lock()
+        .instances
+        .len();
     assert_eq!(
-        analysed_instances(&engine),
-        before,
-        "a read must not add or drop an analysed instance"
+        held,
+        corpus().len(),
+        "a read must not add or drop an instance of the account's inventory"
     );
 }

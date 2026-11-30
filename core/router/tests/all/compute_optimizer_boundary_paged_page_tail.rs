@@ -343,9 +343,10 @@ async fn read(
 
 /// The emulator every reader above has more than one item to report from: Compute Optimizer,
 /// Amazon ECS, CloudWatch, AWS Lambda and Amazon EC2 on ONE engine, with the account enrolled,
-/// its analysis due, two preference records written, two Amazon EBS volumes held with the
-/// utilization published for them, two Lambda functions held, and two Amazon ECS services held
-/// with the `AWS/ECS` utilization published for them.
+/// its analysis due, two preference records written, two Amazon EC2 instances running with the
+/// utilization published for them, two Amazon EBS volumes held with the utilization published
+/// for them, two Lambda functions held, and two Amazon ECS services held with the `AWS/ECS`
+/// utilization published for them.
 async fn analysed_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -376,6 +377,7 @@ async fn analysed_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>
 
     register_network(&engine);
     register_volumes(&engine);
+    register_instances(&engine);
     opt_in(&router).await;
     // The analysis an enrollment starts is the gate every recommendation reader applies, so
     // the fixture moves the stored enrollment instant back instead of waiting for the clock to
@@ -508,6 +510,108 @@ fn register_volumes(engine: &Arc<engine::InMemoryEngine>) {
             Some("Count"),
             now,
             &[60_000.0],
+        );
+    }
+}
+
+/// Two Amazon EC2 instances of the account's own inventory, each with utilization published for
+/// it in the CloudWatch metric store: an instance becomes an analysed resource once Amazon EC2
+/// holds it RUNNING and the account has published utilization for it, so both stores hold what
+/// they own.
+///
+/// The record is Amazon EC2's own ([`ec2::state::InstanceRecord`]), written straight into that
+/// store the way [`register_volumes`] writes a volume: what this fixture needs is an instance
+/// the owning service holds, and the launch path that mints one is driven by the suites of that
+/// service.
+fn register_instances(engine: &Arc<engine::InMemoryEngine>) {
+    let now = cloudwatch::now_secs();
+    for (index, (instance_id, instance_type)) in [
+        ("i-0a1b2c3d4e5f6b001", "m5.2xlarge"),
+        ("i-0a1b2c3d4e5f6b002", "m5.4xlarge"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        {
+            let state =
+                ec2::state::service_state(&**engine).expect("the engine bears Amazon EC2's state");
+            let mut store = state.lock();
+            store.instances.insert(
+                instance_id.to_string(),
+                ec2::state::InstanceRecord {
+                    instance_id: instance_id.to_string(),
+                    reservation_id: format!("r-{:017x}", index + 1),
+                    image_id: None,
+                    instance_type: instance_type.to_string(),
+                    key_name: None,
+                    subnet_id: None,
+                    security_groups: Vec::new(),
+                    private_dns_name: format!("ip-10-0-0-{}.ec2.internal", index + 10),
+                    private_ip: format!("10.0.0.{}", index + 10),
+                    public_ip: None,
+                    mapped_public_ipv4: false,
+                    state: ec2::state::InstanceStateName::Running,
+                    pending_transition: None,
+                    state_transition_reason: None,
+                    state_reason: None,
+                    queued_reboots: 0,
+                    last_reboot_queued_at: None,
+                    boots: Vec::new(),
+                    guest_files: std::collections::BTreeMap::new(),
+                    guest_runtime: ec2::state::GuestRuntime::default(),
+                    managed_ssh_keys: Vec::new(),
+                    boot_due: None,
+                    diagnostic_interrupts: 0,
+                    last_diagnostic_interrupt_at: None,
+                    launch_time: std::time::SystemTime::now(),
+                    ami_launch_index: 0,
+                    user_data: None,
+                    placement_az: VOLUME_ZONE.to_string(),
+                    monitoring_state: "disabled".to_string(),
+                    monitoring_transition: None,
+                    detail: ec2::state::InstanceDetail::default(),
+                    architecture: ec2::state::architecture_for(instance_type),
+                    kernel_id: None,
+                    ramdisk_id: None,
+                    source_dest_check: true,
+                    ebs_optimized: false,
+                    sriov_net_support: None,
+                    ena_support: None,
+                    hibernation_configured: false,
+                    hibernated: false,
+                    root_block_device: None,
+                    data_block_devices: Vec::new(),
+                    disable_api_termination: false,
+                    tags: std::collections::BTreeMap::new(),
+                    launched_volume_tags: Vec::new(),
+                    launched_interface_tags: Vec::new(),
+                    client_token: None,
+                    spot_instance_request_id: None,
+                    cpu_credits: None,
+                },
+            );
+        }
+        // Amazon EC2 publishes an instance's CPU utilization as a percentage in the
+        // AWS-reserved namespace a client cannot publish into, and a guest's memory is
+        // measured by the CloudWatch agent inside it, so both series are seeded into the store
+        // that owns them and read back through the recommendation.
+        seed_series(
+            engine,
+            "AWS/EC2",
+            "CPUUtilization",
+            &[("InstanceId", instance_id)],
+            Some("Percent"),
+            now,
+            &[20.0],
+        );
+        seed_series(
+            engine,
+            "CWAgent",
+            "mem_used_percent",
+            &[("InstanceId", instance_id)],
+            Some("Percent"),
+            now,
+            &[25.0],
         );
     }
 }

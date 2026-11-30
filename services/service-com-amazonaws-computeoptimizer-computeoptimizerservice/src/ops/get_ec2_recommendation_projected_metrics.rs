@@ -301,10 +301,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // Compute Optimizer is a regional service, so the request addresses ONE region's
         // endpoint: the instance it asks about is that region's, and a resource named by the
-        // ARN of another region is one this endpoint holds no analysis for.
+        // ARN of another region is one this endpoint holds no analysis for. The analysed
+        // instances are the ones the account RUNS in that region — Amazon EC2's own inventory
+        // and the utilization published for them, by the crate's one rule for it
+        // ([`crate::state::analysed_instances`]) — so this projection covers exactly the
+        // instances `GetEC2InstanceRecommendations` reports.
         let region = crate::state::request_region(ctx);
-        let Some(instance) = guard
-            .visible_instances()
+        let analysed = crate::state::analysed_instances(
+            &*self.engine,
+            &guard,
+            &region,
+            ::engine::emulator_account_id(),
+            crate::state::now_secs(),
+        );
+        let Some(instance) = analysed
+            .iter()
             .find(|instance| instance.instance_arn(&region) == input.instance_arn)
         else {
             // An instance this service holds no analysis of has no projection to report, and

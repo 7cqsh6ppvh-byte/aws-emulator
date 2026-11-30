@@ -223,21 +223,27 @@ async fn assert_opt_in_required(router: &MultiServiceRouter, phase: &str, reader
 }
 
 /// The ARNs of two resources the store's analysis holds, as the endpoint in [`REGION`]
-/// reports them: an Amazon EC2 instance the store observes, and an Amazon Aurora or RDS
+/// reports them: an Amazon EC2 instance the account runs, and an Amazon Aurora or RDS
 /// database recorded here the way Compute Optimizer's own analysis of an observed workload
 /// would record it — no operation of this API creates either.
 ///
-/// Taken from the stored analysis rather than written out here, so these rows name whatever
-/// that analysis holds rather than one memorised identifier.
+/// The instance is taken from the Amazon EC2 inventory the emulator holds for the account,
+/// which is what this service analyses, rather than written out here.
 fn analysed_resources(engine: &Arc<engine::InMemoryEngine>) -> (String, String) {
+    let instance_id = ::service_com_amazonaws_ec2_amazonec2::state::service_state(&**engine)
+        .expect("the engine bears the account's Amazon EC2 store")
+        .lock()
+        .instances
+        .keys()
+        .min()
+        .cloned()
+        .expect("the account's Amazon EC2 inventory holds an instance");
+    let instance = format!(
+        "arn:aws:ec2:{REGION}:{}:instance/{instance_id}",
+        ::engine::emulator_account_id()
+    );
     let state = service_state(&**engine).expect("the engine bears this service's state");
     let mut guard = state.lock();
-    let instance = guard
-        .instances
-        .values()
-        .next()
-        .expect("the observed analysis holds an Amazon EC2 instance")
-        .instance_arn(REGION);
     guard.analysed_resources.push(AnalysedResource {
         account_id: ::engine::emulator_account_id().to_string(),
         resource_type: SOURCE_TYPE_RDS_DB_INSTANCE.to_string(),

@@ -4,10 +4,12 @@
 //!
 //! IMPLEMENTED: reports the Amazon EC2 instance recommendations Compute Optimizer holds for
 //! an account — for every analysed instance the request selects, the recommendation
-//! [`recommendation`] derives from that instance's stored configuration, observed
+//! [`recommendation`] derives from that instance's configuration, observed
 //! utilization and candidate instance types under the preferences in force, one page at a
-//! time. REPORTING only: Compute Optimizer has no API that creates a recommendation, so
-//! this call writes nothing.
+//! time. The analysed instances are the ones the account RUNS: Amazon EC2's own inventory and
+//! the utilization published for them, projected by the crate's one rule for it
+//! ([`crate::state::analysed_instances`]). REPORTING only: Compute Optimizer has no API that
+//! creates a recommendation, so this call writes nothing.
 //!
 //! A request narrows the answer four ways, each applied before the page is cut:
 //! `accountIds` (one account id, as the model documents — naming an account this service
@@ -287,10 +289,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let last_refresh_timestamp = guard.enrollment.last_analysis_refresh();
 
         // The instances this request asks about: the account's whole analysed inventory in
-        // this Region — which a caller sees only once the analysis its enrollment started is
-        // due — or exactly the ones the named ARNs pick out of it.
-        let selected: Vec<&crate::state::ObservedInstance> = guard
-            .visible_instances()
+        // this Region — the Amazon EC2 instances it runs there, analysed from that service's
+        // own inventory and the utilization published for them, which is the crate's ONE rule
+        // for them ([`crate::state::analysed_instances`]) and which a caller sees only once the
+        // analysis its enrollment started is due — or exactly the ones the named ARNs pick out
+        // of it.
+        let analysed = crate::state::analysed_instances(
+            &*self.engine,
+            &guard,
+            &region,
+            &account_id,
+            crate::state::now_secs(),
+        );
+        let selected: Vec<&crate::state::ObservedInstance> = analysed
+            .iter()
             .filter(|instance| instance.account_id == account_id)
             .filter(|instance| {
                 requested_instances
@@ -376,8 +388,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this service holds no recommendation for is one Compute Optimizer has not
             // analysed yet, which is the steady state of a newly enrolled account, so it is
             // simply absent from the answer and reported as no failure of this request. This
-            // emulator observes the inventory in `crate::state` and classifies no instance as
-            // unsupported, so it reports no error.
+            // emulator analyses the Amazon EC2 inventory the account runs and classifies no
+            // instance as unsupported, so it reports no error.
             errors: Some(Vec::new()),
         })
     }

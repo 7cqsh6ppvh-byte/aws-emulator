@@ -77,6 +77,7 @@ pub(crate) fn emulator() -> MultiServiceRouter {
 pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     register_analysed_volumes(&engine);
+    record_analysed_instances(&engine, &analysed_instance_inventory());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
@@ -482,6 +483,7 @@ pub(crate) fn emulator_with_analysed_services_and_engine(
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     register_analysed_network(&engine);
     register_analysed_volumes(&engine);
+    record_analysed_instances(&engine, &analysed_instance_inventory());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
@@ -1812,6 +1814,323 @@ pub(crate) fn publish_function_runs(
 
 /// The CloudWatch namespace AWS Lambda publishes a function's metrics in.
 const LAMBDA_NAMESPACE: &str = "AWS/Lambda";
+
+// ---------------------------------------------------------------------------
+// The Amazon EC2 instances the account RUNS, and the utilization published for them
+//
+// A Compute Optimizer instance recommendation is computed over the instances Amazon EC2 holds
+// for the account and the utilization published for each of them, so a suite that reads one
+// puts the instance in the store that OWNS it and the utilization in the metric store, exactly
+// as it does for an Amazon EBS volume ([`register_analysed_volumes`]).
+// ---------------------------------------------------------------------------
+
+/// The namespace and dimension Amazon EC2 publishes an instance's own series under, and the
+/// unit of a percentage series.
+///
+/// Source: the Amazon EC2 User Guide's instance metrics reference, which publishes the
+/// per-instance metrics in the `AWS/EC2` namespace under the `InstanceId` dimension —
+/// `CPUUtilization` in Percent, and `NetworkIn`/`NetworkOut` and the disk metrics as counts
+/// over the datapoint's period.
+pub(crate) const EC2_NAMESPACE: &str = "AWS/EC2";
+/// See [`EC2_NAMESPACE`].
+pub(crate) const INSTANCE_DIMENSION: &str = "InstanceId";
+/// See [`EC2_NAMESPACE`].
+pub(crate) const PERCENT_UNIT: &str = "Percent";
+
+/// The namespace and measurement the CLOUDWATCH AGENT publishes a machine's memory under:
+/// `mem_used_percent` in the agent's own default namespace, which is the series the Compute
+/// Optimizer User Guide names for the memory utilization of an EC2 instance ("Compute Optimizer
+/// requires the CloudWatch agent" for memory).
+pub(crate) const AGENT_NAMESPACE: &str = "CWAgent";
+/// See [`AGENT_NAMESPACE`].
+pub(crate) const AGENT_MEMORY_METRIC: &str = "mem_used_percent";
+
+/// The period one datapoint of a COUNT series covers, in seconds: such a series is published as
+/// a total over the datapoint's period, so a per-second rate is published as that rate times
+/// this span.
+pub(crate) const INSTANCE_METRIC_PERIOD_SECS: f64 = 60.0;
+
+/// The `AWS/EC2` series each COUNT metric of this API's own vocabulary is published as, with
+/// the unit it carries.
+///
+/// Source: the same instance metrics reference — `NetworkIn`/`NetworkOut` are "the number of
+/// bytes received on"/"sent out on all network interfaces by the instance",
+/// `NetworkPacketsIn`/`NetworkPacketsOut` the packets, and `DiskRead*`/`DiskWrite*` the
+/// operations and bytes of the instance store volumes — each over the datapoint's period.
+const PUBLISHED_RATE_SERIES: &[(&str, &str, &str)] = &[
+    ("NETWORK_IN_BYTES_PER_SECOND", "NetworkIn", "Bytes"),
+    ("NETWORK_OUT_BYTES_PER_SECOND", "NetworkOut", "Bytes"),
+    (
+        "NETWORK_PACKETS_IN_PER_SECOND",
+        "NetworkPacketsIn",
+        "Count",
+    ),
+    (
+        "NETWORK_PACKETS_OUT_PER_SECOND",
+        "NetworkPacketsOut",
+        "Count",
+    ),
+    ("DISK_READ_OPS_PER_SECOND", "DiskReadOps", "Count"),
+    ("DISK_WRITE_OPS_PER_SECOND", "DiskWriteOps", "Count"),
+    ("DISK_READ_BYTES_PER_SECOND", "DiskReadBytes", "Bytes"),
+    ("DISK_WRITE_BYTES_PER_SECOND", "DiskWriteBytes", "Bytes"),
+];
+
+/// How long before now the utilization of an analysed instance is published: inside every
+/// look-back period a preference can put in force, so what the analysis reads does not depend
+/// on which period a suite set.
+const PUBLISHED_AT_SECS_AGO: f64 = 3_600.0;
+
+/// One Amazon EC2 instance of the account, as a suite declares it: the instance Amazon EC2
+/// holds and the utilization published for it, which is everything a recommendation for it is
+/// computed from.
+#[derive(Debug, Clone)]
+pub(crate) struct AnalysedInstanceSpec {
+    /// The instance id Amazon EC2 holds it under.
+    pub(crate) instance_id: String,
+    /// The instance type it runs.
+    pub(crate) instance_type: String,
+    /// The tags Amazon EC2 holds for it, in order.
+    pub(crate) tags: Vec<(String, String)>,
+    /// The programs its GUEST runs, which is what an inferred workload type is inferred from.
+    pub(crate) programs: Vec<String>,
+    /// The percentage series published for it, as `(the MetricName this API reports it as, the
+    /// peak observed, the average observed)`.
+    pub(crate) percentages: Vec<(String, f64, f64)>,
+    /// The COUNT series published for it, as `(the MetricName this API reports it as, the
+    /// per-second rate observed)`.
+    pub(crate) rates: Vec<(String, f64)>,
+}
+
+impl AnalysedInstanceSpec {
+    /// An instance of `instance_type`, with no tag, no guest program and no utilization yet.
+    pub(crate) fn new(instance_id: &str, instance_type: &str) -> Self {
+        Self {
+            instance_id: instance_id.to_string(),
+            instance_type: instance_type.to_string(),
+            tags: Vec::new(),
+            programs: Vec::new(),
+            percentages: Vec::new(),
+            rates: Vec::new(),
+        }
+    }
+
+    /// The same instance, carrying `tags`.
+    pub(crate) fn tagged(mut self, tags: &[(&str, &str)]) -> Self {
+        self.tags = tags
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        self
+    }
+
+    /// The same instance, whose guest runs `programs`.
+    pub(crate) fn running(mut self, programs: &[&str]) -> Self {
+        self.programs = programs.iter().map(|name| (*name).to_string()).collect();
+        self
+    }
+
+    /// The same instance, with a percentage series observed at `peak` and `average`.
+    pub(crate) fn observing(mut self, metric_name: &str, peak: f64, average: f64) -> Self {
+        self.percentages
+            .push((metric_name.to_string(), peak, average));
+        self
+    }
+
+    /// The same instance, with a COUNT series observed at `rate` per second.
+    pub(crate) fn observing_rate(mut self, metric_name: &str, rate: f64) -> Self {
+        self.rates.push((metric_name.to_string(), rate));
+        self
+    }
+}
+
+/// The Amazon EC2 instances every emulator here starts with, and the utilization published for
+/// them.
+///
+/// They span the cases an instance recommendation distinguishes: an instance the analysis would
+/// size DOWN (so adopting its option saves), one it would size UP (so its option saves nothing)
+/// and one it would leave at the capacity it has (so its option costs what it costs today).
+/// They differ in whether Amazon EC2 names them — an instance is named by its `Name` tag, and
+/// one carries none — and in what their guests run, which is what an inferred workload type is
+/// inferred from.
+pub(crate) fn analysed_instance_inventory() -> Vec<AnalysedInstanceSpec> {
+    vec![
+        // Not much of either resource is in use: the analysis can move the workload to a
+        // smaller, cheaper type.
+        AnalysedInstanceSpec::new("i-0a1b2c3d4e5f60001", "m5.2xlarge")
+            .tagged(&[("Name", "reporting-db"), ("Owner", "TeamA")])
+            .running(&["postgres"])
+            .observing("Cpu", 22.5, 12.0)
+            .observing("Memory", 31.0, 20.0)
+            // A series the instance type does not size: the workload's own network traffic.
+            .observing_rate("NETWORK_IN_BYTES_PER_SECOND", 1_250_000.0),
+        // The workload outgrew the instance: it needs more memory than the type provides, so
+        // the analysis moves it to a bigger type, which costs MORE.
+        AnalysedInstanceSpec::new("i-0a1b2c3d4e5f60002", "m5.large")
+            .tagged(&[("Name", "session-cache")])
+            .running(&["redis-server"])
+            .observing("Cpu", 88.0, 64.0)
+            .observing("Memory", 97.0, 90.0),
+        // Already the size its workload needs: no smaller type carries it.
+        AnalysedInstanceSpec::new("i-0a1b2c3d4e5f60003", "m5.xlarge")
+            .observing("Cpu", 80.0, 60.0)
+            .observing("Memory", 80.0, 70.0),
+    ]
+}
+
+/// The Availability Zone the analysed instances are placed in — a zone of [`REGION`], so they
+/// are instances of the Region every suite here signs for.
+pub(crate) const ANALYSED_INSTANCE_ZONE: &str = "us-east-1a";
+
+/// Put `instances` into the stores that OWN them: each instance into Amazon EC2's instance
+/// store, and the utilization observed on it into the CloudWatch metric store as the series its
+/// own publisher writes — the `AWS/EC2` series Amazon EC2 publishes about an instance, and the
+/// agent measurement a guest's memory is observed with.
+///
+/// Every instance Amazon EC2 already held is replaced, so what the account runs is exactly this
+/// list: a suite that declares its own inventory reads recommendations for that inventory and
+/// nothing else.
+pub(crate) fn record_analysed_instances(
+    engine: &Arc<engine::InMemoryEngine>,
+    instances: &[AnalysedInstanceSpec],
+) {
+    use service_com_amazonaws_ec2_amazonec2 as ec2;
+
+    let now = ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::now_secs();
+    {
+        let ec2_state = ec2::state::service_state(&**engine)
+            .expect("the in-memory engine carries the account's Amazon EC2 store");
+        let mut store = ec2_state.lock();
+        store.instances.clear();
+        for (index, instance) in instances.iter().enumerate() {
+            let mut guest_runtime = ec2::state::GuestRuntime::default();
+            for program in &instance.programs {
+                guest_runtime.running.insert(program.clone());
+            }
+            let private_ip = format!("10.0.0.{}", index + 10);
+            store.instances.insert(
+                instance.instance_id.clone(),
+                ec2::state::InstanceRecord {
+                    instance_id: instance.instance_id.clone(),
+                    reservation_id: format!("r-{:017x}", index + 1),
+                    image_id: None,
+                    instance_type: instance.instance_type.clone(),
+                    key_name: None,
+                    subnet_id: None,
+                    security_groups: Vec::new(),
+                    private_dns_name: format!("ip-10-0-0-{}.ec2.internal", index + 10),
+                    private_ip,
+                    public_ip: None,
+                    mapped_public_ipv4: false,
+                    // A running instance: that is the state Compute Optimizer analyses the
+                    // workload of, and the clock owes it no further move.
+                    state: ec2::state::InstanceStateName::Running,
+                    pending_transition: None,
+                    state_transition_reason: None,
+                    state_reason: None,
+                    queued_reboots: 0,
+                    last_reboot_queued_at: None,
+                    boots: Vec::new(),
+                    guest_files: BTreeMap::new(),
+                    guest_runtime,
+                    managed_ssh_keys: Vec::new(),
+                    boot_due: None,
+                    diagnostic_interrupts: 0,
+                    last_diagnostic_interrupt_at: None,
+                    launch_time: ::std::time::SystemTime::now(),
+                    ami_launch_index: 0,
+                    user_data: None,
+                    placement_az: ANALYSED_INSTANCE_ZONE.to_string(),
+                    monitoring_state: "disabled".to_string(),
+                    monitoring_transition: None,
+                    detail: ec2::state::InstanceDetail::default(),
+                    architecture: ec2::state::architecture_for(&instance.instance_type),
+                    kernel_id: None,
+                    ramdisk_id: None,
+                    source_dest_check: true,
+                    ebs_optimized: false,
+                    sriov_net_support: None,
+                    ena_support: None,
+                    hibernation_configured: false,
+                    hibernated: false,
+                    root_block_device: None,
+                    data_block_devices: Vec::new(),
+                    disable_api_termination: false,
+                    tags: instance
+                        .tags
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect(),
+                    launched_volume_tags: Vec::new(),
+                    launched_interface_tags: Vec::new(),
+                    client_token: None,
+                    spot_instance_request_id: None,
+                    cpu_credits: None,
+                },
+            );
+        }
+    }
+    for instance in instances {
+        publish_instance_utilization(engine, instance, now - PUBLISHED_AT_SECS_AGO);
+    }
+}
+
+/// Publish the utilization one instance's spec states, at `at_secs`.
+///
+/// A percentage series is published as the datapoints whose fold is the peak and the average the
+/// spec names — the highest reading, and a second reading that puts their mean at the average —
+/// because that is what a series observed over a window carries. An average BELOW half the peak
+/// cannot be written as two readings that way, so a spec states one at or above it. A COUNT
+/// series is published as the total its rate comes to over the period one datapoint covers.
+fn publish_instance_utilization(
+    engine: &Arc<engine::InMemoryEngine>,
+    instance: &AnalysedInstanceSpec,
+    at_secs: f64,
+) {
+    for (metric_name, peak, average) in &instance.percentages {
+        assert!(
+            *average >= peak / 2.0 && average <= peak,
+            "a published series states an average between half its peak and the peak itself, \
+             got {average} against {peak}"
+        );
+        let (namespace, published) = match metric_name.as_str() {
+            "Cpu" => (EC2_NAMESPACE, "CPUUtilization"),
+            "Memory" => (AGENT_NAMESPACE, AGENT_MEMORY_METRIC),
+            other => panic!("no publisher writes a percentage series for {other}"),
+        };
+        let mut values = vec![*peak];
+        if (average - peak).abs() > f64::EPSILON {
+            // The reading that puts the mean of the window at the average observed.
+            values.push(2.0 * average - peak);
+        }
+        seed_cloudwatch_series(
+            engine,
+            namespace,
+            published,
+            &[(INSTANCE_DIMENSION, &instance.instance_id)],
+            Some(PERCENT_UNIT),
+            at_secs,
+            &values,
+        );
+    }
+    for (metric_name, rate) in &instance.rates {
+        let (_, published, unit) = PUBLISHED_RATE_SERIES
+            .iter()
+            .find(|(reported, _, _)| reported == metric_name)
+            .unwrap_or_else(|| panic!("no publisher writes a count series for {metric_name}"));
+        seed_cloudwatch_series(
+            engine,
+            EC2_NAMESPACE,
+            published,
+            &[(INSTANCE_DIMENSION, &instance.instance_id)],
+            Some(unit),
+            at_secs,
+            // A count over the datapoint's period, which is the rate over it.
+            &[rate * INSTANCE_METRIC_PERIOD_SECS],
+        );
+    }
+}
+
 
 /// The report that closes one run, as AWS Lambda writes it in the format the function's logs
 /// are delivered in: the plain-text `REPORT` line the runtime frames, or the structured

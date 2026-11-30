@@ -45,9 +45,11 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # file into: "to an existing Amazon Simple Storage Service (Amazon S3) bucket that you
 # specify".
 service-com-amazonaws-s3-amazons3 = { workspace = true }
-# The catalog a preferred-resource value is resolved against: the Amazon EC2 instance types
-# that service's model names, which are the rightsizing-recommendation candidates an
-# `effectiveIncludeList` is expanded over.
+# The Amazon EC2 inventory the instance and the Amazon EBS volume analyses are computed over:
+# the instances the account runs, with the type and tags that service holds for each, the
+# volumes it owns, and the capacity and On-Demand hour that service publishes for an instance
+# type — which are also the rightsizing-recommendation candidates an `effectiveIncludeList` is
+# expanded over.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # The comma-separated-values codec the export file is written with.
 csv = "1.3"
@@ -60,7 +62,8 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 # Amazon VPC's own records: an ECS service of the `awsvpc` network mode is placed in
 # subnets Amazon ECS resolves against this store, so the suites that analyse one hold the
-# subnet their placement names.
+# subnet their placement names. Also the catalog a suite reads an instance type's published
+# capacity and On-Demand hour from, which is what a recommendation's figures are computed from.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [lints]

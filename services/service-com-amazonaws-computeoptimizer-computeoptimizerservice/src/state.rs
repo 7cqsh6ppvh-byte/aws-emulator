@@ -42,11 +42,13 @@
 //! `GetLambdaFunctionRecommendations` DERIVES every recommendation it reports, and so are the
 //! licensed Amazon EC2 instances
 //! ([`ObservedLicensedInstance`]), from which `GetLicenseRecommendations` DERIVES every
-//! license recommendation it reports, and the Amazon EC2 instances it analyses
-//! ([`ObservedInstance`]), from which `GetEC2InstanceRecommendations` DERIVES every instance
+//! license recommendation it reports. The Amazon EC2 instances the account RUNS are analysed
+//! the same way the volumes are, from Amazon EC2's own inventory and the utilization published
+//! for them ([`analysed_instances`], [`ObservedInstance`]), and from that one observation
+//! `GetEC2InstanceRecommendations` DERIVES every instance
 //! recommendation it reports — its finding, its utilization, the options its candidate types
-//! offer and what each of them saves — and whose observed utilization
-//! `GetEC2RecommendationProjectedMetrics` projects onto each instance type the analysis
+//! offer and what each of them saves — and `GetEC2RecommendationProjectedMetrics` projects its
+//! observed utilization onto each instance type the analysis
 //! recommends. The Amazon ECS service analysis has its inputs and its sizing rule here too
 //! ([`parse_ecs_service_arn`], [`ecs_service_config`], [`ecs_observed_utilization`],
 //! [`ecs_recommended_task_size`], [`ecs_projected_utilization_metrics`]), computed over the
@@ -71,6 +73,9 @@ mod rds_inventory;
 // The Amazon EBS volumes the account OWNS, analysed from the Amazon EC2 inventory that holds
 // them and the utilization published for them.
 mod ebs_inventory;
+// The Amazon EC2 instances the account RUNS, analysed from the Amazon EC2 inventory that holds
+// them and the utilization published for them.
+mod ec2_inventory;
 // The Lambda function versions the account HOLDS, analysed from the AWS Lambda inventory that
 // holds them, the utilization published for them and the run reports their invocations left.
 mod lambda_inventory;
@@ -85,6 +90,7 @@ pub use utilization_preferences::*;
 pub use auto_scaling_groups::*;
 pub use rds_inventory::*;
 pub use ebs_inventory::*;
+pub use ec2_inventory::*;
 pub use lambda_inventory::*;
 pub use idle::*;
 pub use functions::*;
@@ -3667,12 +3673,15 @@ pub fn export_job_matches_filters(job: &ExportJob, filters: &[JobFilter], now: f
 // The Amazon EC2 instances Compute Optimizer observes
 //
 // Compute Optimizer analyses the workload it OBSERVES on an instance, so no operation of
-// this API creates an instance or an analysis of one: the observation below is part of the
-// store's INITIAL VALUE (`observed_instances`), exactly as the volume, group, function and
-// license observations are. Everything a reader reports about an instance — its finding,
-// what it costs, the instance types the analysis would move it to, and the utilization
-// projected onto each of them — is DERIVED from it, so no two readers of one instance can
-// disagree, and the `Ec2Instance` rows of the findings catalog are projected from it
+// this API creates an instance or an analysis of one — and an instance is a resource the
+// account owns in ANOTHER service, so none is seeded here either: the instances a read
+// reports are projected from the Amazon EC2 inventory that holds them and the utilization
+// published for them when the read asks for them (`ec2_inventory::analysed_instances`),
+// exactly as the volume, database, function and Amazon ECS service analyses are. Everything a
+// reader reports about an instance — its finding, what it costs, the instance types the
+// analysis would move it to, and the utilization projected onto each of them — is DERIVED
+// from that one observation, so no two readers of one instance can disagree, and the
+// `Ec2Instance` rows a findings reader counts are projected from it
 // (`ObservedInstance::to_analysed_resource`) rather than stated a second time.
 // ---------------------------------------------------------------------------
 
@@ -3690,14 +3699,6 @@ pub struct ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// Every stored recommendation preference, ordered by key so a page boundary is
     /// stable across calls.
     pub preferences: BTreeMap<PreferenceKey, PreferenceRecord>,
-    /// The Amazon EC2 instances Compute Optimizer observes, by instance id, so the
-    /// iteration order is stable across calls. Part of the store's initial value rather than
-    /// something a reader writes on first use: a reader REPORTS this analysis and must not
-    /// mutate the store (see [`observed_instances`]). It is the SINGLE source for an
-    /// instance: the `Ec2Instance` rows of [`Self::analysed_resources`] are projected from
-    /// it, and `GetEC2RecommendationProjectedMetrics` projects its observed utilization onto
-    /// the instance types the analysis recommends.
-    pub instances: BTreeMap<String, ObservedInstance>,
     /// Every Auto Scaling group Compute Optimizer has analysed, in analysis order, so a
     /// page boundary is stable across calls. Part of the store's initial value rather than
     /// something a reader writes on first use: `GetAutoScalingGroupRecommendations` REPORTS
@@ -3708,8 +3709,8 @@ pub struct ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// The resources Compute Optimizer has analysed, in catalog order. Part of the
     /// store's initial value rather than something a reader writes on first use, so every
     /// findings reader serves the same rows and none of them mutates the store. The Auto
-    /// Scaling group rows are PROJECTED from [`Self::auto_scaling_group_analyses`] and the
-    /// Amazon EC2 instance rows from [`Self::instances`] ([`seed_analysed_resources`]), so the
+    /// Scaling group rows are PROJECTED from [`Self::auto_scaling_group_analyses`]
+    /// ([`seed_analysed_resources`]), so the
     /// two readers of one resource cannot disagree about its finding, its risk or what it
     /// costs.
     pub analysed_resources: Vec<AnalysedResource>,
@@ -3745,10 +3746,6 @@ impl Default for ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
             enrollment: Enrollment::default(),
             organization_members: OrganizationMemberStore::default(),
             preferences: BTreeMap::new(),
-            instances: observed_instances()
-                .into_iter()
-                .map(|instance| (instance.instance_id.clone(), instance))
-                .collect(),
             auto_scaling_group_analyses: seed_auto_scaling_group_analyses(),
             analysed_resources: seed_analysed_resources(),
             idle_recommendations: seed_idle_resource_analyses().into_iter().collect(),
@@ -3779,32 +3776,24 @@ impl Default for ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
 /// of the endpoint the request addressed ([`AnalysedResource::arn_in`]).
 ///
 /// A resource type whose analysis this service computes from ANOTHER service's inventory has
-/// no row here at all: an Amazon Aurora or RDS database, an Amazon EBS volume, a Lambda
+/// no row here at all: an Amazon Aurora or RDS database, an Amazon EBS volume, an Amazon EC2
+/// instance, a Lambda
 /// function version and an Amazon ECS service are resources the account owns elsewhere, so
 /// those rows are projected from the inventory that holds them and the utilization published
 /// for them when a read asks for them ([`rds_inventory::analysed_databases`],
-/// [`ebs_inventory::analysed_volumes`], [`lambda_inventory::analysed_functions`] and
+/// [`ebs_inventory::analysed_volumes`], [`ec2_inventory::analysed_instances`],
+/// [`lambda_inventory::analysed_functions`] and
 /// [`ecs_recommendations::analysed_ecs_service_resources`]) rather than seeded here, which is
 /// what keeps a summary of such a group counting exactly what its reader reports.
 fn seed_analysed_resources() -> Vec<AnalysedResource> {
-    // The Amazon EC2 instance rows are the SAME observation an instance reader reports,
-    // projected onto the findings row ([`ObservedInstance::to_analysed_resource`]) rather
-    // than stated a second time here, so a summary of the account's instances counts
-    // exactly the instances that reader reports and agrees with it on each one's finding,
-    // risk and cost.
-    observed_instances()
+    // The Auto Scaling group rows are the SAME analysis
+    // `GetAutoScalingGroupRecommendations` reports, projected onto the findings row
+    // ([`AnalyzedAutoScalingGroup::to_analysed_resource`]) rather than stated a second
+    // time here, so a summary of the account's Auto Scaling groups counts exactly the
+    // groups that reader reports and agrees with it on each one's finding, risk and cost.
+    seed_auto_scaling_group_analyses()
         .iter()
-        .map(ObservedInstance::to_analysed_resource)
-        // The Auto Scaling group rows are the SAME analysis
-        // `GetAutoScalingGroupRecommendations` reports, projected onto the findings row
-        // ([`AnalyzedAutoScalingGroup::to_analysed_resource`]) rather than stated a second
-        // time here, so a summary of the account's Auto Scaling groups counts exactly the
-        // groups that reader reports and agrees with it on each one's finding, risk and cost.
-        .chain(
-            seed_auto_scaling_group_analyses()
-                .iter()
-                .map(AnalyzedAutoScalingGroup::to_analysed_resource),
-        )
+        .map(AnalyzedAutoScalingGroup::to_analysed_resource)
         // The commercial software license rows are the SAME observation
         // `GetLicenseRecommendations` reports, projected the same way
         // ([`ObservedLicensedInstance::to_analysed_resource`]), so a summary of the account's
@@ -3970,20 +3959,6 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     pub fn visible_licenses(&self) -> impl Iterator<Item = &ObservedLicensedInstance> {
         let visible = self.enrollment.analysis_visible();
         self.licenses.values().filter(move |_| visible)
-    }
-
-    /// The Amazon EC2 instances whose analysis a caller can read, in instance-id order.
-    ///
-    /// The same gate [`visible_auto_scaling_group_analyses`] applies: Compute Optimizer reports recommendations
-    /// for an ENROLLED account only, and only once the analysis that enrollment starts is
-    /// due ([`ANALYSIS_DELAY`]), so an account that never opted in, one that opted out, and
-    /// one that has just opted in all read the empty set rather than an analysis nothing has
-    /// produced yet.
-    ///
-    /// [`visible_auto_scaling_group_analyses`]: Self::visible_auto_scaling_group_analyses
-    pub fn visible_instances(&self) -> impl Iterator<Item = &ObservedInstance> {
-        let visible = self.enrollment.analysis_visible();
-        self.instances.values().filter(move |_| visible)
     }
 
     /// The idle resource analysis a caller can read, in record order.

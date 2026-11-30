@@ -238,6 +238,17 @@ pub struct ExportPlan {
     /// carries members that catalog row does not ([`ObservedFunction::to_recommendation`]).
     /// Empty for every other resource type's export, which no function row belongs to.
     pub analysed_functions: Vec<ObservedFunction>,
+    /// The Amazon EC2 instances the account held an analysis for when the export was created
+    /// ([`super::analysed_instances`]): the instances of its own Amazon EC2 inventory it was
+    /// running then, each with the configuration, the observed utilization and the candidate
+    /// instance types a recommendation for it is computed from. They are resolved with the
+    /// plan, for the same reason the databases are, so an exported file holds exactly the
+    /// instances `GetEC2InstanceRecommendations` reported at that moment. The OBSERVATION is
+    /// held rather than a findings-catalog projection of it, because an instance's
+    /// recommendation carries members such a row does not (its options and their projected
+    /// utilization). Empty for every other resource type's export, which no instance row
+    /// belongs to.
+    pub analysed_instances: Vec<ObservedInstance>,
 }
 
 /// The two objects an export job has computed but not yet written: the export file and its
@@ -670,6 +681,23 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
         } else {
             Vec::new()
         },
+        // The Amazon EC2 instances the account holds an analysis for, resolved through the ONE
+        // rule every Amazon EC2 instance surface of this service reads them by — so an export
+        // and a read of the same moment cannot differ on which instances the account runs or on
+        // what each one's analysis found. Each instance's recommendation is derived from the
+        // observation when the rows are built, under the preferences in force, exactly as the
+        // reader derives it.
+        analysed_instances: if request.resource_type == RESOURCE_TYPE_EC2_INSTANCE {
+            super::analysed_instances(
+                &**engine,
+                &guard,
+                &region,
+                ::engine::emulator_account_id(),
+                now,
+            )
+        } else {
+            Vec::new()
+        },
     };
     // The destination this call answers is the job's own, so it names exactly the objects
     // `DescribeRecommendationExportJobs` reports for the job and exactly the objects the
@@ -1086,6 +1114,7 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
             RESOURCE_TYPE_IDLE => self.idle_export_rows(&plan.region, last_refresh),
             RESOURCE_TYPE_LICENSE => self.license_export_rows(&plan.region, last_refresh),
             RESOURCE_TYPE_EC2_INSTANCE => self.instance_export_rows(
+                &plan.analysed_instances,
                 &plan.region,
                 &plan.cpu_vendor_architectures,
                 last_refresh,
@@ -1184,21 +1213,24 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// carrying the instance's own columns for an instance the preference leaves no candidate
     /// of.
     ///
-    /// Every cell is computed from the same stored observation the recommendation READER
-    /// reports the instance from ([`ObservedInstance`]) rather than from the findings-catalog
-    /// row, which records none of an instance's own configuration or of its options, so an
-    /// exported row and a `GetEC2InstanceRecommendations` response cannot disagree about which
-    /// options the recommendation consists of.
+    /// `instances` are the analysed instances the plan resolved
+    /// ([`ExportPlan::analysed_instances`]), which is the SAME selection
+    /// `GetEC2InstanceRecommendations` reports from ([`super::analysed_instances`]), and every
+    /// cell is computed from that observation rather than from a findings-catalog row — which
+    /// records none of an instance's own configuration or of its options — so an exported row
+    /// and a `GetEC2InstanceRecommendations` response cannot disagree about which options the
+    /// recommendation consists of.
     fn instance_export_rows(
         &self,
+        instances: &[ObservedInstance],
         region: &str,
         requested_architectures: &[String],
         last_refresh: Option<f64>,
     ) -> Vec<ExportRow> {
         let account_id = ::engine::emulator_account_id();
         let mut rows: Vec<ExportRow> = Vec::new();
-        for instance in self
-            .visible_instances()
+        for instance in instances
+            .iter()
             .filter(|instance| instance.account_id == account_id)
         {
             let arn = instance.instance_arn(region);
