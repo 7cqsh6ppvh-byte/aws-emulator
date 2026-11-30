@@ -586,11 +586,17 @@ const RESTORE_METHOD: &str = "POST";
 
 /// The code S3 answers a retrieval tier the object's storage class does not offer with: the
 /// `Tier` the request named is not one this object can be retrieved at, which is what
-/// `InvalidTier` states — a refusal about the VALUE the request carried, so it is a 400
-/// rather than the 403 the object's own state earns.
+/// `InvalidTier` states.
+///
+/// The STATUS is the one the object's own state earns, 403: what bars the call is the
+/// storage class the addressed version sits in — the very same value, asked for an object of
+/// a class that offers it, is served — so the refusal is in the class "this object's state
+/// forbids it" that `InvalidObjectState` above travels in, not the class "your request is
+/// malformed" a 400 puts it in. A client branches on that class to decide between repairing
+/// the request and accepting the object as it is.
 const INVALID_TIER_CODE: &str = "InvalidTier";
 /// See [`INVALID_TIER_CODE`].
-const INVALID_TIER_STATUS: u16 = 400;
+const INVALID_TIER_STATUS: u16 = 403;
 
 /// The sentence S3 refuses a retrieval the object's storage class does not offer with: fixed
 /// text, naming neither the tier nor the class, because the code and this sentence are the

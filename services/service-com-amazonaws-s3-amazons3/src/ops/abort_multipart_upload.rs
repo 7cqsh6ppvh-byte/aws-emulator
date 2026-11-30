@@ -157,9 +157,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-s3-amazons3.json");
 /// carries the modelled 204, without which the status falls back to the protocol default of
 /// 200.
 ///
-/// The other modelled member, `x-amz-request-charged`, is a Requester Pays charge nothing
-/// here makes — and a request that asks to be charged is refused rather than served — so it
-/// is not declared here.
+/// The other modelled member, `x-amz-request-charged`, reports "that the requester was
+/// successfully charged for the request" (`AbortMultipartUploadOutput$RequestCharged`): the
+/// one account this emulator serves owns every bucket in it, so the requester of any abort is
+/// the bucket owner, whom S3 charges as the owner rather than as a requester — nothing here
+/// is charged as one, so the header is not declared.
 #[derive(Debug, Clone, Default)]
 pub struct AbortMultipartUploadNoContent {
     /// `x-amz-version-id`: "Returns the Version ID of the object for the aborted multipart
@@ -288,12 +290,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
 
         // What this emulator cannot carry out faithfully, refused rather than answered
-        // with a 204 that would claim it: `RequestPayer` asks to be charged for the
-        // request, which nothing here does (`ListParts` and `UploadPart` refuse it
-        // identically), and `IfMatchInitiatedTime` is a conditional whose own
+        // with a 204 that would claim it: `IfMatchInitiatedTime` is a conditional whose own
         // documentation says it "is only supported for directory buckets" — this store
         // holds general purpose buckets only, so honouring it is not possible and
         // ignoring it would abort an upload the condition meant to protect.
+        //
+        // `RequestPayer` is NOT in that list: it "confirms that the requester knows that they
+        // will be charged for the request" and "bucket owners need not specify this parameter
+        // in their requests" (`AbortMultipartUploadRequest$RequestPayer`), so it asks for no
+        // behaviour of its own — the abort it acknowledges the charge for is the abort this
+        // handler performs either way, and refusing it would leak the upload and its parts.
         if let Some(unserved) = unserved_feature(&input) {
             return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
                 "AbortMultipartUpload with {unserved}"
@@ -382,8 +388,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The 204 the model binds, with no body and the one bound header this emulator can
         // report: the version id above. The output's other member (`RequestCharged`) reports
-        // a Requester Pays charge nothing here makes, and a request that asked to be charged
-        // is refused above.
+        // a charge made to a REQUESTER, and the requester here is the bucket's own owner (see
+        // the note on the no-content shape).
         Ok(AbortMultipartUploadNoContent {
             version_id: reserved_version,
         })
@@ -393,13 +399,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The feature `input` asks for that this emulator does not serve, if any — named for the
 /// 501 that refuses it, the way `ListParts` and `UploadPart` name their own.
 fn unserved_feature(input: &AbortMultipartUploadInput) -> Option<&'static str> {
-    [
-        (input.request_payer.is_some(), "RequestPayer"),
-        (
-            input.if_match_initiated_time.is_some(),
-            "IfMatchInitiatedTime",
-        ),
-    ]
+    [(
+        input.if_match_initiated_time.is_some(),
+        "IfMatchInitiatedTime",
+    )]
     .into_iter()
     .find_map(|(asked, name)| asked.then_some(name))
 }

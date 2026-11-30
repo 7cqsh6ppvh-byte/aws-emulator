@@ -1047,14 +1047,16 @@ async fn an_address_or_a_feature_this_emulator_does_not_hold_is_refused() {
             "Access Denied",
         ),
         (
-            "a Requester Pays confirmation",
+            // The charge acknowledgement selects nothing about the listing — "bucket owners
+            // need not specify this parameter" (`RequestPayer`) — so it is SERVED, whatever
+            // it says.
+            "a Requester Pays confirmation, which is served",
             name,
             "",
             vec![("x-amz-request-payer", "requester")],
-            501,
-            "NotImplemented",
-            "operation ListMultipartUploads with x-amz-request-payer is scaffolded but not \
-             implemented in this emulator",
+            200,
+            "",
+            "",
         ),
         (
             "the bucket's own owner, which is served",

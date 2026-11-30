@@ -147,6 +147,19 @@
 //! an incoming value onto the model's spelling — only its CASE, so a mode the model does not
 //! list is still refused, and only for an operation whose own input binds that header.
 //!
+//! ## An ACKNOWLEDGEMENT header, whose value refuses nothing
+//!
+//! One header of this API states no instruction at all: `x-amz-request-payer` "confirms that
+//! the requester knows that they will be charged for the request", and "bucket owners need
+//! not specify this parameter in their requests" (`RequestPayer`). It selects no behaviour,
+//! so no value of it can name one S3 cannot carry out — and S3 serves the call whatever the
+//! header says, where matching its value against the member's one-value enum refuses the
+//! whole request `InvalidArgument` for a misspelling, which on a cleanup call such as
+//! `AbortMultipartUpload` leaves the upload and its parts behind.
+//! [`ACKNOWLEDGEMENT_HEADERS`] is the one place that rule lives: a value outside the member's
+//! own value set is WITHHELD from the codec, which leaves the member unset — the reading the
+//! header's absence has, and the one an acknowledgement that selects nothing deserves.
+//!
 //! ## An output that binds NOTHING to the body: a response with no document
 //!
 //! The framework's generic serializer always opens the output shape's element, so an
@@ -1902,6 +1915,30 @@ const HEADERS_JUDGED_BY_THE_HANDLER: [&str; 3] = [
     crate::service::object_write::STORAGE_CLASS_HEADER,
 ];
 
+/// The request headers that carry an ACKNOWLEDGEMENT rather than an instruction, each
+/// WITHHELD from the codec when its value is outside the value set the model publishes for
+/// it.
+///
+/// `x-amz-request-payer` is the one. It "confirms that the requester knows that they will be
+/// charged for the request", and "bucket owners need not specify this parameter in their
+/// requests" (`RequestPayer`): the header selects no behaviour of the operation, so a value
+/// outside the published set names nothing S3 would have to carry out, and S3 serves the call
+/// — refusing it would turn a misspelled confirmation into a failed call, and on a cleanup
+/// path such as `AbortMultipartUpload` leave the upload and its parts behind for good.
+///
+/// Withheld rather than folded onto a published value, because the member states nothing
+/// worth recovering: every operation that binds it answers the same way whether it was sent
+/// or not, which is also why no `x-amz-request-charged` is reported for it (the one account
+/// this emulator serves owns every bucket in it, so the requester is the owner and the owner
+/// is never charged).
+const ACKNOWLEDGEMENT_HEADERS: [&str; 1] = [REQUEST_PAYER_HEADER];
+
+/// The header a requester confirms it accepts the charges for the request in — the
+/// `@httpHeader` every operation that binds `RequestPayer` carries it on
+/// (`smithy_query(query="operation",operation="AbortMultipartUpload,HeadObject,GetObject")`
+/// reports `RequestPayer: {httpHeader: "x-amz-request-payer"}`).
+const REQUEST_PAYER_HEADER: &str = "x-amz-request-payer";
+
 /// The `x-amz-acl` value `parts` carried that is outside the set this operation accepts, or
 /// `None` for a request carrying an accepted value or no such header at all.
 ///
@@ -2547,7 +2584,8 @@ fn states_a_date_condition(name: &str) -> bool {
 ///   format the codec reads ([`as_bound_timestamp`]);
 /// * a CONDITION whose date is no date at all is dropped, the way HTTP says a recipient
 ///   treats one ([`CONDITIONAL_DATE_HEADERS`]);
-/// * a value the OPERATION judges is withheld ([`HEADERS_JUDGED_BY_THE_HANDLER`]).
+/// * a value the OPERATION judges is withheld ([`HEADERS_JUDGED_BY_THE_HANDLER`]), as is one
+///   that only ACKNOWLEDGES something ([`ACKNOWLEDGEMENT_HEADERS`]).
 ///
 /// The rules are applied over ONE pass of the headers, in place, in that order, so a request
 /// that needs several is served and one that needs none allocates nothing beyond the pairs
@@ -2585,9 +2623,10 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
                 }
                 None => {}
             }
-        } else if HEADERS_JUDGED_BY_THE_HANDLER
+        } else if (HEADERS_JUDGED_BY_THE_HANDLER
             .iter()
-            .any(|judged| judged.eq_ignore_ascii_case(name))
+            .chain(ACKNOWLEDGEMENT_HEADERS.iter()))
+        .any(|judged| judged.eq_ignore_ascii_case(name))
             && permitted_values(member).is_some_and(|permitted| !permitted.contains(&value.as_str()))
         {
             changed = true;

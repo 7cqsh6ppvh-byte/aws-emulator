@@ -288,20 +288,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bytes come from an object this emulator already holds rather than from a payload.
         let _ = ctx;
 
-        // What this emulator cannot carry out faithfully, refused rather than answered with
-        // an entity tag that would claim it — the same list `UploadPart` refuses a part for:
-        // `RequestPayer` asks to be charged for the request, which nothing here does.
-        //
-        // The SSE-C members are NOT in this list, on either side of the copy: a part copied
-        // into an upload initiated under a customer-provided key carries that same key, and a
-        // source object stored under one is read with the key the `x-amz-copy-source-`
-        // members present — each judged below against the digest the upload and the source
-        // object recorded.
-        if let Some(unserved) = unserved_feature(&input) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                "UploadPartCopy with {unserved}"
-            )));
-        }
+        // Every member this copy can carry is served, the same way `UploadPart` serves its
+        // own. The SSE-C members, on either side of the copy, carry the customer-provided key
+        // the upload was initiated under and the one the source object was stored under — each
+        // judged below against the digest the upload and the source object recorded. And
+        // `RequestPayer` "confirms that the requester knows that they will be charged for the
+        // request", which "bucket owners need not specify"
+        // (`UploadPartCopyRequest$RequestPayer`) — it selects nothing about the copy, so the
+        // part written is the same with it and without it.
 
         // The two CUSTOMER-PROVIDED keys this request presents, each read through the one rule
         // every call of this service reads the three members by
@@ -799,7 +793,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // beside the SOURCE version's id above: the two name different objects.
             version_id: reserved_version,
             // Everything else this output can carry describes something no recorded part
-            // has: `RequestCharged` reports a Requester Pays charge nothing here makes.
+            // has: `RequestCharged` reports a charge made to a REQUESTER, and the requester
+            // of any part copied here is the owner of the bucket (the one account this
+            // emulator serves), whom S3 charges as the owner rather than as a requester.
             ..UploadPartCopyOutput::default()
         })
     }
@@ -834,12 +830,4 @@ fn copy_source_conditions(input: &UploadPartCopyInput) -> crate::state::CopySour
 fn parse_copy_source_range(value: &str) -> Option<(usize, usize)> {
     let (first, last) = value.trim().strip_prefix("bytes=")?.split_once('-')?;
     Some((first.trim().parse().ok()?, last.trim().parse().ok()?))
-}
-
-/// The feature `input` asks for that this emulator does not serve, if any — named for the
-/// 501 that refuses it, the way `UploadPart` names its own.
-fn unserved_feature(input: &UploadPartCopyInput) -> Option<&'static str> {
-    [(input.request_payer.is_some(), "RequestPayer")]
-        .into_iter()
-        .find_map(|(asked, name)| asked.then_some(name))
 }

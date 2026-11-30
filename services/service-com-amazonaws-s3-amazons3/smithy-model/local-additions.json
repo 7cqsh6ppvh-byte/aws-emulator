@@ -1,0 +1,58 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.s3#TargetGrant": {
+      "type": "structure",
+      "members": {
+        "Grantee": {
+          "target": "com.amazonaws.s3#Grantee",
+          "traits": {
+            "smithy.api#xmlNamespace": {
+              "prefix": "xsi",
+              "uri": "http://www.w3.org/2001/XMLSchema-instance"
+            },
+            "smithy.api#documentation": "<p>Container for the person being granted permissions.</p>"
+          }
+        },
+        "Permission": {
+          "target": "com.amazonaws.s3#BucketLogsPermission",
+          "traits": {
+            "smithy.api#documentation": "<p>Logging permissions assigned to the grantee for the bucket.</p>"
+          }
+        }
+      },
+      "traits": {
+        "smithy.api#documentation": "<p>Container for granting information.</p>"
+      }
+    },
+    "com.amazonaws.s3#BucketLogsPermission": {
+      "type": "enum",
+      "members": {
+        "FULL_CONTROL": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "FULL_CONTROL" }
+        },
+        "READ": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "READ" }
+        },
+        "READ_ACP": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "READ_ACP" }
+        },
+        "WRITE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "WRITE" }
+        },
+        "WRITE_ACP": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "WRITE_ACP" }
+        }
+      }
+    },
+    "com.amazonaws.s3#Grantee": {
+      "type": "structure",
+      "members": {}
+    }
+  }
+}

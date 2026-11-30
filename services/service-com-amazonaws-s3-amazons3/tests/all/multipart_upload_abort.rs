@@ -33,9 +33,9 @@
 //!    is 404 `NoSuchBucket`. The `NoSuchUpload` message is the FIXED sentence S3 sends for
 //!    that error class, with no value from the request (the key, the id) spliced into it.
 //! 6. A request this emulator cannot carry out as asked is refused rather than answered
-//!    with a 204 that would claim the upload was discarded: a Requester Pays confirmation
-//!    and the directory-bucket-only `x-amz-if-match-initiated-time` conditional with 501,
-//!    and `x-amz-expected-bucket-owner` naming another account with 403 — and the upload
+//!    with a 204 that would claim the upload was discarded: the directory-bucket-only
+//!    `x-amz-if-match-initiated-time` conditional with 501, and
+//!    `x-amz-expected-bucket-owner` naming another account with 403 — and the upload
 //!    each of those named is still in progress afterwards.
 //!
 //! The upload id is a value the SERVICE mints per initiation (`MultipartUploadId` is an
@@ -714,15 +714,6 @@ async fn an_address_or_a_feature_this_emulator_cannot_serve_is_refused() {
             headers: Vec::new(),
             status: 404,
             code: "NoSuchBucket",
-        },
-        RefusalCase {
-            case: "a Requester Pays confirmation",
-            bucket: name.to_string(),
-            key: key.to_string(),
-            upload_id: live.clone(),
-            headers: vec![("x-amz-request-payer", "requester")],
-            status: 501,
-            code: "NotImplemented",
         },
         RefusalCase {
             case: "the directory-bucket-only initiated-time conditional",

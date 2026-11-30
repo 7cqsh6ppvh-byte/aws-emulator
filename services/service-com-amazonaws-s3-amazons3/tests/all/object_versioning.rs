@@ -1408,10 +1408,12 @@ async fn a_version_listing_answers_for_an_unversioned_bucket_and_refuses_what_it
             400,
         ),
         (
+            // The charge acknowledgement selects nothing about the listing — "bucket owners
+            // need not specify this parameter" (`RequestPayer`) — so it is served.
             "a requester-pays listing",
             "",
             &[("x-amz-request-payer", "requester")][..],
-            501,
+            200,
         ),
         (
             "optional object attributes",

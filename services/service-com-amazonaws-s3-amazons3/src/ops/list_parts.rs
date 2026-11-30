@@ -264,11 +264,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A read needs nothing from the request beyond its deserialized input.
         let _ = ctx;
 
-        // The SSE-C members carry a customer-provided KEY this emulator does not keep
+        // The SSE-C members carry a customer-provided KEY this listing does not keep
         // (`CreateMultipartUpload` refuses an upload initiated with one for the same
-        // reason), and `RequestPayer` asks to be charged for the request, which nothing
-        // here does — so a request asking for either is refused rather than answered as
-        // if it had been honoured, exactly as `HeadObject` refuses them.
+        // reason), so a request asking for them is refused rather than answered as if it
+        // had been honoured.
+        //
+        // `RequestPayer` is NOT in that list: it "confirms that the requester knows that they
+        // will be charged for the request" and "bucket owners need not specify this parameter
+        // in their requests" (`ListPartsRequest$RequestPayer`), so it selects nothing about the
+        // listing — the parts reported are the same with it and without it.
         if let Some(unserved) = unserved_feature(&input) {
             return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
                 "ListParts with {unserved}"
@@ -480,7 +484,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reserved for the object this upload completes into, which is the same id
             // `CreateMultipartUpload` answered for it.
             version_id: upload.version_id.clone(),
-            // `RequestCharged` reports a Requester Pays charge nothing here makes.
+            // `RequestCharged` reports a charge made to a REQUESTER, and the requester of
+            // any listing here is the owner of the bucket (the one account this emulator
+            // serves), whom S3 charges as the owner rather than as a requester.
             ..ListPartsOutput::default()
         })
     }
@@ -500,7 +506,6 @@ fn unserved_feature(input: &ListPartsInput) -> Option<&'static str> {
             "SSECustomerAlgorithm",
         ),
         (input.sse_customer_key.is_some(), "SSECustomerKey"),
-        (input.request_payer.is_some(), "RequestPayer"),
     ]
     .into_iter()
     .find_map(|(asked, name)| asked.then_some(name))

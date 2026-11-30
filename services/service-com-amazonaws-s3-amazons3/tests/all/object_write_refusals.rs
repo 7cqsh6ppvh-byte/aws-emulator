@@ -33,7 +33,8 @@
 //! * A restore may only ask for a retrieval tier the object's own storage class OFFERS: S3
 //!   Glacier Flexible Retrieval offers Expedited, Standard and Bulk, while S3 Glacier Deep
 //!   Archive offers Standard and Bulk alone (Amazon S3 User Guide, *Archive retrieval
-//!   options*). A tier the class does not offer is refused `InvalidTier` (400) and no
+//!   options*). A tier the class does not offer is refused `InvalidTier` (403 — the object's
+//!   own state is what forbids it) and no
 //!   retrieval is recorded, so a later read still reports no restore state. A tier the class
 //!   does offer answers the status the operation documents for a retrieval it INITIATED:
 //!   "if the object is not previously restored, then Amazon S3 returns `202 Accepted` in the
@@ -86,6 +87,10 @@ const INVALID_TIER: &str = "InvalidTier";
 /// See [`INVALID_TIER`].
 const RETRIEVAL_OPTION_UNSUPPORTED: &str =
     "Retrieval option is not supported by this storage class.";
+/// The status [`INVALID_TIER`] travels with: 403, the class "this object's state forbids
+/// it" — what bars the call is the storage class the addressed version sits in, since the
+/// very same tier asked for an object of a class that offers it is served.
+const INVALID_TIER_STATUS: u16 = 403;
 
 /// The code and sentence S3 answers a write that does not say how long its payload is
 /// (Amazon S3 "Error responses": "MissingContentLength — You must provide the Content-Length
@@ -733,9 +738,9 @@ async fn a_restore_is_refused_a_tier_the_objects_storage_class_does_not_offer() 
                     continue;
                 }
                 assert_eq!(
-                    asked.status, 400,
-                    "case {case:?}: a tier the class does not offer must be refused 400, got \
-                     {} with body {:?}",
+                    asked.status, INVALID_TIER_STATUS,
+                    "case {case:?}: a tier the class does not offer must be refused \
+                     {INVALID_TIER_STATUS}, got {} with body {:?}",
                     asked.status,
                     text(&asked)
                 );

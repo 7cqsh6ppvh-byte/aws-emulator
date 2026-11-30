@@ -119,6 +119,9 @@ pub mod put_public_access_block_types;
 pub mod rename_object_types;
 pub mod restore_object_types;
 pub mod shared_types;
+/// The ONE `TargetGrant` type of this crate, declared from the overlay model beside the
+/// snapshot (see `smithy-model/LOCAL-ADDITIONS.md`).
+pub mod target_grant_types;
 pub mod update_bucket_metadata_annotation_table_configuration_types;
 pub mod update_bucket_metadata_inventory_table_configuration_types;
 pub mod update_bucket_metadata_journal_table_configuration_types;
@@ -337,6 +340,8 @@ pub use rename_object_types::*;
 pub use restore_object_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use target_grant_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_bucket_metadata_annotation_table_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

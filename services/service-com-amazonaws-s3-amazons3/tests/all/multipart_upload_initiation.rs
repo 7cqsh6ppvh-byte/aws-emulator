@@ -643,14 +643,6 @@ async fn an_address_or_a_feature_this_emulator_does_not_hold_is_refused() {
             code: "InvalidArgument",
         },
         RefusalCase {
-            case: "an initiation asking to be charged for the request",
-            method: "POST",
-            uri: format!("/{bucket}/{key}?uploads"),
-            headers: vec![("x-amz-request-payer", "requester".to_string())],
-            status: 501,
-            code: "NotImplemented",
-        },
-        RefusalCase {
             case: "an initiation naming a KMS key id beside no KMS algorithm",
             method: "POST",
             uri: format!("/{bucket}/{key}?uploads"),

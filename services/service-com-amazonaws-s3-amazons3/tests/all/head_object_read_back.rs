@@ -15,11 +15,10 @@
 //!    `object_exists` check key on. (`NotFound`, the only error `HeadObject` models,
 //!    carries no `@httpError`, so returning it would render the framework's client-error
 //!    default of 400 instead.)
-//! 2. A member whose answer this operation cannot render — a partial read (HTTP 206 and a
-//!    `Content-Range`), a conditional read (304 or 412), a version this emulator does not
-//!    keep, customer-key encryption nothing performed, a Requester Pays charge nothing
-//!    meters — is refused with the scaffold's 501
-//!    rather than answered as a plain full-metadata 200.
+//! 2. Every member this read binds is answered: a partial read (HTTP 206 and a
+//!    `Content-Range`), a conditional read (304 or 412), and the charge acknowledgement
+//!    `x-amz-request-payer`, which "bucket owners need not specify" (`RequestPayer`) and
+//!    which selects nothing about the read — so the read is served whatever it says.
 //! 3. Naming another account as the bucket owner is `AccessDenied` (403), exactly as it is
 //!    on a write.
 
@@ -199,33 +198,55 @@ async fn reading_an_object_this_emulator_does_not_hold_is_not_found() {
 }
 
 #[tokio::test]
-async fn a_read_asking_for_a_member_this_operation_cannot_answer_is_refused() {
+async fn a_read_answers_every_member_it_binds() {
     let router = router();
     let bucket = "refusal-bucket";
     create_bucket(&router, bucket).await;
     put_object(&router, bucket, "held.txt", b"abc").await;
 
-    // Each bound header below names a feature no object here has: a 200 full-metadata read
-    // could not report it. The two conditional headers that answer 304 are NOT here — they
-    // are served (see [`super::object_conditional_reads`]) — and neither are the SSE-C
-    // members, which carry the key an object stored under a customer-provided one is read
-    // with (see [`super::object_customer_key_encryption`]).
-    let rows: [(&str, &str, &str); 1] =
-        [("a requester-pays read", "x-amz-request-payer", "requester")];
-    for (case, header, value) in rows {
-        let answer = head_object(&router, bucket, "held.txt", &[(header, value)]).await;
+    // The charge acknowledgement, in every form a client can send it: the one value
+    // `RequestPayer` publishes, that value misspelled, and the header sent empty. None of them
+    // selects anything about the read — "confirms that the requester knows that they will be
+    // charged for the request", which "bucket owners need not specify"
+    // (`HeadObjectRequest$RequestPayer`) — so each is served the same 200 as a read that sends
+    // no such header, with the object's own ETag.
+    let unacknowledged = head_object(&router, bucket, "held.txt", &[]).await;
+    let held_etag = unacknowledged
+        .header("etag")
+        .expect("the stored object must report an ETag");
+    let rows: [(&str, &str); 3] = [
+        ("the published acknowledgement", "requester"),
+        ("a misspelled acknowledgement", "requestor"),
+        ("an empty acknowledgement", ""),
+    ];
+    for (case, value) in rows {
+        let answer = head_object(
+            &router,
+            bucket,
+            "held.txt",
+            &[("x-amz-request-payer", value)],
+        )
+        .await;
         assert_eq!(
-            answer.status, 501,
-            "case {case:?}: expected HTTP 501 for a member this operation cannot answer, \
-             got {} with body {:?}",
+            answer.status,
+            200,
+            "case {case:?}: expected the read to be served 200, got {} with body {:?}",
             answer.status,
             String::from_utf8_lossy(&answer.body)
         );
         assert_eq!(
-            answer.error_code(),
-            "NotImplemented",
-            "case {case:?}: expected NotImplemented, got {:?}",
-            answer.error_code()
+            answer.header("etag"),
+            Some(held_etag.clone()),
+            "case {case:?}: expected the stored object's ETag {held_etag:?}, got {:?}",
+            answer.header("etag")
+        );
+        // Nobody was charged as a REQUESTER: the one account this emulator serves owns the
+        // bucket, and S3 reports the header only where the requester was charged.
+        assert_eq!(
+            answer.header("x-amz-request-charged"),
+            None,
+            "case {case:?}: expected no charge to be reported, got {:?}",
+            answer.header("x-amz-request-charged")
         );
     }
 
@@ -246,10 +267,6 @@ async fn a_read_asking_for_a_member_this_operation_cannot_answer_is_refused() {
         "case \"a byte range\": expected the span of the object, got {:?}",
         ranged.header("content-range")
     );
-    let held_etag = head_object(&router, bucket, "held.txt", &[])
-        .await
-        .header("etag")
-        .expect("the stored object must report an ETag");
     let matched = head_object(&router, bucket, "held.txt", &[("if-match", &held_etag)]).await;
     assert_eq!(
         matched.status, 200,

@@ -329,21 +329,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bytes arrive as the `@httpPayload` member `Body`.
         let _ = ctx;
 
-        // What this emulator cannot carry out faithfully, refused rather than answered
-        // with an entity tag that would claim it: `RequestPayer` asks to be charged for the
-        // request, which nothing here does — `ListParts` refuses it identically.
-        //
-        // The checksum members are NOT in this list: the algorithm one of them names is
-        // what this write computes the PART's own digest under (see below), and a value
+        // Every member this write can carry is served. The checksum members name the
+        // algorithm this write computes the PART's own digest under (see below), and a value
         // that does not describe the bytes is refused rather than rejected as unserved —
-        // exactly as `PutObject` treats its own. Nor are the SSE-C members: a part of an
-        // upload initiated under a customer-provided key carries that same key, which is
-        // matched against the digest the initiation recorded (see below).
-        if let Some(unserved) = unserved_feature(&input) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                "UploadPart with {unserved}"
-            )));
-        }
+        // exactly as `PutObject` treats its own; the SSE-C members carry the
+        // customer-provided key the initiation recorded a digest of, which they are matched
+        // against (see below); and `RequestPayer` "confirms that the requester knows that they
+        // will be charged for the request", which "bucket owners need not specify"
+        // (`UploadPartRequest$RequestPayer`) — it selects nothing about the write, so the part
+        // stored is the same with it and without it.
 
         // The CUSTOMER-PROVIDED key this part presents, read through the one rule every call
         // of this service reads the three members by ([`crate::state::requested_customer_key`]).
@@ -576,7 +570,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reports the same id the initiation answered.
             version_id: reserved_version,
             // Everything else this output can carry describes something no recorded part
-            // has: `RequestCharged` reports a Requester Pays charge nothing here makes.
+            // has: `RequestCharged` reports a charge made to a REQUESTER, and the requester
+            // of any part written here is the owner of the bucket (the one account this
+            // emulator serves), whom S3 charges as the owner rather than as a requester.
             ..UploadPartOutput::default()
         })
     }
@@ -598,12 +594,4 @@ fn declared_checksums(input: &UploadPartInput) -> crate::state::DeclaredChecksum
         xxhash3: input.checksum_xxhash3.as_deref(),
         xxhash128: input.checksum_xxhash128.as_deref(),
     }
-}
-
-/// The feature `input` asks for that this emulator does not serve, if any — named for the
-/// 501 that refuses it, the way `ListParts` names its own.
-fn unserved_feature(input: &UploadPartInput) -> Option<&'static str> {
-    [(input.request_payer.is_some(), "RequestPayer")]
-        .into_iter()
-        .find_map(|(asked, name)| asked.then_some(name))
 }

@@ -371,20 +371,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // A completion needs nothing from the request beyond its deserialized input: the
         // upload it assembles is named by the bucket, the key and the upload id, and the
         // parts to assemble arrive as the `@httpPayload` member `MultipartUpload`.
-        // What this emulator cannot carry out faithfully, refused rather than answered with
-        // an object that would claim it: `RequestPayer` asks to be charged for the request,
-        // which nothing here does.
         //
-        // The checksum members are NOT in this list: each carries the client's own value for
-        // bytes this emulator holds, judged against the checksum this completion computes
-        // itself (see below) rather than echoed back. Nor are the SSE-C members: a completion
-        // of an upload initiated under a customer-provided key presents that same key, which
-        // is matched against the digest the initiation recorded (see below).
-        if let Some(unserved) = unserved_feature(&input) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                "CompleteMultipartUpload with {unserved}"
-            )));
-        }
+        // Every member it can carry is served. The checksum members each carry the client's
+        // own value for bytes this emulator holds, judged against the checksum this completion
+        // computes itself (see below) rather than echoed back; the SSE-C members present the
+        // customer-provided key the initiation recorded a digest of, which they are matched
+        // against (see below); and `RequestPayer` "confirms that the requester knows that they
+        // will be charged for the request", which "bucket owners need not specify"
+        // (`CompleteMultipartUploadRequest$RequestPayer`) — it selects nothing about the
+        // completion, so the object assembled is the same with it and without it.
 
         // And the one FORM of a precondition S3 does not implement: `If-None-Match` "expects
         // the '*' (asterisk) character" (`CompleteMultipartUploadRequest$IfNoneMatch`), so a
@@ -896,7 +891,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             checksum_xxhash128: reported.xxhash128,
             checksum_type: reported.checksum_type,
             // Everything else this output can carry describes something no completed upload
-            // here has: `RequestCharged` reports a Requester Pays charge nothing here makes.
+            // here has: `RequestCharged` reports a charge made to a REQUESTER, and the
+            // requester of any completion here is the owner of the bucket (the one account
+            // this emulator serves), whom S3 charges as the owner rather than as a requester.
             ..CompleteMultipartUploadOutput::default()
         };
 
@@ -959,14 +956,6 @@ const ENTITY_TOO_SMALL_STATUS: u16 = 400;
 /// ([`crate::scaffolded::Scaffolded::naming_part_size`]) because no shape in this model
 /// declares them.
 const ENTITY_TOO_SMALL_MESSAGE: &str = "Your proposed upload is smaller than the minimum allowed size";
-
-/// The feature `input` asks for that this emulator does not serve, if any — named for the
-/// 501 that refuses it, the way `UploadPart` and `AbortMultipartUpload` name their own.
-fn unserved_feature(input: &CompleteMultipartUploadInput) -> Option<&'static str> {
-    [(input.request_payer.is_some(), "RequestPayer")]
-        .into_iter()
-        .find_map(|(asked, name)| asked.then_some(name))
-}
 
 /// The `Checksum*` members of this request, as the store's one mapping from member to
 /// `ChecksumAlgorithm` reads them ([`crate::state::DeclaredChecksums`]) — the same mapping

@@ -273,16 +273,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A listing needs nothing from the request beyond its deserialized input.
         let _ = ctx;
 
-        // `RequestPayer` confirms a Requester Pays charge nothing here makes, so a request
-        // asking for it keeps the 501 rather than being answered as if it had been
-        // honoured — exactly as `ListParts` and `ListObjectVersions` refuse the same
-        // member. `encoding-type` IS served (below): it decides how the key-name elements
-        // of this response are written rather than which uploads it reports.
-        if input.request_payer.is_some() {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "ListMultipartUploads with x-amz-request-payer",
-            ));
-        }
+        // `RequestPayer` only "confirms that the requester knows that they will be charged
+        // for the request", which "bucket owners need not specify"
+        // (`ListMultipartUploadsRequest$RequestPayer`): it selects nothing about the listing,
+        // so the uploads reported are the same with it and without it — exactly as
+        // `encoding-type` (below) decides how the key-name elements of this response are
+        // written rather than which uploads it reports.
 
         // "The account ID of the expected bucket owner. If the account ID that you provide
         // does not match the actual owner of the bucket, the request fails with the HTTP
@@ -633,7 +629,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // for one, which is when the elements above are encoded — reported as the REQUEST
             // SPELLED it ([`crate::service::wire::encoding_type_as_sent`]), because S3 reads
             // the value as a mode name and answers the text it was asked with;
-            // `RequestCharged` reports a Requester Pays charge this emulator does not model.
+            // `RequestCharged` reports a charge made to a REQUESTER, and the requester of
+            // any listing here is the owner of the bucket (the one account this emulator
+            // serves), whom S3 charges as the owner rather than as a requester.
             encoding_type: crate::service::wire::encoding_type_as_sent(ctx.parts()),
             request_charged: None,
         })

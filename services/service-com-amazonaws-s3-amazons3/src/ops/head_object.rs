@@ -527,25 +527,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // What this read cannot answer faithfully, asked AFTER the caller has been admitted:
-        // whether a caller may make this read at all is S3's own answer and does not depend on
-        // the members the request carries, so a caller the bucket refuses is refused for the
-        // caller — "requests to a Requester Pays bucket must be authenticated: you cannot make
-        // anonymous requests" holds whether or not the request acknowledges the charge — and
-        // only a request this service WOULD serve is told that one of its members is not served
-        // here.
+        // Everything the request can carry is served: `Range` and `PartNumber` select a span
+        // of the object (answered 206 with a `Content-Range`), `If-Match` and
+        // `If-Unmodified-Since` are judged against the version the read resolves,
+        // `If-None-Match` and `If-Modified-Since` answer 304 for a caller whose copy is the
+        // current one, `VersionId` names one stored version of the key, the SSE-C members
+        // carry the key an object stored under a customer-provided one is read with, and
+        // `RequestPayer` only "confirms that the requester knows that they will be charged for
+        // the request" (`HeadObjectRequest$RequestPayer`) — the ordinary requester-pays read
+        // form, which selects nothing about the read, so the bytes reported are the same with
+        // it and without it. And `ChecksumMode` — "to retrieve the checksum, this parameter
+        // must be enabled" (`HeadObjectRequest$ChecksumMode`) — asks for the checksum the
+        // object was STORED with, which the write that stored it recorded when it named a
+        // checksum algorithm ([`crate::state::ObjectChecksum`]), so an enabled mode is
+        // honoured by reporting the checksum the store holds and a read of an object stored
+        // without one reports no checksum and 200.
         //
-        // Everything else is served: `Range` and `PartNumber` select a span of the object
-        // (answered 206 with a `Content-Range`), `If-Match` and `If-Unmodified-Since` are
-        // judged against the version the read resolves, `If-None-Match` and
-        // `If-Modified-Since` answer 304 for a caller whose copy is the current one,
-        // `VersionId` names one stored version of the key, and the SSE-C members carry the
-        // key an object stored under a customer-provided one is read with.
-        if let Some(unserved) = unserved_feature(&input) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                "HeadObject with {unserved}"
-            )));
-        }
+        // Whether a caller may make this read at all is S3's own answer and does not depend on
+        // the members the request carries, so a caller the bucket refuses is refused for the
+        // caller above — "requests to a Requester Pays bucket must be authenticated: you
+        // cannot make anonymous requests" holds whether or not the request acknowledges the
+        // charge.
         // A missing bucket and a missing key are both a 404 on a HEAD, which carries no
         // body to tell them apart by an error document. The modelled `NotFound` cannot
         // say it: the shape carries no `@httpError`, so the framework would render the
@@ -857,8 +859,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // S3 Intelligent-Tiering archive tier (`ArchiveStatus`, which no stored object
             // here is: a restore is asked for on a storage CLASS), metadata could not be
             // decoded (`MissingMeta`), a customer-provided key encrypted it
-            // (`SSECustomer*`, which `PutObject` refuses) or the bucket is Requester Pays
-            // (`RequestCharged`).
+            // (`SSECustomer*`, which `PutObject` refuses) or the requester was charged for
+            // the read (`RequestCharged`, which the owner of the bucket — the one account
+            // this emulator serves — never is).
             checksum_crc32: reported.crc32,
             checksum_crc32_c: reported.crc32c,
             checksum_crc64_nvme: reported.crc64nvme,
@@ -873,25 +876,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ..HeadObjectOutput::default()
         })
     }
-}
-
-/// The feature `input` asks for that this slice does not serve, if any — named for the
-/// 501 that refuses it.
-fn unserved_feature(input: &HeadObjectInput) -> Option<&'static str> {
-    [
-        // Nothing here charges a requester, so a request asking to be charged is refused
-        // rather than answered as if it had been honoured.
-        (input.request_payer.is_some(), "RequestPayer"),
-        // `ChecksumMode` is NOT in this list: "to retrieve the checksum, this parameter must
-        // be enabled" (`HeadObjectRequest$ChecksumMode`) asks for the checksum the object
-        // was STORED with, which the write that stored it recorded when it named a checksum
-        // algorithm ([`crate::state::ObjectChecksum`]). So an enabled mode is honoured by
-        // reporting the checksum the store holds — and a read of an object stored without
-        // one reports no checksum and 200, which is what AWS answers for it; refusing the
-        // member would refuse every SDK that enables it by default.
-    ]
-    .into_iter()
-    .find_map(|(asked, name)| asked.then_some(name))
 }
 
 /// The HTTP method this operation is bound to — "HEAD"

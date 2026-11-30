@@ -817,11 +817,6 @@ const REQUEST_PAYER_HEADER: (&str, &str) = ("x-amz-request-payer", "requester");
 /// ([`SETTINGS`] order).
 const PUBLIC_POLICY_ALLOWED: Flags = [true, true, false, false];
 
-/// The status this emulator answers a request naming a member it does not serve — the
-/// `RequestPayer` a `HeadObject` refuses with its own "not served here" refusal, which is this
-/// emulator's limitation rather than an answer of S3's.
-const NOT_SERVED_HERE_STATUS: u16 = 501;
-
 /// One unsigned request against a bucket configured for a particular payer, the status it must
 /// answer, and the sentence its refusal must carry — `None` for a request the bucket's public
 /// policy has it SERVED.
@@ -1009,10 +1004,10 @@ fn payer_rows() -> Vec<PayerRow> {
     //
     // A HEAD the bucket REFUSES is refused for the caller, whatever members it carries: the
     // Requester Pays refusal is about the request naming no account to charge, so it stands
-    // for a request that acknowledges the charge too. A HEAD the bucket ADMITS that names the
-    // acknowledgement header is then answered by this emulator's own "not served here"
-    // refusal of `RequestPayer` ([`NOT_SERVED_HERE_STATUS`]) — the one member `HeadObject`
-    // does not serve, which is its own business rather than this rule's.
+    // for a request that acknowledges the charge too. A HEAD the bucket ADMITS is served
+    // whether or not it names the acknowledgement header, which "confirms that the requester
+    // knows that they will be charged for the request" (`RequestPayer`) and selects nothing
+    // about the read.
     let heads: Vec<PayerRow> = rows
         .iter()
         .map(|row| PayerRow {
@@ -1022,10 +1017,9 @@ fn payer_rows() -> Vec<PayerRow> {
             host: row.host.clone(),
             uri: row.uri.clone(),
             headers: row.headers.clone(),
-            status: match (row.message.is_some(), row.headers.is_empty()) {
-                (true, _) => 403,
-                (false, true) => 200,
-                (false, false) => NOT_SERVED_HERE_STATUS,
+            status: match row.message.is_some() {
+                true => 403,
+                false => 200,
             },
             message: row.message,
         })
@@ -1050,8 +1044,8 @@ fn payer_rows() -> Vec<PayerRow> {
 /// whether the address is path-style or virtual-hosted-style, whether the key is one the
 /// bucket holds, and whether the request addresses an object or the bucket itself. A refusal
 /// of the CALLER is answered whatever members the request carries, which is why the rows that
-/// acknowledge the charge are refused too; the one member this emulator does not serve is told
-/// to a caller it WOULD serve ([`NOT_SERVED_HERE_STATUS`]).
+/// acknowledge the charge are refused too — and why a caller the bucket ADMITS is served
+/// whether or not it acknowledges the charge.
 #[tokio::test]
 async fn an_unsigned_request_against_a_requester_pays_bucket_is_refused_in_its_own_words() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());

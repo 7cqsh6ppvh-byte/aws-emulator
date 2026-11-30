@@ -353,34 +353,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal);
         }
 
-        // What this emulator cannot carry out faithfully, refused rather than answered
-        // with an upload id that would claim it. Each member decides something about the
-        // object the upload completes into that nothing here performs:
-        //
-        // * the Object Lock EVENT hold members start a period running from an event nothing
-        //   here raises, so no completed version can carry one.
-        // * `RequestPayer` asks to be charged for the request; nothing here charges a
-        //   requester, so `RequestCharged` is never reported either.
-        //
-        // The SSE / SSE-KMS members are NOT in this list: they name the encryption
-        // CONFIGURATION the upload is initiated under, which is recorded with it below
-        // and reported back by this response and by `ListParts`. Nor are the SSE-C members:
-        // they carry a customer-provided KEY, of which the upload records the algorithm and
-        // the key's DIGEST — exactly what S3 itself keeps — which every later part of this
-        // upload is matched against (`crate::state::sse_customer`). Neither is
-        // `x-amz-tagging`, whose tag set is stored on the upload, nor the checksum
-        // members, which name the algorithm the upload is configured for and are recorded
-        // and reported as exactly that — a configuration, never a checksum value this
-        // handler did not compute. The ACL and `x-amz-grant-*` members are not refused as
-        // unserved either, for the same reason `PutObject` does not refuse them: this store
-        // keeps no per-object ACL, so nothing is claimed about them — what the ACL they name
-        // IS judged against is the addressed bucket's Object Ownership setting, below, the way
-        // every object write of this service judges it.
-        if let Some(unserved) = unserved_feature(&input) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                "CreateMultipartUpload with {unserved}"
-            )));
-        }
+        // Every member of this initiation is served. The SSE / SSE-KMS members name the
+        // encryption CONFIGURATION the upload is initiated under, which is recorded with it
+        // below and reported back by this response and by `ListParts`; the SSE-C members carry
+        // a customer-provided KEY, of which the upload records the algorithm and the key's
+        // DIGEST — exactly what S3 itself keeps — which every later part of this upload is
+        // matched against (`crate::state::sse_customer`); `x-amz-tagging`'s tag set is stored
+        // on the upload; the checksum members name the algorithm the upload is configured for
+        // and are recorded and reported as exactly that — a configuration, never a checksum
+        // value this handler did not compute; the Object Lock members are read through the one
+        // rule every write of this service reads them by, below. The ACL and `x-amz-grant-*`
+        // members are not refused either, for the same reason `PutObject` does not refuse
+        // them: this store keeps no per-object ACL, so nothing is claimed about them — what
+        // the ACL they name IS judged against is the addressed bucket's Object Ownership
+        // setting, below, the way every object write of this service judges it. And
+        // `RequestPayer` "confirms that the requester knows that they will be charged for the
+        // request", which "bucket owners need not specify"
+        // (`CreateMultipartUploadRequest$RequestPayer`): it selects nothing about the upload,
+        // so the initiation it acknowledges the charge for is the one performed here either
+        // way.
 
         // The confused-deputy guard the request itself asks for: "if the account ID that you
         // provide does not match the actual owner of the bucket, the request fails with the
@@ -1119,18 +1110,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the bucket is not versioning-enabled and so reserved none.
             version_id: reserved_version,
             // Everything else this output can carry describes something no upload here
-            // has: `RequestCharged` reports a Requester Pays charge nothing here makes.
+            // has: `RequestCharged` reports a charge made to a REQUESTER, and the requester
+            // of any initiation here is the owner of the bucket (the one account this
+            // emulator serves), whom S3 charges as the owner rather than as a requester.
             ..CreateMultipartUploadOutput::default()
         })
     }
-}
-
-/// The feature `input` asks for that this emulator does not serve, if any — named for the
-/// 501 that refuses it, the way `HeadObject` names its own.
-fn unserved_feature(input: &CreateMultipartUploadInput) -> Option<&'static str> {
-    [(input.request_payer.is_some(), "RequestPayer")]
-        .into_iter()
-        .find_map(|(asked, name)| asked.then_some(name))
 }
 
 /// The IAM action an initiation is authorized under — "you must be allowed to perform the

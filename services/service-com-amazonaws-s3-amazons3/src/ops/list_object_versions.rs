@@ -236,25 +236,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `OptionalObjectAttributes` adds restore state, which is not served here, and
         // answering a plain listing would be answering something the request did not ask
-        // for. `RequestPayer` confirms a charge this emulator does not model. Each keeps
-        // the scaffold's 501. `encoding-type` IS served (below), exactly as
+        // for, so it keeps the scaffold's 501. `encoding-type` IS served (below), exactly as
         // `ListObjectsV2` serves it: it decides how the key-name elements of this response
-        // are written rather than which entries it reports.
-        for (member, present) in [
-            ("x-amz-request-payer", input.request_payer.is_some()),
-            (
-                "x-amz-optional-object-attributes",
-                input
-                    .optional_object_attributes
-                    .as_ref()
-                    .is_some_and(|attributes| !attributes.is_empty()),
-            ),
-        ] {
-            if present {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                    "ListObjectVersions with {member}"
-                )));
-            }
+        // are written rather than which entries it reports. So is `RequestPayer`, which only
+        // "confirms that the requester knows that they will be charged for the request" and
+        // which "bucket owners need not specify" (`ListObjectVersionsRequest$RequestPayer`):
+        // it selects nothing about the listing, so the versions reported are the same with it
+        // and without it.
+        if input
+            .optional_object_attributes
+            .as_ref()
+            .is_some_and(|attributes| !attributes.is_empty())
+        {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "ListObjectVersions with x-amz-optional-object-attributes",
+            ));
         }
 
         // "If the account ID that you provide does not match the actual owner of the
@@ -631,7 +627,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // for one, which is when the elements above are encoded — reported as the REQUEST
             // SPELLED it ([`crate::service::wire::encoding_type_as_sent`]), because S3 reads
             // the value as a mode name and answers the text it was asked with;
-            // `RequestCharged` reports a Requester Pays charge this emulator does not model.
+            // `RequestCharged` reports a charge made to a REQUESTER, and the requester of
+            // any listing here is the owner of the bucket (the one account this emulator
+            // serves), whom S3 charges as the owner rather than as a requester.
             encoding_type: crate::service::wire::encoding_type_as_sent(ctx.parts()),
             request_charged: None,
         })

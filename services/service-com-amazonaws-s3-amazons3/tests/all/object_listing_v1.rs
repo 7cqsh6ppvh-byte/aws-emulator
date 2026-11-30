@@ -632,16 +632,12 @@ async fn a_v1_listing_parameter_this_emulator_cannot_serve_is_refused_not_guesse
         );
     }
 
-    // The parameters this emulator holds no stored fact for are HEADERS: restore state no
-    // stored object here has, and a Requester Pays charge nothing here models. Each keeps
-    // the 501 that means "nobody has written it yet".
-    for (case, header) in [
-        (
-            "optional object attributes",
-            ("x-amz-optional-object-attributes", "RestoreStatus"),
-        ),
-        ("request payer", ("x-amz-request-payer", "requester")),
-    ] {
+    // The one parameter this emulator holds no stored fact for is a HEADER: restore state no
+    // stored object here has. It keeps the 501 that means "nobody has written it yet".
+    for (case, header) in [(
+        "optional object attributes",
+        ("x-amz-optional-object-attributes", "RestoreStatus"),
+    )] {
         let answer = list_objects_with(&router, bucket_name, "", &[header]).await;
         assert_eq!(
             answer.status, 501,
@@ -656,6 +652,31 @@ async fn a_v1_listing_parameter_this_emulator_cannot_serve_is_refused_not_guesse
             answer.error_code()
         );
     }
+
+    // The charge acknowledgement is not such a parameter: it "confirms that the requester
+    // knows that they will be charged for the request", which "bucket owners need not
+    // specify" (`RequestPayer`), and selects nothing about the listing — so the listing is
+    // served, and reports no charge.
+    let acknowledged = list_objects_with(
+        &router,
+        bucket_name,
+        "",
+        &[("x-amz-request-payer", "requester")],
+    )
+    .await;
+    assert_eq!(
+        acknowledged.status,
+        200,
+        "case \"request payer\": expected the listing to be served 200, got {} with body {:?}",
+        acknowledged.status,
+        text(&acknowledged)
+    );
+    assert_eq!(
+        acknowledged.header("x-amz-request-charged"),
+        None,
+        "case \"request payer\": expected no charge to be reported, got {:?}",
+        acknowledged.header("x-amz-request-charged")
+    );
 
     // An expected bucket owner that is not the owner is access denied; the real owner is
     // served.
