@@ -1,0 +1,59 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: ses-inbound-mail-published-by-receipt-rule-sns-action
+Issue-Step: task#9
+Issue-Severity: HIGH
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: ses-inbound-mail-published-by-receipt-rule-sns-action
+Issue-Shape-Id: com.amazonaws.ses#SimpleEmailService
+Issue-Key: ses|SendEmail|2xx->4xx|$.SendEmailResponse
+Issue-Key: ses|SendEmail|2xx->4xx|status
+Issue-Commit: daeccd6501a5adfec414656c50fc68e2a8ca67b7
+
+# ses SendEmail is refused HTTP 400 on the inbound-mail receipt-rule fixture, so no message is accepted and the receive path never runs
+
+> _Note: this issue was identified against the code base at commit `daeccd6501a5adfec414656c50fc68e2a8ca67b7`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+SendEmail
+
+## Description
+ONE cause on service token ses (fixture ses-inbound-mail-published-by-receipt-rule-sns-action, step task#9, operation SendEmail).
+
+Cause 1 of 1: a well-formed classic-SES (awsQuery) SendEmail that AWS ACCEPTS is refused with HTTP 400 by the emulator, so the send is never accepted, no MessageId is minted and the account's own receive path (the active receipt rule set, its SNS action and everything fed from it) never runs at all.
+
+AWS: Smithy (services/service-com-amazonaws-ses-simpleemailservice/smithy-model/com-amazonaws-ses-simpleemailservice.json, com.amazonaws.ses#SendEmail, protocol awsQuery, service SimpleEmailService 2010-12-01) takes Source, Destination and Message as @required plus the optional ReplyToAddresses/ReturnPath/SourceArn/ReturnPathArn/Tags/ConfigurationSetName, and its output SendEmailResponse carries MessageId as @required. The modelled refusals are exactly AccountSendingPausedException, ConfigurationSetDoesNotExistException (awsQueryError ConfigurationSetDoesNotExist), ConfigurationSetSendingPausedException, MailFromDomainNotVerifiedException and MessageRejected (all httpError 400) — every one of them is a condition of the ACCOUNT or of the message, so none of them applies to a send whose sending identity the account holds verified, whose recipients are admissible and whose account is sending-enabled and inside its quota. For such a send AWS answers HTTP 200 with the awsQuery-wrapped success document SendEmailResponse { SendEmailResult { MessageId }, ResponseMetadata { RequestId } } — the requirement is the 200 and the presence of a service-minted MessageId; the particular id and request id of any one run are per-run values and are not requirements. Recorded behavior for this step: HTTP 200 with that SendEmailResponse body, after the fixture has established the sending identity and the active receipt rule set in the preceding steps (all of which the emulator serves correctly — the fixture's SQS queue, queue policy, SNS topic, subscription, receipt rule set and SNS-action receipt rule steps all pass).
+
+Emulator: answers HTTP 400 with no success document — replay reports "status: expected 200, got 400" and "$.SendEmailResponse: missing (expected {'SendEmailResult': {'MessageId': '<shaped-not-asserted>'}, 'ResponseMetadata': {'RequestId': '<shaped-not-asserted>'}}, got None)". No MessageId is minted, nothing is written to the send log, and the receiving half of the service is never entered, so the inbound message is never saved, never published by the receipt rule's SNS action and never fanned out. The fixture's two following steps observe exactly that downstream silence (task#10 GetQueueAttributes stays at ApproximateNumberOfMessages 0 for the whole poll window, task#11 ReceiveMessage answers an empty body); those two steps are separately owned (20261130T060626Z-sqs-approximatenumberofmessages-stays-0-on-a-queue-fed.md and 20261130T024720Z-sqs-receivemessage-returns-an-empty-result-for-a.md) and are not re-filed here.
+
+Hypothesis (neither the model nor the recording states which gate fires; the replay step asserts only the success status and body, so the refusal's Error.Code is not carried in the replay output): the refusal comes from one of the pre-send gates in the handler's chain, most plausibly the sender/recipient verification gate state.identities_refusing_send (which mints MessageRejected "Email address is not verified. The following identities failed the check in region <REGION>: <addresses>"). Two candidate mechanisms worth checking first: (a) the identity the fixture established is still VerificationStatus::Pending when the send runs, because an identity recorded by a verify call only becomes Success once the clock-owed move falls due IDENTITY_VERIFICATION_SPAN (3 s) later, so a fixture that verifies and then immediately sends is refused where AWS's recording is accepted; (b) the sandbox recipient weighing (weighed_recipients, applied while account.production_access_granted is false) refuses the inbound recipient this scenario addresses, although that recipient is a mailbox on the identity the account holds for receiving. The other reachable gates in the same chain — the account/configuration-set sending pauses and the 24-hour quota gate — must be ruled out the same way.
+
+Why: a client that sends mail into its own account's receive pipeline gets a permanent 400 for a request AWS accepts, so it never receives a MessageId to correlate on and must treat its send as failed. Because the send is the ENTRY POINT of the receiving half, every downstream contract of SES email receiving is dead behind this one refusal: the receipt rule set is never applied, the S3/SNS/Lambda actions never fire, and a consumer polling the queue the SNS action feeds concludes no mail arrived. The failure is also mis-classified: a modelled message/account refusal is reported where the request has no fault, so retry and alerting logic keyed on MessageRejected chases a verification problem that does not exist.
+
+Fix: the SendEmail handler's pre-send gate chain and the verification reading behind it — services/service-com-amazonaws-ses-simpleemailservice/src/ops/send_email.rs (handle(): the recipient-set checks, the authorization call, the address-grammar gate, the account/configuration-set pause gates, the state.identities_refusing_send sender gate and the 24-hour quota gate, each of which returns through fn rejected()) together with services/service-com-amazonaws-ses-simpleemailservice/src/state.rs (identities_refusing_send / unverified_among / is_verified_sender / weighed_recipients, and the settle_identities + Identity::settle_verification pair that decides when a just-recorded identity counts as verified). The gate chain must let a send whose sending identity the account holds verified and whose recipients are admissible through to the 200 + minted MessageId path, and the acceptance must then drive the receive path.
+
+Traces: ses-inbound-mail-published-by-receipt-rule-sns-action#task#9.
+
+## Evidence
+Replay of wire corpus simparity-wire-aws-v1 against the emulator built from this checkout (emulator_up true, "/__admin/health answered 200 and the :39705 data listener accepts"): 28 fixtures replayed, 236 steps — 207 passed, 29 mismatched, 0 errored, 0 blocked, score 87.7%, bootstrap_signal false, 6 divergence clusters, 1 not_implemented.
+
+[mismatch] service=ses, operation=SendEmail, fixture ses-inbound-mail-published-by-receipt-rule-sns-action, step task#9, cluster of 1 (affected: ses-inbound-mail-published-by-receipt-rule-sns-action#task#9), stub_path empty, owned_by EMPTY (no open issue carries this cluster's replay key):
+  divergence_key: service=ses|SendEmail|status=200->400|keys=$.SendEmailResponse,status
+  expected_status 200, actual_status 400
+  status: expected 200, got 400
+  $.SendEmailResponse: missing (expected {'SendEmailResult': {'MessageId': '<shaped-not-asserted>'}, 'ResponseMetadata': {'RequestId': '<shaped-not-asserted>'}}, got None)
+
+Expected (AWS, recorded): HTTP 200 with the awsQuery success document SendEmailResponse { SendEmailResult { MessageId }, ResponseMetadata { RequestId } } — a service-minted MessageId, the id value itself being a per-run value.
+Actual (emulator): HTTP 400 and no SendEmailResponse at all; no MessageId is minted and the receive path is never entered. The sibling steps task#10 (sqs GetQueueAttributes, ApproximateNumberOfMessages '0' on all 36 polls) and task#11 (sqs ReceiveMessage, empty body) show the downstream silence and are owned by other open issues.
+
+Model evidence (smithy_query, model_path services/service-com-amazonaws-ses-simpleemailservice/smithy-model/com-amazonaws-ses-simpleemailservice.json): SendEmail input Source/Destination/Message required, optional ReplyToAddresses, ReturnPath, SourceArn, ReturnPathArn, Tags, ConfigurationSetName; output SendEmailResponse with MessageId required; errors AccountSendingPausedException (400), ConfigurationSetDoesNotExistException (400, awsQueryError ConfigurationSetDoesNotExist), ConfigurationSetSendingPausedException (400), MailFromDomainNotVerifiedException (400), MessageRejected (400) — no modelled error covers a send whose identity, recipients, account state and quota are all admissible.
+
+Emulator code read while diagnosing (citations only): services/service-com-amazonaws-ses-simpleemailservice/src/ops/send_email.rs lines 184-191 (fn rejected mints MessageRejected for every refusal of this handler) and lines 224-371 (handle()'s gate chain: empty-recipient and MAX_RECIPIENTS checks, authorize_send, is_email_address gate, settle_identities, account.sending_enabled, configuration-set existence and pause, state.identities_refusing_send, then the max_24_hour_send quota gate; only past all of them is the message id minted at line 374). services/service-com-amazonaws-ses-simpleemailservice/src/state.rs lines 1624-1709 (identities_refusing_send -> weighed_recipients -> unverified_among -> is_verified_sender), lines 1679-1687 (recipients are weighed while account.production_access_granted is false), lines 353-365 and 1338-1375 (an identity recorded by a verify call is stored VerificationStatus::Pending with verification_due = now + IDENTITY_VERIFICATION_SPAN, 3 s) and lines 840-855 (Identity::settle_verification materialises the move only once that instant is past).
+
+## Steps to Reproduce
+1. git_clone this repository (the emulator is built from the checkout).
+2. Call replay_wire_corpus for trace set simparity-wire-aws-v1.
+3. Replay fixture ses-inbound-mail-published-by-receipt-rule-sns-action: its SQS queue creation, queue-ARN read, queue policy, SNS topic and subscription, and the SES receipt rule set / receipt rule carrying the SNS action all pass.
+4. Step task#9: issue the fixture's classic SES (awsQuery) SendEmail — Source on the identity the fixture established, a Destination naming the inbound recipient the active receipt rule matches, and a well-formed Message. Observe HTTP 400 with no SendEmailResponse body, where the recording answers HTTP 200 with SendEmailResult.MessageId and ResponseMetadata.RequestId.
+5. While diagnosing, capture the refusal body (ErrorResponse.Error.Code / .Message) to identify which gate in send_email.rs handle() fires, and check the candidates in order: the sender/recipient verification gate state.identities_refusing_send (including whether the fixture's identity is still VerificationStatus::Pending inside IDENTITY_VERIFICATION_SPAN and whether the sandbox recipient weighing refuses the inbound recipient), then the account/configuration-set sending pauses, then the 24-hour quota gate.
+6. Re-replay ses-inbound-mail-published-by-receipt-rule-sns-action#task#9 and confirm HTTP 200 with a minted MessageId in SendEmailResponse.SendEmailResult.MessageId; then confirm the acceptance drives the receive path (the active receipt rule's SNS action publishes the inbound message), which is what the separately-owned task#10 and task#11 steps of the same fixture observe.
