@@ -118,23 +118,23 @@ struct Row {
 
 /// One row per log source the catalogue publishes a distinct record schema for.
 const ROWS: &[Row] = &[
-    // A generic vended-log envelope: the record's own timestamp, the ARN and id of the
-    // resource that sent it and the instant of the event — every part of it OPTIONAL, because a
-    // delivery that names only the log type's own fields still delivers the log type — then
-    // that sender's dimensions and the logged content, which it may not drop.
+    // A generic vended-log envelope: the record's own timestamp and the bare id of the sending
+    // resource are allowed around it, while the ARN of the resource the record came from and the
+    // instant of the event are the attribution this sender publishes as MANDATORY — a delivery
+    // of these logs may not drop them.
     Row {
         service: "aidevops",
         resource_type: "agent-space",
         log_type: "APPLICATION_LOGS",
         schema: &[
             ("timestamp", false),
-            ("resource_arn", false),
+            ("resource_arn", true),
             ("resource_id", false),
-            ("event_timestamp", false),
+            ("event_timestamp", true),
             ("log_level", false),
             ("operation", false),
             ("request_id", false),
-            ("message", true),
+            ("message", false),
         ],
     },
     // A sender that publishes its OWN record rather than that envelope: the instant of the
@@ -186,15 +186,15 @@ const ROWS: &[Row] = &[
             ("log_message", true),
         ],
     },
+    // A sender that carries no record-ingestion timestamp and no bare resource id at all: its
+    // records are attributed by the cluster ARN and the event instant, both mandatory.
     Row {
         service: "eks",
         resource_type: "cluster",
         log_type: "AUTO_MODE_LOAD_BALANCING_LOGS",
         schema: &[
-            ("timestamp", false),
-            ("resource_arn", false),
-            ("resource_id", false),
-            ("event_timestamp", false),
+            ("resource_arn", true),
+            ("event_timestamp", true),
             ("level", false),
             ("stream", false),
             ("message", false),
@@ -228,14 +228,16 @@ const ROWS: &[Row] = &[
             ("error", false),
         ],
     },
-    // One event document, every field mandatory: a delivery that drops any part of it is not
-    // that document.
+    // One event document, every field of it mandatory: a delivery that drops any part of it is
+    // not that document. The bare id of the sending resource is published beside it as an
+    // allowed field a delivery may drop.
     Row {
         service: "bedrock",
         resource_type: "agent-alias",
         log_type: "EVENT_LOGS",
         schema: &[
             ("timestamp", true),
+            ("resource_id", false),
             ("resourceId", true),
             ("traceId", true),
             ("spanId", true),
@@ -258,9 +260,9 @@ const ROWS: &[Row] = &[
         log_type: "APPLICATION_LOGS",
         schema: &[
             ("timestamp", false),
-            ("resource_arn", false),
+            ("resource_arn", true),
             ("resource_id", false),
-            ("event_timestamp", false),
+            ("event_timestamp", true),
             ("account_id", false),
             ("request_id", false),
             ("session_id", false),
@@ -287,7 +289,7 @@ const ROWS: &[Row] = &[
         resource_type: "loadbalancer",
         log_type: "ALB_CONNECTION_LOGS",
         schema: &[
-            ("timestamp", true),
+            ("time", true),
             ("client_ip", true),
             ("client_port", true),
             ("listener_port", true),
@@ -333,8 +335,9 @@ const ROWS: &[Row] = &[
         log_type: "ACCESS_CONTROL_LOGS",
         schema: &[
             ("timestamp", false),
-            ("organization_arn", false),
-            ("event_timestamp", false),
+            ("organization_arn", true),
+            ("organization_id", false),
+            ("event_timestamp", true),
             ("request_id", true),
             ("user_id", true),
             ("impersonator_id", false),

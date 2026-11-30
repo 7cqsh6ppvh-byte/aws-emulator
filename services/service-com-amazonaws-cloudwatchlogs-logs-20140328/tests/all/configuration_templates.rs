@@ -107,7 +107,7 @@ const VENDED_LOGS_DELIVERY_ACTION: &str = "AllowVendedLogDeliveryForResource";
 /// Security Hub finding log delivered to a LOG GROUP from each of the two hub resources that
 /// send one — the only kind of destination that sender delivers to — and an Amazon Q Business
 /// event log delivered to a log group.
-const CATALOGUE_TEMPLATES: usize = 176;
+const CATALOGUE_TEMPLATES: usize = 179;
 const PINNED_TEMPLATES: [&str; 9] = [
     "cloudfront|ACCESS_LOGS|distribution|S3",
     "workmail|ACCESS_CONTROL_LOGS|organization|CWL",

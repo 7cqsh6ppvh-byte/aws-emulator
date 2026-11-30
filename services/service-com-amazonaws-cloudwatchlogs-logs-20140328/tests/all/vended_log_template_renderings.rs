@@ -81,7 +81,6 @@ const DEFAULT_FIELD_DELIMITER: &str = "";
 ///
 /// Stated here rather than imported from the catalogue, so an edit to either the published
 /// envelope or the flags it carries fails this suite instead of agreeing with itself.
-const ENVELOPE_ATTRIBUTION_FIELDS: [&str; 3] = ["resource_arn", "organization_arn", "application_id"];
 const ENVELOPE_FIELDS: [&str; 7] = [
     "timestamp",
     "resource_arn",
@@ -349,48 +348,157 @@ async fn every_destination_type_publishes_the_renderings_it_can_store() {
     }
 }
 
-/// The vended-log envelope is published as OPTIONAL: a sender whose record is attributed with
-/// the resource it came from marks no part of that envelope mandatory — checked over the whole
-/// published catalogue, not one row of it.
+/// WHICH parts of the vended-log envelope a delivery may not drop is the SENDER's published
+/// data: a sender that attributes every record it sends with the resource it came from and the
+/// instant of the event publishes those two as MANDATORY, while a sender whose record a delivery
+/// may restate in any part at all publishes its whole envelope as optional. Either way the flags
+/// are a fact about the RECORD, so they are the same at every destination type — checked per
+/// sender, and then over the whole published catalogue.
 #[tokio::test]
-async fn the_vended_log_envelope_is_published_as_optional_over_the_whole_catalogue() {
+async fn the_envelope_fields_a_delivery_may_not_drop_are_published_per_sender() {
     let logs = Logs::new();
+
+    // (service, log type, resource type, the envelope fields that sender publishes as mandatory)
+    //
+    // Senders that attribute every record with the resource and the instant it came from: the
+    // generic envelope of a newer sender, a cluster that carries no ingestion timestamp of its
+    // own, an OpenTelemetry record, an organization that names its resource by an organization
+    // ARN, and a route server peer. Then senders that publish every part of their envelope as
+    // optional, including one that carries its event instant in milliseconds.
+    const CASES: [(&str, &str, &str, &[&str]); 8] = [
+        (
+            "aidevops",
+            "APPLICATION_LOGS",
+            "agent-space",
+            &["resource_arn", "event_timestamp"],
+        ),
+        (
+            "eks",
+            "AUTO_MODE_LOAD_BALANCING_LOGS",
+            "cluster",
+            &["resource_arn", "event_timestamp"],
+        ),
+        (
+            "bedrock-agentcore",
+            "APPLICATION_LOGS",
+            "runtime",
+            &["resource_arn", "event_timestamp"],
+        ),
+        (
+            "workmail",
+            "ACCESS_CONTROL_LOGS",
+            "organization",
+            &["organization_arn", "event_timestamp"],
+        ),
+        (
+            "ec2",
+            "EVENT_LOGS",
+            "route-server-peer",
+            &["resource_arn", "event_timestamp"],
+        ),
+        ("events", "ERROR_LOGS", "subscriber", &[]),
+        ("apigateway", "EXECUTION_LOGS", "stages", &[]),
+        ("ses", "APPLICATION_LOGS", "mailmanager", &[]),
+    ];
+
+    let mut with_mandatory_envelope = 0usize;
+    let mut with_optional_envelope = 0usize;
+    for (service, log_type, resource_type, published) in CASES {
+        let templates = slice(&logs, service, log_type, resource_type).await;
+        assert!(
+            !templates.is_empty(),
+            "case {service}|{log_type}|{resource_type}: the catalogue publishes templates for this log source, got none"
+        );
+        if published.is_empty() {
+            with_optional_envelope += 1;
+        } else {
+            with_mandatory_envelope += 1;
+        }
+        for template in &templates {
+            let case = key_of(template);
+            let fields = allowed_fields(template);
+            for name in ENVELOPE_FIELDS {
+                let Some((_, mandatory)) = fields.iter().find(|(field, _)| field == name) else {
+                    continue;
+                };
+                assert_eq!(
+                    *mandatory,
+                    published.contains(&name),
+                    "case {case}: the envelope field {name:?} is published mandatory \
+                     {expected:?} by this sender, got {mandatory}",
+                    expected = published.contains(&name)
+                );
+            }
+            // The attribution a sender publishes as mandatory is part of its record, so a
+            // mandatory envelope field is also delivered when a caller names no record fields.
+            let defaults = template
+                .get("defaultDeliveryConfigValues")
+                .and_then(|values| values.get("recordFields"))
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| {
+                    panic!("case {case}: a template defaults the record fields, got {template}")
+                })
+                .iter()
+                .map(|field| {
+                    field
+                        .as_str()
+                        .unwrap_or_else(|| panic!("case {case}: a record field is a name, got {field}"))
+                        .to_string()
+                })
+                .collect::<Vec<String>>();
+            for name in published {
+                assert!(
+                    defaults.contains(&(*name).to_string()),
+                    "case {case}: the mandatory envelope field {name:?} is delivered by default, got {defaults:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        with_mandatory_envelope > 0 && with_optional_envelope > 0,
+        "both published forms are under test, got {with_mandatory_envelope} and {with_optional_envelope}"
+    );
+
+    // And over the whole catalogue: the flags of one log source's envelope never vary by the
+    // destination type, because the destination decides the packaging and never the record.
     let catalogue = walk(&logs, &json!({})).await;
     assert!(
         catalogue.len() > MAX_LIMIT,
         "the whole catalogue is under test, got {} templates",
         catalogue.len()
     );
-
-    let mut enveloped = 0usize;
-    let mut with_mandatory_fields = 0usize;
+    let mut published: Vec<(String, Vec<(String, bool)>)> = Vec::new();
     for template in &catalogue {
-        let case = key_of(template);
-        let fields = allowed_fields(template);
-        let attributed = fields
-            .iter()
-            .any(|(name, _)| ENVELOPE_ATTRIBUTION_FIELDS.contains(&name.as_str()));
-        if fields.iter().any(|(_, mandatory)| *mandatory) {
-            with_mandatory_fields += 1;
-        }
-        if !attributed {
-            continue;
-        }
-        enveloped += 1;
-        for (name, mandatory) in &fields {
-            assert!(
-                !(*mandatory && ENVELOPE_FIELDS.contains(&name.as_str())),
-                "case {case}: the envelope field {name:?} is published as optional, got mandatory"
-            );
+        let source = [
+            member(template, "service"),
+            member(template, "logType"),
+            member(template, "resourceType"),
+        ]
+        .join("|");
+        let envelope: Vec<(String, bool)> = allowed_fields(template)
+            .into_iter()
+            .filter(|(name, _)| ENVELOPE_FIELDS.contains(&name.as_str()))
+            .collect();
+        match published.iter().find(|(key, _)| *key == source) {
+            Some((_, first)) => assert_eq!(
+                &envelope,
+                first,
+                "case {}: one log source publishes one envelope whatever the destination, got {envelope:?}",
+                key_of(template)
+            ),
+            None => published.push((source, envelope)),
         }
     }
     assert!(
-        enveloped > 0,
-        "the catalogue publishes senders whose records carry the vended-log envelope, got none"
+        published
+            .iter()
+            .any(|(_, envelope)| envelope.iter().any(|(_, mandatory)| *mandatory)),
+        "the catalogue publishes senders a delivery may not drop an envelope field of, got none"
     );
     assert!(
-        with_mandatory_fields > 0,
-        "the catalogue publishes records a delivery may not drop a field of, got none"
+        published.iter().any(|(_, envelope)| !envelope.is_empty()
+            && envelope.iter().all(|(_, mandatory)| !*mandatory)),
+        "the catalogue publishes senders whose whole envelope a delivery may drop, got none"
     );
 }
 

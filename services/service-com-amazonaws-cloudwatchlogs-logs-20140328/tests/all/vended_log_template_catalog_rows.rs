@@ -379,6 +379,7 @@ async fn the_default_record_fields_are_the_allowed_fields_a_delivery_carries_by_
             "organization",
             &[
                 "organization_arn",
+                "organization_id",
                 "event_timestamp",
                 "request_id",
                 "user_id",

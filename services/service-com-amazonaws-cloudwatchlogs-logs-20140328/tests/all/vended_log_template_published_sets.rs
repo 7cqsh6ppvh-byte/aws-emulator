@@ -604,7 +604,7 @@ async fn a_senders_own_record_and_object_layout_are_reported_as_it_publishes_the
             "loadbalancer",
             "ALB_CONNECTION_LOGS",
             &[
-                ("timestamp", true),
+                ("time", true),
                 ("client_ip", true),
                 ("client_port", true),
                 ("listener_port", true),
@@ -620,7 +620,7 @@ async fn a_senders_own_record_and_object_layout_are_reported_as_it_publishes_the
                 ("conn_trace_id", true),
             ],
             &[
-                "timestamp",
+                "time",
                 "client_ip",
                 "client_port",
                 "listener_port",

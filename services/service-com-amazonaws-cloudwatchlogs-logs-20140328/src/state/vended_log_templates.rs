@@ -19,8 +19,9 @@
 //!
 //! * The SENDER decides the record: `allowedFields` is the schema of the records that log
 //!   type carries, in the order a caller restates them in `recordFields`, with the fields a
-//!   delivery may not drop marked mandatory — which the vended-log envelope a sender attributes
-//!   its records with never is ([`VENDED_LOG_ENVELOPE_FIELDS`]). `recordFields` is "the default
+//!   delivery may not drop marked mandatory — including, for the senders that publish them so,
+//!   the parts of the vended-log envelope that attribute a record to the resource and the moment
+//!   it came from ([`VENDED_LOG_ENVELOPE_FIELDS`]). `recordFields` is "the default
 //!   record fields that
 //!   will be delivered when a list of record fields is not provided" — a SUBSET of the allowed
 //!   fields, because a field a caller MAY name is not always one a delivery carries when it
@@ -51,10 +52,13 @@
 //!
 //! ## The order they are published in
 //!
-//! The catalogue is reported in the order it is stated here — one row per kind of resource,
-//! each row's log types in turn — in the order the SENDER publishes them, which is published
-//! data like the rows themselves rather than an ordering of these strings — and for each log
-//! type one template per delivery destination
+//! The catalogue is reported in the order it is stated here — row by row, each row's log types
+//! in turn — in the order the SENDER publishes them, which is published
+//! data like the rows themselves rather than an ordering of these strings. A sender that
+//! publishes its log types ACROSS its kinds of resource (one log type of every kind of resource
+//! that sends it, then the next) states one row per position it publishes, so the order a row is
+//! written in is the order its templates are reported in whichever way a sender groups them. For
+//! each log type there is one template per delivery destination
 //! type that log type is delivered to, in the order the model's `DeliveryDestinationType` enum
 //! DECLARES its values ([`DELIVERY_DESTINATION_TYPE_ORDER`]), the object destination first
 //! where the sender writes objects at all. The order is published
@@ -191,12 +195,18 @@ const FIELDS_NOT_DELIVERED_BY_DEFAULT: &[&str] = &["timestamp", "resource_id"];
 ///
 /// A template marks a field mandatory where "the record field must be present in the
 /// recordFields parameter", which is a statement about the RECORD: a delivery that drops that
-/// field is not delivering that log type. The envelope is not such a field. A sender publishes
-/// it so a delivery CAN attribute its records to the resource and the moment they came from, and
-/// a delivery that names only the log type's own fields still delivers the log type — so a
-/// sender whose record OPENS with this envelope publishes every part of it as OPTIONAL. A sender
-/// whose record is its OWN EVENT DOCUMENT instead (a load-balancer line, an ad-insertion event,
-/// a finding) marks mandatory the parts of that document a delivery may not drop.
+/// field is not delivering that log type. WHICH parts of the envelope those are is the SENDER'S
+/// to publish, so the flags are catalogue data per log type and are not derived from this list:
+/// a sender that cannot attribute its records without them publishes the identifier of the
+/// sending resource (its ARN, or the organization ARN a sender names its own resource by) and
+/// the instant of the event as MANDATORY, while another publishes every part of its envelope as
+/// optional because a delivery naming only the log type's own fields still delivers that log
+/// type. The record's own ingestion timestamp and the bare id of the sending resource are
+/// published as optional wherever a sender carries them, because the record is attributed by the
+/// event's instant and the resource's ARN beside them
+/// ([`FIELDS_NOT_DELIVERED_BY_DEFAULT`]). A sender whose record is its OWN EVENT DOCUMENT
+/// instead (a load-balancer line, an ad-insertion event, a finding) marks mandatory the parts of
+/// that document a delivery may not drop.
 pub const VENDED_LOG_ENVELOPE_FIELDS: [&str; 7] = [
     "timestamp",
     "resource_arn",
@@ -209,22 +219,22 @@ pub const VENDED_LOG_ENVELOPE_FIELDS: [&str; 7] = [
 
 /// The record schema of a log type whose records are the generic vended-log envelope of a
 /// newer sender: the record's own timestamp, the ARN and the id of the resource that sent it,
-/// and the instant of the event — every one of them optional, because the envelope is what a
-/// delivery MAY attribute its records with rather than part of the record itself
+/// and the instant of the event — with the ARN of the sending resource and the instant of the
+/// event MANDATORY, because this sender attributes every record it sends with them
 /// ([`VENDED_LOG_ENVELOPE_FIELDS`]) — followed by the dimensions that sender adds and, last,
-/// the field carrying the logged content, which a delivery of these logs may not drop.
+/// the field carrying the logged content.
 ///
 /// This is the envelope every sender that publishes no record schema of its own writes, so it
 /// is the schema of each of their log types.
 const VENDED_LOG_APPLICATION_FIELDS: &[TemplateField] = &[
     ("timestamp", false),
-    ("resource_arn", false),
+    ("resource_arn", true),
     ("resource_id", false),
-    ("event_timestamp", false),
+    ("event_timestamp", true),
     ("log_level", false),
     ("operation", false),
     ("request_id", false),
-    ("message", true),
+    ("message", false),
 ];
 
 /// The record schema of a CodeWhisperer customization's event logs: the record's own ingestion
@@ -287,9 +297,12 @@ const AUTOLOOP_FIELDS: &[TemplateField] = &[
 
 /// The record schema of a Bedrock agent's or knowledge base's logs: a single event envelope
 /// whose every field is mandatory, because the record is one event document and a delivery
-/// that drops any part of it is not that document.
+/// that drops any part of it is not that document — beside the bare id of the sending resource,
+/// which this sender publishes as an allowed field a delivery may drop, the way every sender
+/// that carries one does ([`FIELDS_NOT_DELIVERED_BY_DEFAULT`]).
 const BEDROCK_EVENT_FIELDS: &[TemplateField] = &[
     ("timestamp", true),
+    ("resource_id", false),
     ("resourceId", true),
     ("traceId", true),
     ("spanId", true),
@@ -308,7 +321,8 @@ const BEDROCK_EVENT_FIELDS: &[TemplateField] = &[
 /// resource attributes its records with, then the OpenTelemetry log record itself.
 ///
 /// The envelope is the one every newer sender writes — the record's own timestamp, the ARN and
-/// the id of the resource that sent it and the instant of the event, each of them optional
+/// the id of the resource that sent it and the instant of the event, with the ARN and the
+/// instant MANDATORY because this sender attributes every record it sends with them
 /// ([`VENDED_LOG_ENVELOPE_FIELDS`]) — widened with the
 /// dimensions an agent call is identified by: the account it ran in, the request, session,
 /// span and trace it belongs to, the service and operation that ran, the payloads it exchanged,
@@ -318,9 +332,9 @@ const BEDROCK_EVENT_FIELDS: &[TemplateField] = &[
 /// the envelope and the telemetry item it envelopes.
 const AGENTCORE_FIELDS: &[TemplateField] = &[
     ("timestamp", false),
-    ("resource_arn", false),
+    ("resource_arn", true),
     ("resource_id", false),
-    ("event_timestamp", false),
+    ("event_timestamp", true),
     ("account_id", false),
     ("request_id", false),
     ("session_id", false),
@@ -340,14 +354,18 @@ const AGENTCORE_FIELDS: &[TemplateField] = &[
     ("spanId", false),
 ];
 
-/// The record schema of an EKS cluster's logs: the vended-log envelope plus the controller and
+/// The record schema of an EKS cluster's logs: the resource the record came from and the
+/// instant of the event, both MANDATORY because this sender attributes every record it sends
+/// with them ([`VENDED_LOG_ENVELOPE_FIELDS`]), then the controller and
 /// reconciliation dimensions a cluster controller logs under — the logged line, the error it
 /// reports, the controller that reconciled and the work queue it drained.
+///
+/// This sender carries no record-ingestion timestamp and no bare resource id of its own: a
+/// cluster's records are attributed by the cluster ARN and the event instant alone, and the
+/// cluster is named in an S3 suffix path by its own variable rather than by the generic one.
 const EKS_FIELDS: &[TemplateField] = &[
-    ("timestamp", false),
-    ("resource_arn", false),
-    ("resource_id", false),
-    ("event_timestamp", false),
+    ("resource_arn", true),
+    ("event_timestamp", true),
     ("level", false),
     ("stream", false),
     ("message", false),
@@ -361,6 +379,21 @@ const EKS_FIELDS: &[TemplateField] = &[
     ("attempt", false),
     ("delay", false),
     ("totalItems", false),
+];
+
+/// The record schema of a VPC route server peer's event logs: the resource the record came from
+/// and the instant of the event, both MANDATORY because this sender attributes every record it
+/// sends with them ([`VENDED_LOG_ENVELOPE_FIELDS`]), the kind of event, which a delivery of
+/// these logs may not drop either, and the peering state and the logged line it reports; the
+/// record's own ingestion timestamp and the bare id of the peer are allowed around them.
+const ROUTE_SERVER_EVENT_FIELDS: &[TemplateField] = &[
+    ("timestamp", false),
+    ("resource_arn", true),
+    ("resource_id", false),
+    ("event_timestamp", true),
+    ("type", true),
+    ("status", false),
+    ("message", false),
 ];
 
 /// The record schema of an EventBridge subscriber's or event bus's logs: the vended-log
@@ -432,9 +465,11 @@ const ALB_ACCESS_FIELDS: &[TemplateField] = &[
 ///
 /// The fields and their order are the connection-log entry format the load balancer writes
 /// (Elastic Load Balancing's published connection-log entry fields), which is what a delivery of
-/// these logs restates in `recordFields`.
+/// these logs restates in `recordFields` — so the instant of the handshake is named `time`, the
+/// name that format gives it, rather than the `timestamp` of a record-ingestion envelope this
+/// sender does not write.
 const ALB_CONNECTION_FIELDS: &[TemplateField] = &[
-    ("timestamp", true),
+    ("time", true),
     ("client_ip", true),
     ("client_port", true),
     ("listener_port", true),
@@ -688,13 +723,17 @@ const MEDIATAILOR_FIELDS: &[TemplateField] = &[
 ];
 
 /// The record schema of a WorkMail organization's access-control logs: one access decision —
-/// the request it was made for, the identity it was made for and the decision mandatory, the
-/// organization and the instant it is attributed with optional
-/// ([`VENDED_LOG_ENVELOPE_FIELDS`]), and the dimensions it was made on optional.
+/// the organization it was made in and the instant of the event mandatory, because this sender
+/// attributes every record it sends with them ([`VENDED_LOG_ENVELOPE_FIELDS`]), and so are the
+/// request it was made for, the identity it was made for, how that identity connected and the
+/// decision itself; the record's own ingestion timestamp, the bare id of the organization, the
+/// identity acting on another's behalf, the client it came from and the rule that decided are
+/// optional.
 const WORKMAIL_ACCESS_CONTROL_FIELDS: &[TemplateField] = &[
     ("timestamp", false),
-    ("organization_arn", false),
-    ("event_timestamp", false),
+    ("organization_arn", true),
+    ("organization_id", false),
+    ("event_timestamp", true),
     ("request_id", true),
     ("user_id", true),
     ("impersonator_id", false),
@@ -707,11 +746,12 @@ const WORKMAIL_ACCESS_CONTROL_FIELDS: &[TemplateField] = &[
 ];
 
 /// The record schema of a WorkMail organization's authentication logs: one authentication
-/// attempt and its result.
+/// attempt and its result. The organization and the instant of the event are mandatory, as they
+/// are for every log type this sender sends.
 const WORKMAIL_AUTHENTICATION_FIELDS: &[TemplateField] = &[
     ("timestamp", false),
-    ("organization_arn", false),
-    ("event_timestamp", false),
+    ("organization_arn", true),
+    ("event_timestamp", true),
     ("user_id", false),
     ("protocol", false),
     ("source_ip", false),
@@ -722,8 +762,8 @@ const WORKMAIL_AUTHENTICATION_FIELDS: &[TemplateField] = &[
 /// availability lookup against a configured provider and its outcome.
 const WORKMAIL_AVAILABILITY_PROVIDER_FIELDS: &[TemplateField] = &[
     ("timestamp", false),
-    ("organization_arn", false),
-    ("event_timestamp", false),
+    ("organization_arn", true),
+    ("event_timestamp", true),
     ("provider_name", false),
     ("domain", false),
     ("request_type", false),
@@ -734,8 +774,8 @@ const WORKMAIL_AVAILABILITY_PROVIDER_FIELDS: &[TemplateField] = &[
 /// mailbox and the operation performed.
 const WORKMAIL_MAILBOX_ACCESS_FIELDS: &[TemplateField] = &[
     ("timestamp", false),
-    ("organization_arn", false),
-    ("event_timestamp", false),
+    ("organization_arn", true),
+    ("event_timestamp", true),
     ("user_id", false),
     ("mailbox_owner_id", false),
     ("protocol", false),
@@ -747,8 +787,8 @@ const WORKMAIL_MAILBOX_ACCESS_FIELDS: &[TemplateField] = &[
 /// the life of a token.
 const WORKMAIL_PERSONAL_ACCESS_TOKEN_FIELDS: &[TemplateField] = &[
     ("timestamp", false),
-    ("organization_arn", false),
-    ("event_timestamp", false),
+    ("organization_arn", true),
+    ("event_timestamp", true),
     ("user_id", false),
     ("token_id", false),
     ("scope", false),
@@ -1346,6 +1386,19 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
             delivery_destination_types: &DELIVERY_DESTINATION_TYPE_ORDER,
         }],
     },
+    // Amazon VPC Route Server sends the event logs of a route server PEER, and the `logType`
+    // member's own catalogue names the one type it sends ("For Amazon VPC Route Server, the
+    // valid value is EVENT_LOGS",
+    // `smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`). The peer is
+    // named with the generic resource variable, because this sender publishes no identifier of
+    // its own kind ([`RESOURCE_ID_SUFFIX_PATH_FIELDS`]).
+    ConfigurationTemplateSource {
+        service: "ec2",
+        resource_type: "route-server-peer",
+        suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: RESOURCE_ID_SUFFIX_PATH,
+        log_types: &[log_type("EVENT_LOGS", ROUTE_SERVER_EVENT_FIELDS)],
+    },
     ConfigurationTemplateSource {
         service: "eks",
         resource_type: "cluster",
@@ -1402,9 +1455,17 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
     // EventBridge sends these logs from either of two kinds of resource, and partitions its
     // delivered objects by TIME ALONE for both: the subscriber or the event bus the logs came
     // from is a variable a caller MAY write into a suffix path of its own, not part of the
-    // default this sender publishes. The newer kind of resource is published FIRST, for the same
-    // reason the newer Security Hub hub resource is: a caller that takes the first template of
-    // the service binds its delivery to the kind of resource the service vends from today.
+    // default this sender publishes.
+    //
+    // This sender publishes its templates LOG TYPE first and the kinds of resource that send
+    // that log type within it — the error logs of each kind of resource, then the info logs of
+    // each — rather than every log type of one resource kind before the next. The order is
+    // published data like the rows themselves (see this module's own documentation), so it is
+    // stated by the order the rows are written in, one row per (kind of resource, log type) the
+    // sender publishes in that position. The newer kind of resource comes first within a log
+    // type, for the same reason the newer Security Hub hub resource does: a caller that takes
+    // the first template of the service binds its delivery to the kind of resource the service
+    // vends from today.
     ConfigurationTemplateSource {
         service: "events",
         resource_type: "subscriber",
@@ -1418,10 +1479,7 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
             "HH",
         ],
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[
-            log_type("ERROR_LOGS", EVENTS_FIELDS),
-            log_type("INFO_LOGS", EVENTS_FIELDS),
-        ],
+        log_types: &[log_type("ERROR_LOGS", EVENTS_FIELDS)],
     },
     ConfigurationTemplateSource {
         service: "events",
@@ -1436,10 +1494,37 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
             "HH",
         ],
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[
-            log_type("ERROR_LOGS", EVENTS_FIELDS),
-            log_type("INFO_LOGS", EVENTS_FIELDS),
+        log_types: &[log_type("ERROR_LOGS", EVENTS_FIELDS)],
+    },
+    ConfigurationTemplateSource {
+        service: "events",
+        resource_type: "subscriber",
+        suffix_path_fields: &[
+            "accountid",
+            "subscriber_name",
+            "region",
+            "yyyy",
+            "MM",
+            "dd",
+            "HH",
         ],
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type("INFO_LOGS", EVENTS_FIELDS)],
+    },
+    ConfigurationTemplateSource {
+        service: "events",
+        resource_type: "event-bus",
+        suffix_path_fields: &[
+            "accountid",
+            "event_bus_name",
+            "region",
+            "yyyy",
+            "MM",
+            "dd",
+            "HH",
+        ],
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type("INFO_LOGS", EVENTS_FIELDS)],
     },
     ConfigurationTemplateSource {
         service: "logs",
