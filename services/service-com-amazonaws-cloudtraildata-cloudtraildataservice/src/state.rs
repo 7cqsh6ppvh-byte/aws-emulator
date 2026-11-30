@@ -502,22 +502,30 @@ impl ComAmazonawsCloudtraildataCloudtraildataserviceState {
         matching.next().is_none().then_some(only)
     }
 
+    /// The `channels` key `reference` names, or `None` when it names no key this registry
+    /// could hold: an ARN reference IS the key, and an id reference goes through
+    /// [`Self::arn_for_channel_id`], whose ambiguity verdict it therefore carries.
+    ///
+    /// The ONE place a reference becomes a key: every accessor below — the read, the
+    /// mutable borrow `PutAuditEvents` ingests through and the take the deregistration
+    /// seam retires through — resolves through this, so a reference can never mean one
+    /// channel on one path and another channel (or none) on another.
+    fn registry_key<'a>(&'a self, reference: &'a ChannelRef) -> Option<&'a str> {
+        match reference {
+            ChannelRef::Arn(arn) => Some(arn.arn.as_str()),
+            ChannelRef::Id(id) => self.arn_for_channel_id(id),
+        }
+    }
+
     /// The channel `reference` names: an exact ARN match, or the one channel whose ARN
     /// suffix is the given id.
     pub fn channel(&self, reference: &ChannelRef) -> Option<&Channel> {
-        let key = match reference {
-            ChannelRef::Arn(arn) => arn.arn.as_str(),
-            ChannelRef::Id(id) => self.arn_for_channel_id(id)?,
-        };
-        self.channels.get(key)
+        self.channels.get(self.registry_key(reference)?)
     }
 
     /// [`Self::channel`], for a handler that appends to the channel's ingest log.
     pub fn channel_mut(&mut self, reference: &ChannelRef) -> Option<&mut Channel> {
-        let key = match reference {
-            ChannelRef::Arn(arn) => arn.arn.clone(),
-            ChannelRef::Id(id) => self.arn_for_channel_id(id)?.to_string(),
-        };
+        let key = self.registry_key(reference)?.to_string();
         self.channels.get_mut(&key)
     }
 
@@ -525,10 +533,7 @@ impl ComAmazonawsCloudtraildataCloudtraildataserviceState {
     /// registration it held, if any — the effect retiring the channel has on this
     /// registry, and the companion of [`Self::register_channel`].
     pub fn remove_channel(&mut self, reference: &ChannelRef) -> Option<Channel> {
-        let key = match reference {
-            ChannelRef::Arn(arn) => arn.arn.clone(),
-            ChannelRef::Id(id) => self.arn_for_channel_id(id)?.to_string(),
-        };
+        let key = self.registry_key(reference)?.to_string();
         self.channels.remove(&key)
     }
 }

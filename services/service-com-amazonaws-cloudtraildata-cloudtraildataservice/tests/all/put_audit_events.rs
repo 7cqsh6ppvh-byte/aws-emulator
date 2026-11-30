@@ -1592,3 +1592,230 @@ async fn a_payload_declaring_no_schema_fails_the_whole_request() {
         );
     }
 }
+
+/// A registry holding exactly `arns`, each registered the way the CloudTrail control
+/// plane's `CreateChannel` registers one.
+fn registry_of(arns: &[&str]) -> Arc<engine::InMemoryEngine> {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let store =
+        state::service_state(&*engine).expect("the shared engine holds this service's state");
+    for arn in arns {
+        store
+            .lock()
+            .register_channel(Channel::from_arn(arn, "Custom").expect("a channel ARN"));
+    }
+    engine
+}
+
+/// A channel reference names ONE registry entry, whichever accessor resolves it: the
+/// read, the mutable borrow an ingest appends through and the take a retirement removes
+/// through answer the same reference with the same registration — including the
+/// deterministic "nothing" a channel id several registrations share resolves to.
+#[test]
+fn a_reference_resolves_to_the_same_channel_on_every_accessor() {
+    let shared_id = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d";
+    let home = channel_arn(shared_id);
+    // The SAME ARN suffix under another Region: a second registration carrying the id,
+    // which is what makes the bare-id form ambiguous.
+    let twin = engine::emulator_arn("cloudtrail", "us-west-2", &format!("channel/{shared_id}"));
+    let absent_id = "6b7c8d9e-0f10-4a2b-8c3d-4e5f60718293";
+    let absent = channel_arn(absent_id);
+
+    // (case name, the registry's channels, the reference, the ARN it must resolve to)
+    let rows: Vec<(&str, Vec<&str>, &str, Option<&str>)> = vec![
+        (
+            "the full ARN of the one registration",
+            vec![home.as_str()],
+            home.as_str(),
+            Some(home.as_str()),
+        ),
+        (
+            "the ARN suffix of the one registration",
+            vec![home.as_str()],
+            shared_id,
+            Some(home.as_str()),
+        ),
+        (
+            "an ARN suffix two registrations share",
+            vec![home.as_str(), twin.as_str()],
+            shared_id,
+            None,
+        ),
+        (
+            "one full ARN of two registrations sharing a suffix",
+            vec![home.as_str(), twin.as_str()],
+            home.as_str(),
+            Some(home.as_str()),
+        ),
+        (
+            "the other full ARN of two registrations sharing a suffix",
+            vec![home.as_str(), twin.as_str()],
+            twin.as_str(),
+            Some(twin.as_str()),
+        ),
+        (
+            "an ARN suffix no registration carries",
+            vec![home.as_str(), twin.as_str()],
+            absent_id,
+            None,
+        ),
+        (
+            "a full ARN no registration carries",
+            vec![home.as_str()],
+            absent.as_str(),
+            None,
+        ),
+        (
+            "an ARN against an empty registry",
+            vec![],
+            home.as_str(),
+            None,
+        ),
+        (
+            "an ARN suffix against an empty registry",
+            vec![],
+            shared_id,
+            None,
+        ),
+    ];
+
+    for (case, registered, value, expected) in &rows {
+        let reference = state::parse_channel_ref(value).unwrap_or_else(|| {
+            panic!("case {case:?}: {value:?} must parse as a channel reference")
+        });
+
+        // Each accessor answers on its own registry, seeded identically, so the take
+        // cannot disturb what the other two see.
+        let read_engine = registry_of(registered);
+        let read_store = state::service_state(&*read_engine).expect("state");
+        let read = read_store.lock().channel(&reference).map(|c| c.arn.clone());
+        assert_eq!(
+            read.as_deref(),
+            *expected,
+            "case {case:?}: the read must resolve {value:?} to {expected:?}, got {read:?}"
+        );
+
+        let borrow_engine = registry_of(registered);
+        let borrow_store = state::service_state(&*borrow_engine).expect("state");
+        let borrowed = borrow_store
+            .lock()
+            .channel_mut(&reference)
+            .map(|c| c.arn.clone());
+        assert_eq!(
+            borrowed, read,
+            "case {case:?}: the mutable borrow must resolve {value:?} to what the read \
+             resolves it to ({read:?}), got {borrowed:?}"
+        );
+
+        let take_engine = registry_of(registered);
+        let take_store = state::service_state(&*take_engine).expect("state");
+        let taken = take_store
+            .lock()
+            .remove_channel(&reference)
+            .map(|c| c.arn);
+        assert_eq!(
+            taken, read,
+            "case {case:?}: the take must resolve {value:?} to what the read resolves it \
+             to ({read:?}), got {taken:?}"
+        );
+
+        // A take removes exactly the registration it resolved to, and leaves every other
+        // one addressable by its own full ARN.
+        for other in registered {
+            let other_ref = state::parse_channel_ref(other).expect("a channel ARN");
+            let still_there = take_store.lock().channel(&other_ref).is_some();
+            let was_taken = taken.as_deref() == Some(*other);
+            assert_eq!(
+                still_there, !was_taken,
+                "case {case:?}: after taking {taken:?}, {other:?} must resolve {}, got \
+                 {still_there}",
+                if was_taken { "no longer" } else { "still" }
+            );
+        }
+    }
+}
+
+/// The three channel-reaching paths in production resolve a reference through that one
+/// rule: `PutAuditEvents` ingests onto the channel its reference names, the
+/// control-plane reporting seam reads that same channel's ingestion facts back, and the
+/// deregistration seam retires that same channel — while a second registration sharing
+/// the ARN suffix is left untouched by all three.
+#[tokio::test]
+async fn ingest_report_and_retire_reach_the_channel_through_one_resolution() {
+    let harness = Harness::new();
+    let shared_id = "7c8d9e0f-1021-4a3b-8c4d-5e6f70819203";
+    let home = channel_arn(shared_id);
+    let twin = engine::emulator_arn("cloudtrail", "us-west-2", &format!("channel/{shared_id}"));
+    harness.register(Channel::from_arn(&home, "Custom").expect("a channel ARN"));
+    harness.register(Channel::from_arn(&twin, "Custom").expect("a channel ARN"));
+
+    // The INGEST path: the handler appends through the mutable borrow.
+    let reply = harness.put(&home, None, &[ev("evt-1", AUDIT_EVENT)]).await;
+    assert_eq!(
+        reply.status, 200,
+        "case \"ingest onto the referenced channel\": expected HTTP 200, got {} with body {}",
+        reply.status, reply.body
+    );
+    let accepted = reply.successful();
+    let (_, event_id) = accepted
+        .first()
+        .cloned()
+        .expect("the request reports the event it accepted");
+
+    // The REPORTING path: the facts the control plane reads back come off the same
+    // channel, resolved through the read.
+    let reported = state::channel_ingestion(&**harness.engine(), &home)
+        .expect("case \"report the referenced channel\": the channel has an ingestion record");
+    assert_eq!(
+        reported.latest_success_event_id.as_deref(),
+        Some(event_id.as_str()),
+        "case \"report the referenced channel\": the reported event id must be the one the \
+         ingest assigned, got {reported:?}"
+    );
+    let twin_report = state::channel_ingestion(&**harness.engine(), &twin);
+    assert!(
+        twin_report.is_none(),
+        "case \"report the channel sharing the ARN suffix\": nothing was ingested onto it, \
+         so it has no ingestion record, got {twin_report:?}"
+    );
+
+    // The RETIRE path: the take removes the channel the reference names, and only it.
+    assert_eq!(
+        state::deregister_channel(&**harness.engine(), &home),
+        Some(true),
+        "case \"retire the referenced channel\": the registration it names must be removed"
+    );
+    let after = harness.put(&home, None, &[ev("evt-2", AUDIT_EVENT)]).await;
+    assert_eq!(
+        (after.status, after.error_code()),
+        (400, "ChannelNotFound".to_string()),
+        "case \"ingest onto a retired channel\": expected 400 ChannelNotFound, got {} with \
+         body {}",
+        after.status,
+        after.body
+    );
+    assert_eq!(
+        state::deregister_channel(&**harness.engine(), &home),
+        Some(false),
+        "case \"retire a channel twice\": the second retirement removes nothing"
+    );
+
+    let twin_reply = harness.put(&twin, None, &[ev("evt-3", AUDIT_EVENT)]).await;
+    assert_eq!(
+        twin_reply.status, 200,
+        "case \"ingest onto the channel sharing the ARN suffix\": it is still registered, \
+         so expected HTTP 200, got {} with body {}",
+        twin_reply.status, twin_reply.body
+    );
+    let twin_log: Vec<String> = harness
+        .ingest_log(&twin)
+        .into_iter()
+        .map(|(source_id, _)| source_id)
+        .collect();
+    assert_eq!(
+        twin_log,
+        vec!["evt-3".to_string()],
+        "case \"ingest onto the channel sharing the ARN suffix\": it must hold exactly the \
+         event sent to it, got {twin_log:?}"
+    );
+}
