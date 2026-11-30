@@ -54,6 +54,15 @@ pub use upload_job_file::{
     UPLOAD_TARGET_VALIDITY,
 };
 
+/// A domain's dead-letter queue: the publish that proves the service can write to the
+/// queue a domain is configured with, and the report a rejected object is sent there as.
+pub mod dead_letter_queue;
+
+pub use dead_letter_queue::{
+    domain_arn, report_rejected_object, test_publish, test_publish_failed, DeadLetterReason,
+    RejectedObject, TestPublish,
+};
+
 /// The segment definitions a domain holds, and the sentences the operations addressing
 /// one word their refusals with.
 pub mod segment_definitions;
@@ -1634,12 +1643,64 @@ impl Domain {
     /// The profile an ingested object belongs to: the first profile already indexed under
     /// one of `probes`, which are the (predefined key, value) pairs the object's keys
     /// select, in the order the service searches them.
+    ///
+    /// A key value held by MORE THAN ONE profile identifies none of them, so it is skipped
+    /// rather than resolved to one of them ([`Domain::bind_profile`], which is where that
+    /// rule and this one are stated once).
     pub fn match_profile(&self, probes: &[(String, String)]) -> Option<String> {
-        probes.iter().find_map(|(key_name, value)| {
-            self.lookup(key_name, ::std::slice::from_ref(value))
-                .into_iter()
-                .next()
-        })
+        self.bind_profile(probes).bound()
+    }
+
+    /// Which profile `probes` identifies: the (predefined key, value) pairs an ingested
+    /// object's keys select, in the order the service searches them.
+    ///
+    /// A key is a "searchable identifier of a customer profile", so a key value held by
+    /// exactly one profile identifies that profile and the search stops there. A value
+    /// held by more than one identifies none of them — the ingest cannot choose — so the
+    /// search carries on to the next key, and an object every one of whose key values is
+    /// shared is bound to NO profile ([`ProfileBinding::Ambiguous`]) rather than to
+    /// whichever one happened to be indexed first.
+    pub fn bind_profile(&self, probes: &[(String, String)]) -> ProfileBinding {
+        let mut shared = false;
+        for (key_name, value) in probes {
+            let mut found = self
+                .lookup(key_name, ::std::slice::from_ref(value))
+                .into_iter();
+            match (found.next(), found.next()) {
+                (Some(profile_id), None) => return ProfileBinding::Bound(profile_id),
+                (Some(_), Some(_)) => shared = true,
+                _ => {}
+            }
+        }
+        if shared {
+            ProfileBinding::Ambiguous
+        } else {
+            ProfileBinding::Unbound
+        }
+    }
+}
+
+/// Which profile the keys of one ingested object identify.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileBinding {
+    /// Exactly one profile carries one of those key values: the profile the object
+    /// belongs to.
+    Bound(String),
+    /// Every key value the object carries is held by more than one profile, so none of
+    /// them is identified.
+    Ambiguous,
+    /// No profile carries any of them.
+    Unbound,
+}
+
+impl ProfileBinding {
+    /// The profile this binding identifies, or `None` when it identifies none — whether
+    /// because no profile carries the object's keys or because more than one does.
+    pub fn bound(self) -> Option<String> {
+        match self {
+            Self::Bound(profile_id) => Some(profile_id),
+            Self::Ambiguous | Self::Unbound => None,
+        }
     }
 }
 
@@ -2242,6 +2303,17 @@ impl IngestRefusal {
     }
 }
 
+/// What one ingest of an object produced: the key the service derived for the object, and
+/// the rejection the domain reports it with when the ingest could not tie it to a profile.
+#[derive(Debug, Clone)]
+pub struct Ingested {
+    /// The `ProfileObjectUniqueKey` the service derived for the object.
+    pub unique_key: String,
+    /// Why the object was rejected into the domain's dead-letter queue, or `None` when it
+    /// was tied to a profile.
+    pub rejected: Option<DeadLetterReason>,
+}
+
 /// Ingest ONE object into `domain` under `object_type`, answering the
 /// `ProfileObjectUniqueKey` the service derived for it.
 ///
@@ -2253,6 +2325,11 @@ impl IngestRefusal {
 /// maps onto one. Re-ingesting an object of the same identity replaces it, so it keeps the
 /// instant it first arrived.
 ///
+/// An object the keys identify no profile for is tied to none, and the answer names the
+/// class of that rejection ([`Ingested::rejected`]) so the caller can report it on the
+/// domain's dead-letter queue, "which is used for reporting errors associated with
+/// ingesting data from third party applications".
+///
 /// `now` is the instant of the call. The caller holds the store, looked the domain and the
 /// object type up in it, and has already materialised the expiry the clock made due
 /// ([`Domain::expire_profile_objects`]).
@@ -2262,7 +2339,7 @@ pub fn ingest_profile_object(
     object_type: &StoredObjectType,
     object_text: &str,
     now: SystemTime,
-) -> Result<String, IngestRefusal> {
+) -> Result<Ingested, IngestRefusal> {
     // `Object` is "a string that is serialized from a JSON object", and its modelled
     // length is already enforced at the boundary. Parsing it here, before the store is
     // written, is what keeps an object carrying anything else from landing.
@@ -2294,32 +2371,49 @@ pub fn ingest_profile_object(
     // which is what makes the next object carrying the same key values map onto that same
     // profile. An object whose type maps none of it onto a profile gives nothing to infer
     // one from.
-    let profile_id = match domain.match_profile(&ingest.probes) {
-        Some(profile_id) => profile_id,
-        None if object_type.allow_profile_creation && ingest.maps_profile_data => {
-            if domain.profiles.len() >= MAX_PROFILES_PER_DOMAIN {
-                return Err(IngestRefusal::ProfileCapReached);
+    let (profile_id, rejected) = match domain.bind_profile(&ingest.probes) {
+        ProfileBinding::Bound(profile_id) => (profile_id, None),
+        // Every key value the object carries is held by more than one profile, so the
+        // ingest can choose none of them: the object is tied to no profile and the domain
+        // reports it as that class of rejection.
+        ProfileBinding::Ambiguous => (
+            String::new(),
+            Some(DeadLetterReason::KeysBindMoreThanOneProfile),
+        ),
+        ProfileBinding::Unbound if object_type.allow_profile_creation => {
+            if ingest.maps_profile_data {
+                if domain.profiles.len() >= MAX_PROFILES_PER_DOMAIN {
+                    return Err(IngestRefusal::ProfileCapReached);
+                }
+                let profile_id = new_profile_id();
+                let mut profile = ingest.mapped_profile;
+                profile.profile_id = Some(profile_id.clone());
+                domain.put_profile(StoredProfile {
+                    profile,
+                    created_at: now,
+                    last_updated_at: now,
+                });
+                // A profile inferred from an ingested object was created here, so its
+                // history starts the same way a profile created by a call does.
+                domain.record_profile_action(
+                    &profile_id,
+                    ProfileAction::on_profile(ACTION_CREATED),
+                    now,
+                );
+                (profile_id, None)
+            } else {
+                // The type DOES allow a profile to be created; there is simply nothing in
+                // the object to create one from, which is not the rejection class the
+                // service words for a type that allows none.
+                (String::new(), None)
             }
-            let profile_id = new_profile_id();
-            let mut profile = ingest.mapped_profile;
-            profile.profile_id = Some(profile_id.clone());
-            domain.put_profile(StoredProfile {
-                profile,
-                created_at: now,
-                last_updated_at: now,
-            });
-            // A profile inferred from an ingested object was created here, so its history
-            // starts the same way a profile created by a call does.
-            domain.record_profile_action(
-                &profile_id,
-                ProfileAction::on_profile(ACTION_CREATED),
-                now,
-            );
-            profile_id
         }
         // A type that does not allow profile creation leaves an object no profile claims
-        // unmapped: it is held, and no profile reports it.
-        None => String::new(),
+        // with no profile it could belong to, which is the rejection the domain reports.
+        ProfileBinding::Unbound => (
+            String::new(),
+            Some(DeadLetterReason::ProfileCreationNotAllowed),
+        ),
     };
 
     // At most this many objects per domain: however many requests arrive, and however
@@ -2370,7 +2464,10 @@ pub fn ingest_profile_object(
         now,
     );
 
-    Ok(unique_key)
+    Ok(Ingested {
+        unique_key,
+        rejected,
+    })
 }
 
 /// Take one page out of `items`, already in ascending cursor order.

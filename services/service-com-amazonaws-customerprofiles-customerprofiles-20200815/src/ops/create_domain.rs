@@ -210,26 +210,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
 
+        // The refusals the STORE decides are settled first, so a request that creates no
+        // domain because its name is taken or the Region is full publishes nothing to
+        // anybody's queue. The lock is released before the publish below, which is a call
+        // to another service.
+        {
+            let store = state.lock();
+            if store.holds_domain(&region, &input.domain_name) {
+                // The domain name is the domain's identity, so a second create of the same
+                // name is not a create. `BadRequestException` ("The input you provided is
+                // invalid") is the only client error this operation models for it, and the
+                // sentence it carries is the service's own: the fixed text `Domain ` /
+                // ` already exists`, whose one variable part is the `DomainName` the
+                // request carried, and nothing further.
+                return Err(bad_request(format!(
+                    "Domain {} already exists",
+                    input.domain_name
+                )));
+            }
+            // One domain per request, and at most this many in the Region: however many
+            // requests arrive, a Region cannot grow past the service's domain quota.
+            if store.domain_count(&region) >= crate::state::MAX_DOMAINS {
+                return Err(domain_quota_reached());
+            }
+        }
+
+        // `DeadLetterQueueUrl` names the queue this service reports ingestion errors to,
+        // and "you must set up a policy on the DeadLetterQueue for the SendMessage
+        // operation to enable Amazon Connect Customer Profiles to send messages to" it: the
+        // service proves the queue is usable by publishing to it as part of this call, so a
+        // queue the publish does not reach is a bad request. Refused before the store is
+        // written, so no domain is left behind naming a queue nothing will ever arrive on.
+        //
+        // The value is DATA, not a destination: the publish resolves it to the queue it
+        // NAMES and is addressed by this emulator's own address for that queue, over the
+        // in-process callback, so nothing the request carried — scheme, host, port — reaches
+        // a transport (`crate::state::dead_letter_queue`).
+        if let Some(queue_url) = input
+            .dead_letter_queue_url
+            .as_deref()
+            .filter(|url| !url.is_empty())
+        {
+            let domain_arn = crate::state::domain_arn(&region, &input.domain_name);
+            if crate::state::test_publish(ctx.callback(), &region, &domain_arn, queue_url).await
+                == crate::state::TestPublish::Refused
+            {
+                return Err(bad_request(crate::state::test_publish_failed(queue_url)));
+            }
+        }
+
         // Both timestamps are generated ONCE, here, from one reading of the clock, so
         // `CreatedAt` and `LastUpdatedAt` of a freshly created domain are equal and
         // every later read reports exactly these values.
         let now = ::std::time::SystemTime::now();
 
         let mut store = state.lock();
+        // The two refusals above are decided again under the lock this insert is made
+        // under: the publish happened between, so nothing read before it still holds.
         if store.holds_domain(&region, &input.domain_name) {
-            // The domain name is the domain's identity, so a second create of the same
-            // name is not a create. `BadRequestException` ("The input you provided is
-            // invalid") is the only client error this operation models for it, and the
-            // sentence it carries is the service's own: the fixed text `Domain ` /
-            // ` already exists`, whose one variable part is the `DomainName` the request
-            // carried, and nothing further.
-            return Err(CreateDomainErrorModeled::BadRequestException(BadRequestException {
-                message: Some(format!("Domain {} already exists", input.domain_name)),
-            })
-            .into());
+            return Err(bad_request(format!(
+                "Domain {} already exists",
+                input.domain_name
+            )));
         }
-        // One domain per request, and at most this many in the Region: however many
-        // requests arrive, a Region cannot grow past the service's domain quota.
         if store.domain_count(&region) >= crate::state::MAX_DOMAINS {
             return Err(domain_quota_reached());
         }
@@ -275,11 +318,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// This account can hold no further domain here: the service's domain quota for one
 /// Region, whose only variable part is that quota.
 fn domain_quota_reached() -> CreateDomainError {
+    bad_request(format!(
+        "The maximum number of domains for this account has been reached: {}",
+        crate::state::MAX_DOMAINS
+    ))
+}
+
+/// The request is invalid — HTTP 400, the error code a client branches on.
+fn bad_request(message: String) -> CreateDomainError {
     CreateDomainErrorModeled::BadRequestException(BadRequestException {
-        message: Some(format!(
-            "The maximum number of domains for this account has been reached: {}",
-            crate::state::MAX_DOMAINS
-        )),
+        message: Some(message),
     })
     .into()
 }

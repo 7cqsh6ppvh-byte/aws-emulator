@@ -160,39 +160,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        let domain = store
-            .domain_mut(&region, &input.domain_name)
-            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
-        domain.expire_profile_objects(now);
+        // The store is held for the ingest alone: reporting a rejected object is a call to
+        // another service, so the lock is released before anything is published.
+        let (ingested, rejected) = {
+            let mut store = state.lock();
+            let domain = store
+                .domain_mut(&region, &input.domain_name)
+                .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+            domain.expire_profile_objects(now);
 
-        // "PutProfileObject needs an ObjectType, which can be created using
-        // PutProfileObjectType": the definition is what says where the object's data
-        // belongs, so an object type the domain does not hold has nothing to ingest
-        // through.
-        let object_type = domain
-            .object_types
-            .get(&input.object_type_name)
-            .cloned()
-            .ok_or_else(|| {
-                not_found(crate::state::ingested_object_type_not_found(
-                    &input.object_type_name,
-                ))
-            })?;
+            // "PutProfileObject needs an ObjectType, which can be created using
+            // PutProfileObjectType": the definition is what says where the object's data
+            // belongs, so an object type the domain does not hold has nothing to ingest
+            // through.
+            let object_type = domain
+                .object_types
+                .get(&input.object_type_name)
+                .cloned()
+                .ok_or_else(|| {
+                    not_found(crate::state::ingested_object_type_not_found(
+                        &input.object_type_name,
+                    ))
+                })?;
 
-        // One object per request, through the one ingest path every operation that takes
-        // an object in shares.
-        let unique_key = crate::state::ingest_profile_object(
-            domain,
-            &input.object_type_name,
-            &object_type,
-            &input.object,
-            now,
-        )
-        .map_err(|refusal| bad_request(refusal.message(&input.domain_name)))?;
+            // One object per request, through the one ingest path every operation that
+            // takes an object in shares.
+            let ingested = crate::state::ingest_profile_object(
+                domain,
+                &input.object_type_name,
+                &object_type,
+                &input.object,
+                now,
+            )
+            .map_err(|refusal| bad_request(refusal.message(&input.domain_name)))?;
+
+            // An object the ingest could tie to no profile is reported on the domain's
+            // dead-letter queue, "which is used for reporting errors associated with
+            // ingesting data from third party applications" — the only channel the service
+            // has for telling a client that an accepted call stored nothing against a
+            // profile. Joined exactly as the batch joins it, so the two call sites read
+            // alike.
+            let rejected = ingested
+                .rejected
+                .zip(domain.dead_letter_queue_url.clone())
+                .map(|(reason, queue_url)| crate::state::RejectedObject {
+                    domain_name: input.domain_name.clone(),
+                    object_type_name: input.object_type_name.clone(),
+                    object: input.object.clone(),
+                    reason,
+                    queue_url,
+                });
+            (ingested, rejected)
+        };
+        if let Some(rejected) = rejected {
+            crate::state::report_rejected_object(ctx.callback(), &region, &rejected).await;
+        }
 
         Ok(PutProfileObjectOutput {
-            profile_object_unique_key: Some(unique_key),
+            profile_object_unique_key: Some(ingested.unique_key),
         })
     }
 }

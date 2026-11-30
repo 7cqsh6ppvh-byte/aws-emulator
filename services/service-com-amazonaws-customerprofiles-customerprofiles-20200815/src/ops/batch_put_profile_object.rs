@@ -184,65 +184,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        let domain = store
-            .domain_mut(&region, &input.domain_name)
-            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
-        domain.expire_profile_objects(now);
+        // The store is held for the ingest alone: reporting a rejected object is a call to
+        // another service, so the lock is released before anything is published.
+        let (successful, failed, rejected) = {
+            let mut store = state.lock();
+            let domain = store
+                .domain_mut(&region, &input.domain_name)
+                .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+            domain.expire_profile_objects(now);
 
-        // "BatchPutProfileObject needs an ObjectType, which can be created using
-        // PutProfileObjectType": the definition is what says where each object's data
-        // belongs, so a type the domain does not hold leaves every item nothing to ingest
-        // through. That is a refusal each ITEM earns — the batch reports an item-level
-        // failure IN a successful response — so every item is reported under its own `Id`
-        // with the 404 of the absent object type, and nothing is written.
-        let object_type = match domain.object_types.get(&input.object_type_name).cloned() {
-            Some(object_type) => object_type,
-            None => {
-                let message =
-                    crate::state::ingested_object_type_not_found(&input.object_type_name);
-                return Ok(BatchPutProfileObjectOutput {
-                    successful: Some(Vec::new()),
-                    failed: Some(
-                        input
-                            .items
-                            .iter()
-                            .map(|item| BatchPutProfileObjectErrorItem {
-                                id: item.id.clone(),
-                                code: 404,
-                                message: Some(message.clone()),
-                            })
-                            .collect(),
-                    ),
-                });
+            // "BatchPutProfileObject needs an ObjectType, which can be created using
+            // PutProfileObjectType": the definition is what says where each object's data
+            // belongs, so a type the domain does not hold leaves every item nothing to
+            // ingest through. That is a refusal each ITEM earns — the batch reports an
+            // item-level failure IN a successful response — so every item is reported under
+            // its own `Id` with the 404 of the absent object type, and nothing is written.
+            let object_type = match domain.object_types.get(&input.object_type_name).cloned() {
+                Some(object_type) => object_type,
+                None => {
+                    let message =
+                        crate::state::ingested_object_type_not_found(&input.object_type_name);
+                    return Ok(BatchPutProfileObjectOutput {
+                        successful: Some(Vec::new()),
+                        failed: Some(
+                            input
+                                .items
+                                .iter()
+                                .map(|item| BatchPutProfileObjectErrorItem {
+                                    id: item.id.clone(),
+                                    code: 404,
+                                    message: Some(message.clone()),
+                                })
+                                .collect(),
+                        ),
+                    });
+                }
+            };
+
+            // Every item is ingested on its own, in the order the request listed them, so
+            // one item's refusal neither stops the batch nor undoes what an earlier item
+            // stored: that is what makes the call partially successful. The `Id` an item
+            // carries is "used to correlate items in the response", so each answer carries
+            // the id of the item it is about, and nothing else identifies it.
+            let mut successful = Vec::new();
+            let mut failed = Vec::new();
+            let mut rejected = Vec::new();
+            for item in &input.items {
+                match crate::state::ingest_profile_object(
+                    domain,
+                    &input.object_type_name,
+                    &object_type,
+                    &item.object,
+                    now,
+                ) {
+                    Ok(ingested) => {
+                        // An object the ingest could tie to no profile is reported on the
+                        // domain's dead-letter queue, exactly as one submitted on its own
+                        // is: the ingest path is shared, so the reporting of its rejections
+                        // is too.
+                        if let Some((reason, queue_url)) =
+                            ingested.rejected.zip(domain.dead_letter_queue_url.clone())
+                        {
+                            rejected.push(crate::state::RejectedObject {
+                                domain_name: input.domain_name.clone(),
+                                object_type_name: input.object_type_name.clone(),
+                                object: item.object.clone(),
+                                reason,
+                                queue_url,
+                            });
+                        }
+                        successful.push(BatchPutProfileObjectResponseItem {
+                            id: item.id.clone(),
+                            profile_object_unique_key: ingested.unique_key,
+                        });
+                    }
+                    Err(refusal) => failed.push(BatchPutProfileObjectErrorItem {
+                        id: item.id.clone(),
+                        code: refusal.status(),
+                        message: Some(refusal.message(&input.domain_name)),
+                    }),
+                }
             }
+            (successful, failed, rejected)
         };
-
-        // Every item is ingested on its own, in the order the request listed them, so one
-        // item's refusal neither stops the batch nor undoes what an earlier item stored:
-        // that is what makes the call partially successful. The `Id` an item carries is
-        // "used to correlate items in the response", so each answer carries the id of the
-        // item it is about, and nothing else identifies it.
-        let mut successful = Vec::new();
-        let mut failed = Vec::new();
-        for item in &input.items {
-            match crate::state::ingest_profile_object(
-                domain,
-                &input.object_type_name,
-                &object_type,
-                &item.object,
-                now,
-            ) {
-                Ok(unique_key) => successful.push(BatchPutProfileObjectResponseItem {
-                    id: item.id.clone(),
-                    profile_object_unique_key: unique_key,
-                }),
-                Err(refusal) => failed.push(BatchPutProfileObjectErrorItem {
-                    id: item.id.clone(),
-                    code: refusal.status(),
-                    message: Some(refusal.message(&input.domain_name)),
-                }),
-            }
+        for rejected in &rejected {
+            crate::state::report_rejected_object(ctx.callback(), &region, rejected).await;
         }
 
         // Both lists are always reported, so a caller reads "nothing failed" and "nothing

@@ -38,6 +38,13 @@ md-5 = "0.10"
 # `StartUploadJob` ingests the CSV file written to an upload job's target ("the mapping
 # between CSV Columns and Profile Object attributes"), which this reader decodes.
 csv = "1.4"
+# The AWS SDK for Amazon SQS, driven over the in-process callback
+# (`OperationContext::callback`): a domain's `DeadLetterQueueUrl` is proved usable by
+# publishing to it when the domain is configured, and an object the ingest can tie to no
+# profile is reported there (`state::dead_letter_queue`). Only the generated client is
+# needed — the emulator supplies the transport, so the SDK's own HTTPS stack and runtime
+# are left out.
+aws-sdk-sqs = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

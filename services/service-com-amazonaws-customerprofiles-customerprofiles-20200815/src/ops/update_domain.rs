@@ -204,21 +204,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
 
+        // This operation updates an EXISTING domain — the name cannot be changed after a
+        // domain is created, and no name creates one here — so a name the store does not
+        // hold is `ResourceNotFoundException`. This operation's refusal carries NO prose:
+        // the optional `Message` member is left off the body entirely, rather than filled
+        // from the sentence the domain-scoped READS word their own refusal with. Resolved
+        // before anything is published on the domain's behalf, so a queue is probed only
+        // for a domain that exists.
+        if !state.lock().holds_domain(&region, &input.domain_name) {
+            return Err(domain_not_found());
+        }
+
+        // Moving a domain onto a dead-letter queue is the same wiring `CreateDomain` does,
+        // so it is proved the same way: the service publishes to the queue as part of the
+        // call, and a queue the publish does not reach is refused — before the store is
+        // written, so the domain keeps the queue it already had. An empty string is
+        // documented to CLEAR the member, which wires no queue up and so probes none.
+        //
+        // As on the create, the value is DATA: the publish resolves it to the queue it
+        // NAMES and is addressed by this emulator's own address for that queue, over the
+        // in-process callback (`crate::state::dead_letter_queue`).
+        if let Some(queue_url) = input
+            .dead_letter_queue_url
+            .as_deref()
+            .filter(|url| !url.is_empty())
+        {
+            let domain_arn = crate::state::domain_arn(&region, &input.domain_name);
+            if crate::state::test_publish(ctx.callback(), &region, &domain_arn, queue_url).await
+                == crate::state::TestPublish::Refused
+            {
+                return Err(bad_request(crate::state::test_publish_failed(queue_url)));
+            }
+        }
+
         // One reading of the clock: `LastUpdatedAt` and any asynchronous work this call
         // starts are timed from the same instant.
         let now = ::std::time::SystemTime::now();
 
         let mut store = state.lock();
-        // This operation updates an EXISTING domain — the name cannot be changed after a
-        // domain is created, and no name creates one here — so a name the store does not
-        // hold is `ResourceNotFoundException`. This operation's refusal carries NO prose:
-        // the optional `Message` member is left off the body entirely, rather than filled
-        // from the sentence the domain-scoped READS word their own refusal with.
-        let domain = store.domain_mut(&region, &input.domain_name).ok_or_else(|| {
-            UpdateDomainError::from(UpdateDomainErrorModeled::ResourceNotFoundException(
-                crate::state::not_found_without_message(),
-            ))
-        })?;
+        let domain = store
+            .domain_mut(&region, &input.domain_name)
+            .ok_or_else(domain_not_found)?;
 
         // Only the members the request carries are written: an absent member leaves the
         // stored value exactly as it was, so updating one setting cannot clear another.
@@ -283,6 +309,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: domain.tags.clone(),
         })
     }
+}
+
+/// The domain the request names is not stored. This operation's refusal carries no
+/// sentence at all.
+fn domain_not_found() -> UpdateDomainError {
+    UpdateDomainErrorModeled::ResourceNotFoundException(crate::state::not_found_without_message())
+        .into()
+}
+
+/// The request is invalid — HTTP 400, the error code a client branches on.
+fn bad_request(message: String) -> UpdateDomainError {
+    UpdateDomainErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+    })
+    .into()
 }
 
 /// The store is unreachable — a server fault, not a bad request.
