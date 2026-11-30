@@ -396,6 +396,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             mounts: super::super::container_volumes::mount_requests(definition, stored, task),
             working_directory: stored.working_directory.clone(),
             layer: self.container_layer(&session.container_arn)?,
+            // The container's own process namespace, for the same reason its layer is the
+            // container's: the session runs INSIDE the container
+            // ([`super::super::container_pid_namespace`]).
+            pid_namespace: self
+                .container_pid_namespace(&session.container_arn)
+                .unwrap_or_default(),
             process: ContainerProcess::of(Some(stored), task),
             credential: task
                 .task_role_credentials
@@ -430,6 +436,10 @@ pub(in crate::state) struct ExecSessionParts {
     /// The container's OWN writable layer, so what the session writes is what the container
     /// holds and what another session of it reads.
     layer: ContainerLayer,
+    /// The container's PROCESS NAMESPACE, so the session is a process the container's own
+    /// program lists and it lists the container's processes
+    /// ([`super::super::container_pid_namespace`]).
+    pid_namespace: ContainerPidNamespace,
     /// What the process the session is runs as.
     process: ContainerProcess,
     /// What its AWS calls present: the session of the task's role.
@@ -501,6 +511,10 @@ pub fn exec_session_shell<Eng: Send + Sync + 'static>(
         None,
     )
     .with_process(parts.process.clone())
+    // The session runs INSIDE the container, so the shell it runs is a process of the
+    // container's own namespace for as long as the client holds it
+    // ([`super::super::container_pid_namespace`]).
+    .in_pid_namespace(parts.pid_namespace.clone(), &parts.command)
     // The AWS CLI the session reaches the account's services through, signing as the TASK
     // role — a session runs inside the container, so its calls are the container's
     // ([`super::super::container_aws_cli`]).

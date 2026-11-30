@@ -414,13 +414,55 @@ const EXEC_COMMAND: &str = "exec";
 /// The commands that work over that filesystem are [`FILE_COMMANDS`]; a command outside either
 /// catalog and outside the text filters and the SERVERS the container's image ships
 /// ([`super::container_servers`]) needs a program or a network this container does not
-/// have.
+/// have. `ps` lists the PROCESSES of the namespace this container's own are in
+/// ([`PROCESS_LISTING_COMMAND`]).
 pub const BUILT_IN_COMMANDS: &[&str] = &[
     "echo", PRINTF_COMMAND, "true", "false", ":", "exit", "export", "unset", "trap",
     SLEEP_COMMAND,
     "wait", "test", "[", "set", "exec", "hostname", "pwd", "id", "ulimit", "df", CLOCK_COMMAND,
+    PROCESS_LISTING_COMMAND,
     BREAK_COMMAND,
     CONTINUE_COMMAND, "stty", "tput",
+];
+
+/// The command of [`BUILT_IN_COMMANDS`] that lists the PROCESSES this container can see:
+/// "the `ps` utility shall write information about processes".
+///
+/// What it writes is the process namespace this container's processes are in
+/// ([`super::container_pid_namespace`]) — its own program, the utilities that program is running
+/// right now, and, for a task whose definition shares one namespace across its containers, the
+/// processes of its siblings. The namespace is the container's own, so no process outside it is
+/// listed and none is invented.
+const PROCESS_LISTING_COMMAND: &str = "ps";
+
+/// The commands of [`BUILT_IN_COMMANDS`] the shell performs ITSELF, without forking a process
+/// for them: POSIX's special built-in utilities and the regular ones a shell builds in
+/// ("`echo`", "`printf`", "`test`", "`pwd`", "`ulimit`", "`wait`" among them), plus the loop
+/// commands and `exec`, which replaces the shell's own process rather than making another.
+///
+/// Everything else a command names is a PROGRAM, and running one is a process of the
+/// container's namespace for as long as it runs ([`super::container_pid_namespace`]): that is
+/// what makes a program that reads the process table find the utility reading it, and a
+/// container's `sleep` visible to a sibling sharing its namespace.
+const SHELL_BUILT_IN_COMMANDS: [&str; 18] = [
+    "echo",
+    PRINTF_COMMAND,
+    "true",
+    "false",
+    ":",
+    "exit",
+    "export",
+    "unset",
+    "trap",
+    "wait",
+    "test",
+    "[",
+    "set",
+    EXEC_COMMAND,
+    "pwd",
+    "ulimit",
+    BREAK_COMMAND,
+    CONTINUE_COMMAND,
 ];
 
 /// The command of [`BUILT_IN_COMMANDS`] that reads the CLOCK: "write the date and time".
@@ -471,6 +513,10 @@ const PERSISTING_COMMANDS: &[&str] = &[
 /// task definition writes a script in — while every other vector names a utility and its
 /// arguments.
 const SHELL_COMMAND_NAMES: [&str; 4] = ["sh", "bash", "dash", "ash"];
+
+/// The option a shell reads its PROGRAM TEXT from: `sh -c command_string`, "read commands from
+/// the command_string operand" (POSIX, `sh`).
+const SHELL_PROGRAM_OPTION: &str = "-c";
 
 /// How many STEPS one container run may take — one per command the walk visits and one per
 /// loop iteration. THIS NUMBER IS THE EMULATOR'S, not a quota of the service: the run
@@ -679,6 +725,10 @@ pub enum ContainerProgram {
         /// was invoked under (`$0`) and the words after it are `$1`, `$2` and so on
         /// ([`script_positional_parameters`]).
         arguments: Vec<String>,
+        /// The whole vector the container was exec'd with, shell and `-c` included, which is
+        /// what the process running it reports as its command line
+        /// ([`ContainerProgram::command_line`]).
+        argv: Vec<String>,
     },
     /// A utility and its arguments: the vector is exec'd as written, with no shell to
     /// expand or split anything.
@@ -708,8 +758,20 @@ impl ContainerProgram {
     #[must_use]
     pub fn shell_script(text: String) -> Self {
         Self::Script {
+            argv: vec![SHELL_NAME.to_string(), SHELL_PROGRAM_OPTION.to_string(), text.clone()],
             text,
             arguments: script_positional_parameters(&[]),
+        }
+    }
+
+    /// The COMMAND LINE the process running this program reports: the words of the vector it
+    /// was exec'd with, separated by spaces ([`super::container_pid_namespace`]) — the shell,
+    /// its `-c` and the program text for a script, and the vector itself for everything else.
+    #[must_use]
+    pub fn command_line(&self) -> String {
+        match self {
+            Self::Script { argv, .. } => container_pid_namespace::command_line_of(argv),
+            Self::Argv(argv) => container_pid_namespace::command_line_of(argv),
         }
     }
 
@@ -743,12 +805,13 @@ impl ContainerProgram {
                 if !word.starts_with('-') || word == "--" {
                     break;
                 }
-                if word == "-c" {
+                if word == SHELL_PROGRAM_OPTION {
                     if let Some(text) = argv.get(index + 1) {
                         let operands = argv.get(index.saturating_add(2)..).unwrap_or_default();
                         return Some(Self::Script {
                             text: text.clone(),
                             arguments: script_positional_parameters(operands),
+                            argv: argv.clone(),
                         });
                     }
                     // A `-c` with nothing after it names no program: the vector is left as
@@ -760,6 +823,16 @@ impl ContainerProgram {
         }
         Some(Self::Argv(argv))
     }
+}
+
+/// The COMMAND LINE one invocation runs under: the command name and the arguments after it,
+/// separated by spaces, which is how the argument vector a process was exec'd with is written
+/// back ([`super::container_pid_namespace`]).
+fn invoked_command_line(name: &str, arguments: &[String]) -> String {
+    let mut words = Vec::with_capacity(arguments.len().saturating_add(1));
+    words.push(name.to_string());
+    words.extend(arguments.iter().cloned());
+    container_pid_namespace::command_line_of(&words)
 }
 
 /// The utility whose FOLLOW option asks for a program that does not end
@@ -1069,6 +1142,16 @@ pub struct ContainerShell {
     /// ([`super::container_byte_copy::ContainerAllocations`]). One record for the whole run, so
     /// those bytes are bounded as a total rather than one command at a time.
     allocations: container_byte_copy::ContainerAllocations,
+    /// The PROCESS NAMESPACE this session's processes are in — shared with every other
+    /// container whose definition puts it in the same one
+    /// ([`super::container_pid_namespace`]) — which is what a program of this container reading
+    /// the process table sees. A session built without one is in a namespace of its own, so it
+    /// still sees its own processes and nothing else's.
+    pid_namespace: ContainerPidNamespace,
+    /// The PROCESS this session itself is, in that namespace: the container's own first process
+    /// for the session performing its program. `None` until it is put there, and for a session
+    /// whose namespace was already holding as many processes as it may.
+    pid_entry: Option<ProcessEntry>,
 }
 
 impl ContainerShell {
@@ -1136,7 +1219,22 @@ impl ContainerShell {
             memory_limit: None,
             memory_killed: false,
             allocations: container_byte_copy::ContainerAllocations::new(),
+            pid_namespace: ContainerPidNamespace::default(),
+            pid_entry: None,
         }
+    }
+
+    /// This session running in the PROCESS NAMESPACE `namespace`, as a process whose command
+    /// line is `command_line` ([`super::container_pid_namespace`]).
+    ///
+    /// The namespace is the container's: a session built in it is listed by every container
+    /// sharing it, and lists theirs. A session built without it is in a namespace of its own,
+    /// which is what a container of a definition stating no `pidMode` has.
+    #[must_use]
+    pub fn in_pid_namespace(mut self, namespace: ContainerPidNamespace, command_line: &str) -> Self {
+        self.pid_entry = namespace.start_container_process(command_line);
+        self.pid_namespace = namespace;
+        self
     }
 
     /// This session performing the program of a container whose task a SERVICE's or a DAEMON's
@@ -1261,8 +1359,17 @@ impl ContainerShell {
     /// its waits is outstanding, so neither has the container. How much wall clock one wait may
     /// spend is this emulator's ([`wait_ceiling`]); see the module docs.
     pub async fn run(&mut self, program: &ContainerProgram) -> ContainerOutcome {
+        // The program is what this session's own process is RUNNING, so it is in the container's
+        // process namespace for as long as the session performs it — the first process of that
+        // namespace for a container of its own ([`super::container_pid_namespace`]). A session
+        // something already put there keeps the process it was given.
+        if self.pid_entry.is_none() {
+            self.pid_entry = self
+                .pid_namespace
+                .start_container_process(&program.command_line());
+        }
         let mut status = match program {
-            ContainerProgram::Script { text, arguments } => {
+            ContainerProgram::Script { text, arguments, .. } => {
                 // The operands the invocation gave the program are its positional parameters
                 // for the whole run ([`script_positional_parameters`]).
                 self.positional = arguments.clone();
@@ -2650,7 +2757,19 @@ impl ContainerShell {
                 name = replacement.as_str();
                 arguments = rest;
             }
-            let status = self.run_named_command(name, arguments, redirections).await;
+            if replaced {
+                // "`exec` ... shall replace the shell with command without creating a new
+                // process": the command runs as THIS process, so the process keeps its id and
+                // reports the command line it was replaced with
+                // ([`super::container_pid_namespace`]).
+                let command_line = invoked_command_line(name, arguments);
+                if let Some(entry) = self.pid_entry.as_ref() {
+                    entry.exec_into(&command_line);
+                }
+            }
+            let status = self
+                .run_named_command(name, arguments, redirections, !replaced)
+                .await;
             if replaced && self.exit_status.is_none() {
                 // The session WAS that command, so when the command is over the session is
                 // over: its status is the status the container exits with.
@@ -2662,13 +2781,29 @@ impl ContainerShell {
 
     /// What one command NAME answers, once any `exec` in front of it has been peeled
     /// ([`Self::run_built_in`]).
+    ///
+    /// A command that names a PROGRAM rather than one of the shell's own built-ins
+    /// ([`SHELL_BUILT_IN_COMMANDS`]) is a process of the container's namespace for as long as it
+    /// runs ([`super::container_pid_namespace`]), forked by the session performing it — which is
+    /// what a program reading the process table finds, its own reader included. `forks` is false
+    /// for the one command that makes no process of its own: the command an `exec` replaced the
+    /// session with, which runs as the session's process.
     fn run_named_command<'a>(
         &'a mut self,
         name: &'a str,
         arguments: &'a [String],
         redirections: &'a Redirections,
+        forks: bool,
     ) -> ShellFuture<'a, i32> {
         Box::pin(async move {
+            // Held for the whole of the command: the process is in the namespace's table while
+            // it runs and leaves it when it ends, however it ends.
+            let _process = (forks && !SHELL_BUILT_IN_COMMANDS.contains(&name))
+                .then(|| {
+                    self.pid_namespace
+                        .fork(&invoked_command_line(name, arguments), self.own_pid())
+                })
+                .flatten();
             if FILE_COMMANDS.contains(&name) {
                 return self.run_file_command(name, arguments, redirections).await;
             }
@@ -2828,12 +2963,40 @@ impl ContainerShell {
                 _ if PROCESS_REPORT_COMMANDS.contains(&name) => {
                     self.run_process_report(name, arguments, redirections).await
                 }
+                // "The `ps` utility shall write information about processes": the processes of
+                // the namespace this container's own are in, in the format the invocation names
+                // ([`super::container_pid_namespace::process_listing`]).
+                PROCESS_LISTING_COMMAND => {
+                    let listing = container_pid_namespace::process_listing(
+                        arguments,
+                        &self.pid_namespace.listing(),
+                    );
+                    let Some(listing) = listing else {
+                        return self.declined();
+                    };
+                    if self.write_stdout(&listing, redirections).await {
+                        EXIT_SUCCESS
+                    } else {
+                        EXIT_FAILURE
+                    }
+                }
                 _ if TERMINAL_REPORT_COMMANDS.contains(&name) => {
                     self.run_terminal_report(name, arguments, redirections).await
                 }
                 _ => self.declined(),
             }
         })
+    }
+
+    /// The PROCESS ID this session's own process has in its container's namespace, and
+    /// [`OUTSIDE_PARENT_PID`] for a session whose namespace held no room for one: what the
+    /// processes it runs report as their parent
+    /// ([`super::container_pid_namespace`]). A session that is not in the table itself reports a
+    /// parent that is in no namespace rather than one belonging to another process.
+    fn own_pid(&self) -> i64 {
+        self.pid_entry
+            .as_ref()
+            .map_or(OUTSIDE_PARENT_PID, ProcessEntry::pid)
     }
 
     /// Perform one of the commands that REPORT a fact about the process this session is

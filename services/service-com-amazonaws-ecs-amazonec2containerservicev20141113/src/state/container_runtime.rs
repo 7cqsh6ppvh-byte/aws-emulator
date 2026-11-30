@@ -173,6 +173,12 @@ pub struct ContainerRun {
     /// is — it belongs to the CONTAINER rather than to one session of it — so what a
     /// collection samples is the accounting of what this emulator really performed.
     consumption: Arc<ContainerConsumption>,
+    /// The key of the PROCESS NAMESPACE this container's processes are in, which is what the
+    /// namespaces this store holds are kept under
+    /// ([`super::container_pid_namespace::pid_namespace_key`]): a session the agent runs inside
+    /// the container (a health-check probe, an execute-command shell) joins it through this, and
+    /// a namespace no run names any longer is forgotten with those runs.
+    pid_namespace_key: String,
 }
 
 impl ContainerRun {
@@ -211,6 +217,9 @@ struct StartedRun {
     layer: ContainerLayer,
     /// Where what the run consumes is accounted for ([`super::container_consumption`]).
     consumption: Arc<ContainerConsumption>,
+    /// The key of the PROCESS NAMESPACE the container's processes are in
+    /// ([`super::container_pid_namespace::pid_namespace_key`]).
+    pid_namespace_key: String,
 }
 
 /// What ONE container's run needs, taken out of the store under its lock.
@@ -275,6 +284,11 @@ pub struct ContainerLaunch {
     /// Where the session records what this container's run CONSUMES, the one the store holds
     /// for it ([`ContainerRun::consumption`]).
     consumption: Arc<ContainerConsumption>,
+    /// The PROCESS NAMESPACE this container's processes are in, the one the store holds for the
+    /// key its task definition's `pidMode` puts it under
+    /// ([`super::container_pid_namespace`]): the containers that share a namespace are handed
+    /// one handle, so each lists the other's processes.
+    pid_namespace: ContainerPidNamespace,
     /// Whether the task this container belongs to is one a SERVICE's or a DAEMON's scheduler
     /// maintains, so nothing is waiting for its program to END
     /// ([`ContainerShell::maintained_by_a_service`]).
@@ -315,6 +329,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 }
             }
         }
+        // The PROCESS NAMESPACE of a container whose run is gone is gone with it: its sessions
+        // have ended, so nothing is in it, and a container that starts later is handed the
+        // namespace its own task definition puts it in
+        // ([`super::container_pid_namespace::pid_namespace_key`]).
+        let named: HashSet<String> = self
+            .container_runs
+            .values()
+            .map(|run| run.pid_namespace_key.clone())
+            .collect();
+        self.pid_namespaces.retain(|key, _| named.contains(key));
 
         // A task that is no longer wanted running has its containers signalled: that is
         // what `StopTask` does to them, and what the scheduler's own stop does.
@@ -359,6 +383,36 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     None => continue,
                 },
                 None => TaskRoleCredential::Absent,
+            };
+            // WHICH process namespace each container of this task is in, resolved before the
+            // containers are walked because the lookup MINTS the namespace they share: the task
+            // definition's `pidMode` decides whether that is one namespace for the task, one
+            // for its container instance, or one apiece
+            // ([`super::container_pid_namespace::pid_namespace_key`]).
+            let namespace_keys: Vec<(String, String)> = task
+                .containers
+                .iter()
+                .map(|container| {
+                    (
+                        container.container_arn.clone(),
+                        pid_namespace_key(
+                            definition.pid_mode.as_deref(),
+                            &task.task_arn,
+                            task.container_instance_arn.as_deref(),
+                            &container.container_arn,
+                        ),
+                    )
+                })
+                .collect();
+            let namespaces: HashMap<String, (String, ContainerPidNamespace)> = namespace_keys
+                .into_iter()
+                .map(|(container_arn, key)| {
+                    let namespace = self.pid_namespaces.entry(key.clone()).or_default().clone();
+                    (container_arn, (key, namespace))
+                })
+                .collect();
+            let Some(task) = self.tasks.get(&task_arn) else {
+                continue;
             };
             let mut started: Vec<StartedRun> = Vec::new();
             for container in &task.containers {
@@ -476,12 +530,20 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // consumes, minted once for the container and shared with the run the store
                 // holds ([`super::container_consumption`]).
                 let consumption = Arc::new(ContainerConsumption::new());
+                // And the PROCESS NAMESPACE its processes live in, the one resolved for this
+                // task's containers above: the containers that share one are handed the same
+                // handle ([`super::container_pid_namespace`]).
+                let (namespace_key, pid_namespace) = namespaces
+                    .get(&container.container_arn)
+                    .cloned()
+                    .unwrap_or_default();
                 started.push(StartedRun {
                     container_arn: container.container_arn.clone(),
                     signals: Arc::clone(&signals),
                     runs_a_program: program.is_some(),
                     layer: layer.clone(),
                     consumption: Arc::clone(&consumption),
+                    pid_namespace_key: namespace_key.clone(),
                 });
                 launches.push(ContainerLaunch {
                     container_arn: container.container_arn.clone(),
@@ -516,6 +578,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     process: ContainerProcess::of(Some(stored), task),
                     layer,
                     consumption,
+                    // The process namespace this container's processes live in, shared with the
+                    // containers its definition's `pidMode` puts in the same one
+                    // ([`super::container_pid_namespace`]).
+                    pid_namespace: pid_namespace.clone(),
                     // The scheduler that placed this task, read off the task itself: a task a
                     // service's or a daemon's scheduler maintains is one that scheduler keeps
                     // RUNNING, so nothing is waiting for its containers' programs to end.
@@ -534,6 +600,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         handle: None,
                         layer: started.layer,
                         consumption: started.consumption,
+                        pid_namespace_key: started.pid_namespace_key,
                     },
                 );
             }
@@ -552,6 +619,23 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         self.container_runs
             .get(container_arn)
             .map(|run| run.layer.clone())
+    }
+
+    /// The PROCESS NAMESPACE of the container `container_arn` names, and `None` for a container
+    /// this store holds no run of.
+    ///
+    /// What a session that runs INSIDE that container is given, so its own process is one the
+    /// container's program lists and it lists the container's
+    /// ([`super::container_pid_namespace`]). A container with no run has had nothing run in it,
+    /// so there is no namespace to share and none is invented.
+    pub(super) fn container_pid_namespace(
+        &self,
+        container_arn: &str,
+    ) -> Option<ContainerPidNamespace> {
+        self.container_runs
+            .get(container_arn)
+            .and_then(|run| self.pid_namespaces.get(&run.pid_namespace_key))
+            .cloned()
     }
 
     /// How many of the runs this store holds are still GOING, which is what
@@ -1004,6 +1088,11 @@ async fn run_container<Eng: Send + Sync + 'static>(
     // What the process this session IS runs as, which is what the utilities that report a
     // process's own session answer ([`super::container_process`]).
     .with_process(launch.process.clone())
+    // The PROCESS NAMESPACE the container's processes live in: this session's own program is a
+    // process of it for as long as it runs, and so is every utility the program runs, which is
+    // what a program reading the process table inside the container sees
+    // ([`super::container_pid_namespace`]).
+    .in_pid_namespace(launch.pid_namespace.clone(), &program.command_line())
     // Where this session accounts for what the container's run consumes
     // ([`super::container_consumption`]).
     .with_consumption(Arc::clone(&launch.consumption));

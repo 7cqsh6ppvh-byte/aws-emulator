@@ -497,6 +497,11 @@ pub use task_reachability::*;
 mod container_filesystem;
 pub use container_filesystem::*;
 
+/// The PROCESS NAMESPACE a container's processes live in — which containers share one, per the
+/// task definition's `pidMode` — and the listing a program inside a container reads them with.
+mod container_pid_namespace;
+pub use container_pid_namespace::*;
+
 /// The utilities a container's program ALLOCATES and MOVES bytes with — the copy, and the two
 /// that set a file's size.
 mod container_byte_copy;
@@ -4784,6 +4789,12 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// alone (see [`container_filesystem::MAX_CONTAINER_LAYER_STORE_BYTES`]). Each layer is
     /// minted into it and gives its share back when the run holding it is forgotten.
     container_layer_room: ContainerLayerRoom,
+    /// The PROCESS NAMESPACE each of those runs is in, by the key that decides WHICH containers
+    /// share one — the container instance for a `host` `pidMode`, the task for `task`, and the
+    /// container itself for a definition stating none (see [`container_pid_namespace`]). Two
+    /// containers that share a namespace are handed one handle, so each lists the other's
+    /// processes; pruned as the tasks whose containers are in them go.
+    pid_namespaces: HashMap<String, ContainerPidNamespace>,
     /// The FILES of every task-definition volume this store holds storage for — the volumes
     /// that are not another service's file system (see [`container_volumes`]). Keyed by what
     /// the volume's own configuration says its data belongs to, so two containers mounting one

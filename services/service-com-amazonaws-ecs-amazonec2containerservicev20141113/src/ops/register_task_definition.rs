@@ -197,13 +197,14 @@ const FARGATE_NETWORK_MODE: &str = crate::state::NETWORK_MODE_AWSVPC;
 /// The task-level `pidMode` a FARGATE task definition cannot declare. The member's own
 /// doc: "On Fargate for Linux containers, the only valid value is `task`" — and the
 /// Windows note beside it ("This parameter is not supported for Windows containers")
-/// leaves no Fargate task that may share the host's process namespace.
-const PID_MODE_HOST: &str = "host";
+/// leaves no Fargate task that may share the host's process namespace. Spelled once, in
+/// [`crate::state::PID_MODE_HOST`], which the data plane's own process namespaces read.
+const PID_MODE_HOST: &str = crate::state::PID_MODE_HOST;
 
 /// The one `pidMode` a Fargate task may declare, which the refusal above points at: the
 /// same doc's "If `task` is specified, all containers within the specified task share the
 /// same process namespace."
-const PID_MODE_TASK: &str = "task";
+const PID_MODE_TASK: &str = crate::state::PID_MODE_TASK;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the

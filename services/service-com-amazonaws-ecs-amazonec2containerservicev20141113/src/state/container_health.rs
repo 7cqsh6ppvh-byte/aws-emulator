@@ -459,6 +459,11 @@ pub struct HealthProbeLaunch {
     /// task ([`super::container_http_client`]). `None` for a task this store holds no address
     /// for, whose containers reach no server of their own.
     address: Option<String>,
+    /// The PROCESS NAMESPACE the container's processes are in, for that same reason: the probe
+    /// runs INSIDE the container, so its own process is one the container's program lists and
+    /// the processes it lists are the container's ([`super::container_pid_namespace`]). A
+    /// container this store holds no run of is in a namespace of the probe's own.
+    pid_namespace: ContainerPidNamespace,
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
@@ -734,6 +739,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         .iter()
                         .find_map(AttachmentRecord::private_ipv4_address)
                         .map(str::to_string),
+                    // And the container's own process namespace, for the same reason its
+                    // filesystem is the container's ([`super::container_pid_namespace`]).
+                    pid_namespace: self
+                        .container_pid_namespace(&container.container_arn)
+                        .unwrap_or_default(),
                 });
             }
         }
@@ -1122,7 +1132,10 @@ async fn run_health_probe(
     // started ([`super::container_servers`]), so this session publishes nothing.
     let mut shell =
         ContainerShell::new(probe.environment, output, signals, deadline, filesystem, None)
-            .with_process(probe.process.clone());
+            .with_process(probe.process.clone())
+            // The probe runs INSIDE the container, so it is a process of the container's own
+            // namespace while it runs ([`super::container_pid_namespace`]).
+            .in_pid_namespace(probe.pid_namespace.clone(), &probe.program.command_line());
     // What it DOES reach is the server the container's own program started: the probe runs
     // inside the container, and the command a health check is written with is a request to it
     // ([`super::container_http_client`]).
