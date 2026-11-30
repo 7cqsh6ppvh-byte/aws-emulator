@@ -131,6 +131,12 @@ impl Owner {
             Self::Ec2Instance => {
                 ec2_instance::create(ctx, region, resource, propagated).await
             }
+            // A flow log IS taggable: the type publishes a `Tags` property and a flow log is a
+            // resource Amazon EC2's `CreateTags` addresses, so it carries the tags
+            // CloudFormation gives it beside its own ([`ec2_flow_log::create`]).
+            Self::Ec2FlowLog => {
+                ec2_flow_log::create(ctx, region, resource, propagated).await
+            }
             // A Spot Fleet request takes no tags of its own from CloudFormation: the type
             // publishes no `Tags` property at all — a fleet's tags are stated inside its
             // configuration — so no tag is propagated to one ([`ec2_spot_fleet::create`]).
@@ -439,6 +445,9 @@ impl Owner {
             Self::Ec2VpcNetwork(kind) => {
                 ec2_vpc_network::readiness(ctx, region, kind, physical_resource_id).await
             }
+            // A FLOW LOG is `ACTIVE` the moment `CreateFlowLogs` answers — that service reports
+            // no state a new one is still coming out of — so there is nothing to wait for.
+            Self::Ec2FlowLog => Ok(Readiness::Ready),
             // Each IPAM resource comes up in a `create-in-progress` state, in which that
             // service refuses a scope's pool and a pool's CIDR, so that arm asks — and
             // provisions the CIDRs a POOL's declaration asks for once the pool is complete,
@@ -701,6 +710,9 @@ impl Owner {
             // address and allocation id, an attachment nothing at all), and the create
             // answered it, so there is nothing to read once the resource is up.
             Self::Ec2VpcNetwork(_) => Ok(BTreeMap::new()),
+            // A flow log publishes its own identifier, which the create answered, so there is
+            // nothing left to read once it is up.
+            Self::Ec2FlowLog => Ok(BTreeMap::new()),
             // Each IPAM type's published values — the IPAM's ARN, default scopes, resource
             // discovery and counts, the scope's ARN and type, the pool's ARN and depth — are
             // the ones its own create answered, so there is nothing left to read once one is
@@ -888,6 +900,9 @@ impl Owner {
             Self::Ec2VpcNetwork(kind) => {
                 ec2_vpc_network::removal(ctx, region, kind, physical_resource_id).await
             }
+            // `DeleteFlowLogs` takes the flow log away as it answers: Amazon EC2 reports no
+            // state a deleted one is still being removed in.
+            Self::Ec2FlowLog => Ok(Removal::Gone),
             // Each IPAM delete moves the resource into a `delete-in-progress` state rather
             // than taking it away as it answers, so that arm waits for that service to report
             // it gone ([`ec2_ipam::removal`]).
@@ -1157,6 +1172,11 @@ impl Owner {
             Self::Ec2VpcNetwork(kind) => {
                 ec2_vpc_network::update(ctx, region, kind, resource, declared).await
             }
+            // A flow log takes only its TAG SET anew: every other property of the type is a
+            // member of `CreateFlowLogs` that no call of that service restates, so a changed
+            // declaration is reported as not applied and the resource is replaced instead
+            // ([`ec2_flow_log::update`]).
+            Self::Ec2FlowLog => ec2_flow_log::update(resource, declared),
             // An IPAM takes its changed members through `ModifyIpam`, so it keeps the identity
             // that service minted; a changed SCOPE or POOL property is create-only here and
             // replaces the resource instead ([`ec2_ipam::update`]).
@@ -1419,6 +1439,11 @@ impl Owner {
             Self::Ec2VpcNetwork(kind) => {
                 ec2_vpc_network::retag(ctx, region, kind, resource, declared, propagated).await
             }
+            // The tags of a flow log that already exists are reconciled through those same two
+            // calls ([`ec2_flow_log::retag`]).
+            Self::Ec2FlowLog => {
+                ec2_flow_log::retag(ctx, region, resource, declared, propagated).await
+            }
             // The tags of an IPAM, a scope and a pool that already exist are reconciled
             // through those same two calls ([`ec2_ipam::retag`]).
             Self::Ec2Ipam(_) => {
@@ -1662,6 +1687,10 @@ impl Owner {
             Self::Ec2VpcNetwork(kind) => {
                 ec2_vpc_network::delete(ctx, region, kind, resource).await
             }
+            // Nor of a FLOW LOG: there is no snapshot call for one, so a `Snapshot` deletion
+            // policy on one deletes the flow log with no snapshot invented for it
+            // ([`ec2_flow_log::delete`]).
+            Self::Ec2FlowLog => ec2_flow_log::delete(ctx, region, resource).await,
             // Nor of an IPAM, a scope or a pool: there is no such call for one, so a
             // `Snapshot` deletion policy on one of them deletes the resource with no snapshot
             // invented for it ([`ec2_ipam::delete`]).
@@ -1919,6 +1948,9 @@ impl Owner {
             | Self::Ec2SpotFleet
             | Self::Ec2Ipam(_)
             | Self::Ec2NetworkPlumbing(_) => return Ok(ActualConfiguration::Unchecked),
+            // Nor of a FLOW LOG: every property of the type is a member of the create that
+            // made it, so there is no arm that reports a configuration to compare.
+            Self::Ec2FlowLog => return Ok(ActualConfiguration::Unchecked),
             Self::CognitoIdentityPool(kind) => {
                 cognito_identity_pool::actual_configuration(ctx, region, kind, resource).await?
             }
@@ -2094,6 +2126,8 @@ impl Owner {
             Self::Ec2VpcNetwork(_) | Self::Ec2Instance | Self::Ec2SpotFleet => {
                 message.to_string()
             }
+            // And so does the one that turns a flow log on.
+            Self::Ec2FlowLog => message.to_string(),
             // And so do Amazon EC2's three IPAM providers.
             Self::Ec2Ipam(_) => message.to_string(),
             // And so do the ones that provision its network plumbing.

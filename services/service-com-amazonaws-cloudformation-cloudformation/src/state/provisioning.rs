@@ -312,6 +312,11 @@ pub(in crate::state) mod cognito_user_pool;
 /// own NAME lives here, beside the arm that provisions it, and more than one module answers
 /// about that type ([`super::resource_inventory`]).
 pub(super) mod dynamodb_table;
+/// `AWS::EC2::FlowLog`: the VPC flow log a stack declares, turned on in Amazon EC2 itself
+/// ([`ec2_flow_log`]). Visible to the rest of this service's state because the type's own NAME
+/// lives here, beside the arms that provision it (the return-value rules name the type, whose
+/// identity its create answers).
+pub(in crate::state) mod ec2_flow_log;
 /// `AWS::EC2::Instance`: the instance a stack declares, launched in Amazon EC2 itself
 /// ([`ec2_instance`]).
 mod ec2_instance;
@@ -1578,6 +1583,10 @@ pub(super) enum Owner {
     /// launches for the resource, which is a resource of that service's own rather than part
     /// of the VPC network above.
     Ec2Instance,
+    /// `AWS::EC2::FlowLog`, whose arms are [`ec2_flow_log`]'s: the flow log Amazon EC2 turns on
+    /// for the monitored resource the declaration names, which publishes its records to the
+    /// destination that declaration names.
+    Ec2FlowLog,
     /// `AWS::EC2::SpotFleet`, whose arms are [`ec2_spot_fleet`]'s: the Spot Fleet request
     /// Amazon EC2 makes for the resource, which holds the capacity the declaration asked for.
     Ec2SpotFleet,
@@ -1761,6 +1770,9 @@ pub(super) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if resource_type == ec2_instance::EC2_INSTANCE {
         return Some(Owner::Ec2Instance);
+    }
+    if resource_type == ec2_flow_log::EC2_FLOW_LOG {
+        return Some(Owner::Ec2FlowLog);
     }
     if resource_type == ec2_spot_fleet::EC2_SPOT_FLEET {
         return Some(Owner::Ec2SpotFleet);

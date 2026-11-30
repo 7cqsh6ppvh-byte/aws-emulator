@@ -385,6 +385,12 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         EC2_ROUTE => &["CidrBlock"],
         EC2_EIP => &["AllocationId", "PublicIp"],
         EC2_NAT_GATEWAY => &["NatGatewayId"],
+        // Source: `AWS::EC2::FlowLog`'s own "Return values" section — "Id: the Flow Log ID",
+        // which is the `fl-…` identifier its `Ref` returns and the one `CreateFlowLogs`
+        // answered ([`crate::state::provisioning::ec2_flow_log`]).
+        crate::state::provisioning::ec2_flow_log::EC2_FLOW_LOG => {
+            &[crate::state::provisioning::ec2_flow_log::ID_ATTRIBUTE]
+        }
         EC2_DHCP_OPTIONS => &["DhcpOptionsId"],
         EC2_VPN_GATEWAY => &["VPNGatewayId"],
         EC2_NETWORK_ACL | EC2_NETWORK_INTERFACE | EC2_VPC_ENDPOINT => &["Id"],
@@ -1760,6 +1766,12 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // the `eni-` id, and "Ref returns the ID of the network interface" — so the identifier
         // in force is the one that service answered the create with.
         || resource_type == EC2_NETWORK_INTERFACE
+        // A FLOW LOG is one more: `CreateFlowLogs` takes no identifier for the flow log it
+        // turns on — the declaration states the resource to monitor, the traffic to capture and
+        // where the records go — Amazon EC2 assigns the `fl-` id, and "Ref returns the Flow Log
+        // ID", so the identifier in force is the one that service answered the create with
+        // ([`crate::state::provisioning::ec2_flow_log`]).
+        || resource_type == crate::state::provisioning::ec2_flow_log::EC2_FLOW_LOG
         // The network PLUMBING resources are in the same position: `CreateDhcpOptions`,
         // `CreateNetworkAcl`, `CreateCustomerGateway` and `CreateManagedPrefixList` take no
         // identifier for the resource they make, `ReplaceNetworkAclAssociation` answers the id

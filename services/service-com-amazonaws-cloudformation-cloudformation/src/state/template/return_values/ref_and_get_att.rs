@@ -1800,6 +1800,21 @@ pub(crate) fn return_values(
             let id = ec2_network_identity("nat", "NatGatewayId", name, &mut attributes);
             (id, attributes)
         }
+        // A FLOW LOG, whose identity Amazon EC2 assigns the same way: `CreateFlowLogs` takes no
+        // identifier for the flow log it turns on and answers the `fl-` id it minted, which is
+        // what "Ref returns the Flow Log ID" hands back and what that type's one published
+        // attribute ("Id") is. The value computed here is the stand-in a declaration is
+        // resolved against until the create answers
+        // ([`crate::state::provisioning::ec2_flow_log`]).
+        crate::state::provisioning::ec2_flow_log::EC2_FLOW_LOG => {
+            let id = ec2_network_identity(
+                "fl",
+                crate::state::provisioning::ec2_flow_log::ID_ATTRIBUTE,
+                name,
+                &mut attributes,
+            );
+            (id, attributes)
+        }
         EC2_DHCP_OPTIONS => {
             let id = ec2_network_identity("dopt", "DhcpOptionsId", name, &mut attributes);
             (id, attributes)

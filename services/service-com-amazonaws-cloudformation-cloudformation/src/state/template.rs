@@ -3277,6 +3277,8 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION,
     "AWS::DynamoDB::Table",
     EC2_DHCP_OPTIONS,
+    // The VPC FLOW LOG, publishing the `fl-…` id Amazon EC2 minted for it.
+    crate::state::provisioning::ec2_flow_log::EC2_FLOW_LOG,
     EC2_INTERNET_GATEWAY,
     EC2_NAT_GATEWAY,
     EC2_NETWORK_ACL,
