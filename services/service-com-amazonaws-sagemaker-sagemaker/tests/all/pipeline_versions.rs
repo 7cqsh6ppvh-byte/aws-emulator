@@ -69,7 +69,7 @@ async fn run_parameters(emulator: &Emulator, case: &str, execution_arn: &str) ->
 
 /// `DescribePipeline` for `name`, with `extra` naming the version to read where a case
 /// names one.
-async fn described(emulator: &Emulator, name: &str, extra: Value) -> (u16, Value) {
+pub(crate) async fn described(emulator: &Emulator, name: &str, extra: Value) -> (u16, Value) {
     let mut body = json!({ "PipelineName": name });
     for (member, value) in extra.as_object().expect("a JSON object of extra members") {
         body[member] = value.clone();
