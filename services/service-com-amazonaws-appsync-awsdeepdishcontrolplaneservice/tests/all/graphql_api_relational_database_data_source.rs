@@ -75,11 +75,13 @@ pub(crate) const RUNTIME: (&str, &str) = ("APPSYNC_JS", "1.0.0");
 /// The name of the data source every resolver of this suite resolves against.
 const DATA_SOURCE: &str = "widgetsDb";
 
-/// The `errorType` of a step whose own request the data source cannot act on, and the prefix
-/// every class the called service answered carries.
+/// The `errorType` of a step whose own request the data source cannot act on, and the status
+/// line a refusal the cluster's endpoint ANSWERED is reported under — with the tag the message
+/// of such a refusal carries.
 const REQUEST_ERROR_TYPE: &str = "Code";
-const ANSWERED_ERROR_TYPE_PREFIX: &str = "RDSHttp:";
-const ACCESS_DENIED_ERROR_TYPE: &str = "RDSHttp:AccessDeniedException";
+const ANSWERED_MESSAGE_PREFIX: &str = "RDSHttp:";
+const ACCESS_DENIED_ERROR_TYPE: &str = "403 Forbidden";
+const DATABASE_REFUSAL_ERROR_TYPE: &str = "400 Bad Request";
 
 /// The schema every API of this suite is created with: the fields the cases drive, over the
 /// one type a row of the table is.
@@ -515,7 +517,7 @@ async fn a_call_this_data_source_cannot_make_is_reported_to_the_caller() {
                 "runtime": {"name": RUNTIME.0, "runtimeVersion": RUNTIME.1},
             }),
             "no_such_table",
-            ANSWERED_ERROR_TYPE_PREFIX,
+            DATABASE_REFUSAL_ERROR_TYPE,
         ),
     ];
     for (case, resolver, stated, class) in rows {
@@ -546,6 +548,12 @@ async fn a_call_this_data_source_cannot_make_is_reported_to_the_caller() {
         assert!(
             reported.starts_with(class),
             "case {case:?}: expected a refusal of the class {class:?}, got {answered}"
+        );
+        assert_eq!(
+            message.starts_with(ANSWERED_MESSAGE_PREFIX),
+            class == &DATABASE_REFUSAL_ERROR_TYPE,
+            "case {case:?}: only what the endpoint ANSWERED carries the \
+             {ANSWERED_MESSAGE_PREFIX:?} tag, got {answered}"
         );
         assert_eq!(
             answered["data"]["widget"],

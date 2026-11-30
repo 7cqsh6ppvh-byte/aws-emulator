@@ -12,7 +12,8 @@
 //! ([`super::super::mapping_template::utilities`]); neither carries a copy.
 //!
 //! What a builder produces is a DESCRIPTOR of one statement — what it selects, inserts,
-//! updates or deletes, with the VALUES it compares and assigns held as they stand — and
+//! updates or deletes, the rows it holds over and the columns it reports, with the VALUES it
+//! compares and assigns held as they stand — and
 //! `createMySQLStatement` / `createPgStatement` render those descriptors into the request
 //! object the data source is called with: the statements as SQL text, with every value bound
 //! to a named placeholder in `variableMap` rather than written into the text, so a value that
@@ -405,13 +406,7 @@ impl Renderer {
             let clause = match name.as_str() {
                 AND_GROUP => self.group(stated, "AND", depth)?,
                 OR_GROUP => self.group(stated, "OR", depth)?,
-                NOT_GROUP => {
-                    let inner = self.condition(stated, depth.saturating_add(1))?;
-                    match inner.is_empty() {
-                        true => String::new(),
-                        false => format!("NOT ({inner})"),
-                    }
-                }
+                NOT_GROUP => self.negated(stated, depth)?,
                 _ => self.compared(name, stated)?,
             };
             if !clause.is_empty() {
@@ -430,6 +425,38 @@ impl Renderer {
         let Some(entries) = group.as_array() else {
             return Err(format!("{A_GROUP_IS_A_LIST} {group}."));
         };
+        let written = self.joined(entries, joiner, depth)?;
+        match written.is_empty() {
+            true => Ok(String::new()),
+            false => Ok(format!("({written})")),
+        }
+    }
+
+    /// The NEGATION a `not` states: a `not` names either ONE condition or a LIST of them, and
+    /// what it negates is the whole of what it names — the conjunction of the conditions of a
+    /// list, which is the reading a list of conditions carries wherever one stands.
+    ///
+    /// So the clause a `not` writes is the complement of the clause the same conditions would
+    /// have written: every row the negated condition does not match.
+    fn negated(&mut self, stated: &Json, depth: usize) -> Result<String, String> {
+        let inner = match stated {
+            Json::Array(entries) => self.joined(entries, "AND", depth)?,
+            one => self.condition(one, depth.saturating_add(1))?,
+        };
+        match inner.is_empty() {
+            true => Ok(String::new()),
+            false => Ok(format!("NOT ({inner})")),
+        }
+    }
+
+    /// Every condition of a LIST of them, joined with `joiner` — each one level deeper than
+    /// the list itself, which is what [`Self::condition`] bounds.
+    fn joined(
+        &mut self,
+        entries: &[Json],
+        joiner: &str,
+        depth: usize,
+    ) -> Result<String, String> {
         let mut clauses = Vec::with_capacity(entries.len());
         for entry in entries {
             let clause = self.condition(entry, depth.saturating_add(1))?;
@@ -437,10 +464,7 @@ impl Renderer {
                 clauses.push(clause);
             }
         }
-        match clauses.is_empty() {
-            true => Ok(String::new()),
-            false => Ok(format!("({})", clauses.join(&format!(" {joiner} ")))),
-        }
+        Ok(clauses.join(&format!(" {joiner} ")))
     }
 
     /// Every comparison one condition states about one column, joined with `AND`.
@@ -459,13 +483,19 @@ impl Renderer {
     }
 
     /// ONE comparison of one column: the operator the condition names, over the operand it
-    /// carries.
+    /// carries. `column` is the column as the statement writes it and `named` as the condition
+    /// names it, which a refusal of the condition states.
     ///
     /// The operators are the ones a relational-database condition states — the orderings,
     /// the two text searches, the prefix, the range, whether the column holds a value at all
     /// and the length of what it holds, each written as the SQL that asks it. An operator
     /// this module publishes none of is refused, so a condition reaching for one fails
     /// loudly rather than selecting every row.
+    ///
+    /// What each text search compares AGAINST is the operator's own: a `contains` asks whether
+    /// the value stands anywhere in the column, so the value is matched with a wildcard on
+    /// either side of it, while a `notContains` asks SQL's negated pattern match of the value
+    /// as the condition states it.
     ///
     /// `column` is the column as the STATEMENT writes it — quoted as the dialect quotes an
     /// identifier — and `named` as the REQUEST stated it, which is the name a refusal of the
@@ -503,13 +533,7 @@ impl Renderer {
                 Ok(format!("{column} LIKE {bound}"))
             }
             "notContains" => {
-                let bound = self.bind(&matched(
-                    named,
-                    operator,
-                    operand,
-                    LIKE_WILDCARD,
-                    LIKE_WILDCARD,
-                )?);
+                let bound = self.bind(&matched(named, operator, operand, "", "")?);
                 Ok(format!("{column} NOT LIKE {bound}"))
             }
             "between" => {
@@ -541,7 +565,7 @@ impl Renderer {
                 }
                 Ok(clauses.join(" AND "))
             }
-            other => Err(format!("{NO_SUCH_OPERATOR}{other}")),
+            other => Err(format!("{UNSUPPORTED_CONDITION} {named}.{other}.")),
         }
     }
 
@@ -742,7 +766,9 @@ const A_SIZE_NAMES_AN_OPERATOR: &str =
      and this condition carries";
 const A_BOUND_IS_A_WHOLE_COUNT: &str =
     "A row bound is a whole count of rows, and the one in";
-const NO_SUCH_OPERATOR: &str = "No such comparison: ";
+/// What a condition naming a comparison this module publishes none of states: the column it
+/// was named about and the operator it named, which is what a resolver has to correct.
+const UNSUPPORTED_CONDITION: &str = "Unsupported condition";
 const NO_SUCH_STATEMENT: &str = "No such statement: ";
 
 #[cfg(test)]
@@ -766,8 +792,9 @@ mod tests {
     /// placeholder of its own — never in the statement's text.
     ///
     /// The rows span the four statement kinds, the comparisons a condition states, a
-    /// grouped condition, an ordering, a row bound, a value carrying a quote, and the
-    /// columns each kind of write reports back out of the rows it affected.
+    /// grouped condition, a negated one in both the forms a `not` states what it negates, an
+    /// ordering, a row bound, a value carrying a quote, and the columns each kind of write
+    /// reports back out of the rows it affected.
     #[test]
     fn a_built_statement_binds_every_value_it_carries() {
         let rows: &[(&str, &str, Json, &str, Json)] = &[
@@ -804,6 +831,59 @@ mod tests {
                 json!({"table": "widgets", "where": {"name": {"beginsWith": "wid"}}}),
                 "SELECT * FROM `widgets` WHERE `name` LIKE :appsync_1",
                 json!({":appsync_1": "wid%"}),
+            ),
+            (
+                "a text match",
+                SELECT,
+                json!({"table": "widgets", "where": {"name": {"contains": "wid"}}}),
+                "SELECT * FROM `widgets` WHERE `name` LIKE :appsync_1",
+                json!({":appsync_1": "%wid%"}),
+            ),
+            (
+                "the negated pattern match, which compares the value as it stands",
+                SELECT,
+                json!({"table": "widgets", "where": {"name": {"notContains": "wid"}}}),
+                "SELECT * FROM `widgets` WHERE `name` NOT LIKE :appsync_1",
+                json!({":appsync_1": "wid"}),
+            ),
+            (
+                "a negated comparison",
+                SELECT,
+                json!({"table": "widgets", "where": {"not": {"name": {"eq": "ada"}}}}),
+                "SELECT * FROM `widgets` WHERE NOT (`name` = :appsync_1)",
+                json!({":appsync_1": "ada"}),
+            ),
+            (
+                "a negation of the conditions of a list, which it negates together",
+                SELECT,
+                json!({
+                    "table": "widgets",
+                    "where": {"not": [{"name": {"eq": "ada"}}, {"id": {"ge": 2}}]},
+                }),
+                "SELECT * FROM `widgets` WHERE NOT (`name` = :appsync_1 AND \
+                 `id` >= :appsync_2)",
+                json!({":appsync_1": "ada", ":appsync_2": 2}),
+            ),
+            (
+                "a negation of one condition stated as a list of it",
+                SELECT,
+                json!({"table": "widgets", "where": {"not": [{"id": {"eq": 3}}]}}),
+                "SELECT * FROM `widgets` WHERE NOT (`id` = :appsync_1)",
+                json!({":appsync_1": 3}),
+            ),
+            (
+                "a negation inside a group, beside a comparison of its own",
+                SELECT,
+                json!({
+                    "table": "widgets",
+                    "where": {"or": [
+                        {"not": [{"id": {"eq": 1}}, {"name": {"eq": "ada"}}]},
+                        {"id": {"eq": 9}},
+                    ]},
+                }),
+                "SELECT * FROM `widgets` WHERE (NOT (`id` = :appsync_1 AND \
+                 `name` = :appsync_2) OR `id` = :appsync_3)",
+                json!({":appsync_1": 1, ":appsync_2": "ada", ":appsync_3": 9}),
             ),
             (
                 "a range, grouped with a prefix match so the order is the request's own",
@@ -917,6 +997,13 @@ mod tests {
                 "DELETE FROM `widgets` WHERE `name` LIKE :appsync_1",
                 json!({":appsync_1": "%old%"}),
             ),
+            (
+                "a write that names no column to report",
+                INSERT,
+                json!({"table": "widgets", "values": {"name": "new"}, "returning": []}),
+                "INSERT INTO `widgets` (`name`) VALUES (:appsync_1)",
+                json!({":appsync_1": "new"}),
+            ),
         ];
         for (case, helper, input, expected, variables) in rows {
             let (statement, bound) = rendered(helper, input.clone())
@@ -1004,6 +1091,11 @@ mod tests {
                 "a comparison this module publishes none of",
                 SELECT,
                 vec![json!({"table": "t", "where": {"id": {"sorta": 1}}})],
+            ),
+            (
+                "a comparison this module publishes none of, inside a negation",
+                SELECT,
+                vec![json!({"table": "t", "where": {"not": [{"name": {"sorta": "w"}}]}})],
             ),
             (
                 "a condition that is not an object",

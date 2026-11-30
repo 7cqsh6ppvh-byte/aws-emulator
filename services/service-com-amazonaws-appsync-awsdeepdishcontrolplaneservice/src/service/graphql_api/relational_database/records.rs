@@ -8,7 +8,8 @@
 //! carries its rows as the API returns them: a list of records, each a list of values in
 //! column order, beside the `columnMetadata` describing the columns those positions belong
 //! to. A resolver reads a FIELD off a row by name, so this is the one reading that turns a
-//! positional record into the object a row is: each value under the label its column carries.
+//! positional record into the object a row is: each value under the label its column carries,
+//! and no member for a column that holds no value.
 //!
 //! One reading for both runtimes, as the statement building beside it is
 //! ([`super::utilities`]): the APPSYNC_JS `toJsonObject` and the `$util.rds.toJsonObject` a
@@ -62,7 +63,12 @@ fn statement_rows(result: &Json) -> Json {
     )
 }
 
-/// ONE row: each value of the record under the label of the column that position belongs to.
+/// ONE row: each value of the record under the label of the column that position belongs to,
+/// and no member at all for a column that holds no value.
+///
+/// A column whose value is NULL is ABSENT from the row rather than present and empty, so a
+/// reader asking the row for a column tells "the row holds nothing here" from "the row holds
+/// this" the way it tells either from a column the result never carried.
 ///
 /// A position no column describes is reported under the position itself, so a result read
 /// without its column metadata still carries its values rather than dropping them.
@@ -70,11 +76,15 @@ fn row(record: &Json, labels: &[String]) -> Json {
     let values = record.as_array().cloned().unwrap_or_default();
     let mut members = JsonMap::with_capacity(values.len());
     for (at, value) in values.iter().enumerate() {
+        let held = held(value);
+        if held.is_null() {
+            continue;
+        }
         let name = labels
             .get(at)
             .cloned()
             .unwrap_or_else(|| format!("{UNNAMED_COLUMN_PREFIX}{at}"));
-        members.insert(name, held(value));
+        members.insert(name, held);
     }
     Json::Object(members)
 }
@@ -168,7 +178,8 @@ mod tests {
     use super::*;
 
     /// RULE: every value of a record is reported under the label of the column that position
-    /// belongs to, and the value a field holds is the one its own member states.
+    /// belongs to, the value a field holds is the one its own member states, and a column
+    /// holding no value at all is absent from the row.
     ///
     /// The rows span the field types the Data API returns a value in, a NULL, an array, a
     /// column named only by its name, and a result of two statements.
@@ -200,9 +211,27 @@ mod tests {
                         {"arrayValue": {"stringValues": ["a", "b"]}},
                     ]],
                 }]}),
+                // The NULL column is absent: the row names every column that HOLDS
+                // something.
                 json!([[
-                    {"flag": true, "score": 1.5, "note": null, "tags": ["a", "b"]}
+                    {"flag": true, "score": 1.5, "tags": ["a", "b"]}
                 ]]),
+            ),
+            (
+                "a row whose every column holds nothing",
+                json!({"sqlStatementResults": [{
+                    "columnMetadata": [column("id"), column("note")],
+                    "records": [[{"isNull": true}, {"isNull": true}]],
+                }]}),
+                json!([[{}]]),
+            ),
+            (
+                "a value carried as the empty text a NULL is not",
+                json!({"sqlStatementResults": [{
+                    "columnMetadata": [column("note")],
+                    "records": [[{"stringValue": ""}]],
+                }]}),
+                json!([[{"note": ""}]]),
             ),
             (
                 "a column named only by its name",

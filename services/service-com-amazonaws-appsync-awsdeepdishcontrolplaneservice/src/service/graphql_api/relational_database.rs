@@ -32,8 +32,8 @@
 //!   nothing ([`super::data_source_role`]);
 //! * whatever that API REFUSES the call with — a cluster that is not there, an HTTP endpoint
 //!   that is off, a secret it cannot read, a statement the database raised on — is the step's
-//!   own failure, in that service's words and under its own error class, so a resolver reading
-//!   `ctx.error` sees what the owner of the database said.
+//!   own failure, in that service's words and under the status its endpoint answered, so a
+//!   resolver reading `ctx.error` sees what the owner of the database said.
 //!
 //! Nothing of the stored record is changed here: this module reads the data source's
 //! configuration and makes the calls the request names.
@@ -108,10 +108,12 @@ pub async fn answered(
         )
         .await
         {
-            return Err(Refused {
-                message: refusal,
-                error_type: answered_error_type(ACCESS_DENIED_EXCEPTION),
-            });
+            // What the Data API answers a call its caller's permissions do not admit:
+            // its access-denied refusal, under the status that error class carries.
+            return Err(Refused::answered(
+                ::http::StatusCode::FORBIDDEN,
+                &refusal,
+            ));
         }
     }
     let parameters = call.parameters()?;
@@ -348,7 +350,7 @@ fn hinted(hint: &Json, placeholder: &str) -> Result<Json, Refused> {
 /// tree's one in-process signer with the credential this endpoint holds — which is never
 /// reported or logged — so the call is served by the Data API this emulator mounts and no
 /// connection is opened. A refusal that service ANSWERED is read off the answer and reported
-/// as that service's own error class; an answer from no service at all (an emulator with no
+/// as the answer that carried it; an answer from no service at all (an emulator with no
 /// Data API mounted) is reported as a call that could not be made.
 async fn called(context: &PlaneContext, region: &str, body: &Json) -> Result<Json, Refused> {
     let host = format!("{ENDPOINT_PREFIX}.{region}.amazonaws.com");
@@ -384,42 +386,22 @@ async fn called(context: &PlaneContext, region: &str, body: &Json) -> Result<Jso
             ::aws_smithy_types::error::display::DisplayErrorContext(&error)
         ))
     })?;
-    let status = answer.status().as_u16();
-    let class = answer
-        .headers()
-        .get(::service_common::error_type_locator::ERROR_TYPE_HEADER)
-        .map(|named| ::service_common::error_type_locator::shape_named(named).to_string());
+    let status = answer.status();
     let payload = answer.body().bytes().unwrap_or_default().to_vec();
     if ::service_common::in_process_refusal::is_transport_refusal(&payload) {
         return Err(Refused::unmade(NO_SUCH_SERVICE));
     }
     let document: Json = ::serde_json::from_slice(&payload).unwrap_or(Json::Null);
-    if status == SERVED_STATUS {
+    if status.as_u16() == SERVED_STATUS {
         return Ok(document);
     }
     // What the OWNING service answered about the call, which is what a client of this field
-    // has to act on: the error class and the sentence the Data API stated.
-    Err(Refused {
-        message: answered_message(&document),
-        error_type: answered_error_type(&answered_code(&document, class.as_deref())),
-    })
-}
-
-/// The error class the called service answered under: the shape its REST-JSON refusal names
-/// in the field a client resolves it from, else the discriminator its body carries.
-fn answered_code(document: &Json, class: Option<&str>) -> String {
-    class
-        .map(str::to_string)
-        .or_else(|| {
-            document
-                .get(::service_common::error_type_locator::SHAPE_DISCRIMINATOR)
-                .and_then(Json::as_str)
-                .map(|named| {
-                    ::service_common::error_type_locator::shape_named(named).to_string()
-                })
-        })
-        .filter(|code| !code.is_empty())
-        .unwrap_or_else(|| UNKNOWN_ERROR_CODE.to_string())
+    // has to act on: the status its endpoint refused the call with, and the sentence it
+    // stated.
+    Err(Refused::answered(
+        status.into(),
+        &answered_message(&document),
+    ))
 }
 
 /// The sentence it answered with, under either spelling a JSON refusal carries it in.
@@ -455,70 +437,50 @@ impl Refused {
         }
     }
 
+    /// What the cluster's HTTP endpoint ANSWERED about the call.
+    ///
+    /// A refusal from a data source AppSync reaches over HTTP is reported by the ANSWER
+    /// itself: its status line is the class of the step's failure, and its body travels in
+    /// the message behind the tag naming the endpoint that answered
+    /// ([`ANSWERED_MESSAGE_PREFIX`]) — so a client reads which class of refusal it was off
+    /// the status and what the owner of the database said out of the body.
+    fn answered(status: ::http::StatusCode, sentence: &str) -> Self {
+        Self {
+            message: format!(
+                "{ANSWERED_MESSAGE_PREFIX}{}",
+                json!({ERROR_MESSAGE_MEMBER: sentence})
+            ),
+            error_type: status_line(status),
+        }
+    }
+
     /// A call that was never MADE: there is no answer from the owning service to report, so
-    /// the step is reported as one whose call could not be placed, under the class a client
-    /// raises for a call it could not complete.
+    /// the step carries neither a status line nor an answered body — it is reported as one
+    /// whose call could not be placed, under the class a client raises for a call it could
+    /// not complete.
     fn unmade(reason: &str) -> Self {
         Self {
             message: reason.to_string(),
-            error_type: answered_error_type(BASE_EXCEPTION),
+            error_type: BASE_EXCEPTION.to_string(),
         }
     }
 }
 
-/// The `errorType` of what the OWNING service answered about the call: AppSync reports a
-/// downstream refusal as the service it came from and the class of the exception its client
-/// raised.
-///
-/// The service a step of this data source calls is the cluster's HTTP endpoint — the one the
-/// `RDS_HTTP_ENDPOINT` source type addresses — so the class is named for that endpoint
-/// ([`ANSWERED_ERROR_TYPE_PREFIX`]). Which class it is follows the called service's own
-/// MODEL: an error the Data API declares for `ExecuteStatement` is raised as that error's own
-/// class, and anything else it answers is raised as that service's BASE exception, because a
-/// client has no modelled class to raise for it ([`MODELLED_ERRORS`]).
-fn answered_error_type(code: &str) -> String {
-    let class = if MODELLED_ERRORS.contains(&code) {
-        code
-    } else {
-        BASE_EXCEPTION
-    };
-    format!("{ANSWERED_ERROR_TYPE_PREFIX}{class}")
+/// The STATUS LINE of an answer: the code it carries beside the reason phrase of that code,
+/// which is how a refusal answered over HTTP names its class.
+fn status_line(status: ::http::StatusCode) -> String {
+    match status.canonical_reason() {
+        Some(reason) => format!("{} {reason}", status.as_u16()),
+        None => status.as_u16().to_string(),
+    }
 }
 
-/// The errors the Amazon RDS Data API DECLARES for the operation a statement of this data
-/// source is run as, each of which a client raises under its own name.
-///
-/// Source: the `errors` of `ExecuteStatement` in that service's model
-/// (`smithy_query(query="operation",operation="ExecuteStatement",
-/// model_path="services/service-com-amazonaws-rdsdata-rdsdataservice/smithy-model/com-amazonaws-rdsdata-rdsdataservice.json")`).
-const MODELLED_ERRORS: &[&str] = &[
-    "AccessDeniedException",
-    "BadRequestException",
-    "DatabaseErrorException",
-    "DatabaseNotFoundException",
-    "DatabaseResumingException",
-    "DatabaseUnavailableException",
-    "ForbiddenException",
-    "HttpEndpointNotEnabledException",
-    "InternalServerErrorException",
-    "InvalidResourceStateException",
-    "InvalidSecretException",
-    "SecretsErrorException",
-    "ServiceUnavailableError",
-    "StatementTimeoutException",
-    "TransactionNotFoundException",
-    "UnsupportedResultException",
-];
-
-/// The class a client raises for an answer the called service's model declares no error for.
+/// The class a client raises for a call to the Data API it could not complete at all.
 const BASE_EXCEPTION: &str = "RdsDataServiceException";
 
-/// The prefix the class of an answered refusal carries.
-const ANSWERED_ERROR_TYPE_PREFIX: &str = "RDSHttp:";
-
-/// The class the Data API refuses a call its caller's permissions do not admit with, which is
-/// also what this endpoint reports for a call the data source's own role withholds.
-const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
+/// The tag the message of an answered refusal carries, naming the endpoint that answered it:
+/// the cluster's HTTP endpoint, the one the `RDS_HTTP_ENDPOINT` source type addresses.
+const ANSWERED_MESSAGE_PREFIX: &str = "RDSHttp:";
 
 /// The `errorType` a step reports for a request its own data source cannot act on, whatever
 /// the data source's type ([`super::data_source_role::REQUEST_FAULT_ERROR_TYPE`]).
@@ -569,12 +531,10 @@ const PLACEHOLDER_MARKER: char = ':';
 /// model_path="services/service-com-amazonaws-rdsdata-rdsdataservice/smithy-model/com-amazonaws-rdsdata-rdsdataservice.json")`).
 const TYPE_HINTS: &[&str] = &["JSON", "UUID", "TIMESTAMP", "DATE", "TIME", "DECIMAL"];
 
-/// The members a JSON refusal carries its sentence in.
+/// The members a JSON refusal carries its sentence in, the first of which is also the member
+/// an answered refusal is reported under.
 const ERROR_MESSAGE_MEMBER: &str = "message";
 const ERROR_MESSAGE_MEMBER_CAPITALISED: &str = "Message";
-
-/// The class an answer naming none is reported under.
-const UNKNOWN_ERROR_CODE: &str = "Unknown";
 
 /// The sentences a refused step states. Each names what a client has to correct and
 /// interpolates only the request's own values and the data source's own configuration.
@@ -803,33 +763,89 @@ mod tests {
         );
     }
 
-    /// RULE: the class of a refusal the called service answered is that service's own error
-    /// class, and an answer naming a class its model does not declare is reported as its base
-    /// exception.
+    /// RULE: a refusal the called service ANSWERED is reported by that answer: the status
+    /// line of the answer is the class of the step's failure, and the sentence it stated
+    /// travels in the message, behind the tag naming the endpoint that answered and in the
+    /// body form that endpoint answers in.
+    ///
+    /// The rows span the statuses the Data API refuses a call under — a request it would not
+    /// act on, a cluster whose endpoint withholds the call, one it cannot find, one it cannot
+    /// serve — and a sentence carrying the quote a JSON body delimits text with.
     #[test]
-    fn the_class_of_a_refusal_is_the_one_the_called_service_answered() {
-        for (case, answered, expected) in [
+    fn a_refusal_is_reported_as_the_answer_that_carried_it() {
+        for (case, status, sentence, expected_type, expected_message) in [
             (
-                "an error the Data API declares",
-                "BadRequestException",
-                "RDSHttp:BadRequestException",
+                "a statement the database raised on",
+                ::http::StatusCode::BAD_REQUEST,
+                "Duplicate entry '7' for key 'members.PRIMARY'",
+                "400 Bad Request",
+                "RDSHttp:{\"message\":\"Duplicate entry '7' for key 'members.PRIMARY'\"}",
             ),
             (
-                "an error named with its namespace",
-                "com.amazonaws.rdsdata#DatabaseErrorException",
-                "RDSHttp:DatabaseErrorException",
+                "a call the caller's permissions do not admit",
+                ::http::StatusCode::FORBIDDEN,
+                "not authorized to perform: rds-data:ExecuteStatement",
+                "403 Forbidden",
+                "RDSHttp:{\"message\":\"not authorized to perform: \
+                 rds-data:ExecuteStatement\"}",
             ),
             (
-                "an answer its model declares no error for",
-                "SomethingElse",
-                "RDSHttp:RdsDataServiceException",
+                "a database the cluster does not hold",
+                ::http::StatusCode::NOT_FOUND,
+                "Database not found",
+                "404 Not Found",
+                "RDSHttp:{\"message\":\"Database not found\"}",
+            ),
+            (
+                "an endpoint that could not serve it",
+                ::http::StatusCode::GATEWAY_TIMEOUT,
+                "Communications link failure",
+                "504 Gateway Timeout",
+                "RDSHttp:{\"message\":\"Communications link failure\"}",
+            ),
+            (
+                "a sentence carrying the quote a body delimits text with",
+                ::http::StatusCode::BAD_REQUEST,
+                "Unknown column \"missing\" in 'field list'",
+                "400 Bad Request",
+                "RDSHttp:{\"message\":\"Unknown column \\\"missing\\\" in 'field list'\"}",
             ),
         ] {
-            let class = ::service_common::error_type_locator::shape_named(answered);
-            let reported = answered_error_type(class);
+            let refused = Refused::answered(status, sentence);
             assert_eq!(
-                reported, expected,
-                "case {case:?}: expected {expected:?}, got {reported:?}"
+                refused.error_type, expected_type,
+                "case {case:?}: expected {expected_type:?}, got {:?}",
+                refused.error_type
+            );
+            let expected_message = expected_message
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(
+                refused.message, expected_message,
+                "case {case:?}: expected {expected_message:?}, got {:?}",
+                refused.message
+            );
+        }
+    }
+
+    /// RULE: the sentence an answered refusal carries is read out of the body under either
+    /// spelling a JSON refusal states it in.
+    #[test]
+    fn the_sentence_of_a_refusal_is_the_one_its_body_states() {
+        for (case, document, expected) in [
+            ("the member a REST-JSON refusal states", json!({"message": "said so"}), "said so"),
+            ("the member another spelling states", json!({"Message": "said so"}), "said so"),
+            (
+                "a discriminator beside the sentence",
+                json!({"__type": "DatabaseErrorException", "message": "said so"}),
+                "said so",
+            ),
+        ] {
+            let read = answered_message(&document);
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected {expected:?}, got {read:?}"
             );
         }
     }

@@ -345,11 +345,13 @@ async fn a_qualified_column_is_written_part_by_part_for_the_database_to_resolve(
 async fn a_text_match_compares_against_text_and_refuses_every_other_operand() {
     let router = router();
 
-    // The three text matches, with the wildcards each places around the text it matches.
+    // The three text matches, with what each compares the column against: the two substring
+    // searches wrap the text in the wildcards that make it one, and the negated pattern match
+    // compares the text as the condition states it.
     let matches: &[(&str, &str, &str)] = &[
         ("beginsWith", "LIKE", "wid%"),
         ("contains", "LIKE", "%wid%"),
-        ("notContains", "NOT LIKE", "%wid%"),
+        ("notContains", "NOT LIKE", "wid"),
     ];
     for (operator, comparison, matched) in matches {
         let case = format!("{operator} against text");
