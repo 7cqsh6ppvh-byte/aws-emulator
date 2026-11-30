@@ -163,21 +163,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // narrowed to that application — which must be registered here, an absent one
         // being the `ResourceNotFoundException` this operation models — and one that
         // names none reaches every application of this Region, in id order.
-        let applications: Vec<&crate::state::StoredApplication> =
-            match input.application_id.as_deref() {
-                Some(application_id) => {
-                    let application =
-                        region_state.applications.get(application_id).ok_or_else(|| {
-                            ListDatabasesErrorModeled::ResourceNotFoundException(
-                                crate::state::not_found(
-                                    crate::state::application_not_found_message(application_id),
-                                ),
-                            )
-                        })?;
-                    ::std::vec![application]
-                }
-                None => region_state.applications.values().collect(),
-            };
+        //
+        // That scoping is the one every optionally application-scoped listing of this
+        // service shares, so it is decided in the one place that holds it
+        // ([`crate::state::RegionState::listed_applications`]) and this handler only
+        // lifts the refusal into the error variant it models.
+        let applications: Vec<&crate::state::StoredApplication> = region_state
+            .listed_applications(input.application_id.as_deref())
+            .map_err(ListDatabasesErrorModeled::ResourceNotFoundException)?;
 
         // Every database the request reaches, paired with the key the listing is ordered
         // by: applications come in id order and each application's databases in database

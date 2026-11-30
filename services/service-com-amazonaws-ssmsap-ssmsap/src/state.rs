@@ -2226,6 +2226,41 @@ impl RegionState {
         None
     }
 
+    /// The applications of this Region a listing whose `ApplicationId` is OPTIONAL reports
+    /// over: the ONE application the request names, or every application registered here
+    /// when the request names none — and the modelled `ResourceNotFoundException`
+    /// (HTTP 404, [`application_not_found_message`]) when the id the request names is
+    /// registered in this Region for no application.
+    ///
+    /// This is the scoping every optionally-application-scoped listing of this service
+    /// shares — `ListComponents` over the components of those applications and
+    /// `ListDatabases` over their SAP HANA databases — so ONE rule decides which
+    /// applications such a listing reaches and how it refuses an id that reaches none,
+    /// and each handler lifts the refusal into its own modelled error variant. The same
+    /// convention [`validate_filters`] holds for the filter rule and
+    /// [`application_control_available`] for the control gate: the rule lives here, the
+    /// error channel stays the handler's.
+    ///
+    /// The applications come in `ApplicationId` order, since that is the order this
+    /// partition holds them in ([`Self::applications`]) — the order those listings are
+    /// paged by, so a continuation token resumes from the same position for every one of
+    /// them.
+    pub fn listed_applications(
+        &self,
+        application_id: Option<&str>,
+    ) -> Result<Vec<&StoredApplication>, ResourceNotFoundException> {
+        match application_id {
+            Some(application_id) => {
+                let application = self
+                    .applications
+                    .get(application_id)
+                    .ok_or_else(|| not_found(application_not_found_message(application_id)))?;
+                Ok(vec![application])
+            }
+            None => Ok(self.applications.values().collect()),
+        }
+    }
+
     /// Project `application` onto the modelled `Application` as this partition holds it.
     ///
     /// The ONE place an `Application` is assembled, so every call that answers one —

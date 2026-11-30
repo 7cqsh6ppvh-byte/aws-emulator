@@ -170,21 +170,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // registered in this Region. An id that names no application registered HERE is
         // refused — this operation models `ResourceNotFoundException` (HTTP 404) for
         // exactly that, unlike the lookups that answer the same condition with a 400.
-        let applications: Vec<&crate::state::StoredApplication> =
-            match input.application_id.as_deref() {
-                Some(application_id) => {
-                    let application =
-                        region_state.applications.get(application_id).ok_or_else(|| {
-                            ListComponentsErrorModeled::ResourceNotFoundException(
-                                crate::state::not_found(
-                                    crate::state::application_not_found_message(application_id),
-                                ),
-                            )
-                        })?;
-                    vec![application]
-                }
-                None => region_state.applications.values().collect(),
-            };
+        //
+        // Which applications that leaves is the scoping every optionally
+        // application-scoped listing of this service shares, so it is decided in the one
+        // place that holds it ([`crate::state::RegionState::listed_applications`]) and
+        // this handler only lifts the refusal into the error variant it models.
+        let applications: Vec<&crate::state::StoredApplication> = region_state
+            .listed_applications(input.application_id.as_deref())
+            .map_err(ListComponentsErrorModeled::ResourceNotFoundException)?;
 
         // One candidate per component, keyed by the application it belongs to and its
         // own id: a `ComponentId` is unique only within its application, so that pair
