@@ -193,9 +193,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The Border Gateway Protocol (BGP) Autonomous System Number (ASN) for the
         // appliance. Valid values are from 1 to 4294967295" (`BgpOptions$PeerAsn`), held
-        // to the same published range as the Amazon side of the session.
-        let peer_asn =
-            state::require_route_server_asn(input.bgp_options.peer_asn, "bgpOptions.peerAsn")?;
+        // to the same published range as the Amazon side of the session, and refused in the
+        // sentence the route server surface words for either side
+        // ([`crate::state::require_route_server_asn`]), which names the member the way the
+        // model declares it.
+        let peer_asn = state::require_route_server_asn(input.bgp_options.peer_asn, "PeerAsn")?;
         // "The requested liveness detection protocol for the BGP peer … Defaults to
         // `bgp-keepalive`" (`BgpOptions$PeerLivenessDetection`).
         let peer_liveness_detection = state::route_server_peer_liveness(

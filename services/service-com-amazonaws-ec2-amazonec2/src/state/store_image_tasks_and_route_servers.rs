@@ -1154,12 +1154,25 @@ pub fn route_server_peer_liveness<E>(
 ///
 /// "Valid values are from 1 to 4294967295" is published identically for the Amazon side of
 /// the session ([`AMAZON_SIDE_ASN_RANGE`], `CreateRouteServerRequest$AmazonSideAsn`) and for
-/// the appliance's side (`RouteServerBgpOptionsRequest$PeerAsn`), so the peer's side is held
-/// to that same one pair of published bounds and `member` only names which one the message
-/// is about. The bounds are checked and the refusal worded by the crate's one reading of a
-/// hand-enforced published range ([`require_within_published_range`]).
+/// the appliance's side (`RouteServerBgpOptionsRequest$PeerAsn`), so both sides are held to
+/// that same one pair of published bounds and `member` only names which one the refusal is
+/// about.
+///
+/// The route server surface words that refusal `Value (<Member>) for <value> is invalid.` —
+/// fixed text around the member as the MODEL declares it (`AmazonSideAsn`, `PeerAsn`) and the
+/// value exactly as the request sent it, which is the recorded behaviour of the real service
+/// for an ASN of either side outside the range, above it and below it alike. It is NOT the
+/// sentence [`value_outside_published_range`] words for a member whose own refusal quotes the
+/// value first: the two are different classes, so this one is defined here, once, and both
+/// operations that take a route server ASN answer through it.
 pub fn require_route_server_asn<E>(asn: i64, member: &str) -> Result<i64, Scaffolded<E>> {
-    require_within_published_range(asn, AMAZON_SIDE_ASN_RANGE, member)
+    let (min, max) = AMAZON_SIDE_ASN_RANGE;
+    if (min..=max).contains(&asn) {
+        return Ok(asn);
+    }
+    Err(invalid_parameter_value(format!(
+        "Value ({member}) for {asn} is invalid."
+    )))
 }
 
 impl ComAmazonawsEc2Amazonec2State {

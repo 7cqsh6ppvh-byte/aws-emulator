@@ -88,6 +88,15 @@ pub fn invalid_image_usage_report_id_malformed<E>(report_id: &str) -> Scaffolded
 /// The code EC2 answers for an export task id the account holds no export task for.
 pub const INVALID_EXPORT_TASK_ID_NOT_FOUND: &str = "InvalidExportTaskID.NotFound";
 
+/// The kind of an INSTANCE export task — the one `CreateInstanceExportTask` starts — as the
+/// modelled `ResourceType` enum spells it: `export-instance-task`
+/// (`smithy_query(query="shape",shape="ResourceType")`).
+///
+/// The mirror of [`EXPORT_IMAGE_TASK_TAGGABLE_RESOURCE`], which is that same enum's name for
+/// the other kind, so both the tag specifications of the two surfaces and the refusals that
+/// NAME a kind of export task read the kind from one place.
+pub const RESOURCE_TYPE_EXPORT_INSTANCE_TASK: &str = "export-instance-task";
+
 /// An export task that is still running: `ExportTaskState`'s `active`
 /// (`crate::ops::types::EXPORT_TASK_STATE_VALUES` is the generated catalog).
 pub const EXPORT_TASK_STATE_ACTIVE: &str = "active";
@@ -150,12 +159,24 @@ impl ExportTaskRecord {
 }
 
 /// Refuse a request that named an export task id the account holds no export task for: HTTP
-/// 400 `InvalidExportTaskID.NotFound`.
-pub fn invalid_export_task_id_not_found<E>(export_task_id: &str) -> Scaffolded<E> {
-    Scaffolded::service_error(
+/// 400 `InvalidExportTaskID.NotFound`, in the sentence EC2 words every unresolvable resource
+/// id with — `The <kind> ID '<id>' does not exist` ([`id_not_found_message`]).
+///
+/// `resource_type` is the kind of export task the id itself names, as the modelled
+/// `ResourceType` enum spells it ([`RESOURCE_TYPE_EXPORT_INSTANCE_TASK`],
+/// [`EXPORT_IMAGE_TASK_TAGGABLE_RESOURCE`]): one id space carries both kinds, and the
+/// sentence says WHICH kind the id the request sent belongs to, so a caller reading the text
+/// learns the same thing it would have learnt from the real service. Both variable parts come
+/// from the request — the kind off the id's own prefix, the id as it was sent — so nothing of
+/// one run is written into the template.
+pub fn invalid_export_task_id_not_found<E>(
+    resource_type: &str,
+    export_task_id: &str,
+) -> Scaffolded<E> {
+    id_not_found(
         INVALID_EXPORT_TASK_ID_NOT_FOUND,
-        400,
-        format!("The export task id '{export_task_id}' does not exist"),
+        &format!("{resource_type} ID"),
+        export_task_id,
     )
 }
 

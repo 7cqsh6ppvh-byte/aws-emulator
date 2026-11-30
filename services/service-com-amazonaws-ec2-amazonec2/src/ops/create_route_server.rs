@@ -152,7 +152,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             idempotent_parameter_mismatch, persist_routes_duration_invalid, request_region,
             require_service_state, route_server_limit_exceeded, route_server_payload_bytes,
             route_server_sns_topic_arn, same_tags, tags_from_specifications, RouteServerRecord,
-            AMAZON_SIDE_ASN_RANGE, MAX_CLIENT_TOKEN_CHARS, MAX_STORED_BYTES,
+            require_route_server_asn, MAX_CLIENT_TOKEN_CHARS, MAX_STORED_BYTES,
             MAX_STORED_ROUTE_SERVERS, PERSIST_ROUTES_DURATION_RANGE, PERSIST_ROUTES_ENABLE,
             PERSIST_ROUTES_STATE_ENABLING, ROUTE_SERVER_ID_PREFIX,
             ROUTE_SERVER_TAGGABLE_RESOURCE, TRANSITION_DELAY,
@@ -162,15 +162,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Valid values are from 1 to 4294967295"
         // (`CreateRouteServerRequest$AmazonSideAsn`). The member is a plain `Long` with no
-        // modelled `@range`, so this is the only place the published bounds are enforced.
-        let (asn_min, asn_max) = AMAZON_SIDE_ASN_RANGE;
-        let amazon_side_asn = input.amazon_side_asn;
-        if amazon_side_asn < asn_min || amazon_side_asn > asn_max {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{amazon_side_asn}' for amazonSideAsn. \
-                 It must be from {asn_min} to {asn_max}"
-            )));
-        }
+        // modelled `@range`, so the bound is enforced by hand — through the one reading of a
+        // route server ASN this crate has ([`crate::state::require_route_server_asn`]), so the
+        // Amazon side and the appliance's side cannot be refused in two different sentences.
+        let amazon_side_asn = require_route_server_asn(input.amazon_side_asn, "AmazonSideAsn")?;
 
         // "Indicates whether routes should be persisted after all BGP sessions are
         // terminated" (`CreateRouteServerRequest$PersistRoutes`). The modelled enum has

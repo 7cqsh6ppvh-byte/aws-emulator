@@ -173,6 +173,23 @@ pub fn export_task_id_is_well_formed(id: &str) -> bool {
         .any(|prefix| crate::state::prefixed_id_is_well_formed(prefix, id))
 }
 
+/// The kind of export task the id `export_task_id` names, as the modelled `ResourceType`
+/// enum spells it: `export-image-task` for an [`IMAGE_EXPORT_TASK_ID_PREFIX`] id,
+/// `export-instance-task` for an [`INSTANCE_EXPORT_TASK_ID_PREFIX`] one.
+///
+/// One id space carries both kinds — "the ID returned by the CreateInstanceExportTask and
+/// ExportImage operations" (`CancelExportTaskRequest$ExportTaskId`) — and the id's own prefix
+/// is what says which kind it belongs to, so a refusal that has to NAME the kind reads it
+/// here rather than guessing one. Asked only of an id [`export_task_id_is_well_formed`] has
+/// already admitted, so the instance kind is what remains once the image prefix is ruled out.
+pub fn export_task_resource_type(export_task_id: &str) -> &'static str {
+    if crate::state::prefixed_id_is_well_formed(IMAGE_EXPORT_TASK_ID_PREFIX, export_task_id) {
+        crate::state::EXPORT_IMAGE_TASK_TAGGABLE_RESOURCE
+    } else {
+        crate::state::RESOURCE_TYPE_EXPORT_INSTANCE_TASK
+    }
+}
+
 /// Refuse a request whose export task id is not one EC2 could have issued: HTTP 400
 /// `InvalidID` ([`crate::scaffolded::Scaffolded::invalid_id`]), answered BEFORE the id is
 /// looked up so a caller can tell "not an export task id" from "no such export task".
@@ -264,7 +281,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let Some(record) = store.export_image_tasks.get_mut(&input.export_task_id) else {
-            return Err(invalid_export_task_id_not_found(&input.export_task_id));
+            return Err(invalid_export_task_id_not_found(
+                export_task_resource_type(&input.export_task_id),
+                &input.export_task_id,
+            ));
         };
         // The same rule as above for the other kind of task: "Cancels an active export task",
         // so one already deleting, deleted or complete is refused with the status it is in.

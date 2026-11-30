@@ -194,7 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // task it creates.
         let _tags: Vec<Tag> = state::tags_from_specifications(
             input.tag_specifications.as_deref(),
-            RESOURCE_TYPE_EXPORT_INSTANCE_TASK,
+            state::RESOURCE_TYPE_EXPORT_INSTANCE_TASK,
             Self::NAME,
         )?;
 
@@ -227,11 +227,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME))
     }
 }
-
-/// The `ResourceType` a `TagSpecification` of this action may name: the export task it
-/// creates, as the `ResourceType` enum spells it
-/// (`smithy_query(query="shape",shape="ResourceType")`).
-const RESOURCE_TYPE_EXPORT_INSTANCE_TASK: &str = "export-instance-task";
 
 /// `InvalidParameter` (HTTP 400): a member of the request is one this operation cannot
 /// accept.
