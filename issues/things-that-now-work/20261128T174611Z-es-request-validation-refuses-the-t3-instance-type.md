@@ -75,3 +75,39 @@ Model evidence at this checkout: smithy_query(query="shape", shape="ESPartitionI
 5. Cause 3: POST /2015-01-01/es/domain with a DomainName violating ^[a-z][a-z0-9\-]+$ (e.g. "Bad_Name!") and ElasticsearchClusterConfig={"InstanceType":"t3.small.elasticsearch","InstanceCount":1}. Observe "2 validation errors detected" with an appended enum failure for 'elasticsearchClusterConfig.instanceType', instead of "1 validation error detected" naming only 'domainName'.
 6. Isolate the gate: re-issue steps 3-5 with InstanceType="m5.large.elasticsearch" — the enum failure disappears, which identifies ESPartitionInstanceType as the only cause.
 7. After fixing, re-replay ALL THREE steps: elasticsearch-service-domain-validation-and-instance-type-limits-errors#task#1 (must be 200 with a populated LimitsByRole — never exercised so far, since the 400 masked the handler), #task#2 and #task#3 (each must report exactly one validation error with AWS's wording).
+
+## Resolution
+
+All three causes are FIXED, and they had the single root cause the report names.
+
+The rule: an instance type is HARDWARE of one service, and the set a request may name on an
+API surface of that service is the service's published instance-type catalog as that surface
+spells it — so the 2015-01-01 surface's `ESPartitionInstanceType` (and `ESWarmPartitionInstanceType`)
+carries every type the catalog publishes for the Elasticsearch engine line, under this surface's
+`.elasticsearch` token, and the limits read answers from that same catalog. The checked-in slice
+was an older snapshot of it: 37 types the service offers on Elasticsearch releases were missing —
+the whole burstable current generation (`t3.*`), the Graviton families (`m6g`, `c6g`, `r6g`,
+`r6gd`, `t4g`), the largest fifth-generation sizes and the third UltraWarm size — so the boundary
+walk refused values the service accepts. They are now declared, which closes causes 2 and 3 as
+well: an aggregated refusal states one clause per member that actually fails, and an admitted
+instance type contributes none, so the version-label refusal and the domain-name refusal each
+report exactly one error again.
+
+Cause 1 also needed the operation itself: `DescribeElasticsearchInstanceTypeLimits` was a
+scaffolded 501, which the refusal had been masking. It now answers 200 with a `LimitsByRole` map
+read from the catalog BOTH surfaces of this service publish
+(`service-com-amazonaws-opensearch-amazonopensearchservice`'s `state::instance_type_limits`,
+reached through `crate::state::instance_type_limits`), so the two surfaces cannot report
+different limits for one instance type: one block per node role the type takes, the role's
+instance-count range, the storage the data role attaches, and the role's additional limit. A
+release that does not offer the type is refused with the modelled `InvalidTypeException`, and a
+`domainName` the account holds no domain under with the not-found refusal. The shared catalog's
+data-node ceiling is now the documented per-domain quota — 80 data nodes, and 10 on a burstable
+instance type — instead of one flat emulator figure.
+
+Held by `tests/all/instance_type_limits.rs` and `tests/all/instance_type_validation_aggregation.rs`
+in this crate, with `tests/all/cluster_instance_types.rs` extended to the families the surface now
+admits.
+
+One step of the fixture calls an operation of this crate that is still a scaffolded 501, so the
+replay reports the subset as not fully graded; no step diverges.

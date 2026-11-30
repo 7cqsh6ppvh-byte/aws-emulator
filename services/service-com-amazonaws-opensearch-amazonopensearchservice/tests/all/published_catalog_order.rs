@@ -334,13 +334,15 @@ async fn storage_limit_pairs_are_published_ceiling_before_floor() {
     // One row per instance size class, so the ordering is not one type's: the smallest
     // published size, a size the scale differentiates, the largest, and a
     // previous-generation family, which is the one that publishes the magnetic and
-    // provisioned-IOPS sub-types too.
-    for instance_type in [
-        "t3.nano.search",
-        "m5.large.search",
-        "m5.2xlarge.search",
-        "m5.24xlarge.search",
-        "m4.2xlarge.search",
+    // provisioned-IOPS sub-types too. Each row carries the data-node ceiling the service
+    // publishes for it: the documented per-domain data-node quota, which is stated
+    // separately for the burstable class the first row belongs to.
+    for (instance_type, ceiling) in [
+        ("t3.nano.search", 10),
+        ("m5.large.search", 80),
+        ("m5.2xlarge.search", 80),
+        ("m5.24xlarge.search", 80),
+        ("m4.2xlarge.search", 80),
     ] {
         let case = format!("{LIMITS_VERSION} {instance_type}");
         let map = limits_by_role(
@@ -357,7 +359,7 @@ async fn storage_limit_pairs_are_published_ceiling_before_floor() {
         );
         assert_eq!(
             counts["MaximumInstanceCount"].as_i64(),
-            Some(20),
+            Some(ceiling),
             "case {case}: expected the published data-node ceiling, got {counts:?}"
         );
 

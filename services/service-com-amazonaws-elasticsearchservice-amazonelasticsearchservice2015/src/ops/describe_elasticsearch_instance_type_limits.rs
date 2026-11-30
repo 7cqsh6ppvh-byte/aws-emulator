@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeElasticsearchInstanceTypeLimits
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeElasticsearchInstanceTypeLimits`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeElasticsearchInstanceTypeLimits::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! What this operation reports is PUBLISHED CONTENT about hardware: the limits the service
+//! publishes for one instance type, keyed by the node role an instance of it can take. The
+//! catalog behind it is shared with the 2021-01-01 OpenSearch surface of this same service
+//! and read through [`crate::state::instance_type_limits`], so the two surfaces cannot
+//! report different limits for the same instance type. Reporting them writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -168,18 +165,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeElasticsearchInstanceTypeLimits` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeElasticsearchInstanceTypeLimitsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state =
+            crate::state::service_state(&*self.engine).ok_or_else(crate::state::state_unavailable)?;
+
+        // "Version of Elasticsearch for which Limits are needed": the limits are published
+        // for the PAIRING of a release and an instance type, so a type that release does not
+        // run names a cluster the service never provisions and has no limits to report. The
+        // release is read apart by the shared catalog, which also owns the release scope of
+        // every published instance type. `ElasticsearchVersionString`'s pattern admits only
+        // the three forms the catalog reads, so a value reaching here always names a release.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeElasticsearchInstanceTypeLimits"))
+        // It is READ APART and not resolved against a release list, which is where this read
+        // differs from the 2021-01-01 surface's: the only release inventory THIS surface holds
+        // is its upgrade matrix (`crate::state::ENGINE_RELEASES`, the releases an upgrade can
+        // move a domain off and onto), and that is not a statement of the releases the limits
+        // catalog is published for — the catalog's own scopes reach back to releases the
+        // matrix no longer carries, so a published type offered only up to such a release
+        // would be refused for the release that offers it. The release scope of the instance
+        // type is therefore the half of the pairing this surface resolves.
+        if let Some(version) = crate::state::catalog_engine_version(&input.elasticsearch_version)
+        {
+            if let Some(refusal) = crate::state::unoffered_instance_type_refusal(
+                version,
+                Some(input.instance_type.as_str()),
+            ) {
+                return Err(
+                    DescribeElasticsearchInstanceTypeLimitsErrorModeled::InvalidTypeException(
+                        refusal,
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // "This should be present only if we are querying for Elasticsearch Limits for
+        // existing domain" — so a request that names a domain names an account resource that
+        // has to exist, while one that names none is answered from the published catalog
+        // alone. A domain is ONE resource published through two API versions, so a name this
+        // surface's own store holds nothing under is resolved in the OpenSearch surface's
+        // store before the call reports it missing. Reading either store leaves it as it was.
+        if let Some(domain_name) = input.domain_name.as_deref() {
+            let region = crate::state::request_region(&ctx.parts().headers);
+            let store = state.lock();
+            let held = store
+                .domains
+                .contains_key(&crate::state::domain_key(&region, domain_name));
+            // The other store is reached once this one is released, so no call holds two
+            // service stores at once, and it is reached through the read-only probe
+            // ([`crate::state::opensearch_surface::holds_domain`]): this operation reports
+            // published content, so it writes to neither store.
+            drop(store);
+            if !held
+                && !crate::state::opensearch_surface::holds_domain(
+                    &*self.engine,
+                    &region,
+                    domain_name,
+                )
+            {
+                // The resource named is not there, which this API answers with HTTP 404
+                // (`crate::scaffolded::RESOURCE_NOT_FOUND_STATUS`) and not with the
+                // `@httpError(409)` the model annotates on the shape.
+                return Err(crate::scaffolded::Scaffolded::not_found(
+                    DescribeElasticsearchInstanceTypeLimitsErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(format!("Domain not found: {domain_name}")),
+                        },
+                    ),
+                ));
+            }
+        }
+
+        Ok(DescribeElasticsearchInstanceTypeLimitsOutput {
+            limits_by_role: Some(crate::state::instance_type_limits(&input.instance_type)),
+        })
     }
 }

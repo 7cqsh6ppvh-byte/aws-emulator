@@ -11,8 +11,8 @@
 //!
 //! * the answer carries one entry per ROLE the named instance type can serve, over a
 //!   table spanning the families that serve one role, two roles, and the warm tier;
-//! * the instance-count range is the role's, and a role's range is the same whatever
-//!   the instance type;
+//! * the instance-count range is the role's, and the data role's ceiling is the one the
+//!   instance type publishes;
 //! * an instance type with attachable volumes publishes, under the DATA role alone,
 //!   one `ebs` storage type per volume sub-type THAT instance type attaches, each with
 //!   the same minimum size, a maximum that grows with the instance's size up to what the
@@ -300,22 +300,20 @@ async fn the_instance_count_range_is_the_roles_own() {
     let emulator = Emulator::new();
     let version = "OpenSearch_2.19";
 
-    // The suite's own expectation of each role's published range: a data tier is one
-    // node or more up to the published per-type ceiling, a master quorum is two to
+    // The suite's own expectation of the master and warm ranges: a master quorum is two to
     // five, and the warm tier is attached in a pair or more.
-    let expected: [(&str, (i64, i64)); 3] = [
-        ("data", (1, 20)),
-        ("master", (2, 5)),
-        ("ultra_warm", (2, 150)),
-    ];
+    let expected: [(&str, (i64, i64)); 2] = [("master", (2, 5)), ("ultra_warm", (2, 150))];
 
-    for instance_type in [
-        "m5.large.search",
-        "m5.24xlarge.search",
-        "t3.nano.search",
-        "r6g.12xlarge.search",
-        "or1.medium.search",
-        "ultrawarm1.xlarge.search",
+    // Each row carries the DATA range the service publishes for that instance type: one node
+    // or more, up to the documented per-domain data-node quota, which is stated separately
+    // for the burstable class the burstable row belongs to.
+    for (instance_type, data_range) in [
+        ("m5.large.search", (1, 80)),
+        ("m5.24xlarge.search", (1, 80)),
+        ("t3.nano.search", (1, 10)),
+        ("r6g.12xlarge.search", (1, 80)),
+        ("or1.medium.search", (1, 80)),
+        ("ultrawarm1.xlarge.search", (1, 80)),
     ] {
         let case = format!("{version} {instance_type}");
         let map = limits_by_role(
@@ -324,13 +322,15 @@ async fn the_instance_count_range_is_the_roles_own() {
         );
         for role in role_keys(&map) {
             let (minimum, maximum) = instance_counts(&map, &role, &case);
-            let (_, (expected_minimum, expected_maximum)) = expected
-                .iter()
-                .find(|(name, _)| *name == role)
-                .unwrap_or_else(|| panic!("case {case}: unexpected role {role}"));
+            let (expected_minimum, expected_maximum) =
+                match expected.iter().find(|(name, _)| *name == role) {
+                    Some((_, range)) => *range,
+                    None if role == "data" => data_range,
+                    None => panic!("case {case}: unexpected role {role}"),
+                };
             assert_eq!(
                 (minimum, maximum),
-                (*expected_minimum, *expected_maximum),
+                (expected_minimum, expected_maximum),
                 "case {case} role {role}: expected the role's published count range, got \
                  ({minimum}, {maximum})"
             );

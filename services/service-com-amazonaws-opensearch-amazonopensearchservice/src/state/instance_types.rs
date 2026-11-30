@@ -1306,22 +1306,41 @@ pub(super) const GP3_THROUGHPUT_RANGE_MIB: (i64, i64) = (125, 1_000);
 /// The fewest data nodes a domain runs: a single node is a whole domain.
 pub const MINIMUM_DATA_NODE_COUNT: i32 = 1;
 
-/// The most data nodes the limit catalog publishes for the data role — the
-/// `MaximumInstanceCount` `DescribeInstanceTypeLimits` reports under it.
+/// The most data nodes the limit catalog publishes for the data role of an instance type
+/// the service does not cap more narrowly — the `MaximumInstanceCount`
+/// `DescribeInstanceTypeLimits` reports under it.
 ///
-/// Like [`DOMAIN_QUOTA`] this is the emulator's OWN published figure rather than one the
-/// model carries, and it is ONE figure for every instance type: the service publishes a
-/// per-instance-type table, which is not part of the API and not in the model, so there
-/// is nothing to read a per-type ceiling from. What this fixes is that the data-node
-/// count is bounded and that the bound is above the master one and below the warm one.
-pub const MAXIMUM_DATA_NODE_COUNT: i32 = 20;
+/// It is the service's documented per-domain data-node quota: a domain runs up to eighty
+/// data nodes, and a caller that needs more asks for a quota increase rather than reading a
+/// larger figure here.
+pub const MAXIMUM_DATA_NODE_COUNT: i32 = 80;
+
+/// The same ceiling on a BURSTABLE instance type ([`BURSTABLE_FAMILIES`]), which the quota
+/// caps far lower: a burstable node bursts from a credit balance rather than holding a
+/// steady share of a host, and the documented quota states ten data nodes for that class
+/// where it states eighty for every other.
+pub const MAXIMUM_BURSTABLE_DATA_NODE_COUNT: i32 = 10;
+
+/// The most data nodes `instance_type` publishes for its data role: the burstable class's
+/// own ceiling for a burstable type and the per-domain quota for every other.
+///
+/// This is the ONE reading of that ceiling, so the figure the catalog publishes and the
+/// figure any gate holds a cluster to cannot drift apart.
+pub fn maximum_data_node_count(instance_type: &str) -> i32 {
+    let family = instance_family(instance_type).unwrap_or(instance_type);
+    if BURSTABLE_FAMILIES.contains(&family) {
+        MAXIMUM_BURSTABLE_DATA_NODE_COUNT
+    } else {
+        MAXIMUM_DATA_NODE_COUNT
+    }
+}
 
 /// The dedicated-master count a domain runs: a master quorum needs more than one node,
 /// and an odd count above five buys nothing, so five is the top.
 pub const MASTER_NODE_COUNT_RANGE: ::std::ops::RangeInclusive<i32> = 2..=5;
 
 /// The UltraWarm node count a domain runs: the warm tier is attached in a pair or more,
-/// and like [`MAXIMUM_DATA_NODE_COUNT`] its top is the emulator's own bound.
+/// and its top is the emulator's own bound.
 pub const WARM_NODE_COUNT_RANGE: ::std::ops::RangeInclusive<i32> = 2..=150;
 
 /// How many data nodes a domain runs before a dedicated master node is needed to govern
@@ -1593,7 +1612,7 @@ pub(super) fn role_limits(instance_type: &str, role: &str) -> Limits {
         ),
         _ => (
             MINIMUM_DATA_NODE_COUNT,
-            MAXIMUM_DATA_NODE_COUNT,
+            maximum_data_node_count(instance_type),
             vec![additional_limit(
                 LIMIT_DATA_NODES_WITHOUT_MASTER,
                 DATA_NODES_WITHOUT_MASTER,

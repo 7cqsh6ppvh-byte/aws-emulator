@@ -126,6 +126,30 @@ pub fn domain_config<Eng: Send + Sync + 'static>(
     })
 }
 
+/// Whether the OpenSearch surface holds a domain named `domain_name` in `region` — the
+/// read-only probe, for a call that only has to know whether the resource EXISTS.
+///
+/// It settles nothing, where every projection above materialises the configuration change the
+/// clock already owed the record: a caller asking whether a name resolves is not asking for
+/// the record, so an operation that reports published content about something else (the
+/// instance-type limits of a named domain's type) stays free of any write path. A domain
+/// belongs to ONE Region, so a record held under this name in another Region resolves nothing
+/// here, exactly as in [`resolved`].
+pub fn holds_domain<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    domain_name: &str,
+) -> bool {
+    let Some(state) = opensearch::service_state(engine) else {
+        return false;
+    };
+    let store = state.lock();
+    store
+        .domains
+        .get(domain_name)
+        .is_some_and(|domain| domain.region == region)
+}
+
 /// The engine release one of those domains runs, as THIS surface spells it
 /// ([`legacy_version`]) — `ElasticsearchVersion` here, `EngineVersion` on the other surface
 /// — which is the source version its upgrade paths are computed from.

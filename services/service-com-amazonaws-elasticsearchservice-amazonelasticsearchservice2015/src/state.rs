@@ -65,6 +65,12 @@ pub use domain_upgrade::*;
 /// well as in this store.
 pub mod opensearch_surface;
 
+/// The instance-type catalog both API surfaces of this service publish — which releases
+/// offer a type, which node roles it serves and what each role can be scaled to — read
+/// through this surface's own spelling of a type.
+mod instance_type_limits;
+pub use instance_type_limits::*;
+
 /// The region an ARN or endpoint uses when the request carries no SigV4
 /// credential scope to read one from.
 pub const DEFAULT_REGION: &str = "us-east-1";
