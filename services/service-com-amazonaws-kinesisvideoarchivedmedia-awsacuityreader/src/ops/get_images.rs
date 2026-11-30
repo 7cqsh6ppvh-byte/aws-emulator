@@ -168,8 +168,8 @@ use super::types::*;
 use crate::service::archived_container::archived_picture::{picture_at, PictureBudget};
 use crate::state::{
     date_time_millis, epoch_millis, fragment_covers_instant, service_state, CursorScope,
-    FragmentCursor, StoredFragment, StreamLookupError, TimestampOrigin, NO_DATA_RETENTION_MESSAGE,
-    TIMESTAMP_RANGE_ORDER_MESSAGE,
+    FragmentCursor, StoredFragment, StreamLookupError, TimestampOrigin,
+    MIN_SAMPLING_INTERVAL_MILLIS, NO_DATA_RETENTION_MESSAGE, TIMESTAMP_RANGE_ORDER_MESSAGE,
 };
 use std::io::Cursor;
 
@@ -183,11 +183,6 @@ const SCOPE: CursorScope = CursorScope::ImagePage;
 /// documented as "If the time range between StartTimestamp and EndTimestamp is more
 /// than 300 seconds above StartTimestamp, you will receive an IllegalArgumentException."
 const MAX_WINDOW_MILLIS: i64 = 300_000;
-
-/// The smallest sampling interval a request may name, in milliseconds:
-/// `SamplingInterval` is documented as "The minimum value that can be provided is 200
-/// ms (5 images per second)."
-const MIN_SAMPLING_INTERVAL_MILLIS: i64 = 200;
 
 /// How many images one response carries at most: `MaxResults` is documented as "The
 /// default limit is 25 images per API response. Providing a MaxResults greater than
@@ -544,15 +539,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => (0, requested_interval),
                 Some(token) => {
                     // The interval a token carries shapes the instant list this page is
-                    // cut from, so it is held to the same documented floor a request's
-                    // own is: a token naming an interval no sampling could have used is
-                    // not one this service minted.
-                    let minted = FragmentCursor::decode(token, SCOPE).filter(|cursor| {
-                        cursor
-                            .interval_millis
-                            .is_none_or(|millis| millis >= MIN_SAMPLING_INTERVAL_MILLIS)
-                    });
-                    let Some(cursor) = minted else {
+                    // cut from, so a token is this operation's only when it carries one
+                    // this operation's cursors are minted with: the decode holds every
+                    // token to the shape its own scope mints, the documented sampling
+                    // floor included.
+                    let Some(cursor) = FragmentCursor::decode(token, SCOPE) else {
                         return Err(invalid(
                             "NextToken is not a valid pagination token".to_string(),
                         ));

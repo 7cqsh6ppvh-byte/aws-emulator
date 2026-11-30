@@ -278,8 +278,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Where this page starts, and what it selects on: the token when the
         // request continues a previous page, else the request's own selector. The
         // token must be one THIS operation minted — a token of another
-        // paginated operation's result set indexes into a differently computed
-        // set and is no pagination token here — and a continuation that
+        // paginated operation's result set, or one carrying a member no cursor
+        // of a listing is minted with, indexes into a differently computed set
+        // and is no pagination token here — and a continuation that
         // re-states the selector must re-state the one the token was issued
         // for: another stream or range names another listing than the token's
         // offset indexes into.

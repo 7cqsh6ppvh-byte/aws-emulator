@@ -1431,6 +1431,16 @@ pub enum StreamLookupError {
     NotFound(String),
 }
 
+/// The smallest sampling interval, in milliseconds, the instants an image page pages
+/// over can have been sampled at: `SamplingInterval` is documented as "The minimum
+/// value that can be provided is 200 ms (5 images per second)."
+///
+/// It lives beside the cursor because it bounds BOTH the request member and the
+/// interval a cursor carries: a page's instants are sampled at an interval the
+/// request had to be admitted with, so a token naming a smaller one names instants
+/// no sampling of this service ever produced.
+pub const MIN_SAMPLING_INTERVAL_MILLIS: i64 = 200;
+
 /// WHICH operation's result set a [`FragmentCursor`] indexes into.
 ///
 /// Each paginated operation documents its `NextToken` as its OWN output's
@@ -1468,6 +1478,26 @@ impl CursorScope {
             "fragments" => Some(Self::FragmentListing),
             "images" => Some(Self::ImagePage),
             _ => None,
+        }
+    }
+
+    /// Whether `interval_millis` is one a cursor of this scope is ever minted
+    /// with.
+    ///
+    /// A token is a pagination token of this service only if every member it
+    /// carries is one a cursor of the scope it names was minted with: a fragment
+    /// listing's results are the archive's own, so no sampling interval shapes
+    /// the set its offset indexes into, while an image page's instants are
+    /// sampled at an interval the request had to be admitted with — never one
+    /// below [`MIN_SAMPLING_INTERVAL_MILLIS`]. A token outside the shape its own
+    /// scope mints indexes into no result set this service ever paged.
+    #[must_use]
+    pub fn mints_interval(self, interval_millis: Option<i64>) -> bool {
+        match self {
+            Self::FragmentListing => interval_millis.is_none(),
+            Self::ImagePage => {
+                interval_millis.is_none_or(|millis| millis >= MIN_SAMPLING_INTERVAL_MILLIS)
+            }
         }
     }
 }
@@ -1541,12 +1571,27 @@ impl FragmentCursor {
     /// A cursor that comes back therefore always carries `scope`: the caller has
     /// no second check to make, and the field is what a page's next cursor is
     /// minted under.
+    ///
+    /// The MEMBERS a token carries are part of what makes it this cursor too:
+    /// each scope's cursors are minted over one shape, so a token carrying a
+    /// member that scope never mints ([`CursorScope::mints_interval`]) is no
+    /// pagination token of the caller's operation either, whatever stream and
+    /// window it names.
     #[must_use]
     pub fn decode(token: &str, scope: CursorScope) -> Option<Self> {
         let raw = ::aws_smithy_types::base64::decode(token).ok()?;
         let json: ::serde_json::Value = ::serde_json::from_slice(&raw).ok()?;
         let minted_for = CursorScope::parse(json.get("p")?.as_str()?)?;
         if minted_for != scope {
+            return None;
+        }
+        let interval_millis = match json.get("v") {
+            None => None,
+            // A token carrying the member but no number for it is not one
+            // this service minted.
+            Some(value) => Some(value.as_i64()?),
+        };
+        if !minted_for.mints_interval(interval_millis) {
             return None;
         }
         Some(Self {
@@ -1556,12 +1601,7 @@ impl FragmentCursor {
             start_millis: json.get("f")?.as_i64()?,
             end_millis: json.get("t")?.as_i64()?,
             offset: usize::try_from(json.get("i")?.as_u64()?).ok()?,
-            interval_millis: match json.get("v") {
-                None => None,
-                // A token carrying the member but no number for it is not one
-                // this service minted.
-                Some(value) => Some(value.as_i64()?),
-            },
+            interval_millis,
         })
     }
 }

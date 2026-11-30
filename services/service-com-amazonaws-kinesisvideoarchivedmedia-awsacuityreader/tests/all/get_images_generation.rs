@@ -2105,6 +2105,255 @@ async fn a_next_token_is_a_cursor_of_the_operation_that_minted_it() {
     }
 }
 
+/// One row of [`a_next_token_carries_only_the_members_its_own_scope_mints`]: the case,
+/// the operation the token is presented to, the scope the token names, the sampling
+/// interval it carries, the offset it points at, and the answer it must be given.
+type ShapedTokenRow = (
+    &'static str,
+    &'static str,
+    CursorScope,
+    Option<i64>,
+    usize,
+    Continuation,
+);
+
+/// RULE: a `NextToken` is this service's cursor only when EVERY member it carries is
+/// one a cursor of the scope it names is minted with — each paginated operation's token
+/// is documented as its own output's, and AWS hands back "the encrypted token that was
+/// used in the request", so a token whose members no mint of that operation produces
+/// indexes into no result set the service ever paged and is refused HTTP 400
+/// `InvalidArgumentException`. Here the member that shape turns on is the sampling
+/// interval: a fragment listing pages the archive's own fragments, so no sampling
+/// interval shapes its set at all, while an image page's instants are sampled at an
+/// interval the request had to be admitted with — never one below the documented floor
+/// (`GetImagesInput$SamplingInterval`: "The minimum value that can be provided is 200 ms
+/// (5 images per second)", [`MIN_SAMPLING_INTERVAL`]). A token shaped as its own scope
+/// mints it is honoured, and resumes the set that scope names: matching fragments for a
+/// listing, sampled instants for an image page.
+///
+/// The rows differ along which operation is presented the token, which scope the token
+/// names, and the interval it carries — none, the published floor, one millisecond under
+/// it, a zero, a negative, and a wider interval a real query could name.
+#[tokio::test]
+async fn a_next_token_carries_only_the_members_its_own_scope_mints() {
+    let harness = harness();
+    // The image window: two seconds over the first seeded fragment, which plays across
+    // all of it, so every instant in it is backed by archived media.
+    let images_from = producer_secs(0);
+    let images_to = images_from + 2;
+    // The listing window: every seeded fragment of the same stream.
+    let list_from = producer_secs(0);
+    let list_to = producer_secs(SEEDED_FRAGMENTS - 1) + 1;
+    let seeded_fragment = |index: u64| (FRAGMENT_BASE + index).to_string();
+    // A wider interval than the floor, which a query may name as freely as the floor.
+    let wide_interval = 1_000i64;
+
+    // A token of `scope`'s result set over this stream and the window `scope` is paged
+    // over, carrying `sampled` as its interval and pointing `offset` results in.
+    let token = |scope: CursorScope, sampled: Option<i64>, offset: usize| {
+        let (from_secs, to_secs) = match scope {
+            CursorScope::FragmentListing => (list_from, list_to),
+            CursorScope::ImagePage => (images_from, images_to),
+        };
+        FragmentCursor {
+            scope,
+            stream_name: IMAGES_STREAM.to_string(),
+            origin: TimestampOrigin::Producer,
+            start_millis: from_secs * 1000,
+            end_millis: to_secs * 1000,
+            offset,
+            interval_millis: sampled,
+        }
+        .encode()
+    };
+
+    // (case, the operation the token is presented to, the token's scope, the interval it
+    //  carries, the offset it points at, the answer)
+    let rows: Vec<ShapedTokenRow> = vec![
+        (
+            "a listing cursor as a listing mints it: no sampling interval at all",
+            "/listFragments",
+            CursorScope::FragmentListing,
+            None,
+            1,
+            Continuation::Resumes(seeded_fragment(1)),
+        ),
+        (
+            "a listing cursor carrying the sampling floor, which no listing mints",
+            "/listFragments",
+            CursorScope::FragmentListing,
+            Some(MIN_SAMPLING_INTERVAL),
+            1,
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "a listing cursor carrying a wider sampling interval",
+            "/listFragments",
+            CursorScope::FragmentListing,
+            Some(wide_interval),
+            1,
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "a listing cursor carrying an interval under the sampling floor",
+            "/listFragments",
+            CursorScope::FragmentListing,
+            Some(MIN_SAMPLING_INTERVAL - 1),
+            1,
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "a listing cursor carrying a zero sampling interval",
+            "/listFragments",
+            CursorScope::FragmentListing,
+            Some(0),
+            1,
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "an image-page cursor naming no interval, on the listing",
+            "/listFragments",
+            CursorScope::ImagePage,
+            None,
+            1,
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "an image-page cursor carrying its interval, on the listing",
+            "/listFragments",
+            CursorScope::ImagePage,
+            Some(wide_interval),
+            1,
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "an image-page cursor as a sampled query mints it",
+            "/getImages",
+            CursorScope::ImagePage,
+            Some(wide_interval),
+            1,
+            Continuation::Resumes((images_from * 1000 + wide_interval).to_string()),
+        ),
+        (
+            "an image-page cursor sampled at the published floor",
+            "/getImages",
+            CursorScope::ImagePage,
+            Some(MIN_SAMPLING_INTERVAL),
+            1,
+            Continuation::Resumes((images_from * 1000 + MIN_SAMPLING_INTERVAL).to_string()),
+        ),
+        (
+            "an image-page cursor of a query that named no interval",
+            "/getImages",
+            CursorScope::ImagePage,
+            None,
+            0,
+            Continuation::Resumes((images_from * 1000).to_string()),
+        ),
+        (
+            "an image-page cursor one millisecond under the published floor",
+            "/getImages",
+            CursorScope::ImagePage,
+            Some(MIN_SAMPLING_INTERVAL - 1),
+            1,
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "an image-page cursor sampled at no interval at all",
+            "/getImages",
+            CursorScope::ImagePage,
+            Some(0),
+            1,
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "an image-page cursor sampled backwards",
+            "/getImages",
+            CursorScope::ImagePage,
+            Some(-wide_interval),
+            1,
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "a listing cursor on the image page",
+            "/getImages",
+            CursorScope::FragmentListing,
+            None,
+            1,
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+        (
+            "a listing cursor carrying the image page's own interval, on the image page",
+            "/getImages",
+            CursorScope::FragmentListing,
+            Some(wide_interval),
+            1,
+            Continuation::Rejected(NOT_A_TOKEN),
+        ),
+    ];
+
+    for (case, path, scope, sampled, offset, answer) in rows {
+        // The continuation names the stream and the token and nothing else: the token
+        // carries the selector, the window and — for an image page — the interval its
+        // own set was computed at.
+        let body = if path == "/listFragments" {
+            serde_json::json!({
+                "StreamName": IMAGES_STREAM,
+                "MaxResults": 1,
+                "NextToken": token(scope, sampled, offset),
+            })
+        } else {
+            with(
+                &request(
+                    IMAGES_STREAM,
+                    "PRODUCER_TIMESTAMP",
+                    images_from,
+                    images_to,
+                    "JPEG",
+                ),
+                serde_json::json!({
+                    "NextToken": token(scope, sampled, offset),
+                    "MaxResults": 1,
+                }),
+            )
+        };
+        let response = harness.post(path, &body).await;
+        let status = match answer {
+            Continuation::Resumes(_) => 200,
+            Continuation::Rejected(_) => 400,
+        };
+        assert_eq!(
+            response.status().as_u16(),
+            status,
+            "case {case:?}: expected HTTP {status}, got {} with body {:?}",
+            response.status(),
+            String::from_utf8_lossy(response.body())
+        );
+        match answer {
+            // Served from the set its own scope names, resumed at the token's offset.
+            Continuation::Resumes(expected) => {
+                let resumed = resumed_at(path, &response);
+                assert_eq!(
+                    resumed,
+                    Some(expected.clone()),
+                    "case {case:?}: expected the page to resume at {expected:?}, got {resumed:?}"
+                );
+            }
+            Continuation::Rejected(sentence) => {
+                let (code, message) = reported(&response);
+                assert_eq!(
+                    code, INVALID_ARGUMENT,
+                    "case {case:?}: expected {INVALID_ARGUMENT}, got {code:?}"
+                );
+                assert_eq!(
+                    message, sentence,
+                    "case {case:?}: expected {sentence:?}, got {message:?}"
+                );
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The archive as this service really holds it: Matroska fragments of coded video.
 // ---------------------------------------------------------------------------
