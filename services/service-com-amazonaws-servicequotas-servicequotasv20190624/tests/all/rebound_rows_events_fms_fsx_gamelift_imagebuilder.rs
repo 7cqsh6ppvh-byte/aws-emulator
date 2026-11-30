@@ -112,7 +112,7 @@ const BOUND: &[Bound] = &[
         period: Some((1, "SECOND")),
     },
     // events — a version 2 RESOURCE plane metered by that plane's resource count over the
-    // window those counts are published on, and a row whose own sentence no source states.
+    // window those counts are published on, with the sentence the recording words it with.
     Bound {
         service_code: "events",
         quota_code: "L-D082A4F6",
@@ -120,7 +120,7 @@ const BOUND: &[Bound] = &[
         value: 200.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some("The maximum number of Event Sources owned by this account per Region."),
         period: Some((5, "MINUTE")),
     },
     // fms — a per-policy count published as NOT adjustable at a limit of 2, under a code

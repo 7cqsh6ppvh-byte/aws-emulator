@@ -1030,7 +1030,10 @@ const CITED_AWS_QUOTA_CODES: &[(&str, &str)] = &[
     ("kms", "L-0E66C9C0"),
     ("kms", "L-171660E4"),
     ("kms", "L-275D92F3"),
+    ("kms", "L-515A0541"),
     ("kms", "L-8A08DAEA"),
+    ("kms", "L-E4FBCA5E"),
+    ("kms", "L-FB1A2EEA"),
     ("kms", "L-FB6513A2"),
     ("lambda", "L-14320ECE"),
     ("lambda", "L-25EEC0A4"),
@@ -1410,12 +1413,7 @@ const CITED_SERVICE_QUOTA_CODES: &[(&str, &str)] =
 /// The service codes AWS's inventory lists for which this catalog carries no display
 /// name it can cite, and which therefore report their code (see the tail of
 /// `src/state.rs::SEED_SERVICE_CATALOG`). Every OTHER code reports a display name.
-const CODES_WITHOUT_A_CITED_DISPLAY_NAME: &[&str] = &[
-    "s3files",
-    "securityagent",
-    "supportauthz",
-    "ts",
-];
+const CODES_WITHOUT_A_CITED_DISPLAY_NAME: &[&str] = &["securityagent", "supportauthz", "ts"];
 
 /// Whether `code` has the shape of a code AWS MINTS: `L-` and eight upper-case hex
 /// characters, the form every `QuotaCode` in AWS's published catalog has.

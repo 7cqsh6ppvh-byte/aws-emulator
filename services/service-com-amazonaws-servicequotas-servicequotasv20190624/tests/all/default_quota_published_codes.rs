@@ -312,8 +312,11 @@ async fn a_kms_request_rate_is_published_as_its_whole_class_is() {
         );
     }
 
-    // The rate rows differ in the operation they throttle and in their value, so the
-    // class is asserted over more than one shape of row.
+    // The rate rows differ in the operation they throttle and span several published
+    // values, so the class is asserted over more than one shape of row. AWS publishes two
+    // pairs of these rates at the SAME requests per second, so one distinct value per row
+    // is not a property of the catalog; the operation each throttles IS unique, which the
+    // name check below holds.
     let rate_codes: BTreeSet<&str> = rates.iter().map(|rate| rate.quota_code).collect();
     let rate_rows: Vec<&serde_json::Value> = listed
         .iter()
@@ -330,12 +333,16 @@ async fn a_kms_request_rate_is_published_as_its_whole_class_is() {
     );
     let values: BTreeSet<String> = rate_rows
         .iter()
-        .map(|quota| quota["Value"].to_string())
+        .filter_map(|quota| quota["Value"].as_f64())
+        .map(|value| value.to_string())
         .collect();
     assert_eq!(
-        values.len(),
-        rates.len(),
-        "case kms: the rows must span more than one published value, got {values:?}"
+        values,
+        crate::kms_published_default_rows::PUBLISHED_RATES_PER_SECOND
+            .iter()
+            .map(|rate| rate.to_string())
+            .collect(),
+        "case kms: the served rows must span every published rate, got {values:?}"
     );
     let names: BTreeSet<&str> = rate_rows
         .iter()

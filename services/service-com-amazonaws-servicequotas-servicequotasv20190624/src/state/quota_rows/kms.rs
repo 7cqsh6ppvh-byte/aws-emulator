@@ -49,14 +49,9 @@ pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
     vec![
         // The on-demand rotations one customer managed key may be given. KMS publishes
         // it as a COUNT (no window, no usage metric) and as NOT adjustable, as the
-        // recorded listing of this service states for this code.
-        //
-        // SOURCE for the VALUE: the on-demand rotation limit the KMS Developer Guide
-        // publishes for a customer managed key — ten rotations of one key's material.
-        // The recorded listing's entry for this code is reported with its value
-        // truncated, so the Guide is what the number is taken from rather than that
-        // recording.
-        quota("On-demand rotations per CMK", 10.0)
+        // recorded listing of this service states for this code, at the limit that
+        // listing publishes under it.
+        quota("On-demand rotations per CMK", 25.0)
             .code("L-0E66C9C0")
             .fixed()
             .describe(
@@ -68,6 +63,13 @@ pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
         kms_request_rate("ListKeyRotations", 100.0).code("L-171660E4"),
         kms_request_rate("ListKeys", 500.0).code("L-8A08DAEA"),
         kms_request_rate("ListResourceTags", 2000.0).code("L-FB6513A2"),
+        kms_request_rate("GetParametersForImport", 1.0).code("L-515A0541"),
+        kms_request_rate("GetPublicKey", 2000.0).code("L-E4FBCA5E"),
+        // The recording states this code's throttled operation but not its value. SOURCE
+        // for the 5: the "Request quotas for each AWS KMS API operation" table of the KMS
+        // Developer Guide's "Quotas" chapter, whose row for `RotateKeyOnDemand` publishes
+        // 5 requests per second.
+        kms_request_rate("RotateKeyOnDemand", 5.0).code("L-FB1A2EEA"),
         // The recording states this code's name but not its value. SOURCE for the 5: the
         // "Request quotas for each AWS KMS API operation" table of the KMS Developer
         // Guide's "Quotas" chapter, whose row for `UpdateCustomKeyStore` — like every

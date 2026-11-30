@@ -4451,9 +4451,12 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("payment-cryptography", "AWS Payment Cryptography"),
     (
         "pca-connector-ad",
-        "AWS Private CA Connector for Active Directory",
+        "Private CA Connector for Active Directory",
     ),
-    ("pca-connector-scep", "AWS Private CA Connector for SCEP"),
+    (
+        "pca-connector-scep",
+        "Private CA Connector for Simple Certificate Enrollment Protocol",
+    ),
     ("pcs", "AWS Parallel Computing Service"),
     ("personalize", "Amazon Personalize"),
     ("pinpoint", "Amazon Pinpoint"),
@@ -4485,25 +4488,25 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("route53", "Amazon Route 53"),
     (
         "route53-recovery-control-config",
-        "Amazon Route 53 Application Recovery Controller",
+        "Amazon Route 53 Recovery Control Configuration",
     ),
     (
         "route53-recovery-readiness",
-        "Amazon Route 53 Application Recovery Controller Readiness",
+        "Amazon Route 53 Recovery Readiness",
     ),
     ("route53domains", "Amazon Route 53 Domains"),
-    ("route53profiles", "Amazon Route 53 Profiles"),
+    ("route53profiles", "Route 53 Profiles"),
     // Service Quotas reports this code under the service's name WITHOUT the `Amazon`
     // prefix, which is the `ServiceName` the recorded default-quota listing of the code
     // carries on every one of its rows.
     ("route53resolver", "Route 53 Resolver"),
-    ("rtbfabric", "AWS RTB Fabric"),
+    ("rtbfabric", "RTB Fabric"),
     ("rum", "Amazon CloudWatch RUM"),
     ("s3", "Amazon Simple Storage Service (Amazon S3)"),
-    ("s3-outposts", "Amazon S3 on Outposts"),
-    ("sagemaker", "Amazon SageMaker AI"),
+    ("s3-outposts", "AWS S3 Outposts"),
+    ("sagemaker", "Amazon SageMaker"),
     ("scheduler", "Amazon EventBridge Scheduler"),
-    ("schemas", "Amazon EventBridge Schemas"),
+    ("schemas", "Amazon EventBridge Schema Registry"),
     ("scn", "AWS Supply Chain"),
     ("sdb", "Amazon SimpleDB"),
     ("secretsmanager", "AWS Secrets Manager"),
@@ -4593,6 +4596,9 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // name.
     ("airflow-serverless", "Amazon MWAA Serverless (airflow-serverless)"),
     ("aws-mcp", "AWS MCP"),
+    // The display name the recorded `ListServices` inventory reports for this code, which
+    // is the product name alone.
+    ("s3files", "Amazon S3 Files"),
     // The display name the inventory reports for this code is another service's code
     // rather than a product name. It is still the `ServiceName` of this code, so it
     // is published as reported rather than tidied into a product name.
@@ -4602,7 +4608,6 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // code is reported as the name rather than inventing one: `ServiceCode` — the
     // member every other operation keys on, and the one the model constrains — stays
     // exactly AWS's, and nothing downstream reads `ServiceName`.
-    ("s3files", "s3files"),
     ("securityagent", "securityagent"),
     ("supportauthz", "supportauthz"),
     ("ts", "ts"),

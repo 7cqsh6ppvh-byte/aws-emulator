@@ -13,7 +13,7 @@
 //!
 //! The rows below span what the rule generalises over: the two KINDS of quota KMS
 //! publishes (a counted resource plane with no window and no usage metric, and the
-//! per-operation REQUEST RATE with both), published rates from 5 to 2000 requests per
+//! per-operation REQUEST RATE with both), published rates from 1 to 2000 requests per
 //! second, adjustable rows and a row AWS publishes as fixed, and three operations whose
 //! names share the `List` prefix so a row cannot be matched by its name alone. Two of
 //! them (`ListKeys`, `UpdateCustomKeyStore`) are rows no issue reported missing, so the
@@ -61,17 +61,53 @@ pub(crate) struct PublishedRow {
     pub(crate) description: &'static str,
 }
 
+/// The requests per second AWS publishes the KMS rate quotas of [`KMS_ROWS`] at, as a SET:
+/// two pairs of those rows share a value, so this is what the table spans rather than one
+/// value per row.
+///
+/// `pub(crate)` so the suite that asserts the same class over the served listing
+/// (`default_quota_published_codes.rs`) pins the same set instead of keeping a copy.
+pub(crate) const PUBLISHED_RATES_PER_SECOND: &[f64] = &[1.0, 5.0, 100.0, 500.0, 2000.0];
+
 /// The quotas this catalog publishes for [`KMS`], each under the `QuotaCode` AWS
 /// publishes it as.
 pub(crate) const KMS_ROWS: &[PublishedRow] = &[
     PublishedRow {
         quota_code: "L-0E66C9C0",
         quota_name: "On-demand rotations per CMK",
-        value: 10.0,
+        value: 25.0,
         adjustable: false,
         throttled_api: None,
         description: "The maximum number of on-demand rotations permitted for each customer \
                       managed key. This quota does not apply to AWS managed keys.",
+    },
+    PublishedRow {
+        quota_code: "L-515A0541",
+        quota_name: "GetParametersForImport request rate",
+        value: 1.0,
+        adjustable: true,
+        throttled_api: Some("GetParametersForImport"),
+        description: "Maximum GetParametersForImport requests per second. When you reach this \
+                      quota, KMS rejects requests for this operation for the remainder of the \
+                      interval.",
+    },
+    PublishedRow {
+        quota_code: "L-E4FBCA5E",
+        quota_name: "GetPublicKey request rate",
+        value: 2000.0,
+        adjustable: true,
+        throttled_api: Some("GetPublicKey"),
+        description: "Maximum GetPublicKey requests per second. When you reach this quota, KMS \
+                      rejects requests for this operation for the remainder of the interval.",
+    },
+    PublishedRow {
+        quota_code: "L-FB1A2EEA",
+        quota_name: "RotateKeyOnDemand request rate",
+        value: 5.0,
+        adjustable: true,
+        throttled_api: Some("RotateKeyOnDemand"),
+        description: "Maximum RotateKeyOnDemand requests per second. When you reach this quota, \
+                      KMS rejects requests for this operation for the remainder of the interval.",
     },
     PublishedRow {
         quota_code: "L-171660E4",
@@ -193,17 +229,31 @@ async fn the_default_listing_publishes_every_row_of_the_kms_catalog() {
     );
 
     // A guard on the TABLE above, not on the emulator: the rows must span both kinds of
-    // row and more than one published rate, so the assertions over them are not one shape
-    // of row repeated. It fails only if a later edit narrows the table.
+    // row and every published rate this catalog carries, so the assertions over them are
+    // not one shape of row repeated. AWS publishes two pairs of these rates at the SAME
+    // requests per second (`ListResourceTags` and `GetPublicKey` at 2000,
+    // `RotateKeyOnDemand` and `UpdateCustomKeyStore` at 5), so one distinct value per row
+    // is not a property of the published catalog; the set of published rates IS, and it is
+    // pinned exactly so narrowing the table fails here.
     let rates: Vec<&PublishedRow> = KMS_ROWS
         .iter()
         .filter(|row| row.throttled_api.is_some())
         .collect();
     let values: BTreeSet<String> = rates.iter().map(|row| row.value.to_string()).collect();
+    assert_eq!(
+        values,
+        PUBLISHED_RATES_PER_SECOND
+            .iter()
+            .map(|rate| rate.to_string())
+            .collect(),
+        "case {KMS}: the table must span every published rate, got {} rate rows of {}",
+        rates.len(),
+        KMS_ROWS.len()
+    );
     assert!(
-        rates.len() > 1 && values.len() == rates.len() && rates.len() < KMS_ROWS.len(),
+        rates.len() > values.len() && rates.len() < KMS_ROWS.len(),
         "case {KMS}: the table must span the rate class and the counted class, got {} rate rows \
-         of {} with the values {values:?}",
+         of {}",
         rates.len(),
         KMS_ROWS.len()
     );

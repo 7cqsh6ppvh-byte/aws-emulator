@@ -106,7 +106,10 @@ const ROWS: &[Row] = &[
         value: 1000.0,
         unit: "None",
         adjustable: false,
-        description: None,
+        description: Some(
+            "The maximum number of VPCs that a single Firewall Manager Network Firewall \
+             policy can automatically remediate.",
+        ),
         period: None,
         metric: None,
     },
@@ -173,7 +176,9 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of locations allowed (in any status) in a fleet per region.",
+        ),
         period: None,
         metric: None,
     },
@@ -265,7 +270,7 @@ const ROWS: &[Row] = &[
         service_code: "imagebuilder",
         quota_code: "L-69312229",
         quota_name: "Concurrent AMI copies per distribution configuration",
-        value: 1000.0,
+        value: 50.0,
         unit: "None",
         adjustable: true,
         description: Some(
