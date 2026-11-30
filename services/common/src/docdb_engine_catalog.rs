@@ -447,8 +447,8 @@ const R5_SIZES: &[&str] = &[
     "large", "xlarge", "2xlarge", "4xlarge", "8xlarge", "12xlarge", "16xlarge", "24xlarge",
 ];
 
-/// The sizes the Graviton memory-optimised families (`r6g`, `r7g`) are published in for this
-/// engine: those lines stop at `16xlarge`.
+/// The sizes the Graviton memory-optimised families (`r6g`, `r6gd`, `r7g`) are published in
+/// for this engine: those lines stop at `16xlarge`.
 const GRAVITON_SIZES: &[&str] = &[
     "large", "xlarge", "2xlarge", "4xlarge", "8xlarge", "12xlarge", "16xlarge",
 ];
@@ -465,7 +465,9 @@ const BURSTABLE_SIZES: &[&str] = &["medium"];
 /// family-by-size matrix a `DBInstanceClass` (`db.<family>.<size>`,
 /// `CreateDBInstanceMessage$DBInstanceClass`: "for example, `db.r5.large`") is named from, so
 /// the classes this engine offers are each family crossed with its own sizes rather than a
-/// hand-listed set of names.
+/// hand-listed set of names. The NVMe-backed Graviton family `r6gd` is one of the
+/// memory-optimised families that guide publishes for this engine beside `r6g` and `r7g`, so
+/// a cluster member can be ordered in it.
 ///
 /// It lives HERE, with the rest of this engine's catalog, because the classes it can be
 /// ordered in are the engine's and not a front door's: both views of the one `rds` door that
@@ -478,6 +480,7 @@ pub const INSTANCE_FAMILIES: &[(&str, &[&str])] = &[
     ("t4g", BURSTABLE_SIZES),
     ("r5", R5_SIZES),
     ("r6g", GRAVITON_SIZES),
+    ("r6gd", GRAVITON_SIZES),
     ("r7g", GRAVITON_SIZES),
 ];
 

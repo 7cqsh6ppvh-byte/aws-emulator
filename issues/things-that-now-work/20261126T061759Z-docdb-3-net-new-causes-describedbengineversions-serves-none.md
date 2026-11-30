@@ -13,6 +13,41 @@ Issue-Commit: 48ea639b2644fe3267d5fb5c94b4b1fdebe2ae92
 
 # docdb: 3 net-new causes — DescribeDBEngineVersions serves none of the recorded engine versions, DescribeOrderableDBInstanceOptions omits the db.r6gd instance family, and DescribeDBInstances publishes the emulator's internal socket port as Endpoint.Port
 
+## Resolution
+
+All three reports are served by the Amazon RDS view of the shared `rds` front door, because an SDK
+DocumentDB client signs `rds` and the resolved routing key is therefore `rds`
+(`services/service-com-amazonaws-rds-amazonrdsv19/src/service.rs`); the DocumentDB view answers the
+same rows from the same shared catalog.
+
+* Cause 2 (the `db.r6gd` family): FIXED. The shared instance-class table of this engine
+  (`service_common::docdb_engine_catalog::INSTANCE_FAMILIES`, which both views read) now publishes
+  the NVMe-backed Graviton family beside `r6g` and `r7g`, in the sizes that line is published in, so
+  the option list offers every `db.r6gd.*` class and publishes it as a block between the two other
+  Graviton lines — the position the recorded list carries it at. Pinned by
+  `core/router/tests/all/rds_front_door_document_orderable_classes.rs`, which also drives a create
+  of a member in one of the new classes through both views.
+* Cause 1 (the engine-version rows): DECLINED. The served list already carries one
+  `DBEngineVersion` per published release, oldest first, with the recorded `Engine`,
+  `EngineVersion`, `MajorEngineVersion`, `DBParameterGroupFamily`, `DBEngineVersionDescription`,
+  `SupportedCACertificateIdentifiers`, `SupportsCertificateRotationWithoutRestart` and
+  `ValidUpgradeTarget` (pinned by `core/router/tests/all/rds_front_door_shared_catalogs.rs`). The
+  recorded element additionally carries `MinorEngineVersion`, `SupportsRDSProxy`,
+  `SupportsDataGroups` and `SupportsCluster`, which `smithy_query(query="shape",
+  shape="DBEngineVersion")` shows neither view's model declares, so no handler of this emulator can
+  emit them and the element-level replay key cannot go green.
+* Cause 3 (the member `Endpoint$Port`): DECLINED as a per-run allocation of this emulator, and
+  blocked beyond that. The port published is the one the CORE assigned that member's own listener;
+  the core's listener surface takes neither a bind address nor a port
+  (`vendor/server/src/listeners.rs`), so every listener this emulator opens shares one
+  operator-chosen address and the PORT is the only thing that can tell one member's endpoint from
+  another's and from its cluster's. Publishing the cluster's port instead was implemented and
+  measured: it collapses every member of a cluster and the cluster itself onto one address, so a
+  replica's advertised endpoint answers as the cluster's primary and deleting a member withdraws the
+  cluster endpoint's own record (11 tests of the DocumentDB crate pin the opposite rule — see
+  `tests/all/instance_data_plane.rs` and `tests/all/cluster_endpoint_own_address.rs`). Closing it
+  needs a core listener that can be asked for an address or a port.
+
 > _Note: this issue was identified against the code base at commit `48ea639b2644fe3267d5fb5c94b4b1fdebe2ae92`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

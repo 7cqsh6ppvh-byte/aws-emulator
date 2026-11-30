@@ -52,9 +52,9 @@ const SERVERLESS_CLASS: &str = "db.serverless";
 /// Source: the "Amazon DocumentDB instance classes" section of the Amazon DocumentDB
 /// Developer Guide, which the emulator holds in
 /// `service_common::docdb_engine_catalog::INSTANCE_FAMILIES` — the two burstable `medium`
-/// classes, the memory-optimised `r5` line up to `24xlarge` and the Graviton `r6g` and `r7g`
-/// lines up to `16xlarge`. They are written out here rather than read back from that table,
-/// so a change to it has to be made here too.
+/// classes, the memory-optimised `r5` line up to `24xlarge` and the Graviton `r6g`, `r6gd`
+/// and `r7g` lines up to `16xlarge`. They are written out here rather than read back from that
+/// table, so a change to it has to be made here too.
 const DOCUMENT_CLASSES: &[&str] = &[
     "db.t3.medium",
     "db.t4g.medium",
@@ -73,6 +73,13 @@ const DOCUMENT_CLASSES: &[&str] = &[
     "db.r6g.8xlarge",
     "db.r6g.12xlarge",
     "db.r6g.16xlarge",
+    "db.r6gd.large",
+    "db.r6gd.xlarge",
+    "db.r6gd.2xlarge",
+    "db.r6gd.4xlarge",
+    "db.r6gd.8xlarge",
+    "db.r6gd.12xlarge",
+    "db.r6gd.16xlarge",
     "db.r7g.large",
     "db.r7g.xlarge",
     "db.r7g.2xlarge",
@@ -104,12 +111,18 @@ struct Row {
 }
 
 /// The engines under test. `db.r6i.*` is in the door's own Aurora list and in the graph
-/// engine's; `db.r7g.*` is in the document engine's table and the graph engine's.
+/// engine's; `db.r7g.*` is in the document engine's table and the graph engine's; the
+/// NVMe-backed `db.r6gd.*` classes are the document engine's and neither of the other two's.
 const ROWS: &[Row] = &[
     Row {
         engine: DOCUMENT_ENGINE,
         offered: "db.r5.24xlarge",
         not_offered: "db.r6i.large",
+    },
+    Row {
+        engine: DOCUMENT_ENGINE,
+        offered: "db.r6gd.12xlarge",
+        not_offered: "db.r6gd.32xlarge",
     },
     Row {
         engine: "aurora-postgresql",

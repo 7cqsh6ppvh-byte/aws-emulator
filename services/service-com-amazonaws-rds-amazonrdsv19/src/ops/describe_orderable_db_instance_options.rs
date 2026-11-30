@@ -577,10 +577,10 @@ const CLUSTER_FAMILIES: &[InstanceFamily] = &[
 /// member of it can be ordered in are the ENGINE's and not this door's, so this view and the
 /// DocumentDB view of the same door publish one class list rather than two — the two
 /// burstable `medium` classes, the Intel memory-optimised `r5` line up to `24xlarge` and the
-/// Graviton `r6g` and `r7g` lines up to `16xlarge`. The Intel generations the Aurora list
-/// carries beside `r5` ([`CLUSTER_FAMILIES`]) are not in it, so a class that engine is not
-/// offered in is not reported as orderable for it, and `db.r5.24xlarge`, which it IS offered
-/// in, is.
+/// Graviton `r6g`, `r6gd` and `r7g` lines up to `16xlarge`. The Intel generations the Aurora
+/// list carries beside `r5` ([`CLUSTER_FAMILIES`]) are not in it, so a class that engine is
+/// not offered in is not reported as orderable for it, and `db.r5.24xlarge` and the
+/// NVMe-backed `db.r6gd.*` classes, which it IS offered in, are.
 ///
 /// Published per CONTROL PLANE for the same reason [`GRAPH_FAMILIES`] is: an option of an
 /// engine another control plane owns is that control plane's own catalog entry, and this
@@ -591,6 +591,7 @@ const DOCUMENT_FAMILIES: &[InstanceFamily] = &[
     family("t4g", CLUSTER_BURSTABLE_SIZES, true, true),
     family("r5", MEMORY_OPTIMISED_SIZES, false, false),
     family("r6g", STANDARD_SIZES, false, true),
+    family("r6gd", STANDARD_SIZES, false, true),
     family("r7g", STANDARD_SIZES, false, true),
 ];
 
