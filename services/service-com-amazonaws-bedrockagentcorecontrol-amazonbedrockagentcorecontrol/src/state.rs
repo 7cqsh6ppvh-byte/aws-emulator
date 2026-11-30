@@ -4228,24 +4228,31 @@ pub fn inline_tool_definitions(configuration: &TargetConfiguration) -> Option<&[
 /// readable in `DELETING` before the clock owes its removal.
 ///
 /// AWS documents no duration for any of these transitions, so the span is
-/// chosen. What it is chosen against is OBSERVABILITY: a status a caller can
-/// still see when its next call arrives, so every precondition keyed on that
-/// status ([`gateway_status_conflict`], [`gateway_target_status_conflict`]) is
-/// decided the same way on a fast host and on a slow one.
+/// chosen. What it is chosen against is what a CLIENT can observe of it, which
+/// bounds it from BOTH sides:
 ///
-/// So the span is sized a long way ABOVE one call's round trip to this endpoint
-/// — not of the order of one, which is what makes a workflow's answers depend on
-/// how fast its calls happen to be dispatched: a caller that creates a gateway
-/// and then mutates it, or its targets, a call or two later meets the transient
-/// status and the state refusal that goes with it, and so does a caller whose
-/// calls are slower. It stays a fraction of a second rather than a wait a client
-/// has to sleep out, which is also the span the sibling resource families of
-/// this service give their own transitions ([`RUNTIME_SETTLE_DELAY`],
-/// [`MEMORY_SETTLE_DELAY`]).
+/// * it is still owed when the call that armed it ANSWERS, so a caller that
+///   mutates the gateway — or one of its children — in the same breath as the
+///   create meets the transient status and the state refusal that goes with it
+///   ([`gateway_status_conflict`], [`gateway_target_status_conflict`]);
+/// * it does not outlive the OTHER work that caller does before it comes back to
+///   the gateway. The recorded service answers the delete a client issues after
+///   it has gone off to set a role up for the gateway and read the gateway back,
+///   so by then the gateway has settled; a span a whole client sequence runs
+///   inside of would refuse that delete for a wait this emulator invented, with
+///   no remedy the client controls.
+///
+/// So the span stays of the order of a REQUEST to this endpoint rather than of
+/// the handful of calls a client makes between its own create and its next visit
+/// to the resource: long enough that one call cannot outrun it, short enough
+/// that a sequence of them does. It is no wait a caller has to sleep out, and
+/// each resource family of this service chooses its own
+/// ([`RUNTIME_SETTLE_DELAY`], [`MEMORY_SETTLE_DELAY`],
+/// [`REGISTRY_SETTLE_DELAY`]).
 ///
 /// It is stored as a due instant and never slept on
 /// ([`GatewayRecord::status_at`]), so no handler blocks on it.
-pub const GATEWAY_SETTLE_DELAY: Duration = Duration::from_millis(500);
+pub const GATEWAY_SETTLE_DELAY: Duration = Duration::from_millis(50);
 
 /// The ARN resource type of a capacity provider: `CapacityProviderArn` is
 /// `arn:aws…:bedrock-agentcore:…:capacity-provider/{capacityProviderId}`

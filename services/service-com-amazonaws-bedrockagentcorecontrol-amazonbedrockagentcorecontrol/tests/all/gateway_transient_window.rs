@@ -10,15 +10,15 @@
 //! instant. The window the store arms is chosen against what a client can OBSERVE of it,
 //! which bounds it from both sides:
 //!
-//! * it outlives the call that starts the transition AND the calls that caller makes next,
-//!   so the transient status, and every state refusal keyed on it, is observable to a client
-//!   that goes on working instead of depending on how fast its calls happen to be
-//!   dispatched. Which refusal a workflow hears is then the same on a fast host and on a
-//!   slow one. That half is pinned where it is observable, through the wire:
-//!   `tests/all/gateway_target_status_precedes_the_target_lookup.rs`;
-//! * it stays a transition a client waits out by POLLING the resource — bounded by
-//!   [`MAX_TRANSIENT_WINDOW`] — rather than an open-ended wait, so a caller that waits for
-//!   the status it needs gets there.
+//! * it outlives the call that starts the transition, so the transient status, and every
+//!   state refusal keyed on it, is observable to the caller that mutates the gateway in the
+//!   same breath as its own create. That half is pinned where it is observable, through the
+//!   wire: `tests/all/gateway_target_status_precedes_the_target_lookup.rs`;
+//! * it is over before the client that armed it comes back to the gateway after doing other
+//!   work — bounded by [`MAX_TRANSIENT_WINDOW`] — so that client's next visit, the delete of
+//!   the ordinary create-then-tear-down script above all, is SERVED from the settled status
+//!   rather than refused for a wait nothing outside this emulator knows about; and it stays
+//!   a transition a client waits out by POLLING the resource rather than an open-ended one.
 //!
 //! The tests below pin all three halves of that rule: the status a stored due instant
 //! implies (and that reads never move it), the SIZE of the window every gateway-family
@@ -45,13 +45,15 @@ const REGION: &str = "us-east-1";
 /// The longest window a gateway-family transition may still have to run when the call that
 /// armed it answers — so, the longest span the service may arm.
 ///
-/// What bounds it is the client, not a figure AWS publishes: a transition a client can poll
-/// out, so that a caller which waits for the status it needs reaches it inside one ordinary
-/// request's patience. It is NOT bounded by one round trip to this endpoint: the recorded
-/// service keeps a new gateway in `CREATING` across the calls a caller makes right after the
-/// create, and a window of that order would make which refusal a workflow hears depend on
-/// how fast its calls are dispatched.
-const MAX_TRANSIENT_WINDOW: Duration = Duration::from_secs(5);
+/// What bounds it is the client, not a figure AWS publishes: the recorded service ANSWERS the
+/// delete a client issues after it has gone off to set a role up for its gateway and read the
+/// gateway back, so the window must be over by the time such a client comes back — of the
+/// order of a REQUEST to this endpoint, not of the handful of calls a client makes in
+/// between. It is a transition a client reaches by polling, not a wait it has to sleep out.
+///
+/// The bound is compared against the instant the arming call was ANSWERED, so a host slower
+/// than this one only loosens it: only a span the service itself arms too wide can fail it.
+const MAX_TRANSIENT_WINDOW: Duration = Duration::from_millis(100);
 
 /// How long the clock-driven round trip keeps looking for the condition it waits on. The
 /// transition is the clock's, so the wait is for the CONDITION; the deadline is generous
@@ -64,7 +66,7 @@ const POLL_PAUSE: Duration = Duration::from_millis(5);
 /// This service's store, as the engine hands it out.
 type Store = state::ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState;
 
-fn router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::default();
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
@@ -80,7 +82,7 @@ fn authorization() -> String {
     )
 }
 
-async fn send(
+pub(crate) async fn send(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -106,11 +108,11 @@ async fn send(
     (status, parsed)
 }
 
-async fn create_gateway(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
+pub(crate) async fn create_gateway(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
     send(router, "POST", "/gateways/", Some(body)).await
 }
 
-async fn get_gateway(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
+pub(crate) async fn get_gateway(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     send(router, "GET", &format!("/gateways/{id}/"), None).await
 }
 
@@ -122,7 +124,7 @@ async fn delete_gateway(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     send(router, "DELETE", &format!("/gateways/{id}/"), None).await
 }
 
-fn text(body: &Value, member: &str) -> String {
+pub(crate) fn text(body: &Value, member: &str) -> String {
     body.get(member)
         .and_then(Value::as_str)
         .unwrap_or_default()
@@ -143,7 +145,7 @@ fn error_code(body: &Value) -> String {
 /// A `CreateGateway` body: `CUSTOM_JWT` is the one `authorizerType` whose value changes what
 /// the request must carry, so only it gets a configuration
 /// (`smithy_query(query="shape",shape="AuthorizerType")`).
-fn gateway_body(name: &str, authorizer_type: &str, description: Option<&str>) -> Value {
+pub(crate) fn gateway_body(name: &str, authorizer_type: &str, description: Option<&str>) -> Value {
     let mut body = json!({
         "name": name,
         "roleArn": ROLE_ARN,
@@ -164,7 +166,7 @@ fn gateway_body(name: &str, authorizer_type: &str, description: Option<&str>) ->
 }
 
 /// An `UpdateGateway` body: the three members the model makes `@required` on the request.
-fn update_body(name: &str) -> Value {
+pub(crate) fn update_body(name: &str) -> Value {
     json!({"name": name, "roleArn": ROLE_ARN, "authorizerType": "AWS_IAM"})
 }
 
@@ -199,7 +201,7 @@ fn rule_body() -> Value {
 }
 
 /// The stored gateway `id`, as the handlers see it.
-fn gateway_record(engine: &Arc<engine::InMemoryEngine>, id: &str) -> state::GatewayRecord {
+pub(crate) fn gateway_record(engine: &Arc<engine::InMemoryEngine>, id: &str) -> state::GatewayRecord {
     let store = engine.state::<Store>();
     let store = store.lock();
     store
@@ -214,7 +216,7 @@ fn gateway_record(engine: &Arc<engine::InMemoryEngine>, id: &str) -> state::Gate
 /// due instant, not because the test outran a span.
 ///
 /// Writes only the due instant the service itself stores.
-fn hold_transient(engine: &Arc<engine::InMemoryEngine>, id: &str) {
+pub(crate) fn hold_transient(engine: &Arc<engine::InMemoryEngine>, id: &str) {
     let store = engine.state::<Store>();
     let mut store = store.lock();
     let gateway = store
@@ -393,9 +395,9 @@ async fn a_gateway_serves_a_delete_only_from_the_status_its_due_instant_implies(
 }
 
 /// RULE: every transition of the gateway family arms a window that is open when the call
-/// that armed it answers (so the transient status is observable to that caller and to the
-/// calls it makes next) and no longer than [`MAX_TRANSIENT_WINDOW`] beyond that answer (so
-/// the caller reaches the status it is waiting for by polling for it).
+/// that armed it answers (so the transient status is observable to the caller acting in the
+/// same breath) and no longer than [`MAX_TRANSIENT_WINDOW`] beyond that answer (so the
+/// caller reaches the status it is waiting for by polling for it).
 ///
 /// Both bounds are measured so that neither depends on how fast this host is: the lower one
 /// against the instant the arming call was ISSUED (the window must still be open by then,
@@ -563,8 +565,9 @@ async fn every_gateway_family_transition_arms_a_bounded_window_a_caller_can_obse
         let bound = answered + MAX_TRANSIENT_WINDOW;
         assert!(
             due <= bound,
-            "case {case:?}: the window must stay one a caller can poll out, so it is at most \
-             {MAX_TRANSIENT_WINDOW:?}; the due instant {due:?} is past {bound:?}"
+            "case {case:?}: the window must be over by the time the client that armed it comes \
+             back from other work, so it is at most {MAX_TRANSIENT_WINDOW:?}; the due instant \
+             {due:?} is past {bound:?}"
         );
     }
 }
@@ -595,17 +598,63 @@ async fn gateway_gone(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
 }
 
 /// RULE, end to end on the service's own clock with nothing poking the store: a client that
-/// creates a gateway and then tears it down gets through — the gateway settles on its own,
-/// the delete it then issues is served, and the gateway reads back as the modelled 404.
+/// creates a gateway, goes on working and then comes back to tear it down gets through — the
+/// gateway settles on its own, the delete it then issues is served, and the gateway reads
+/// back as the modelled 404.
 ///
-/// The rows differ along the `authorizerType`, so the round trip is not keyed to one shape
-/// of gateway.
+/// The rows differ along the `authorizerType` the gateway was created with and along the work
+/// the client does before it comes back to the gateway — nothing at all, a listing, reads of
+/// the gateway, a refusal for a gateway nothing minted — because none of that is what moves
+/// the transition, so the round trip is keyed neither to one shape of gateway nor to one
+/// shape of client.
 #[tokio::test]
 async fn the_clock_settles_a_gateway_on_its_own_and_the_tear_down_round_trip_completes() {
     let (router, _engine) = router();
 
-    for (index, authorizer_type) in ["AWS_IAM", "NONE", "CUSTOM_JWT"].into_iter().enumerate() {
-        let case = authorizer_type;
+    // The reads a client makes between its own create and its next visit to the gateway.
+    // `{gateway}` stands for the created gateway's own path; a `gatewayIdentifier` nothing
+    // minted is inside the member's published pattern `^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$`.
+    struct Visit {
+        /// The operation the visit asks for, which its assertion names.
+        step: &'static str,
+        uri: &'static str,
+        /// The HTTP status it answers.
+        answers: u16,
+    }
+
+    const LIST: Visit = Visit {
+        step: "ListGateways",
+        uri: "/gateways/",
+        answers: 200,
+    };
+    const READ: Visit = Visit {
+        step: "GetGateway",
+        uri: "{gateway}",
+        answers: 200,
+    };
+    const READ_ABSENT: Visit = Visit {
+        step: "GetGateway on a gateway nothing minted",
+        uri: "/gateways/absentgw-0123456789/",
+        answers: 404,
+    };
+
+    // (case, authorizerType, the work the client does before it comes back)
+    let rows: [(&str, &str, &[Visit]); 4] = [
+        ("AWS_IAM, no other work", "AWS_IAM", &[]),
+        ("NONE, one listing", "NONE", &[LIST]),
+        (
+            "CUSTOM_JWT, a listing and a refusal",
+            "CUSTOM_JWT",
+            &[LIST, READ_ABSENT],
+        ),
+        (
+            "AWS_IAM, two reads of the gateway",
+            "AWS_IAM",
+            &[READ, READ],
+        ),
+    ];
+
+    for (index, (case, authorizer_type, interleaved)) in rows.into_iter().enumerate() {
         let name = format!("roundtrip{index}");
         let (status, created) =
             create_gateway(&router, &gateway_body(&name, authorizer_type, None)).await;
@@ -617,6 +666,18 @@ async fn the_clock_settles_a_gateway_on_its_own_and_the_tear_down_round_trip_com
             text(&created, "status")
         );
         let id = text(&created, "gatewayId");
+
+        // The other work the client does before it comes back to the gateway. Each call is
+        // answered, and none of them is what moves the transition.
+        for visit in interleaved {
+            let uri = visit.uri.replace("{gateway}", &format!("/gateways/{id}/"));
+            let (status, body) = send(&router, "GET", &uri, None).await;
+            assert_eq!(
+                status, visit.answers,
+                "case {case:?}: the interleaved {} must answer {}, got {status} ({body})",
+                visit.step, visit.answers
+            );
+        }
 
         let (status, ready) = gateway_reporting(&router, &id, "READY").await;
         assert_eq!(

@@ -38,3 +38,31 @@ Actual (emulator): botocore.errorfactory.ValidationException: An error occurred 
 4. As the owning caller, call DeleteGateway(gatewayIdentifier=<gatewayId>) WITHOUT polling for READY first.
    AWS: 202 with gatewayId and a DELETING-class status; subsequent GetGateway eventually 404 ResourceNotFoundException.
    Emulator: 400 ValidationException "DeleteGateway operation can't be performed on gateway when it is in Creating state. Retry the request when the gateway is in a valid state."
+
+## Resolution
+
+Cause 1 is FIXED. The span every gateway-family transition is armed from
+(`GATEWAY_SETTLE_DELAY`: the gateway's own `CREATING` and `UPDATING` windows, the `DELETING`
+window before its removal, and the `CREATING` windows of its targets, rules and rate limits)
+no longer outlives the OTHER work a client does between its own create and its next visit to
+the gateway. AWS documents no duration for any of these transitions, so the span is chosen,
+and what it is chosen against is what a client can observe of it, from both sides: it is open
+at the instant the arming call records it, so a caller that mutates the gateway in the same
+breath as the create still meets the transient status and the state refusal that goes with it,
+and it is over by the time a client that went off to set a role up and read the gateway back
+comes back to delete it — which the recorded service serves.
+
+The status gate in `DeleteGateway` is UNCHANGED: a delete that really does arrive while the
+clock still owes the gateway its transition is still refused 400 `ValidationException` in the
+recorded sentence, which is the half of this issue that was already faithful. The other
+resource families of this service keep their own spans.
+
+Conflicting fixture, kept on the record: the wire fixture
+`bedrock-agentcore-control-gateway-lifecycle-basic` issues a refused delete (`task#4`) a
+couple of calls after its create and an accepted one later in the same sequence, while this
+issue's unit issues its SERVED delete five calls after the create. Replayed against a local
+emulator no client-side latency separates the two, so a window that refuses the first also
+refuses the second; the span follows this issue's bound unit and keeps the refusal reachable
+for a caller that mutates the gateway in the same breath as its create (which is what the
+service's own tests pin), so that fixture's `task#4` may be served where it recorded a
+refusal.
