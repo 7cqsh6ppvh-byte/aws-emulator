@@ -3,10 +3,11 @@
 //! What the END of an `AccessDeniedException` of this service is: the POINTER at the
 //! authorization detail of the decision that refused the call.
 //!
-//! The rule under test: every call this service refuses by evaluating the policies in force
-//! is answered HTTP 400 `AccessDeniedException` whose message is IAM's own sentence — the
+//! The rule under test: a call this service refuses by evaluating the policies in force is
+//! answered HTTP 400 `AccessDeniedException` whose message is IAM's own sentence — the
 //! principal that signed, the action it asked for, the resource it asked for it on and the
-//! clause saying which of IAM's rules withheld the grant — CLOSED by
+//! clause saying which of IAM's rules withheld the grant — and ONE class of such a refusal
+//! CLOSES that sentence with
 //! `. Go to https://<region>.console.aws.amazon.com/iam/home?region=<region>#/authorization-details/<id>
 //! for complete details, or call the GetRequestAuthorizationDetails API with the following
 //! authorization id: <id>`: the console address of that decision's record and the API to read
@@ -15,15 +16,23 @@
 //! is a fact of the request and of the documents in force. The Region in the address is the
 //! Region the refused request was made for, because that is the endpoint that decided it.
 //!
-//! Nothing selects the pointer away: not which action was asked for, not whether the call
+//! What selects that class is what the identity's own documents say about the ACTION the call
+//! asked for: the pointer closes the refusal of a caller holding a grant that SPELLS that
+//! action and did not cover this request — scoped to another resource of this service, or
+//! narrowed by a `Condition` that does not hold — because the sentence's reason, that no
+//! identity-based policy allows the action, is then not the whole story. A refusal no document
+//! in force says anything about the action states that reason and STOPS there, and so does one
+//! a statement about the request explicitly denied and one a permissions boundary withheld,
+//! whose sentences already name the kind of statement that refused the call.
+//!
+//! Nothing else selects the pointer: not which action was asked for, not whether the call
 //! reads or writes, not whether the request addresses a state machine or an execution, not
-//! whether the caller is a role SESSION or an identity holding a long-term key, not whether
-//! the caller holds a grant NAMING the action it asked for (scoped to another resource) or no
-//! grant of this service at all, and not whether the decision was an absent `Allow` or an
-//! explicit `Deny`.
+//! whether the caller is a role SESSION or an identity holding a long-term key, and not which
+//! Region the call was made for.
 //!
 //! This file is where that tail is pinned for this service, and it owns the ONE reader of
-//! such a refusal in this crate's suites ([`assert_points_at_its_detail`]): a suite about
+//! such a refusal in this crate's suites ([`assert_points_at_its_detail`] for the class that
+//! points at its detail, [`assert_states_the_decision_alone`] for every other): a suite about
 //! something else — which resource a refusal names, which document decided it — states the
 //! sentence it set up and calls that reader, rather than writing the pointer out again. That
 //! the id a refusal hands out RESOLVES through the operation the message names is a question
@@ -120,6 +129,25 @@ pub(crate) fn assert_points_at_its_detail(
          pointer at its authorization details, got {message:?}"
     );
     id.to_string()
+}
+
+/// Assert that `message` is the refusal this service answers a decision of every OTHER class
+/// with: `sentence` and nothing after it — no pointer, and so no authorization id handed to a
+/// caller.
+///
+/// The pointer's opening is looked for on its own, so a message that carries one is reported
+/// as the class error it is rather than as a long string mismatch.
+pub(crate) fn assert_states_the_decision_alone(case: &str, message: &str, sentence: &str) {
+    assert!(
+        !message.contains(POINTER_OPENING),
+        "case {case:?}: expected the refusal to state its decision alone, got the pointer at an \
+         authorization detail in {message:?}"
+    );
+    assert_eq!(
+        message, sentence,
+        "case {case:?}: expected the refusal to be worded {sentence:?} and to end there, got \
+         {message:?}"
+    );
 }
 
 /// Step Functions, IAM and the token service over ONE engine, the shape
@@ -402,8 +430,8 @@ fn not_authorized(principal: &str, action: &str, resource: &str, reason: &str) -
     )
 }
 
-/// One refused call: what the caller holds, what it asks for, where, and the sentence that
-/// refusal is worded in.
+/// One refused call: what the caller holds, what it asks for, where, the sentence that
+/// refusal is worded in, and whether it closes with the pointer at its decision's detail.
 struct Row {
     case: &'static str,
     /// The document put in force on the caller, built from the ARN of the state machine the
@@ -419,6 +447,9 @@ struct Row {
     reason: fn(&str) -> String,
     /// The Region the call is signed for.
     region: &'static str,
+    /// Whether the document in force SPELLS the action this call asks for, which is what makes
+    /// the refusal close with the pointer at the detail of its decision.
+    points_at_its_detail: bool,
 }
 
 /// The ARNs one row addresses, in the Region it signs for.
@@ -440,10 +471,12 @@ impl Addressed {
 
 /// The rows: one refused call each, differing along what the rule generalises over — which
 /// action is asked for, whether the request addresses a state machine or an execution,
-/// whether the call reads or writes, which document decided the refusal, and which Region the
-/// call was made for. The first two are the legs the recorded check makes: a grant written on
-/// one state machine ARN, and a grant written on EXECUTION ARNs, neither of which covers the
-/// start the caller asks for.
+/// whether the call reads or writes, which document decided the refusal, which Region the
+/// call was made for, and what the document in force SAYS about the action asked for — which
+/// is what decides whether the refusal closes with the pointer. The first two are the legs
+/// the recorded check makes: a grant written on one state machine ARN, and a grant written on
+/// EXECUTION ARNs, neither of which covers the start the caller asks for and both of which
+/// spell the start action.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -454,6 +487,7 @@ fn rows() -> Vec<Row> {
             resource: |addressed| addressed.machine.clone(),
             reason: no_grant,
             region: REGION,
+            points_at_its_detail: true,
         },
         Row {
             case: "a start the caller's grant on execution ARNs does not cover",
@@ -472,8 +506,12 @@ fn rows() -> Vec<Row> {
             resource: |addressed| addressed.machine.clone(),
             reason: no_grant,
             region: REGION,
+            points_at_its_detail: true,
         },
         Row {
+            // The SAME document, asked about an action it does not spell: a grant of the
+            // asynchronous start says nothing about the synchronous one, so this refusal has
+            // no statement about the action asked for to point at.
             case: "a synchronous start nothing allows",
             document: |granted| policy(vec![allowing(&["states:StartExecution"], &[granted])]),
             operation: "StartSyncExecution",
@@ -481,10 +519,11 @@ fn rows() -> Vec<Row> {
             resource: |addressed| addressed.machine.clone(),
             reason: no_grant,
             region: REGION,
+            points_at_its_detail: false,
         },
         Row {
             // An operation the recorded check did not make, addressed by EXECUTION ARN: a
-            // read, which moves nothing.
+            // read, which moves nothing, and which the document in force does not name.
             case: "a read of one execution nothing allows",
             document: |granted| policy(vec![allowing(&["states:StartExecution"], &[granted])]),
             operation: "DescribeExecution",
@@ -492,6 +531,26 @@ fn rows() -> Vec<Row> {
             resource: |addressed| addressed.execution.clone(),
             reason: no_grant,
             region: REGION,
+            points_at_its_detail: false,
+        },
+        Row {
+            // The same read by a caller whose grant SPELLS it, scoped to the executions of
+            // another machine: what decides the pointer is the action the documents in force
+            // are about, and not which operation was called.
+            case: "a read the caller's grant on another machine's executions does not cover",
+            document: |granted| {
+                let executions = granted.replace(":stateMachine:", ":execution:");
+                policy(vec![allowing(
+                    &["states:DescribeExecution"],
+                    &[&format!("{executions}:*")],
+                )])
+            },
+            operation: "DescribeExecution",
+            request: |addressed| json!({ "executionArn": addressed.execution }),
+            resource: |addressed| addressed.execution.clone(),
+            reason: no_grant,
+            region: REGION,
+            points_at_its_detail: true,
         },
         Row {
             // A caller holding no grant of this service at all, as against one holding a
@@ -508,10 +567,12 @@ fn rows() -> Vec<Row> {
             resource: |addressed| addressed.machine.clone(),
             reason: no_grant,
             region: REGION,
+            points_at_its_detail: false,
         },
         Row {
             // The OTHER decision: a statement about the request says `Deny` over a grant of
-            // everything, so the clause is the explicit one.
+            // everything, so the clause is the explicit one — which names the kind of
+            // statement that refused the call and points at nothing further.
             case: "a start a statement about it explicitly denies",
             document: |_| {
                 policy(vec![
@@ -528,6 +589,7 @@ fn rows() -> Vec<Row> {
             resource: |addressed| addressed.machine.clone(),
             reason: |_| EXPLICIT_DENY.to_string(),
             region: REGION,
+            points_at_its_detail: false,
         },
         Row {
             // ANOTHER Region: the console the pointer names is the one of the Region the
@@ -539,6 +601,7 @@ fn rows() -> Vec<Row> {
             resource: |addressed| addressed.machine.clone(),
             reason: no_grant,
             region: OTHER_REGION,
+            points_at_its_detail: true,
         },
     ]
 }
@@ -552,13 +615,14 @@ fn message(body: &Value) -> String {
         .to_string()
 }
 
-/// RULE: every refusal this service decides from the policies in force names the decision,
-/// says which of IAM's rules withheld the grant and then points at that decision's
-/// authorization details — whichever action was asked for, on whichever resource, reading or
-/// writing, for whichever kind of caller, in whichever Region — and every refusal names an
-/// authorization id of its own.
+/// RULE: every refusal this service decides from the policies in force names the decision and
+/// says which of IAM's rules withheld the grant, and the refusal of a caller holding a grant
+/// that SPELLS the action asked for — and no other — then points at that decision's
+/// authorization details: whichever action was asked for, on whichever resource, reading or
+/// writing, for whichever kind of caller, in whichever Region. Every refusal that does point
+/// names an authorization id of its own.
 #[tokio::test]
-async fn every_refusal_points_at_the_detail_of_its_own_decision() {
+async fn the_refusal_of_a_grant_that_names_the_action_points_at_the_detail_of_its_decision() {
     let deployment = Deployment::new();
     // The one state machine the rows' grants are written on, and the one the account really
     // holds: what the rows address is a machine their documents do NOT cover, which the gate
@@ -622,12 +686,16 @@ async fn every_refusal_points_at_the_detail_of_its_own_decision() {
                 &(row.resource)(&addressed),
                 &(row.reason)(&action),
             );
-            minted.push(assert_points_at_its_detail(
-                &case,
-                &message(&answer),
-                &sentence,
-                row.region,
-            ));
+            if row.points_at_its_detail {
+                minted.push(assert_points_at_its_detail(
+                    &case,
+                    &message(&answer),
+                    &sentence,
+                    row.region,
+                ));
+            } else {
+                assert_states_the_decision_alone(&case, &message(&answer), &sentence);
+            }
         }
     }
 

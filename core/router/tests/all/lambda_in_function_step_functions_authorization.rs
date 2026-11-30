@@ -909,11 +909,12 @@ async fn an_in_function_step_functions_call_is_decided_against_its_execution_rol
                     "case {case:?}: expected the handler to report {expected}, got {payload}"
                 );
             } else {
-                // A refusal of this service CLOSES with the pointer at the authorization
-                // detail of the decision, naming an id minted per refused request, so the
-                // message is read through the one reader of such a refusal in this crate
-                // (`iam_authorization_details_pointer.rs`) and every other member is compared
-                // as it stands.
+                // A refusal of this service states its decision and CLOSES with the pointer
+                // at that decision's authorization detail only where the role's own document
+                // SPELLS the action the call asked for — read off the row rather than
+                // restated — so the message is read through the one reader of each class in
+                // this crate (`iam_authorization_details_pointer.rs`) and every other member
+                // is compared as it stands.
                 let reported = json!({
                     "ok": payload.get("ok"),
                     "code": payload.get("code"),
@@ -923,15 +924,21 @@ async fn an_in_function_step_functions_call_is_decided_against_its_execution_rol
                     reported, expected,
                     "case {case:?}: expected the handler to report {expected}, got {payload}"
                 );
-                crate::iam_authorization_details_pointer::assert_detail_pointer(
-                    case,
-                    payload
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                    &refusal_message(index, probe),
-                    REGION,
-                );
+                let stated = payload
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let sentence = refusal_message(index, probe);
+                if probe.expected == Expected::NoPolicy && row.allowed.contains(&probe.op.action())
+                {
+                    crate::iam_authorization_details_pointer::assert_detail_pointer(
+                        case, stated, &sentence, REGION,
+                    );
+                } else {
+                    crate::iam_authorization_details_pointer::assert_refusal_sentence(
+                        case, stated, &sentence,
+                    );
+                }
             }
 
             // And what the SERVICE holds: a served start is an execution of the machine, with

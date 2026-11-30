@@ -26,8 +26,11 @@
 //! this file is about what the id in it resolves to.
 //!
 //! The rows vary what the rule generalises over: which operation is refused, the resource the
-//! decision is made against (a state machine, one of its executions), and which decision
-//! refused it — nothing allowing the call, or a statement about it saying `Deny`.
+//! decision is made against (a state machine, one of its executions), and what withheld the
+//! grant — a statement about the action naming another resource, or one narrowed by a
+//! `Condition` that does not hold. Only such a refusal hands a caller an authorization id at
+//! all (the class rule lives beside the service that words it), so only such a refusal has
+//! something to resolve here.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -65,10 +68,8 @@ const POINTER_PREFIX: &str = ". Go to https://us-west-2.console.aws.amazon.com/i
 const POINTER_API: &str = " for complete details, or call the GetRequestAuthorizationDetails \
                            API with the following authorization id: ";
 
-/// The `EvaluatedEffect` the record of a call nothing allowed carries, and the one the record
-/// of a call a statement about it denied carries.
+/// The `EvaluatedEffect` the record of a call nothing allowed carries.
 const IMPLICIT_DENY: &str = "IMPLICIT_DENY";
-const EXPLICIT_DENY: &str = "EXPLICIT_DENY";
 
 /// The code and status Step Functions refuses an unauthorized call with.
 const ACCESS_DENIED: &str = "AccessDeniedException";
@@ -346,35 +347,43 @@ fn rows() -> Vec<Row> {
             effect: IMPLICIT_DENY,
         },
         // Another operation, addressed by EXECUTION ARN: the record names the resource the
-        // decision was really made against.
+        // decision was really made against. Its grant SPELLS that read, scoped to the
+        // executions of the machine the fixtures granted.
         Row {
-            case: "a read of one execution nothing allows",
+            case: "a read of one execution the caller's grant elsewhere does not cover",
             operation: "DescribeExecution",
             request: |machine| {
                 json!({ "executionArn": machine.replace(":stateMachine:", ":execution:") + ":one" })
             },
             iam_action: "states:DescribeExecution",
             resource: |machine| machine.replace(":stateMachine:", ":execution:") + ":one",
-            document: |granted| statement("Allow", "states:StartExecution", granted),
+            document: |granted| {
+                statement(
+                    "Allow",
+                    "states:DescribeExecution",
+                    &(granted.replace(":stateMachine:", ":execution:") + ":*"),
+                )
+            },
             effect: IMPLICIT_DENY,
         },
-        // The OTHER decision: a statement about the request says `Deny` over a grant of
-        // everything, which the record reports as the explicit deny it is.
+        // The same action, withheld by a `Condition` on the grant rather than by its
+        // `Resource`: the record is filed for that decision too.
         Row {
-            case: "a start a statement about it explicitly denies",
+            case: "a start whose grant is narrowed by a qualifier condition that does not hold",
             operation: "StartExecution",
-            request: |machine| json!({ "stateMachineArn": machine, "name": "denied" }),
+            request: |machine| json!({ "stateMachineArn": machine, "name": "conditioned" }),
             iam_action: "states:StartExecution",
             resource: |machine| machine.to_string(),
             document: |_| {
                 concat!(
-                    r#"{"Version":"2012-10-17","Statement":["#,
-                    r#"{"Effect":"Allow","Action":"states:*","Resource":"*"},"#,
-                    r#"{"Effect":"Deny","Action":"states:StartExecution","Resource":"*"}]}"#
+                    r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","#,
+                    r#""Action":"states:StartExecution","Resource":"*","#,
+                    r#""Condition":{"StringEquals":"#,
+                    r#"{"states:StateMachineQualifier":"PROD"}}}]}"#
                 )
                 .to_string()
             },
-            effect: EXPLICIT_DENY,
+            effect: IMPLICIT_DENY,
         },
     ]
 }

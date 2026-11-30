@@ -3,15 +3,16 @@
 //! Where the AUTHORIZATION DETAIL of a refusal this service decided is filed, and the clause
 //! that points a refused caller at it.
 //!
-//! A call this service refuses on the policies in force is a DECISION, and the refusal says
-//! so twice: in the sentence naming the principal, the action, the resource and the rule that
-//! withheld the grant ([`super::request_caller::not_authorized`]), and then in the pointer at
-//! the record of that decision — the console address it can be read at, and the API to read
-//! it from, naming the authorization id it is filed under. "Supported services include an
-//! authorization ID in the access denied error message. Pass that ID to this operation to
-//! retrieve the details" (`GetRequestAuthorizationDetails`): the id is how a caller, or a
-//! support tool acting for it, gets from a refusal to WHICH statement withheld the call, so a
-//! refusal that states no id leaves it nothing to follow.
+//! A call this service refuses on the policies in force is a DECISION, stated in the sentence
+//! naming the principal, the action, the resource and the rule that withheld the grant
+//! ([`super::request_caller::not_authorized`]). ONE class of such a refusal
+//! ([`points_at_its_detail`]) says it a second time, in the pointer at the record of that
+//! decision — the console address it can be read at, and the API to read it from, naming the
+//! authorization id it is filed under. "Supported services include an authorization ID in the
+//! access denied error message. Pass that ID to this operation to retrieve the details"
+//! (`GetRequestAuthorizationDetails`): the id is how a caller, or a support tool acting for
+//! it, gets from a refusal to WHICH statement withheld the call, which is what that one class
+//! leaves to be found out.
 //!
 //! Nothing of that record or of that clause is this service's own:
 //!
@@ -29,15 +30,43 @@
 //! was signed for, read from its credential scope by `crate::state::request_region`, which
 //! admits nothing but an AWS Region token).
 //!
-//! Only a refusal an evaluation of the policies in force explains carries the pointer, since
-//! only such a refusal HAS a decision to point at: a request refused because the ARN it
-//! carries belongs to another account is decided from that ARN alone, and is worded with the
-//! sentence that names the principal and nothing else
+//! Only a refusal an evaluation of the policies in force explains HAS a decision to point at,
+//! and of those only one class points at it ([`points_at_its_detail`]): a request refused
+//! because the ARN it carries belongs to another account is decided from that ARN alone, and
+//! is worded with the sentence that names the principal and nothing else
 //! (`super::authorization::foreign_account_denial`).
 
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
 
 use super::request_caller::Caller;
+
+/// Whether a refusal of `action` reached because nothing in force allowed it CLOSES with the
+/// pointer at the detail of that decision, as against stating the decision in its sentence
+/// alone.
+///
+/// No trait of this service's model governs the text of an `AccessDeniedException`, so which
+/// refusals carry the pointer is recorded behaviour, and the recordings draw the line through
+/// what the identity's own documents say about the ACTION that was asked for: the pointer
+/// closes the refusal of a caller holding a grant that SPELLS that action — one read by the
+/// decision and found not to cover this request, its `Resource` naming other resources of
+/// this service or its `Condition` not holding — because the sentence's reason, that no
+/// identity-based policy allows the action, is then not the whole story and the record of the
+/// decision is what says which statement withheld the call. A refusal no document in force
+/// says anything about the action for states that reason and stops there, and so does one a
+/// statement about the request explicitly denied, whose sentence already names the kind of
+/// statement that refused it.
+///
+/// `documents` are the identity-based documents in force on the caller, read once by the gate
+/// that decided the call, and the question asked of them is the tree's one reading of "a grant
+/// written about this very action"
+/// ([`::service_common::iam_authorization::identity_names_action_exactly`]), so a grant
+/// reaching the action through a wildcard over the namespace is not one.
+pub(crate) fn points_at_its_detail(
+    documents: &[::service_common::iam_authorization::PreparedDocument],
+    action: &str,
+) -> bool {
+    ::service_common::iam_authorization::identity_names_action_exactly(documents, action)
+}
 
 /// What this gate decided about the call it is refusing, as the record of that decision is
 /// built from it: the action and the resource it was decided on, the context it was decided

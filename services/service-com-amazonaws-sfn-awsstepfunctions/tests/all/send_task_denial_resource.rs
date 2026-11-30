@@ -236,42 +236,52 @@ async fn a_refusal_names_the_resource_the_request_acted_on_whatever_the_document
             .await;
 
         // (the case's own wording, the identity document in force, the boundary in force,
-        // the clause that refusal is stated with). The boundary rows come last, so each
-        // row's phases only ever ADD the ceiling.
-        let phases: Vec<(&str, Value, Option<Value>, String)> = vec![
+        // the clause that refusal is stated with, whether it points at its authorization
+        // detail — so for the one document that SPELLS the action and names another resource,
+        // and for none of the boundary or explicit-deny phases, whose sentences name the
+        // statement that refused the call). The boundary rows come last, so each row's phases
+        // only ever ADD the ceiling.
+        let phases: Vec<(&str, Value, Option<Value>, String, bool)> = vec![
             (
                 "a document granting nothing of this service on every resource",
                 allowing(&["s3:GetObject"], &["*"]),
                 None,
                 no_grant(&action),
+                false,
             ),
             (
                 "a grant of the action on another resource of this service",
                 allowing(&[action.as_str()], &[elsewhere.as_str()]),
                 None,
                 no_grant(&action),
+                true,
             ),
             (
                 "a wildcard grant overturned by an explicit deny on every resource",
                 denied_on_every_resource(&action),
                 None,
                 EXPLICIT_IDENTITY_DENY.to_string(),
+                false,
             ),
             (
                 "a wildcard grant a permissions boundary states nothing about",
                 allowing(&[action.as_str()], &["*"]),
                 Some(allowing(&["s3:GetObject"], &["*"])),
                 no_boundary_grant(&action),
+                false,
             ),
             (
                 "a wildcard grant a permissions boundary denies on every resource",
                 allowing(&[action.as_str()], &["*"]),
                 Some(denied_on_every_resource(&action)),
                 EXPLICIT_BOUNDARY_DENY.to_string(),
+                false,
             ),
         ];
 
-        for (phase_index, (phase, document, boundary, reason)) in phases.iter().enumerate() {
+        for (phase_index, (phase, document, boundary, reason, points_at_its_detail)) in
+            phases.iter().enumerate()
+        {
             emulator.put_role_policy(&role, document).await;
             if let Some(boundary) = boundary {
                 // One managed policy per ceiling, since a boundary is a policy ARN: the row
@@ -291,7 +301,13 @@ async fn a_refusal_names_the_resource_the_request_acted_on_whatever_the_document
             );
             let expected = not_authorized(&principal.arn, &action, &acted_on, reason);
             let stated = message(&answer);
-            crate::identity_policy_authorization::assert_refusal(&decided, &stated, &expected);
+            if *points_at_its_detail {
+                crate::identity_policy_authorization::assert_refusal_pointing_at_its_detail(
+                    &decided, &stated, &expected,
+                );
+            } else {
+                crate::identity_policy_authorization::assert_refusal(&decided, &stated, &expected);
+            }
             // The refusal names the resource the request acted on, so it names neither the
             // wildcard nor the other ARN the documents in force carry.
             assert!(

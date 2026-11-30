@@ -398,6 +398,11 @@ struct Row {
     /// against.
     document: fn(&str, &str) -> Value,
     outcome: Refused,
+    /// Whether a refusal this document reaches CLOSES with the pointer at the detail of its
+    /// decision: so for the document that SPELLS the start action the request asks for and
+    /// did not cover it, and for no other (the rule, and its one reader, live in
+    /// `refusal_points_at_its_authorization_detail.rs`).
+    points_at_its_detail: bool,
 }
 
 /// An identity policy with the statements given, under the version IAM's documents
@@ -419,6 +424,7 @@ fn rows() -> Vec<Row> {
                 })])
             },
             outcome: Refused::Served,
+            points_at_its_detail: false,
         },
         Row {
             case: "a grant scoped to the state machines the requests name",
@@ -430,6 +436,7 @@ fn rows() -> Vec<Row> {
                 })])
             },
             outcome: Refused::Served,
+            points_at_its_detail: false,
         },
         Row {
             case: "a grant of every action of this service",
@@ -441,6 +448,7 @@ fn rows() -> Vec<Row> {
                 })])
             },
             outcome: Refused::Served,
+            points_at_its_detail: false,
         },
         Row {
             case: "a grant of the prefix both start actions share",
@@ -452,6 +460,7 @@ fn rows() -> Vec<Row> {
                 })])
             },
             outcome: Refused::Served,
+            points_at_its_detail: false,
         },
         Row {
             case: "a grant scoped to ANOTHER state machine",
@@ -464,6 +473,7 @@ fn rows() -> Vec<Row> {
                 })])
             },
             outcome: Refused::NothingAllows,
+            points_at_its_detail: true,
         },
         Row {
             // The document the issue this suite was written for revokes a function's
@@ -482,6 +492,7 @@ fn rows() -> Vec<Row> {
                 })])
             },
             outcome: Refused::NothingAllows,
+            points_at_its_detail: false,
         },
         Row {
             case: "a grant of every action overturned by an explicit deny",
@@ -496,6 +507,7 @@ fn rows() -> Vec<Row> {
                 ])
             },
             outcome: Refused::ExplicitDeny,
+            points_at_its_detail: false,
         },
     ]
 }
@@ -646,17 +658,25 @@ async fn a_start_is_authorized_against_the_callers_identity_policies() {
                     caller.principal(),
                     outcome.clause(&action),
                 );
-                // The refusal is that sentence CLOSED by the pointer at the detail of the
-                // decision, whose own rule and reader live in
+                // The refusal is that sentence, closed by the pointer at the detail of the
+                // decision for the one class that carries it, whose rule and reader live in
                 // `refusal_points_at_its_authorization_detail.rs`: this suite is about which
                 // document decided the call, so it states the sentence and reads the refusal
                 // through that one reader.
-                crate::refusal_points_at_its_authorization_detail::assert_points_at_its_detail(
-                    &case,
-                    &message(&answer),
-                    &expected,
-                    REGION,
-                );
+                if row.points_at_its_detail {
+                    crate::refusal_points_at_its_authorization_detail::assert_points_at_its_detail(
+                        &case,
+                        &message(&answer),
+                        &expected,
+                        REGION,
+                    );
+                } else {
+                    crate::refusal_points_at_its_authorization_detail::assert_states_the_decision_alone(
+                        &case,
+                        &message(&answer),
+                        &expected,
+                    );
+                }
                 // The refusal is taken BEFORE anything is created: the state machine
                 // holds exactly the executions it held before the call.
                 assert_eq!(
@@ -754,11 +774,12 @@ async fn a_withdrawn_grant_stops_a_start_and_a_restored_one_serves_it_again() {
             "User: {session_arn} is not authorized to perform: {action} on resource: {machine} \
              because no identity-based policy allows the {action} action"
         );
-        crate::refusal_points_at_its_authorization_detail::assert_points_at_its_detail(
+        // The withdrawn document says nothing about the start action, so the refusal states
+        // its decision and stops there.
+        crate::refusal_points_at_its_authorization_detail::assert_states_the_decision_alone(
             phase,
             &message(&answer),
             &expected,
-            REGION,
         );
         assert_eq!(
             after, before,

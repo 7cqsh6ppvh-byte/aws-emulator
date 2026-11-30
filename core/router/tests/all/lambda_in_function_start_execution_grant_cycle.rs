@@ -453,6 +453,14 @@ impl Grant {
             }),
         }
     }
+
+    /// Whether a refusal this grant reaches closes with the pointer at the detail of its
+    /// decision: so for the document that SPELLS the start action and names another state
+    /// machine, and for no other (a logs-only document says nothing about the action, and an
+    /// explicit deny's sentence already names the statement that refused the call).
+    fn points_at_its_detail(self) -> bool {
+        matches!(self, Self::OnAnotherMachine)
+    }
 }
 
 /// One row: the document it puts in force before the invocation, and what the invocation then
@@ -914,19 +922,25 @@ async fn an_in_function_start_execution_follows_the_document_in_force_at_each_ca
                     "case {case:?}: expected the handler to report the service's own refusal, \
                      got {payload}"
                 );
-                // That refusal CLOSES with the pointer at the authorization detail of the
-                // decision, which names an id minted per refused request, so the message is
-                // read through the one reader of such a refusal in this crate
+                // That refusal states its decision, and closes with the pointer at the
+                // authorization detail of it only where the document in force SPELLS the
+                // start action; such a message names an id minted per refused request, so it
+                // is read through the one reader of that class in this crate
                 // (`iam_authorization_details_pointer.rs`).
-                crate::iam_authorization_details_pointer::assert_detail_pointer(
-                    case,
-                    payload
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                    &refusal_message(&addressed, reason),
-                    REGION,
-                );
+                let stated = payload
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let sentence = refusal_message(&addressed, reason);
+                if row.grant.points_at_its_detail() {
+                    crate::iam_authorization_details_pointer::assert_detail_pointer(
+                        case, stated, &sentence, REGION,
+                    );
+                } else {
+                    crate::iam_authorization_details_pointer::assert_refusal_sentence(
+                        case, stated, &sentence,
+                    );
+                }
             }
         }
 

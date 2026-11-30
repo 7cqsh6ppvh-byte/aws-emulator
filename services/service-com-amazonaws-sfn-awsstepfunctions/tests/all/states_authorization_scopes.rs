@@ -354,7 +354,14 @@ async fn a_start_is_decided_on_the_state_machine_and_scoped_by_its_qualifier() {
             status, ACCESS_DENIED_STATUS,
             "case {case:?}: expected {ACCESS_DENIED_STATUS}, got {status} with {answer:?}"
         );
-        crate::identity_policy_authorization::assert_refusal(case, &message(&answer), &expected);
+        // Every row's document SPELLS the start action and is narrowed by a `Condition` or a
+        // `Resource` that does not cover this call, which is the class of refusal that closes
+        // with the pointer at the detail of its decision.
+        crate::identity_policy_authorization::assert_refusal_pointing_at_its_detail(
+            case,
+            &message(&answer),
+            &expected,
+        );
     }
 }
 
@@ -993,11 +1000,11 @@ async fn a_definition_only_call_is_judged_against_every_resource_type() {
             &reason,
         );
         let stated = message(&answer);
-        crate::refusal_points_at_its_authorization_detail::assert_points_at_its_detail(
-            case,
-            &stated,
-            &expected,
-            row.region,
+        // No row's document spells the action the call asks for — the callers hold another
+        // action of this service, another service's action, or an explicit deny — so each
+        // refusal states its decision and stops there.
+        crate::refusal_points_at_its_authorization_detail::assert_states_the_decision_alone(
+            case, &stated, &expected,
         );
     }
 }

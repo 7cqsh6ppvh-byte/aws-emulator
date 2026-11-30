@@ -511,13 +511,21 @@ fn refusal_message(session: &str, action: &str, resource: &str) -> String {
 }
 
 /// Assert that `payload` is what the handler reports for a call nothing in force allows: the
-/// refusal's code and status, and its message — [`refusal_message`] CLOSED by the pointer at
-/// the authorization detail of the decision that refused it.
+/// refusal's code and status, and its message — [`refusal_message`], closed by the pointer at
+/// the authorization detail of the decision when `points_at_its_detail`, which is so for a
+/// role whose document SPELLS the action the call asked for and did not cover it.
 ///
-/// The whole payload cannot be compared member by member, because that pointer names an
-/// authorization id minted per refused request; the rule about it, and the one reader of it,
-/// live in `refusal_points_at_its_authorization_detail.rs`.
-fn assert_refused(case: &str, payload: &Value, session: &str, action: &str, resource: &str) {
+/// The whole payload cannot be compared member by member when that pointer is there, because
+/// it names an authorization id minted per refused request; the rule about it, and the one
+/// reader of it, live in `refusal_points_at_its_authorization_detail.rs`.
+fn assert_refused(
+    case: &str,
+    payload: &Value,
+    session: &str,
+    action: &str,
+    resource: &str,
+    points_at_its_detail: bool,
+) {
     let reported = json!({
         "ok": payload.get("ok"),
         "code": payload.get("code"),
@@ -528,15 +536,20 @@ fn assert_refused(case: &str, payload: &Value, session: &str, action: &str, reso
         json!({ "ok": false, "code": ACCESS_DENIED, "status": ACCESS_DENIED_STATUS }),
         "case {case:?}: expected the handler to report the service's own refusal, got {payload}"
     );
-    crate::refusal_points_at_its_authorization_detail::assert_points_at_its_detail(
-        case,
-        payload
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-        &refusal_message(session, action, resource),
-        REGION,
-    );
+    let stated = payload
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let sentence = refusal_message(session, action, resource);
+    if points_at_its_detail {
+        crate::refusal_points_at_its_authorization_detail::assert_points_at_its_detail(
+            case, stated, &sentence, REGION,
+        );
+    } else {
+        crate::refusal_points_at_its_authorization_detail::assert_states_the_decision_alone(
+            case, stated, &sentence,
+        );
+    }
 }
 
 /// The statement every execution role carries whatever else it is granted: the log actions a
@@ -869,7 +882,18 @@ async fn an_in_function_call_is_decided_against_the_functions_execution_role() {
                 } else {
                     machine.clone()
                 };
-                assert_refused(case, &payload, &session, probe.op.action(), &resource);
+                // A refusal points at the detail of its decision exactly where the row's own
+                // document SPELLS the action the probe asked for — read off the row rather
+                // than restated, so a row that changes its grant changes the class with it.
+                let names_the_action = row.actions.contains(&probe.op.action());
+                assert_refused(
+                    case,
+                    &payload,
+                    &session,
+                    probe.op.action(),
+                    &resource,
+                    names_the_action,
+                );
             }
 
             // And what THIS SERVICE holds for the execution the probe is about: a served start
@@ -964,7 +988,16 @@ async fn the_document_in_force_at_the_instant_of_the_call_decides_it() {
                 "case {case:?}: expected the handler to report {expected}, got {payload}"
             );
         } else {
-            assert_refused(case, &payload, &session, Op::Start.action(), &machine);
+            assert_refused(
+                case,
+                &payload,
+                &session,
+                Op::Start.action(),
+                &machine,
+                // The withdrawn document is the least-privilege baseline, which says nothing
+                // about the start action.
+                false,
+            );
         }
 
         if allowed {
@@ -1158,6 +1191,9 @@ async fn an_in_function_callback_settlement_is_judged_against_the_machine_its_to
         &session,
         "states:SendTaskSuccess",
         &parent_arn,
+        // The role carries the least-privilege baseline alone, which says nothing about the
+        // settlement action.
+        false,
     );
     let held = emulator.execution_status(case, &execution).await;
     assert_eq!(

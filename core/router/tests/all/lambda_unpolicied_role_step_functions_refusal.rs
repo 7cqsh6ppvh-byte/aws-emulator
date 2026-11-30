@@ -687,17 +687,17 @@ async fn a_function_whose_role_carries_no_identity_policy_is_refused_its_step_fu
             reported, expected,
             "case {case:?}: expected the handler to report {expected}, got {payload}"
         );
-        // That refusal CLOSES with the pointer at the authorization detail of the decision,
-        // naming an id minted per refused request, so the message is read through the one
-        // reader of such a refusal in this crate (`iam_authorization_details_pointer.rs`).
-        crate::iam_authorization_details_pointer::assert_detail_pointer(
+        // That refusal states its decision and stops there: the role carries no document at
+        // all, so no statement about the action was read for an authorization detail to be
+        // about. The one reader of such a refusal in this crate is
+        // `iam_authorization_details_pointer.rs`.
+        crate::iam_authorization_details_pointer::assert_refusal_sentence(
             case,
             payload
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
             &refusal_message(op),
-            REGION,
         );
         // And nothing of the refused call happened: the machine holds what it held before it.
         let held = held_executions(&router, case).await;

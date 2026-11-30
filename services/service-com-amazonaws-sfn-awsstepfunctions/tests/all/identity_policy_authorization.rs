@@ -365,7 +365,7 @@ impl Emulator {
 
     /// Delete the role's inline policy altogether, leaving a role IAM holds with no
     /// document at all.
-    async fn delete_role_policy(&self, role_name: &str) {
+    pub(crate) async fn delete_role_policy(&self, role_name: &str) {
         self.query(
             "iam",
             IAM_VERSION,
@@ -451,14 +451,25 @@ pub(crate) fn message(body: &Value) -> String {
         .to_string()
 }
 
-/// Assert that `stated` is the refusal this service answers a decision with: `expected` — the
-/// sentence a suite built with [`not_authorized`] — CLOSED by the pointer at that decision's
-/// authorization detail.
+/// Assert that `stated` is the refusal this service answers a decision of the common class
+/// with: `expected` — the sentence a suite built with [`not_authorized`] — and NOTHING after
+/// it.
 ///
-/// The rule about that pointer, and the one reader of it, live in
-/// `refusal_points_at_its_authorization_detail.rs`; this is where the suites built on the
-/// helpers in this file reach that reader, for a call signed in the harness Region.
+/// Which refusals close with the pointer at their decision's authorization detail instead is
+/// one rule, stated with its one reader in
+/// `refusal_points_at_its_authorization_detail.rs`: a refusal whose caller holds a grant
+/// SPELLING the action it asked for is read through [`assert_refusal_pointing_at_its_detail`],
+/// and every other through this.
 pub(crate) fn assert_refusal(case: &str, stated: &str, expected: &str) {
+    crate::refusal_points_at_its_authorization_detail::assert_states_the_decision_alone(
+        case, stated, expected,
+    );
+}
+
+/// Assert that `stated` is `expected` CLOSED by the pointer at the decision's authorization
+/// detail: the refusal of a caller whose documents in force spell the action it asked for, for
+/// a call signed in the harness Region.
+pub(crate) fn assert_refusal_pointing_at_its_detail(case: &str, stated: &str, expected: &str) {
     crate::refusal_points_at_its_authorization_detail::assert_points_at_its_detail(
         case, stated, expected, REGION,
     );
@@ -902,7 +913,9 @@ async fn a_grant_is_read_for_the_resource_the_request_names() {
                     machine,
                     &no_grant("states:ListExecutions"),
                 );
-                assert_refusal(
+                // The grant in force SPELLS the action this call asks for and names another
+                // resource, which is the one class of refusal that points at its decision.
+                assert_refusal_pointing_at_its_detail(
                     &format!("{case:?} / {machine}"),
                     &message(&answer),
                     &expected,
@@ -1429,26 +1442,31 @@ async fn a_send_task_call_is_judged_against_the_resource_its_token_names() {
         let role = format!("sfn-token-{index}");
         let elsewhere = format!("{judged}-other");
 
-        // (the case's own wording, the document in force, whether the call is served)
+        // (the case's own wording, the document in force, whether the call is served, and
+        // whether a refusal of it points at its authorization detail — which the document
+        // that SPELLS the action asked for is what decides)
         let decisions = [
             (
                 "nothing of this service",
                 allowing(&["s3:GetObject"], &["*"]),
+                false,
                 false,
             ),
             (
                 "the action on another resource of this service",
                 allowing(&[action.as_str()], &[elsewhere.as_str()]),
                 false,
+                true,
             ),
             (
                 "the action on the resource the token belongs to",
                 allowing(&[action.as_str()], &[judged.as_str()]),
                 true,
+                false,
             ),
         ];
         let principal = emulator.assumed_role(&role, &decisions[0].1).await;
-        for (allowed, document, served) in &decisions {
+        for (allowed, document, served, points_at_its_detail) in &decisions {
             emulator.put_role_policy(&role, document).await;
             let (status, answer) = emulator
                 .call_as(&principal.access_key_id, operation, &request)
@@ -1471,7 +1489,11 @@ async fn a_send_task_call_is_judged_against_the_resource_its_token_names() {
                 "case {decided}: expected {ACCESS_DENIED}, got {answer:?}"
             );
             let expected = not_authorized(&principal.arn, &action, &judged, &no_grant(&action));
-            assert_refusal(&decided, &message(&answer), &expected);
+            if *points_at_its_detail {
+                assert_refusal_pointing_at_its_detail(&decided, &message(&answer), &expected);
+            } else {
+                assert_refusal(&decided, &message(&answer), &expected);
+            }
         }
     }
 }

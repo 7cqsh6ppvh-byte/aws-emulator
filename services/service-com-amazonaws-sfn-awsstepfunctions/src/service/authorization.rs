@@ -47,12 +47,10 @@
 //!    falls to IAM's default deny.
 //!
 //! A refusal the evaluation reaches is worded in one place ([`refusal_message`]): IAM's own
-//! sentence for the decision, CLOSED by the pointer at that decision's authorization detail —
-//! the console address of the record and the API to read it from, naming the id it is filed
-//! under ([`super::authorization_details`]). It is how a refused caller gets from "not
-//! authorized" to which statement withheld the call, so every refusal this gate decides from
-//! the policies in force carries it; the one refusal that does not is the one no evaluation
-//! explains ([`foreign_account_denial`], a resource of another account).
+//! sentence for the decision, closed by the pointer at that decision's authorization detail
+//! for the ONE class of refusal that carries it — the class where a grant about the very
+//! action asked for was read and did not apply ([`super::authorization_details`]). Every
+//! other refusal states its decision in that sentence alone.
 //!
 //! Only the store LOOKUPS of the first two pieces live in [`super::request_caller`];
 //! neither the decision nor the ARN readings do, and the lookups stay in this service
@@ -130,9 +128,9 @@ pub fn operation_action(operation: &str) -> String {
 const PASSED_TO_SERVICE_CONDITION_KEY: &str = "iam:PassedToService";
 
 /// Why this caller may not hand the role `role_arn` to this service — the sentence stating
-/// that decision, closed by the pointer at its authorization detail
-/// ([`refusal_message`]) — or `None` when it may, including every caller this gate does not
-/// bound (see the module docs).
+/// that decision, closed by the pointer at its authorization detail for the class of refusal
+/// that carries one ([`refusal_message`]) — or `None` when it may, including every caller
+/// this gate does not bound (see the module docs).
 ///
 /// Call it BEFORE the store is read or written, and with the ARN the request CARRIED
 /// rather than one resolved from a stored record, so the decision does not depend on
@@ -160,8 +158,9 @@ pub fn pass_role_denial<Eng: Send + Sync + 'static>(
 }
 
 /// Why this caller may not perform `action` on `resource` — the sentence stating that
-/// decision, closed by the pointer at its authorization detail ([`refusal_message`]) — or
-/// `None` when it may, including every caller this gate does not bound (see the module docs).
+/// decision, closed by the pointer at its authorization detail for the class of refusal that
+/// carries one ([`refusal_message`]) — or `None` when it may, including every caller this
+/// gate does not bound (see the module docs).
 ///
 /// `action` is the IAM action the operation performs ([`operation_action`]) and
 /// `resource` the ARN the REQUEST carried for what it addresses, so the decision does
@@ -197,17 +196,17 @@ pub fn caller_action_denial<Eng: Send + Sync + 'static>(
 }
 
 /// The whole message a refusal this gate decided is answered with: the sentence stating the
-/// decision ([`denial`]), CLOSED by the pointer at the authorization detail of that decision
-/// ([`super::authorization_details`]) — so a caller that cannot tell which statement withheld
-/// the call has an id to read the record of the decision back by, and the API the message
-/// names serves it.
+/// decision ([`denial`]), closed by the pointer at the authorization detail of that decision
+/// ([`super::authorization_details`]) for the one class of refusal that carries it — so a
+/// caller a grant of the action did not help has an id to read the record of the decision
+/// back by, and the API the message names serves it.
 ///
-/// Every refusal an evaluation of the policies in force explains carries that pointer,
-/// whichever action was asked for, on whichever resource, for whichever principal and
-/// whichever of IAM's rules withheld the grant: the pointer is at the DECISION, and each of
-/// those is one. A refusal this gate reaches without evaluating those policies at all — an
-/// ARN of another account, which no document of this account can grant over — has no decision
-/// to point at and is worded without it ([`foreign_account_denial`]).
+/// Which refusals close with that pointer is decided in one place
+/// ([`super::authorization_details::points_at_its_detail`]), and a refusal that does not is
+/// worded by its sentence alone: nothing is filed for it either, since no caller is handed an
+/// id to read it back by. A refusal this gate reaches without evaluating those policies at
+/// all — an ARN of another account, which no document of this account can grant over — is one
+/// of those ([`foreign_account_denial`]).
 fn refusal_message<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -218,6 +217,9 @@ fn refusal_message<Eng: Send + Sync + 'static>(
     published: &[&str],
 ) -> Option<String> {
     let refused = denial(caller, action, resource, context, published)?;
+    if !refused.points_at_its_detail {
+        return Some(refused.sentence);
+    }
     // The console the pointer names is the one of the Region this endpoint answered the call
     // in, which is the Region the request was signed for.
     let pointer = super::authorization_details::pointer_at_the_detail(
@@ -235,14 +237,18 @@ fn refusal_message<Eng: Send + Sync + 'static>(
     Some(format!("{}{pointer}", refused.sentence))
 }
 
-/// What this gate decided when it refuses a call: the sentence stating the decision, and
-/// whether a statement about the request explicitly denied it — which is what the record
-/// filed for that decision reports as the effect it was reached under.
+/// What this gate decided when it refuses a call: the sentence stating the decision, whether
+/// a statement about the request explicitly denied it — which is what the record filed for
+/// that decision reports as the effect it was reached under — and whether this refusal is of
+/// the class that closes with the pointer at that record.
 struct Refused {
     /// IAM's own sentence for the refusal.
     sentence: String,
     /// Whether a statement about the request said `Deny`, as against nothing allowing it.
     explicit_deny: bool,
+    /// Whether the refusal's message closes with the pointer at the detail of this decision
+    /// ([`super::authorization_details::points_at_its_detail`]).
+    points_at_its_detail: bool,
 }
 
 /// Why this caller may not reach the resource `resource` AT ALL: it belongs to another
@@ -298,7 +304,11 @@ fn denial(
     let request = iam::Request::new(action, resource, &caller.principals)
         .with_context(context)
         .with_published_keys(published);
-    let identity_said = iam::identity_decision(&caller.documents, &request);
+    // The documents in force are read ONCE: the decision and the class of the refusal
+    // (which asks what those same documents say about the action) are two questions about
+    // one reading.
+    let documents = iam::prepare_documents(&caller.documents);
+    let identity_said = iam::identity_decision_prepared(&documents, &request);
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be
     // read refuses the call whatever else the principal carries — including a grant
     // this emulator cannot read, which only lifts the DEFAULT deny.
@@ -311,6 +321,7 @@ fn denial(
                 "with an explicit deny in an identity-based policy",
             ),
             explicit_deny: true,
+            points_at_its_detail: false,
         });
     }
     let granted =
@@ -324,6 +335,10 @@ fn denial(
                 &format!("because no identity-based policy allows the {action} action"),
             ),
             explicit_deny: false,
+            points_at_its_detail: super::authorization_details::points_at_its_detail(
+                &documents,
+                action,
+            ),
         });
     }
     // "A permissions boundary sets the maximum permissions that an identity-based
@@ -346,6 +361,7 @@ fn denial(
     Some(Refused {
         sentence: not_authorized(&caller.arn, action, resource, &reason),
         explicit_deny,
+        points_at_its_detail: false,
     })
 }
 

@@ -897,9 +897,11 @@ fn expected_payload(row: usize, attempt: &Attempt, token: &str) -> Value {
 /// Assert `payload` is [`expected_payload`] for this attempt.
 ///
 /// A refusal of this service closes with the pointer at the authorization detail of the
-/// decision, naming an id minted per refused request, so the message is read through the one
-/// reader of such a refusal in this crate (`iam_authorization_details_pointer.rs`) rather
-/// than compared to a predicted string, and every other member is compared as it stands.
+/// decision only where the role's own document SPELLS the action the settlement asked for,
+/// naming an id minted per refused request, so such a message is read through the one reader
+/// of that class in this crate (`iam_authorization_details_pointer.rs`) rather than compared
+/// to a predicted string; every other refusal ends at its sentence, and every other member is
+/// compared as it stands.
 fn assert_payload(case: &str, payload: &Value, row: usize, attempt: &Attempt, token: &str) {
     if attempt.expected == Expected::Served {
         let expected = expected_payload(row, attempt, token);
@@ -925,15 +927,18 @@ fn assert_payload(case: &str, payload: &Value, row: usize, attempt: &Attempt, to
         }),
         "case {case:?}: expected the handler to report the service's own refusal, got {payload}"
     );
-    crate::iam_authorization_details_pointer::assert_detail_pointer(
-        case,
-        payload
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-        &refusal_message(row, attempt),
-        REGION,
-    );
+    let stated = payload
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let sentence = refusal_message(row, attempt);
+    if attempt.expected == Expected::NoPolicy && attempt.allowed.contains(&attempt.op.action()) {
+        crate::iam_authorization_details_pointer::assert_detail_pointer(
+            case, stated, &sentence, REGION,
+        );
+    } else {
+        crate::iam_authorization_details_pointer::assert_refusal_sentence(case, stated, &sentence);
+    }
 }
 
 /// Every row: a callback settlement is judged against the state machine its token names and the
