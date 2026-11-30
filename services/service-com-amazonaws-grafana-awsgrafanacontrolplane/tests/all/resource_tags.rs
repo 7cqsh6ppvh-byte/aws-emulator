@@ -16,7 +16,7 @@
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,6 +44,7 @@ const ACCOUNT: &str = "000000000000";
 /// `smithy_query(query="shape", shape="TagMap")`: at most 50 entries, keys
 /// `TagKey` of length 1..128 and values `TagValue` of length 0..256.
 const MAX_TAGS: usize = 50;
+const MIN_KEY_LEN: usize = 1;
 const MAX_KEY_LEN: usize = 128;
 const MAX_VALUE_LEN: usize = 256;
 
@@ -134,8 +135,12 @@ fn workspace_arn(id: &str) -> String {
     format!("arn:aws:grafana:{REGION}:{ACCOUNT}:/workspaces/{id}")
 }
 
-/// Create a workspace carrying `tags` and answer its id.
-async fn create_workspace(router: &MultiServiceRouter, tags: &BTreeMap<String, String>) -> String {
+/// Create a workspace carrying `tags` and answer exactly what the emulator said, so a
+/// case can assert on a refusal of the create as well as on a success.
+async fn create_workspace_answer(
+    router: &MultiServiceRouter,
+    tags: &BTreeMap<String, String>,
+) -> Answer {
     let mut request = json!({
         "accountAccessType": "CURRENT_ACCOUNT",
         "permissionType": "CUSTOMER_MANAGED",
@@ -144,7 +149,12 @@ async fn create_workspace(router: &MultiServiceRouter, tags: &BTreeMap<String, S
     if !tags.is_empty() {
         request["tags"] = json!(tags);
     }
-    let created = call(router, "POST", "/workspaces", Some(request)).await;
+    call(router, "POST", "/workspaces", Some(request)).await
+}
+
+/// Create a workspace carrying `tags` and answer its id.
+async fn create_workspace(router: &MultiServiceRouter, tags: &BTreeMap<String, String>) -> String {
+    let created = create_workspace_answer(router, tags).await;
     assert_eq!(
         created.status, 202,
         "CreateWorkspace must succeed to set a tagging case up, got {} with {:?}",
@@ -838,4 +848,285 @@ async fn concurrent_tag_resource_calls_all_persist() {
         reported, expected,
         "case {case:?}: every concurrent call's tag must persist, got {reported:?}"
     );
+}
+
+/// The ids `ListWorkspaces` reports, as a set, so a case can tell whether a refused
+/// create minted anything.
+async fn listed_ids(router: &MultiServiceRouter, case: &str) -> BTreeSet<String> {
+    let answer = call(router, "GET", "/workspaces", None).await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: expected ListWorkspaces 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    answer.body["workspaces"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: ListWorkspaces carried no workspaces list: {:?}", answer.body)
+        })
+        .iter()
+        .map(|summary| {
+            summary["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: a summary carries no id: {summary:?}"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// One row of the tag-bounds table: the single pair submitted, and what the service
+/// answers for it on EVERY path that writes a tag map.
+struct BoundsCase {
+    name: &'static str,
+    key: String,
+    value: String,
+    /// The status the CREATE answers; a tag mutation that accepts the pair answers
+    /// [`TAG_MUTATION_SUCCESS_STATUS`] instead, since its output carries no member.
+    create_status: u16,
+    /// The wire error code a refusal carries, or the empty string when the pair is
+    /// within bounds.
+    code: &'static str,
+}
+
+/// `TagKey`'s and `TagValue`'s modelled bounds hold on every path that writes a tag map,
+/// not just on the one that happens to be called: `CreateWorkspace` and `TagResource`
+/// accept and refuse exactly the same pairs, and a refusal of either leaves no tag — and
+/// no workspace — behind.
+///
+/// The rows span what the rule generalises over rather than one recorded call: which
+/// bound is tested (key minimum, key maximum, value maximum), which side of it the input
+/// falls on (at the bound, one character past it, far past it), and whether the
+/// characters are single- or multi-byte, since `@length` on a string counts CHARACTERS.
+/// The refusals carry two different codes because two layers raise them: a tag VALUE is
+/// walked by the request-body validator, which refuses the body as a bad request, while a
+/// tag KEY is a map key that walk does not descend into, so each handler that writes tags
+/// refuses it with the modelled `ValidationException`.
+#[tokio::test]
+async fn every_writer_of_a_tag_map_enforces_the_modelled_tag_bounds() {
+    let cases = vec![
+        BoundsCase {
+            name: "the shortest key the model admits",
+            key: "k".repeat(MIN_KEY_LEN),
+            value: "v".to_string(),
+            create_status: 202,
+            code: "",
+        },
+        BoundsCase {
+            name: "the longest key the model admits",
+            key: "k".repeat(MAX_KEY_LEN),
+            value: "v".to_string(),
+            create_status: 202,
+            code: "",
+        },
+        BoundsCase {
+            name: "the longest key the model admits, in multi-byte characters",
+            key: "é".repeat(MAX_KEY_LEN),
+            value: "v".to_string(),
+            create_status: 202,
+            code: "",
+        },
+        BoundsCase {
+            name: "one character past the longest key",
+            key: "k".repeat(MAX_KEY_LEN + 1),
+            value: "v".to_string(),
+            create_status: 400,
+            code: "ValidationException",
+        },
+        BoundsCase {
+            name: "one multi-byte character past the longest key",
+            key: "é".repeat(MAX_KEY_LEN + 1),
+            value: "v".to_string(),
+            create_status: 400,
+            code: "ValidationException",
+        },
+        BoundsCase {
+            name: "far past the longest key",
+            key: "k".repeat(MAX_KEY_LEN * 8),
+            value: "v".to_string(),
+            create_status: 400,
+            code: "ValidationException",
+        },
+        BoundsCase {
+            name: "the empty key the model's minimum excludes",
+            key: String::new(),
+            value: "v".to_string(),
+            create_status: 400,
+            code: "ValidationException",
+        },
+        BoundsCase {
+            name: "the shortest value the model admits",
+            key: "empty".to_string(),
+            value: String::new(),
+            create_status: 202,
+            code: "",
+        },
+        BoundsCase {
+            name: "the longest value the model admits",
+            key: "long".to_string(),
+            value: "v".repeat(MAX_VALUE_LEN),
+            create_status: 202,
+            code: "",
+        },
+        BoundsCase {
+            name: "one character past the longest value",
+            key: "long".to_string(),
+            value: "v".repeat(MAX_VALUE_LEN + 1),
+            create_status: 400,
+            code: "BadRequestException",
+        },
+    ];
+
+    let router = emulator();
+    // The workspace the `TagResource` half of each case writes to: already created, so
+    // the two paths differ only in which handler writes the map.
+    let host = create_workspace(&router, &BTreeMap::new()).await;
+    let host_arn = workspace_arn(&host);
+
+    for case in cases {
+        let name = case.name;
+        let submission: BTreeMap<String, String> = [(case.key.clone(), case.value.clone())].into();
+
+        let before = listed_ids(&router, name).await;
+        let created = create_workspace_answer(&router, &submission).await;
+        assert_eq!(
+            created.status, case.create_status,
+            "case {name:?}: expected CreateWorkspace HTTP {}, got {} with {:?}",
+            case.create_status, created.status, created.body
+        );
+        let tagged = tag(&router, &host_arn, &submission).await;
+
+        if case.create_status == 202 {
+            assert_eq!(
+                tagged.status, TAG_MUTATION_SUCCESS_STATUS,
+                "case {name:?}: TagResource must accept the same pair the create did, got {} \
+                 with {:?}",
+                tagged.status, tagged.body
+            );
+            // The create stored exactly what it was given, readable through both readers.
+            let id = created.body["workspace"]["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {name:?}: the create answered no id"))
+                .to_string();
+            let reported = reported_tags(&router, name, &workspace_arn(&id)).await;
+            assert_eq!(
+                reported, submission,
+                "case {name:?}: the created workspace must carry the pair verbatim, got \
+                 {reported:?}"
+            );
+            let described = describe(&router, &id).await;
+            let on_workspace =
+                tag_map(name, "DescribeWorkspace", &described.body["workspace"]["tags"]);
+            assert_eq!(
+                on_workspace, submission,
+                "case {name:?}: the described workspace must carry the pair verbatim, got \
+                 {on_workspace:?}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            created.error_code(),
+            case.code,
+            "case {name:?}: expected CreateWorkspace to answer {}, got {:?}",
+            case.code,
+            created.body
+        );
+        assert_eq!(
+            tagged.status, created.status,
+            "case {name:?}: TagResource must refuse the pair the create refused with the same \
+             status {}, got {} with {:?}",
+            created.status, tagged.status, tagged.body
+        );
+        assert_eq!(
+            tagged.error_code(),
+            case.code,
+            "case {name:?}: expected TagResource to answer {}, got {:?}",
+            case.code,
+            tagged.body
+        );
+        // Nothing was minted for the refused create: no workspace, so no tag.
+        let after = listed_ids(&router, name).await;
+        assert_eq!(
+            after, before,
+            "case {name:?}: a refused CreateWorkspace must mint no workspace, got {after:?}"
+        );
+        // And the pair reached no existing workspace either. A key an earlier accepted
+        // case stored may be present, so what must not be there is this pair's VALUE.
+        let on_host = reported_tags(&router, name, &host_arn).await;
+        assert!(
+            on_host
+                .get(&case.key)
+                .is_none_or(|stored| stored != &case.value),
+            "case {name:?}: a refused pair must not be stored, got {on_host:?}"
+        );
+    }
+}
+
+/// A create carrying one out-of-bounds key beside pairs that are within bounds is
+/// refused whole: the refusal names the member at fault the way every other refusal in
+/// this service does, and nothing it carried is stored.
+#[tokio::test]
+async fn a_create_whose_tag_map_mixes_a_bad_key_with_good_ones_stores_nothing() {
+    let too_long = "k".repeat(MAX_KEY_LEN + 1);
+    let cases: Vec<(&str, BTreeMap<String, String>, String)> = vec![
+        (
+            "an over-long key beside two good ones",
+            [
+                ("env".to_string(), "dev".to_string()),
+                (too_long.clone(), "v".to_string()),
+                ("team".to_string(), "observability".to_string()),
+            ]
+            .into(),
+            too_long.clone(),
+        ),
+        (
+            "an empty key beside a good one",
+            [
+                (String::new(), "v".to_string()),
+                ("env".to_string(), "dev".to_string()),
+            ]
+            .into(),
+            String::new(),
+        ),
+    ];
+
+    let router = emulator();
+    for (name, submission, offending) in cases {
+        let before = listed_ids(&router, name).await;
+        let created = create_workspace_answer(&router, &submission).await;
+        assert_eq!(
+            created.status, 400,
+            "case {name:?}: expected HTTP 400, got {} with {:?}",
+            created.status, created.body
+        );
+        assert_eq!(
+            created.error_code(),
+            "ValidationException",
+            "case {name:?}: expected ValidationException, got {:?}",
+            created.body
+        );
+        assert_eq!(
+            created.body["reason"].as_str(),
+            Some("FIELD_VALIDATION_FAILED"),
+            "case {name:?}: expected the field-validation reason, got {:?}",
+            created.body
+        );
+        assert_eq!(
+            created.body["fieldList"][0]["name"].as_str(),
+            Some("tags"),
+            "case {name:?}: the refusal must name the member at fault, got {:?}",
+            created.body
+        );
+        let message = created.body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(&offending) && message.contains(&MAX_KEY_LEN.to_string()),
+            "case {name:?}: the message must name the offending key and the bound, got \
+             {message:?}"
+        );
+        let after = listed_ids(&router, name).await;
+        assert_eq!(
+            after, before,
+            "case {name:?}: a refused create must mint no workspace, got {after:?}"
+        );
+    }
 }

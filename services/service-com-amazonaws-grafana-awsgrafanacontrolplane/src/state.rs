@@ -1404,6 +1404,23 @@ pub fn out_of_bounds_tag(key: &str, value: &str) -> Option<ValidationException> 
     })
 }
 
+/// The modelled `ValidationException` for the first pair of `tags` that is outside
+/// the bounds `TagKey` / `TagValue` are modelled with, or `None` when every pair is
+/// within them.
+///
+/// This is what EVERY handler that writes a caller-supplied `TagMap` runs before it
+/// persists anything, so one map does not reach the store through a path that checks
+/// less than another. Walking a sorted copy makes the refusal deterministic when more
+/// than one pair is out of bounds.
+pub fn out_of_bounds_tag_in<'a>(
+    tags: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<ValidationException> {
+    let sorted: BTreeMap<&str, &str> = tags.into_iter().collect();
+    sorted
+        .into_iter()
+        .find_map(|(key, value)| out_of_bounds_tag(key, value))
+}
+
 /// The modelled `ValidationException` for a `resourceArn` that names no taggable
 /// Grafana resource.
 ///

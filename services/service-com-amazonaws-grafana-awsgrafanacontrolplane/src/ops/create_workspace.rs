@@ -273,6 +273,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The request-boundary validator refuses a modelled constraint on a member,
+        // but does not walk a MAP's key and value constraints, so `TagKey` and
+        // `TagValue` are enforced here — the same check the other writer of this
+        // service's tags runs, so a pair this service refuses to associate with a
+        // workspace cannot reach the store through the create either. Nothing is
+        // minted for a refused request.
+        if let Some(refusal) = crate::state::out_of_bounds_tag_in(
+            input
+                .tags
+                .iter()
+                .flatten()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        ) {
+            return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
+        }
+
         let now = ::std::time::SystemTime::now();
         // The endpoint a workspace announces is an address THIS emulator answers on, read
         // off the request being served (see `crate::state::announced_endpoint`).

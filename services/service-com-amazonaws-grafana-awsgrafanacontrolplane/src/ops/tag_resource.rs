@@ -184,17 +184,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The request-boundary validator refuses a modelled constraint on a member,
         // but does not walk a MAP's key and value constraints, so `TagKey` and
-        // `TagValue` are enforced here. Walking a sorted copy makes the refusal
-        // deterministic when more than one pair is out of bounds.
+        // `TagValue` are enforced here — through the same helper every handler that
+        // writes this service's tags runs.
         let submitted: ::std::collections::BTreeMap<&str, &str> = input
             .tags
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
-        for (key, value) in &submitted {
-            if let Some(refusal) = crate::state::out_of_bounds_tag(key, value) {
-                return Err(TagResourceErrorModeled::ValidationException(refusal).into());
-            }
+        if let Some(refusal) =
+            crate::state::out_of_bounds_tag_in(submitted.iter().map(|(key, value)| (*key, *value)))
+        {
+            return Err(TagResourceErrorModeled::ValidationException(refusal).into());
         }
 
         let now = ::std::time::SystemTime::now();
