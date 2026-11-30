@@ -177,17 +177,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map_err(ListClusterSnapshotsErrorModeled::ValidationException)?,
             ),
         };
-        // The cursor names the key the next page starts at. A token this service did
-        // not issue is a bad request, not an empty page.
-        let start = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(state::decode_page_token(token).ok_or_else(|| {
-                ListClusterSnapshotsErrorModeled::ValidationException(state::invalid_input(
-                    token,
-                    "NextToken must be a pagination token this service issued.",
-                ))
-            })?),
-        };
+        // The cursor names the key the next page starts at, and a token this service
+        // did not issue is a bad request rather than an empty page: both are the shared
+        // rule in `state`, which every list operation reads its cursor through.
+        let first = state::page_start_bound(input.next_token.as_deref())
+            .map_err(ListClusterSnapshotsErrorModeled::ValidationException)?;
         // `maxResults` is modelled range(20, 100), so the boundary validator has
         // already refused anything outside it by the time this runs; a request naming
         // none gets the largest page the member can ask for.
@@ -196,10 +190,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut guard = store.lock();
         let mut snapshots = Vec::new();
         let mut next_token = None;
-        let first = match start {
-            Some(key) => std::ops::Bound::Included(key),
-            None => std::ops::Bound::Unbounded,
-        };
         for (snapshot_arn, record) in guard
             .snapshots
             .range_mut((first, std::ops::Bound::Unbounded))

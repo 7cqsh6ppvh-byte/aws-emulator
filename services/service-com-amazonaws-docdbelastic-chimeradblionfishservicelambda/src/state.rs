@@ -643,6 +643,30 @@ pub fn decode_page_token(token: &str) -> Option<String> {
     decoded.strip_prefix(PAGE_TOKEN_TAG).map(str::to_string)
 }
 
+/// The key range a list operation's page starts at, from the `nextToken` the request
+/// carried.
+///
+/// Every list operation reads its cursor the same way, so the rule lives here once: a
+/// `nextToken` this service issued ([`encode_page_token`]) names the key the page starts
+/// at, INCLUSIVE, and a token this service did not issue is a refused request — a
+/// `ValidationException` (HTTP 400) — rather than an arbitrary start key or a silently
+/// empty page. A request naming no token starts at the first key the store holds.
+pub fn page_start_bound(
+    next_token: Option<&str>,
+) -> Result<std::ops::Bound<String>, ValidationException> {
+    match next_token {
+        None => Ok(std::ops::Bound::Unbounded),
+        Some(token) => decode_page_token(token)
+            .map(std::ops::Bound::Included)
+            .ok_or_else(|| {
+                invalid_input(
+                    token,
+                    "NextToken must be a pagination token this service issued.",
+                )
+            }),
+    }
+}
+
 /// The wording every handler uses when the shared engine does not carry this
 /// service's store. It is a server-side fault, so it is answered as the modelled
 /// `InternalServerException` (HTTP 500) — never with a freshly built engine.
