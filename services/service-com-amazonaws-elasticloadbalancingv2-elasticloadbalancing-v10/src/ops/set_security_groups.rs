@@ -238,6 +238,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 NO_SECURITY_GROUPS_AT_CREATION.to_string(),
             ));
         }
+        // A load balancer that carries security groups KEEPS at least one: the groups are
+        // what admits traffic to its network interfaces, and an empty list would leave it
+        // with none at all — which is no state any load balancer of this API is in. So the
+        // request is refused and the groups the load balancer holds are left exactly as they
+        // were, rather than being stripped. An empty list cannot be told from an absent
+        // member on the wire this API is called over, so both are this refusal — recorded
+        // behaviour: it is a value the request has to fix, under this service's own
+        // `ValidationError`, rather than a configuration this load balancer cannot hold.
+        if input.security_groups.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                AT_LEAST_ONE_SECURITY_GROUP,
+            ));
+        }
 
         // A security group governs traffic to the load balancer's network interfaces,
         // which live in its own VPC: a group EC2 reports in another VPC can never be
@@ -332,6 +345,16 @@ const PRIVATE_LINK_SETTING_UNAVAILABLE: &str = "This security group setting for 
 /// balancer the call is made on.
 const NO_SECURITY_GROUPS_AT_CREATION: &str = "You cannot set security groups on a Network \
      Load Balancer which was created without any security groups.";
+
+/// The refusal a request that names NO security group at all earns on a load balancer that
+/// carries them.
+///
+/// Entirely fixed text, and it states the rule rather than a value: the request carried no
+/// value to name, and what the caller has to fix is that the call leaves the load balancer
+/// with no security group. Worded as this service words every other member it requires and
+/// the request left out ("A certificate must be specified for HTTPS listeners", "A VPC ID
+/// must be specified").
+const AT_LEAST_ONE_SECURITY_GROUP: &str = "A security group must be specified";
 
 /// The modelled refusal for an ARN this store holds no load balancer for, with the
 /// message every operation addressing one load balancer answers

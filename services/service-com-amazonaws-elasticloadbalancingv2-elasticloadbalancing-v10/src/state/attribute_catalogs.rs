@@ -381,28 +381,28 @@ pub static TARGET_GROUP_ATTRIBUTES: &[AttributeSpec] = &[
     // Supported only if the load balancer is an Application Load Balancer and the
     // target is an instance or an IP address.
     AttributeSpec {
-        key: "load_balancing.algorithm.type",
+        key: LOAD_BALANCING_ALGORITHM,
         domain: AttributeDomain::OneOf(&[
-            "round_robin",
+            ROUND_ROBIN_ALGORITHM,
             "least_outstanding_requests",
-            "weighted_random",
+            WEIGHTED_RANDOM_ALGORITHM,
         ]),
         applies: TargetGroupRecord::is_application_with_addressable_targets,
-        default: |_| Some("round_robin".to_string()),
+        default: |_| Some(ROUND_ROBIN_ALGORITHM.to_string()),
     },
     AttributeSpec {
-        key: "load_balancing.algorithm.anomaly_mitigation",
-        domain: AttributeDomain::OneOf(&["on", "off"]),
+        key: ANOMALY_MITIGATION,
+        domain: AttributeDomain::OneOf(&[ANOMALY_MITIGATION_ON, "off"]),
         applies: TargetGroupRecord::is_application_with_addressable_targets,
         default: |_| Some("off".to_string()),
     },
     AttributeSpec {
-        key: "slow_start.duration_seconds",
+        key: SLOW_START_DURATION,
         // "The range is 30-900 seconds (15 minutes). The default is 0 seconds
         // (disabled)."
         domain: AttributeDomain::ZeroOrInteger { min: 30, max: 900 },
         applies: TargetGroupRecord::is_application_with_addressable_targets,
-        default: |_| Some("0".to_string()),
+        default: |_| Some(SLOW_START_DISABLED.to_string()),
     },
     AttributeSpec {
         key: "stickiness.app_cookie.cookie_name",
@@ -662,3 +662,144 @@ pub static LISTENER_ATTRIBUTES: &[ListenerAttributeSpec] = &[
         default: Some(""),
     },
 ];
+
+/// The target group attribute naming the algorithm requests are handed out by.
+pub const LOAD_BALANCING_ALGORITHM: &str = "load_balancing.algorithm.type";
+
+/// The one algorithm value that hands requests out in a fixed rotation, which is the only
+/// one slow start works with.
+pub const ROUND_ROBIN_ALGORITHM: &str = "round_robin";
+
+/// The one algorithm value that draws a target per request, which is the only one anomaly
+/// mitigation is available with.
+pub const WEIGHTED_RANDOM_ALGORITHM: &str = "weighted_random";
+
+/// The target group attribute naming how long a newly registered target is warmed up for.
+pub const SLOW_START_DURATION: &str = "slow_start.duration_seconds";
+
+/// The value [`SLOW_START_DURATION`] carries when slow start is off: "The default is 0
+/// seconds (disabled)".
+const SLOW_START_DISABLED: &str = "0";
+
+/// The target group attribute turning anomaly mitigation on.
+pub const ANOMALY_MITIGATION: &str = "load_balancing.algorithm.anomaly_mitigation";
+
+/// The value [`ANOMALY_MITIGATION`] carries when it is turned on.
+const ANOMALY_MITIGATION_ON: &str = "on";
+
+/// The target group attribute turning sticky sessions on.
+pub const STICKINESS_ENABLED: &str = "stickiness.enabled";
+
+/// The target group attribute naming the KIND of sticky session.
+pub const STICKINESS_TYPE: &str = "stickiness.type";
+
+/// How a REFUSAL spells the target group attribute `key`.
+///
+/// For almost every attribute that is the key a caller writes. The Lambda multi-value
+/// headers attribute is the exception: a caller sets it as
+/// `lambda.multi_value_headers.enabled` (the key the model's own documentation lists and the
+/// one a read of the collection reports), and the refusal for it on a target group that
+/// carries no Lambda target names the same attribute as
+/// `lambda.headers.multiple_values.enabled` — recorded behaviour, so the refusal states that
+/// spelling rather than one made up here.
+pub fn attribute_refusal_spelling(key: &str) -> &str {
+    match key {
+        "lambda.multi_value_headers.enabled" => "lambda.headers.multiple_values.enabled",
+        other => other,
+    }
+}
+
+/// Refuse a `stickiness.type` no target group of this PROTOCOL can carry.
+///
+/// The attribute's own documentation brackets each of its values to one family of load
+/// balancer — "`lb_cookie` and `app_cookie` for Application Load Balancers. `source_ip` for
+/// Network Load Balancers. `source_ip_dest_ip` and `source_ip_dest_ip_proto` for Gateway Load
+/// Balancers" — and a target group belongs to a family through the PROTOCOL it carries, which
+/// is what the refusal names (recorded behaviour). The value set alone cannot express the
+/// bracket, so the pairing is judged here: every value is a good `stickiness.type` on its own,
+/// and it is the combination with this group's protocol that no target group can hold.
+pub fn check_stickiness_type(
+    family: LoadBalancerFamily,
+    protocol: Option<&str>,
+    value: &str,
+) -> Result<(), String> {
+    let admitted: &[&str] = match family {
+        LoadBalancerFamily::Application => &["lb_cookie", "app_cookie"],
+        LoadBalancerFamily::Network => &["source_ip"],
+        LoadBalancerFamily::Gateway => &["source_ip_dest_ip", "source_ip_dest_ip_proto"],
+    };
+    if admitted.contains(&value) {
+        return Ok(());
+    }
+    Err(format!(
+        "Stickiness type '{value}' is not supported for target groups with the {} protocol",
+        protocol.unwrap_or_default()
+    ))
+}
+
+/// The value [`STICKINESS_ENABLED`] carries when sticky sessions are on.
+const STICKINESS_ON: &str = "true";
+
+/// Refuse a target group attribute collection whose values are each admitted on their own
+/// but cannot hold TOGETHER.
+///
+/// Three of the attributes a target group carries are bracketed to the ALGORITHM beside them,
+/// and the model declares them separately and states no dependency, so the pairing is judged
+/// here — once, for the collection a write would leave behind, so a request that sets one of
+/// a pair is judged against the value the group already carries for the other:
+///
+/// * slow start is a warm-up of the share a target receives in a fixed rotation, so it works
+///   with that rotation alone — "you can't use slow start mode with the least outstanding
+///   requests or weighted random routing algorithms" (`slow_start.duration_seconds`);
+/// * a per-request DRAW cannot pin a client to a target either, so sticky sessions are not
+///   available with it — "you can't use this algorithm with slow start mode or sticky
+///   sessions" (`load_balancing.algorithm.type`, of `weighted_random`);
+/// * anomaly mitigation is a correction applied to that draw, so it is "only available when
+///   `load_balancing.algorithm.type` is `weighted_random`"
+///   (`load_balancing.algorithm.anomaly_mitigation`).
+///
+/// Each value is the EFFECTIVE one — what a caller wrote, else the value the catalog carries
+/// the attribute at — so a collection is judged by what it performs rather than by which
+/// keys the request happened to name. The refusals are Elastic Load Balancing's own words for
+/// the pairing (recorded behaviour): the fixed text states what cannot be enabled together
+/// and the one variable part is the algorithm in force.
+pub fn check_target_group_attribute_combination(
+    algorithm: Option<&str>,
+    slow_start: Option<&str>,
+    anomaly_mitigation: Option<&str>,
+    stickiness: Option<&str>,
+) -> Result<(), String> {
+    let algorithm = algorithm.unwrap_or(ROUND_ROBIN_ALGORITHM);
+    let slow_start_enabled = slow_start
+        .map(str::trim)
+        .is_some_and(|duration| !duration.is_empty() && duration != SLOW_START_DISABLED);
+    if slow_start_enabled && algorithm != ROUND_ROBIN_ALGORITHM {
+        return Err(format!(
+            "You cannot enable both slow start and {} algorithm on a target group",
+            spoken_algorithm(algorithm)
+        ));
+    }
+    if stickiness == Some(STICKINESS_ON) && algorithm == WEIGHTED_RANDOM_ALGORITHM {
+        return Err(format!(
+            "You cannot have both stickiness and {} algorithm enabled on the same target \
+             group.",
+            spoken_algorithm(algorithm)
+        ));
+    }
+    if anomaly_mitigation == Some(ANOMALY_MITIGATION_ON)
+        && algorithm != WEIGHTED_RANDOM_ALGORITHM
+    {
+        return Err(format!(
+            "You cannot enable both anomaly mitigation and {} algorithm on a target group",
+            spoken_algorithm(algorithm)
+        ));
+    }
+    Ok(())
+}
+
+/// How a refusal SPELLS an algorithm inside a sentence: the attribute's own value with its
+/// separators read as spaces, since the sentence names the algorithm rather than quoting the
+/// attribute value back.
+fn spoken_algorithm(algorithm: &str) -> String {
+    algorithm.replace('_', " ")
+}

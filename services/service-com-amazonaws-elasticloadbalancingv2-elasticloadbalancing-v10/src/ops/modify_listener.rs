@@ -245,6 +245,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`apply_certificate_rules`]).
         let requested = input.certificates.as_deref().unwrap_or_default();
         check_certificate_count(requested)?;
+        // `SslPolicy` names one of the predefined security policies this service publishes
+        // ([`crate::ops::describe_ssl_policies`]), the same rule `CreateListener` enforces:
+        // a name outside that catalogue names no policy a handshake could be negotiated
+        // under, so the listener keeps the policy it had and the modelled
+        // `SSLPolicyNotFound` is answered. Read from the request alone, so it is judged
+        // before the listener is resolved.
+        if let Some(policy) = input.ssl_policy.as_deref().filter(|name| !name.is_empty()) {
+            if !crate::ops::describe_ssl_policies::publishes_policy(policy) {
+                return Err(
+                    ModifyListenerErrorModeled::SSLPolicyNotFoundException(
+                        SSLPolicyNotFoundException {
+                            message: Some(
+                                crate::ops::describe_ssl_policies::policy_not_found_message(policy),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
         if let Some((arn, defect)) = crate::state::unusable_certificate(ctx, requested).await {
             return Err(match defect {
                 crate::state::CertificateDefect::Absent => {

@@ -273,7 +273,10 @@ pub(crate) fn refusal(principal: &str, action: &str, resource: &str, reason: &st
 }
 
 /// The clause IAM closes a refusal with when no readable document allows the action.
-fn no_policy_allows(action: &str) -> String {
+///
+/// `pub(crate)` because the sibling suite `elbv2_load_balancer_create_authorization.rs`
+/// states the same clause for the create it decides: ONE copy of IAM's wording for the two.
+pub(crate) fn no_policy_allows(action: &str) -> String {
     format!("because no identity-based policy allows the {action} action")
 }
 

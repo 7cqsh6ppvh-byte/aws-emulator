@@ -88,10 +88,15 @@ fn merged(before: &BTreeMap<String, String>, writes: &[(&str, &str)]) -> BTreeMa
 /// follows the collection rather than the request.
 #[tokio::test]
 async fn a_write_answers_the_whole_collection_in_the_order_a_read_reports_it() {
+    // Three attributes in the order the catalog carries them. The pair of them that is
+    // bracketed to the algorithm is written WITH the algorithm it is documented for —
+    // anomaly mitigation is "only available when `load_balancing.algorithm.type` is
+    // `weighted_random`" — so what this row drives is the echo rather than a pairing the
+    // service refuses (`all/control_plane_request_legality.rs` tables those).
     let three: Vec<(&str, &str)> = vec![
         ("deregistration_delay.timeout_seconds", "45"),
         ("load_balancing.algorithm.type", "weighted_random"),
-        ("slow_start.duration_seconds", "120"),
+        ("load_balancing.algorithm.anomaly_mitigation", "on"),
     ];
     let mut reversed = three.clone();
     reversed.reverse();
@@ -166,6 +171,11 @@ async fn a_write_lands_on_the_attributes_of_every_load_balancer_family() {
             "an HTTP instance target group (Application)",
             vec![("Protocol", "HTTP"), ("Port", "80"), ("VpcId", "vpc-1")],
             vec![
+                // Anomaly mitigation is "only available when
+                // `load_balancing.algorithm.type` is `weighted_random`", so the write that
+                // turns it on names that algorithm beside it; the pairings the service
+                // refuses are tabled in `all/control_plane_request_legality.rs`.
+                ("load_balancing.algorithm.type", "weighted_random"),
                 ("load_balancing.algorithm.anomaly_mitigation", "on"),
                 // The documentation states no value for this one: the collection carries
                 // it at the empty string until a write names a cookie.

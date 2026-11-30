@@ -1352,13 +1352,23 @@ async fn a_repeat_with_the_same_settings_is_idempotent_and_a_different_one_is_a_
         conflict.body
     );
 
-    // Listener: same port and settings -> the stored resource; a different protocol
-    // on the same port -> duplicate.
+    // Listener: a load balancer holds one listener per port, so a second create on the
+    // port the first took is the duplicate whatever it carries — the same settings as
+    // well as a different protocol.
     let listener_first = create_forward_listener(&router, &first, &tg_first, 80).await;
-    let listener_second = create_forward_listener(&router, &first, &tg_first, 80).await;
+    let mut form = action("CreateListener");
+    form.push(p("LoadBalancerArn", &first));
+    form.push(p("Protocol", "HTTP"));
+    form.push(p("Port", "80"));
+    form.push(p("DefaultActions.member.1.Type", "forward"));
+    form.push(p("DefaultActions.member.1.TargetGroupArn", &tg_first));
+    let repeat = call(&router, &form).await;
     assert_eq!(
-        listener_first, listener_second,
-        "case listener repeat: expected the stored listener, got {listener_first} then {listener_second}"
+        (repeat.status, repeat.error_code().as_str()),
+        (400, "DuplicateListener"),
+        "case listener repeat on the same port: expected 400 DuplicateListener, got {} {}",
+        repeat.status,
+        repeat.body
     );
     let mut form = action("CreateListener");
     form.push(p("LoadBalancerArn", &first));

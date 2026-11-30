@@ -254,6 +254,30 @@ pub fn policy_ssl_protocols(name: &str) -> Option<&'static [&'static str]> {
         .map(|entry| entry.ssl_protocols)
 }
 
+/// Whether the published catalogue carries a predefined security policy of this name —
+/// which is what makes a value a `SslPolicy` a listener can be set to at all.
+///
+/// The catalogue is the ONE place the published policies live ([`POLICY_CATALOGUE`]), so the
+/// policies the writes that SET one accept are exactly the ones `DescribeSSLPolicies`
+/// reports: a name outside it is a policy this service publishes nothing for, and a listener
+/// configured with it would report a TLS policy no handshake is negotiated under.
+#[must_use]
+pub fn publishes_policy(name: &str) -> bool {
+    POLICY_CATALOGUE.iter().any(|entry| entry.name == name)
+}
+
+/// The sentence a write naming a security policy the catalogue does not carry is refused
+/// with, under the modelled `SSLPolicyNotFound` code.
+///
+/// Recorded behaviour: the fixed text states the condition and the one variable part is the
+/// policy the request asked for — the only thing the caller can act on. The read of the
+/// catalogue states the same condition for a LIST of names, in that collection's own wording
+/// ([`not_found`]).
+#[must_use]
+pub fn policy_not_found_message(name: &str) -> String {
+    format!("SSL policy '{name}' not found")
+}
+
 /// The `Cipher` names the predefined policy `name` offers, in the priority order the
 /// catalogue publishes them in — the ciphers a listener set to that policy may negotiate,
 /// most preferred first, which is what `Cipher$Priority` states.

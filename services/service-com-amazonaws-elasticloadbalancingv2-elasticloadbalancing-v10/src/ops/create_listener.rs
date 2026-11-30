@@ -7,10 +7,15 @@
 //! on every target group its default actions forward to, so that target group's
 //! `LoadBalancerArns` and its targets' health reflect the association.
 //!
-//! The model documents the operation as idempotent — "if you attempt to create
-//! multiple listeners with the same settings, each call succeeds" — so a repeat on a
-//! port the load balancer already listens on returns the stored listener when the
-//! settings match, and is `DuplicateListenerException` when they do not.
+//! A load balancer holds at most ONE listener per port: a create naming a port one of its
+//! listeners already holds is the modelled `DuplicateListenerException` ("A listener with
+//! the specified port already exists"), whatever settings it carries, and the test and the
+//! insert happen under one hold of the store's lock — so of two creates racing on one port
+//! exactly one wins it.
+//!
+//! `SslPolicy` names one of the predefined security policies this service publishes
+//! (`DescribeSSLPolicies`); a name outside that catalogue is the modelled
+//! `SSLPolicyNotFoundException`.
 //!
 //! The default certificate is bracketed to the protocols that terminate TLS —
 //! "[HTTPS and TLS listeners] The default certificate for the listener. You must
@@ -267,6 +272,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 
+        // And so does the SECURITY POLICY: `SslPolicy` names one of the predefined policies
+        // this service publishes ([`crate::ops::describe_ssl_policies`]), and a name outside
+        // that catalogue names no policy a handshake could be negotiated under — so the
+        // listener is not created for it and the modelled `SSLPolicyNotFound` is answered,
+        // the same refusal the read of the catalogue gives such a name. Read from the
+        // request alone, so it is judged before anything is looked up.
+        if let Some(policy) = input.ssl_policy.as_deref().filter(|name| !name.is_empty()) {
+            if !crate::ops::describe_ssl_policies::publishes_policy(policy) {
+                return Err(ssl_policy_not_found(policy));
+            }
+        }
+
         // The certificate the request names is RESOLVED: a value that is no certificate
         // ARN names no certificate of the account, so no listener is created for it — and
         // neither is one for a well-formed ARN the service that HOLDS the certificate
@@ -445,18 +462,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // One listener per port on a load balancer: the same settings are the
-        // idempotent repeat the model documents, different ones are a duplicate.
-        if let Some(existing) = listener_arns
+        // One listener per port on a load balancer ("A listener with the specified port
+        // already exists", `DuplicateListenerException`): a create naming a port one of this
+        // load balancer's listeners already holds is that duplicate, whatever settings it
+        // carries, and nothing is minted for it. The test is made and the insert done under
+        // ONE hold of the store's lock, so two creates racing on one port cannot both pass
+        // it — exactly one of them wins the port and the other is refused.
+        if listener_arns
             .iter()
             .filter_map(|arn| guard.listeners.get(arn))
-            .find(|listener| listener.port == candidate.port)
+            .any(|listener| listener.port == candidate.port)
         {
-            if existing.has_settings_of(&candidate) {
-                return Ok(CreateListenerOutput {
-                    listeners: Some(vec![existing.to_shape()]),
-                });
-            }
             return Err(CreateListenerErrorModeled::DuplicateListenerException(
                 DuplicateListenerException {
                     message: Some(crate::state::duplicate_listener_message(
@@ -524,6 +540,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             listeners: Some(listeners),
         })
     }
+}
+
+/// The modelled refusal for a `SslPolicy` naming no predefined security policy this service
+/// publishes ([`crate::ops::describe_ssl_policies::publishes_policy`]), stated in the words
+/// that catalogue words the condition with.
+fn ssl_policy_not_found(policy: &str) -> CreateListenerError {
+    CreateListenerErrorModeled::SSLPolicyNotFoundException(SSLPolicyNotFoundException {
+        message: Some(crate::ops::describe_ssl_policies::policy_not_found_message(
+            policy,
+        )),
+    })
+    .into()
 }
 
 /// The modelled refusal for a certificate ARN that resolves to no certificate of the

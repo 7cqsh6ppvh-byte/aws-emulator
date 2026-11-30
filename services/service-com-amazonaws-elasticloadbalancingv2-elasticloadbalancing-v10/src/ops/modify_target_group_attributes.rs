@@ -199,11 +199,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             };
             if !spec.applies_to(group) {
+                // Recorded behaviour, in Elastic Load Balancing's own words for an attribute
+                // no target group of this shape carries: the PROTOCOL the group was created
+                // with and the attribute the request named, which are what the caller fixes
+                // the request from.
                 return Err(invalid_configuration(format!(
-                    "The attribute '{key}' is not supported for a target group whose protocol \
-                     is {} and whose target type is {}",
+                    "A target group with {} protocol does not support the attribute {}",
                     group.protocol.as_deref().unwrap_or("unset"),
-                    group.target_type
+                    crate::state::attribute_refusal_spelling(&key),
                 )));
             }
             if let Err(refusal) =
@@ -217,8 +220,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // words it refuses that class of value with.
                 return Err(crate::scaffolded::Scaffolded::validation_error(refusal));
             }
+            // And a value every target group admits ON ITS OWN may still be one no group of
+            // THIS family can carry: `stickiness.type` brackets each of its values to one
+            // family, which the value set cannot express
+            // ([`crate::state::check_stickiness_type`]). That is a combination rather than a
+            // bad value, so it answers under the modelled refusal.
+            if key == crate::state::STICKINESS_TYPE {
+                crate::state::check_stickiness_type(
+                    group.family(),
+                    group.protocol.as_deref(),
+                    &value,
+                )
+                .map_err(invalid_configuration)?;
+            }
             writes.push((key, value));
         }
+
+        // Each attribute is admitted on its own; whether they hold TOGETHER is judged on the
+        // collection this write would leave behind — the value the request names for a key,
+        // else the one the group already carries for it — so a request that sets one of a
+        // bracketed pair is judged against the other's effective value
+        // ([`crate::state::check_target_group_attribute_combination`]). Before the first
+        // write, so a refused call stores nothing.
+        let written_or_carried = |key: &str| -> Option<String> {
+            writes
+                .iter()
+                .rev()
+                .find(|(written, _)| written == key)
+                .map(|(_, value)| value.clone())
+                .or_else(|| group.effective_attribute(key))
+        };
+        crate::state::check_target_group_attribute_combination(
+            written_or_carried(crate::state::LOAD_BALANCING_ALGORITHM).as_deref(),
+            written_or_carried(crate::state::SLOW_START_DURATION).as_deref(),
+            written_or_carried(crate::state::ANOMALY_MITIGATION).as_deref(),
+            written_or_carried(crate::state::STICKINESS_ENABLED).as_deref(),
+        )
+        .map_err(invalid_configuration)?;
 
         for (key, value) in &writes {
             group.attributes.insert(key.clone(), value.clone());

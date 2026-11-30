@@ -103,9 +103,10 @@ pub use source_ip_conditions::{
 pub mod condition_regex;
 
 pub use condition_regex::{
-    check_condition_regex_values, check_condition_wildcards, condition_regex,
-    condition_regex_values, condition_wildcards_message, CONDITION_REGEX_MESSAGE,
-    CONDITION_WILDCARDS_PER_RULE,
+    check_condition_regex_values, check_condition_value_lengths, check_condition_wildcards,
+    condition_regex, condition_regex_values, condition_value_length_message,
+    condition_wildcards_message, CONDITION_REGEX_MESSAGE, CONDITION_VALUE_CHARS,
+    CONDITION_WILDCARDS_PER_RULE, HTTP_HEADER_NAME_CHARS,
 };
 
 /// The health state machine of a target group's registrations: the states a read reports
@@ -806,6 +807,43 @@ pub struct HealthCheckConfig {
     pub unhealthy_threshold: i32,
     pub matcher: Option<MatcherRecord>,
 }
+
+impl HealthCheckConfig {
+    /// The health-check settings a READ of the target group reports — every member
+    /// `DescribeTargetGroups` answers for its check, and nothing else.
+    ///
+    /// What two creates are compared BY ([`TargetGroupRecord::has_settings_of`]): the
+    /// bookkeeping beside them ([`Self::interval_configured`]) is a fact about the requests
+    /// the group has taken rather than a setting it reports, so it is left out here and the
+    /// comparison cannot turn on it.
+    pub fn reported_settings(&self) -> ReportedHealthCheck<'_> {
+        (
+            self.enabled,
+            self.protocol.as_deref(),
+            self.port.as_deref(),
+            self.path.as_deref(),
+            self.interval_seconds,
+            self.timeout_seconds,
+            self.healthy_threshold,
+            self.unhealthy_threshold,
+            self.matcher.as_ref(),
+        )
+    }
+}
+
+/// The health-check members a read of a target group reports, in one comparable value
+/// ([`HealthCheckConfig::reported_settings`]).
+pub type ReportedHealthCheck<'a> = (
+    bool,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    i32,
+    i32,
+    i32,
+    i32,
+    Option<&'a MatcherRecord>,
+);
 
 /// The success codes of an HTTP/HTTPS health check.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2233,6 +2271,29 @@ pub fn security_group_not_found_message(lookup: &network::SecurityGroupLookup) -
     }
 }
 
+/// The sentence a write that names an unusable IPAM pool is refused with, for the defect
+/// EC2 established about it ([`network::IpamPoolDefect`]).
+///
+/// Whether a value names an IPAM pool, and whether that pool has a range to hand out, is
+/// EC2's to say, and the read this service made to ask is the caller's own: when that read
+/// was REFUSED, the fault it ran into is what reaches the caller — EC2's sentence, which
+/// names the value at fault, under the clause an SDK renders around a failed call
+/// ([`network::NetworkRefusal::relayed_message`]), exactly as the refusals for a subnet and
+/// for an Elastic IP allocation state it. A pool EC2 HOLDS, with no range provisioned to it,
+/// is no fault of EC2's to relay: that refusal is this service's own sentence, naming the
+/// pool the request asked for and what it lacks.
+///
+/// The ONE reading of that wording, for every write that records an IPAM pool on a load
+/// balancer.
+pub fn ipam_pool_refusal_message(pool_id: &str, defect: &network::IpamPoolDefect) -> String {
+    match defect {
+        network::IpamPoolDefect::Absent(refusal) => refusal.relayed_message(),
+        network::IpamPoolDefect::NoProvisionedCidr => {
+            format!("The IPAM pool {pool_id} does not have a provisioned CIDR")
+        }
+    }
+}
+
 /// The `LoadBalancerTypeEnum` value a family is named by, for a refusal that states which
 /// kind of load balancer the request asked for.
 ///
@@ -2995,8 +3056,25 @@ impl TargetGroupRecord {
             .collect()
     }
 
-    /// The settings `CreateTargetGroup` is idempotent over — see
-    /// [`LoadBalancerRecord::has_settings_of`].
+    /// The settings `CreateTargetGroup` is idempotent over: the target group's own
+    /// CONFIGURATION, as a read of it reports it.
+    ///
+    /// "This operation is idempotent, which means that it completes at most one time. If you
+    /// attempt to create multiple target groups with the same settings, each call succeeds"
+    /// — so what makes two creates "the same settings" is what the target group they would
+    /// leave behind REPORTS: the members `DescribeTargetGroups` answers, each at the value
+    /// the request stated or the default its documentation gives it. A repeat that spells a
+    /// member out at the very value the first create defaulted it to therefore asks for the
+    /// same target group, and gets it.
+    ///
+    /// Two things a target group holds are deliberately NOT part of that comparison:
+    ///
+    /// * its TAGS, which are no part of its configuration — `AddTags` and `RemoveTags` own
+    ///   them, `DescribeTags` reports them, and no read of the group itself answers them, so
+    ///   a group tagged after it was created is still the group an identical create asks for;
+    /// * whether the health-check CADENCE is one a caller asked for
+    ///   ([`HealthCheckConfig::interval_configured`]), which is a fact about the requests the
+    ///   group has taken rather than a setting it reports.
     pub fn has_settings_of(&self, other: &TargetGroupRecord) -> bool {
         self.protocol == other.protocol
             && self.protocol_version == other.protocol_version
@@ -3005,8 +3083,7 @@ impl TargetGroupRecord {
             && self.target_type == other.target_type
             && self.ip_address_type == other.ip_address_type
             && self.target_control_port == other.target_control_port
-            && self.health_check == other.health_check
-            && self.tags == other.tags
+            && self.health_check.reported_settings() == other.health_check.reported_settings()
     }
 
     pub fn to_shape(&self) -> TargetGroup {
@@ -3362,6 +3439,13 @@ pub fn check_rule_conditions(conditions: &[RuleCondition]) -> Result<(), String>
              regex values"
         ));
     }
+    // And each VALUE is no longer than one may be: the members that carry one publish a
+    // maximum length, and a value past it matches no request at all, so it is refused here
+    // rather than stored as a condition the data plane could never meet
+    // ([`condition_regex::check_condition_value_lengths`]). Judged before the values are
+    // read as blocks or compiled as expressions, so no step below runs over a value longer
+    // than the published maximum.
+    check_condition_value_lengths(conditions)?;
     // And what a `source-ip` condition matches ON is an address block: a value that is no
     // block names a set of source addresses no request could ever come from, so the
     // condition it was written in could never be met ([`source_ip_conditions`]).
@@ -3571,21 +3655,6 @@ pub fn action_target_group_arns(actions: &[Action]) -> Vec<String> {
         }
     }
     arns
-}
-
-/// The comparable projection of an action list: each action's type, order and the
-/// target groups it forwards to.
-fn action_summary(actions: &[Action]) -> Vec<(String, Option<i32>, Vec<String>)> {
-    actions
-        .iter()
-        .map(|action| {
-            (
-                action.r#type.clone(),
-                action.order,
-                action_target_group_arns(std::slice::from_ref(action)),
-            )
-        })
-        .collect()
 }
 
 /// The value `FixedResponseActionConfig$ContentType` takes when a fixed-response action

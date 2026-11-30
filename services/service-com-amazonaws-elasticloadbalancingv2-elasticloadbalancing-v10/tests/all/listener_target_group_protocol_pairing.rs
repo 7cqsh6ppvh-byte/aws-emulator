@@ -235,9 +235,20 @@ async fn a_listener_is_created_only_for_a_target_group_of_its_load_balancers_kin
                         "case {case}: the stored listener must forward to it, got {}",
                         read.body
                     );
-                    // A gateway load balancer takes no port, so only one listener of it is
-                    // made; the compatible row is reached once per spelling, and the second
-                    // one is the idempotent repeat the model documents.
+                    // A gateway load balancer takes no port, so both spellings ask for the
+                    // same (load balancer, port) — and a load balancer holds one listener
+                    // per port, so the listener this row created is deleted before the next
+                    // spelling asks for that port again.
+                    if family.listener.is_empty() {
+                        let mut form = action("DeleteListener");
+                        form.push(p("ListenerArn", &listener));
+                        let deleted = call(&router, &form).await;
+                        assert_eq!(
+                            deleted.status, 200,
+                            "case {case}: expected the listener to be deleted, got {} {}",
+                            deleted.status, deleted.body
+                        );
+                    }
                     continue;
                 }
 

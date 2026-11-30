@@ -9,11 +9,10 @@
 //!   every member `MutualAuthenticationAttributes` declares, not only the mode — so the
 //!   write echoes each of them and a later read reports them all back, with the settings the
 //!   request left out carried at the value the service carries them at.
-//! * `CreateListener` "is idempotent, which means that it completes at most one time. If you
-//!   attempt to create multiple listeners with the same settings, each call succeeds" — the
-//!   client certificate handling is one of those settings, so a repeat on the same port
-//!   differing in ANY ONE of its members is the modelled `DuplicateListenerException`, while
-//!   a repeat carrying the same settings answers with the listener already there.
+//! * A load balancer holds one listener per port, so a create on a port one of its listeners
+//!   already holds is the modelled `DuplicateListenerException` ("A listener with the
+//!   specified port already exists") whatever client certificate handling it asks for, and
+//!   the listener keeps the configuration the first create stored.
 //!
 //! The rows differ along what those rules generalise over: which member of the
 //! configuration is set or differs, and whether that member is a string, a boolean, an
@@ -388,18 +387,18 @@ async fn every_mutual_authentication_setting_round_trips() {
 }
 
 /// One row of the repeat table: how the repeat's configuration differs from the one the
-/// listener was created with, and whether that is the same settings.
+/// listener was created with.
 struct RepeatRow {
     case: &'static str,
     configuration: Configuration,
-    same_settings: bool,
 }
 
-/// Every member of the configuration is one of the settings a repeat is judged by: a repeat
-/// differing in any one of them is the modelled duplicate, and one carrying the same
-/// settings answers with the listener already there.
+/// A load balancer holds one listener per port, so a create on the port a listener already
+/// holds is the modelled duplicate WHATEVER client certificate handling it asks for — the
+/// configuration the listener was created with as much as any other — and the listener keeps
+/// the configuration the first create stored.
 #[tokio::test]
-async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
+async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentication() {
     let (router, engine) = emulator();
     let stores = trust_stores(&engine);
     let target_group = create_target_group(
@@ -440,7 +439,6 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
         RepeatRow {
             case: "the same configuration",
             configuration: base(),
-            same_settings: true,
         },
         RepeatRow {
             case: "the same filters in the other order, which admit the same connections",
@@ -448,7 +446,6 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
                 filters: vec![SAN_DNS, SUBJECT_CN],
                 ..base()
             },
-            same_settings: true,
         },
         RepeatRow {
             case: "a different mode",
@@ -456,7 +453,6 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
                 mode: Some(DEFAULT_MODE),
                 ..base()
             },
-            same_settings: false,
         },
         RepeatRow {
             case: "a different trust store",
@@ -464,7 +460,6 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
                 trust_store: Some(1),
                 ..base()
             },
-            same_settings: false,
         },
         RepeatRow {
             case: "a different expired-certificate handling",
@@ -472,7 +467,6 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
                 ignore_client_certificate_expiry: Some(false),
                 ..base()
             },
-            same_settings: false,
         },
         RepeatRow {
             case: "no expired-certificate handling at all",
@@ -480,7 +474,6 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
                 ignore_client_certificate_expiry: None,
                 ..base()
             },
-            same_settings: false,
         },
         RepeatRow {
             case: "a different CA name advertisement",
@@ -488,7 +481,6 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
                 advertise_trust_store_ca_names: Some("off"),
                 ..base()
             },
-            same_settings: false,
         },
         RepeatRow {
             case: "one filter's field",
@@ -502,7 +494,6 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
                 ],
                 ..base()
             },
-            same_settings: false,
         },
         RepeatRow {
             case: "one filter's match type",
@@ -516,7 +507,6 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
                 ],
                 ..base()
             },
-            same_settings: false,
         },
         RepeatRow {
             case: "one filter's value",
@@ -530,7 +520,6 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
                 ],
                 ..base()
             },
-            same_settings: false,
         },
         RepeatRow {
             case: "one filter fewer",
@@ -538,7 +527,6 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
                 filters: vec![SUBJECT_CN],
                 ..base()
             },
-            same_settings: false,
         },
         RepeatRow {
             case: "one filter more",
@@ -546,12 +534,10 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
                 filters: vec![SUBJECT_CN, SAN_DNS, SAN_URI],
                 ..base()
             },
-            same_settings: false,
         },
         RepeatRow {
             case: "no client certificate handling at all",
             configuration: Configuration::default(),
-            same_settings: false,
         },
     ];
 
@@ -561,25 +547,14 @@ async fn a_create_repeat_is_judged_by_every_mutual_authentication_setting() {
             &create_listener_form(&lb, &target_group, port, &row.configuration, &stores),
         )
         .await;
-        if row.same_settings {
-            assert_eq!(
-                (repeat.status, first_text(&repeat.body, "ListenerArn")),
-                (200, Some(listener.clone())),
-                "case {}: expected the stored listener, got {} {}",
-                row.case,
-                repeat.status,
-                repeat.body
-            );
-        } else {
-            assert_eq!(
-                (repeat.status, repeat.error_code().as_str()),
-                (400, DUPLICATE_LISTENER),
-                "case {}: expected 400 {DUPLICATE_LISTENER}, got {} {}",
-                row.case,
-                repeat.status,
-                repeat.body
-            );
-        }
+        assert_eq!(
+            (repeat.status, repeat.error_code().as_str()),
+            (400, DUPLICATE_LISTENER),
+            "case {}: expected 400 {DUPLICATE_LISTENER}, got {} {}",
+            row.case,
+            repeat.status,
+            repeat.body
+        );
         // However it was answered, the repeat left the listener under the configuration the
         // first create stored.
         let read = describe_listener(&router, &listener).await;

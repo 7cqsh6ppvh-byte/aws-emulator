@@ -157,14 +157,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 
-        let mut guard = state.lock();
-        // The load balancer the request names is resolved BEFORE the rest of the request is
-        // weighed: this operation "modif[ies] the IP pool associated to a load balancer", so
-        // an ARN this store holds no load balancer for is reported as the one error the model
-        // declares whatever else the request says — a caller is told the load balancer is
-        // gone rather than being sent to fix a request about a load balancer that does not
-        // exist.
-        let Some(load_balancer) = guard.load_balancers.get_mut(&input.load_balancer_arn) else {
+        // The load balancer the request names is resolved FIRST, under a hold of the store
+        // released with this block: this operation "modif[ies] the IP pool associated to a
+        // load balancer", so an ARN this store holds no load balancer for is reported as the
+        // one error the model declares whatever else the request says — a caller is told the
+        // load balancer is gone rather than being sent to fix a request about a load balancer
+        // that does not exist, or to fix a pool for one.
+        if !state
+            .lock()
+            .load_balancers
+            .contains_key(&input.load_balancer_arn)
+        {
             return Err(ModifyIpPoolsErrorModeled::LoadBalancerNotFoundException(
                 LoadBalancerNotFoundException {
                     message: Some(crate::state::load_balancer_not_found_message(
@@ -173,7 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        };
+        }
 
         // A request naming NEITHER member asks for no change at all, and this operation
         // "modify[ies] the IP pool associated to a load balancer": there is nothing to
@@ -192,6 +195,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 AT_LEAST_ONE_POOL_MEMBER_MESSAGE,
             ));
         }
+
+        // The pool the request names is RESOLVED against the service that OWNS it, with no
+        // store of this one held: an IPAM pool is EC2's resource, and a load balancer draws
+        // the addresses of its network interfaces out of the ranges provisioned to that pool.
+        // A value EC2 holds no pool for names no pool of the account, and a pool EC2 reports
+        // no provisioned range for is one nothing could be allocated from — so neither is
+        // recorded on the load balancer ([`crate::state::network::ipam_pool_defect`]). The
+        // model declares no error shape for either, so both are this service's own
+        // `ValidationError`.
+        if let Some(pool) = input
+            .ipam_pools
+            .as_ref()
+            .and_then(|pools| pools.ipv4_ipam_pool_id.as_deref())
+            .filter(|pool| !pool.is_empty())
+        {
+            if let Some(defect) = crate::state::network::ipam_pool_defect(
+                ctx,
+                &crate::state::request_region(ctx),
+                pool,
+            )
+            .await
+            {
+                return Err(crate::scaffolded::Scaffolded::validation_error(
+                    crate::state::ipam_pool_refusal_message(pool, &defect),
+                ));
+            }
+        }
+
+        let mut guard = state.lock();
+        // Looked up again because the lock was released for the EC2 read: the load balancer
+        // may have been deleted while it ran.
+        let Some(load_balancer) = guard.load_balancers.get_mut(&input.load_balancer_arn) else {
+            return Err(ModifyIpPoolsErrorModeled::LoadBalancerNotFoundException(
+                LoadBalancerNotFoundException {
+                    message: Some(crate::state::load_balancer_not_found_message(
+                        &input.load_balancer_arn,
+                    )),
+                },
+            )
+            .into());
+        };
 
         // A request that names no pool for a family leaves that family's pool as it is:
         // this operation modifies the pools it names, it does not restate them all.

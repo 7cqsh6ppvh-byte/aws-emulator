@@ -116,10 +116,10 @@ pub const CONDITION_VALUE_CHARS: usize = 128;
 /// pattern's "is case sensitive".
 #[must_use]
 pub fn condition_regex(pattern: &str, case_sensitive: bool) -> Option<Regex> {
-    // The length is judged through a BOUNDED probe and before anything is compiled, so the
-    // work of one call is bounded by the published maximum rather than by the length of the
-    // value a caller sent.
-    if pattern.chars().take(CONDITION_VALUE_CHARS + 1).count() > CONDITION_VALUE_CHARS {
+    // The length is judged through the same BOUNDED probe the length rule uses
+    // ([`longer_than`]) and before anything is compiled, so the work of one call is bounded
+    // by the published maximum rather than by the length of the value a caller sent.
+    if longer_than(pattern, CONDITION_VALUE_CHARS) {
         return None;
     }
     RegexBuilder::new(pattern)
@@ -225,6 +225,83 @@ pub fn check_condition_wildcards(conditions: &[RuleCondition]) -> Result<(), Str
         return Err(condition_wildcards_message());
     }
     Ok(())
+}
+
+/// Refuse a rule carrying a condition value LONGER than the member carrying it may hold.
+///
+/// "The maximum length of each string is 128 characters" is stated by every member of a
+/// condition that carries a value a request is matched against
+/// ([`CONDITION_VALUE_CHARS`]): the host names and path patterns, the strings an HTTP header
+/// is compared with, the query-string keys and values, and the regular expressions beside
+/// them. A longer value is one the data plane can match no request against, so it is refused
+/// where the rule is SET rather than stored as a condition that could never be met — exactly
+/// as a `source-ip` value that is no address block and an expression that compiles nowhere
+/// are.
+///
+/// The NAME of the HTTP header a condition matches on has a bound of its own — "the maximum
+/// length is 40 characters" (`HttpHeaderConditionConfig$HttpHeaderName`) — because it is the
+/// field a condition matches ON rather than a value it matches against, so it is judged
+/// against that number and refused in its own name.
+///
+/// Each refusal names the MEMBER whose value broke the rule and the maximum THAT member
+/// publishes ([`condition_value_length_message`]), both taken from the request; the value
+/// itself is the caller's own and is not quoted back.
+pub fn check_condition_value_lengths(conditions: &[RuleCondition]) -> Result<(), String> {
+    for condition in conditions {
+        let reported = super::reported_condition(condition);
+        if let Some(name) = reported
+            .http_header_config
+            .as_ref()
+            .and_then(|config| config.http_header_name.as_deref())
+        {
+            if longer_than(name, HTTP_HEADER_NAME_CHARS) {
+                return Err(condition_value_length_message(
+                    HTTP_HEADER_NAME_MEMBER,
+                    HTTP_HEADER_NAME_CHARS,
+                ));
+            }
+        }
+        // Each member that carries a value the condition is MATCHED by, under the name the
+        // model declares it: the wildcard values and the regular expressions beside them.
+        let matched = [
+            (VALUES_MEMBER, condition_wildcard_values(condition)),
+            (REGEX_VALUES_MEMBER, condition_regex_values(condition)),
+        ];
+        for (member, values) in matched {
+            for value in values {
+                if longer_than(&value, CONDITION_VALUE_CHARS) {
+                    return Err(condition_value_length_message(member, CONDITION_VALUE_CHARS));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How long the NAME of the HTTP header a condition matches on may be: "The maximum length
+/// is 40 characters" (`HttpHeaderConditionConfig$HttpHeaderName`).
+pub const HTTP_HEADER_NAME_CHARS: usize = 40;
+
+/// The modelled member names a refusal about a condition's lengths states — `RuleCondition`'s
+/// own `Values` and `RegexValues`, which every field's configuration shape spells the same
+/// way, and the header name beside them.
+const VALUES_MEMBER: &str = "Values";
+const REGEX_VALUES_MEMBER: &str = "RegexValues";
+const HTTP_HEADER_NAME_MEMBER: &str = "HttpHeaderName";
+
+/// Whether `value` holds more characters than `limit`, read through a BOUNDED probe: the
+/// answer never costs more than the published maximum, whatever a caller sent.
+fn longer_than(value: &str, limit: usize) -> bool {
+    value.chars().take(limit + 1).count() > limit
+}
+
+/// The refusal a condition value past its published maximum earns: the member that carried
+/// it and the maximum THAT member publishes, which together are what the caller fixes the
+/// request from. The value itself is not quoted back — it is the caller's own, and a value
+/// past the maximum is long.
+#[must_use]
+pub fn condition_value_length_message(member: &str, limit: usize) -> String {
+    format!("A '{member}' value can only have '{limit}' characters")
 }
 
 /// Refuse a rule carrying a condition regular expression this service cannot compile.

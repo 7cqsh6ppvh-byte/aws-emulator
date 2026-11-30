@@ -359,6 +359,9 @@ const SUBNET_ID_NOUN: &str = "subnet ID";
 /// What a refusal CALLS an Elastic IP allocation id, for the same sentence.
 const ALLOCATION_ID_NOUN: &str = "allocation ID";
 
+/// What a refusal CALLS an IPAM pool id, for the same sentence.
+const IPAM_POOL_ID_NOUN: &str = "IPAM pool ID";
+
 /// The sentence a refusal for ids the account holds no resource for states: the kind of
 /// id, and every id of that kind the read could not resolve.
 ///
@@ -449,6 +452,92 @@ pub async fn absent_allocation_id(
     ::tracing::debug!(
         error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
         "the Elastic IP allocations a request named could not be resolved against EC2"
+    );
+    None
+}
+
+/// What makes the IPAM pool a request NAMES one a load balancer cannot draw its addresses
+/// from.
+///
+/// An IPAM pool is EC2's resource ("the ID of the IPAM pool", `IpamPools$Ipv4IpamPoolId`),
+/// so both verdicts come from that service, and each has its own refusal because the caller
+/// fixes them differently: one by naming another pool, the other by provisioning a range to
+/// the one it named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpamPoolDefect {
+    /// EC2 holds no IPAM pool under the id, carrying the refusal it answered — which is what
+    /// names that id to the caller.
+    Absent(NetworkRefusal),
+    /// It holds the pool, and reports no CIDR provisioned to it, so there is no range for a
+    /// load balancer to take an address out of.
+    NoProvisionedCidr,
+}
+
+/// The prefix of every EC2 error code that says a value names no IPAM pool of the account:
+/// `InvalidIpamPoolId.NotFound` for one no pool carries, `InvalidIpamPoolId.Malformed` for a
+/// value that is not a pool id at all. Both say the same thing about an address source.
+const IPAM_POOL_ID_REFUSAL_PREFIX: &str = "InvalidIpamPoolId";
+
+/// What EC2 establishes about the IPAM pool `pool_id` names, or `None` when nothing
+/// establishes a defect — the pool is there with a range provisioned to it, or EC2 did not
+/// answer at all, which establishes nothing and so refuses nothing (the same silence every
+/// other fact this module resolves is read under).
+///
+/// One read answers both questions: EC2 refuses a read of the CIDRs of a pool it holds none
+/// of, and answers an empty set for a pool nothing has been provisioned to.
+///
+/// Called with this service's store NOT locked: the answer comes from another service, and
+/// no store of this one is held across the call.
+pub async fn ipam_pool_defect(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    pool_id: &str,
+) -> Option<IpamPoolDefect> {
+    use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
+
+    if pool_id.is_empty() {
+        return None;
+    }
+    let answer = ec2(ctx, region)
+        .get_ipam_pool_cidrs()
+        .ipam_pool_id(pool_id)
+        .send()
+        .await;
+    let error = match answer {
+        Ok(output) => {
+            // "The CIDRs provisioned to an IPAM pool" — a pool has an address to hand out
+            // only where one of them has reached the provisioned state; a range still being
+            // provisioned, or one that failed, is none to allocate from.
+            let provisioned = output.ipam_pool_cidrs().iter().any(|cidr| {
+                cidr.state() == Some(&::aws_sdk_ec2::types::IpamPoolCidrState::Provisioned)
+            });
+            return (!provisioned).then_some(IpamPoolDefect::NoProvisionedCidr);
+        }
+        Err(error) => error,
+    };
+    let refused = error.as_service_error();
+    let code = refused
+        .and_then(ProvideErrorMetadata::code)
+        .unwrap_or_default()
+        .to_string();
+    if code.starts_with(IPAM_POOL_ID_REFUSAL_PREFIX) {
+        // EC2 worded this refusal around the pool id it would not resolve, so the sentence
+        // is carried along with the code: it is what names that id to the caller. When it
+        // worded none, the refusal states the id the read named.
+        let detail = refused
+            .and_then(ProvideErrorMetadata::message)
+            .map(str::to_string)
+            .unwrap_or_else(|| unresolved_ids_message(IPAM_POOL_ID_NOUN, &[pool_id]));
+        return Some(IpamPoolDefect::Absent(NetworkRefusal::answered(
+            code,
+            Some(detail),
+            error.raw_response().map(|response| response.status().as_u16()),
+        )));
+    }
+    ::tracing::debug!(
+        pool = %pool_id,
+        error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+        "the IPAM pool a request named could not be resolved against EC2"
     );
     None
 }

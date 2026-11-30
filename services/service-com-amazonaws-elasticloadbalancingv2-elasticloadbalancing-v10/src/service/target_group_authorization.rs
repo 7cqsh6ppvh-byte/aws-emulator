@@ -37,14 +37,17 @@
 //!
 //! ## Which calls this decides, and why only those
 //!
-//! The calls this service serves that are addressed to ONE target group by its ARN — the
-//! registrations of its targets and the writes of the group itself — because for those the
-//! REQUEST determines the single ARN IAM judges the call against. A call addressed to a LIST
-//! of resources (the tagging calls, which carry `ResourceArns`), or to a load balancer, a
-//! listener or a rule, is not decided here: the gate would have to name a resource the request
-//! does not determine on its own, and withholding a grant from such a call would refuse calls
-//! AWS permits. Those are left to a later change that can name every resource they address,
-//! and are served exactly as before, as are this service's reporting operations.
+//! The calls this service serves that are addressed to ONE resource the REQUEST determines:
+//! the registrations of a target group's targets and the writes of the group itself, named by
+//! the ARN the request carries, and the CREATE of a load balancer, named by the ARN that call
+//! would mint from the request's own `Name` and `Type` (the id inside it is the one thing a
+//! caller cannot know in advance, so the resource judged carries the wildcard a policy for an
+//! unborn resource is written with). A call addressed to a LIST of resources (the tagging
+//! calls, which carry `ResourceArns`), or to a listener or a rule, is not decided here: the
+//! gate would have to name a resource the request does not determine on its own, and
+//! withholding a grant from such a call would refuse calls AWS permits. Those are left to a
+//! later change that can name every resource they address, and are served exactly as before,
+//! as are this service's reporting operations.
 //!
 //! ## The callers this gate does not bound
 //!
@@ -105,6 +108,23 @@ pub fn target_group_action_refusal<Eng: Send + Sync + 'static, E>(
     target_group_arn: &str,
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
     let message = authorize(engine, ctx, operation, target_group_arn).err()?;
+    Some(crate::scaffolded::Scaffolded::access_denied(message))
+}
+
+/// This service's [`ACCESS_DENIED`] refusal of `operation` on the resource `resource` names,
+/// or `None` when the IAM policies in force permit it.
+///
+/// The gate for a call whose single resource the REQUEST determines without reading anything
+/// — a CREATE, whose resource is the ARN the call would mint, built from the values the
+/// request carried. Everything else is [`target_group_action_refusal`]'s: who the caller is,
+/// which documents are in force and how the decision is taken are one reading, used by both.
+pub fn resource_action_refusal<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    resource: &str,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    let message = authorize(engine, ctx, operation, resource).err()?;
     Some(crate::scaffolded::Scaffolded::access_denied(message))
 }
 

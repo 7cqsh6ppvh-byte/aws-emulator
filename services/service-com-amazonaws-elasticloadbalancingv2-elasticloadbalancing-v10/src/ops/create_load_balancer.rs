@@ -249,6 +249,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let now = std::time::SystemTime::now();
 
+        // Whether the caller may create a load balancer AT ALL, decided before anything the
+        // request names is read or written: the resource IAM judges the call against is the
+        // load balancer this call would mint — named by the request's own `Name` and `Type`,
+        // with the id a caller cannot know in advance left as the wildcard a policy for an
+        // unborn resource carries ([`crate::service::target_group_authorization`]). A refused
+        // caller mints nothing and learns nothing about what the account holds.
+        if let Some(refusal) =
+            crate::service::target_group_authorization::resource_action_refusal(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                &created_load_balancer_resource(&region, input.r#type.as_deref(), &input.name),
+            )
+        {
+            return Err(refusal);
+        }
+
         // The model's own rule for `Name`: "This name must be unique per region per
         // account, can have a maximum of 32 characters, must contain only alphanumeric
         // characters or hyphens, must not begin or end with a hyphen, and must not begin
@@ -396,6 +413,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+        // The IPAM pool a create names is resolved against the service that OWNS it, the same
+        // reading `ModifyIpPools` makes of the pool that REPLACES it: a value EC2 holds no
+        // pool for names no pool of the account, and a pool EC2 reports no provisioned range
+        // for is one nothing could be allocated from, so neither is recorded on a load
+        // balancer this create mints ([`crate::state::network::ipam_pool_defect`]). The model
+        // declares no error shape for either, so both are this service's own
+        // `ValidationError`.
+        if let Some(pool) = input
+            .ipam_pools
+            .as_ref()
+            .and_then(|pools| pools.ipv4_ipam_pool_id.as_deref())
+            .filter(|pool| !pool.is_empty())
+        {
+            if let Some(defect) =
+                crate::state::network::ipam_pool_defect(ctx, &region, pool).await
+            {
+                return Err(crate::scaffolded::Scaffolded::validation_error(
+                    crate::state::ipam_pool_refusal_message(pool, &defect),
+                ));
+            }
         }
         // A load balancer's network interfaces live in the subnets it is placed in, and
         // each of them belongs to exactly one VPC: a placement spanning two VPCs is a
@@ -629,6 +667,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             load_balancers: Some(vec![stored.to_shape()]),
         })
     }
+}
+
+/// The resource IAM judges a `CreateLoadBalancer` call against: the load balancer the call
+/// would mint.
+///
+/// A load balancer's ARN is `loadbalancer/<type code>/<name>/<id>`, and of those four fields
+/// the request determines three — the type code follows from `Type` and the name is `Name`.
+/// The id is minted with the load balancer, so a policy written for a load balancer that
+/// does not exist yet cannot name it, and the resource judged carries the wildcard such a
+/// policy is written with in its place.
+fn created_load_balancer_resource(region: &str, lb_type: Option<&str>, name: &str) -> String {
+    // `Type`'s own documented default is the one the ARN segment reader falls back to, so a
+    // request that names no type is judged against the type it would get.
+    let type_code = crate::state::load_balancer_type_code(lb_type.unwrap_or_default());
+    emulator_server::emulator_arn(
+        crate::state::SERVICE_NAMESPACE,
+        region,
+        &format!("loadbalancer/{type_code}/{name}/*"),
+    )
 }
 
 /// The refusal a rule in `crate::state` answered, under the code Elastic Load Balancing
