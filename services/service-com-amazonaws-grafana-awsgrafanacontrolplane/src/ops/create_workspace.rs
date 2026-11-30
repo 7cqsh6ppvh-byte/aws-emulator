@@ -368,6 +368,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             saml_configuration: None,
             // A licence is associated by `AssociateLicense`, never at create.
             license_type: None,
+            // And with no licence ever associated, no free trial has been used up.
+            free_trial_consumed: false,
             // API keys are minted by `CreateWorkspaceApiKey`; a new workspace
             // holds none.
             api_keys: ::std::collections::BTreeMap::new(),

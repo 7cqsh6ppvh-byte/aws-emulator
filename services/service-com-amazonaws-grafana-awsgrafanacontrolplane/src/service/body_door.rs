@@ -116,9 +116,9 @@ fn serve<O: Operation + ErasedOperation + 'static>(
 /// An operation that binds nothing to its body — a read or a delete whose only members are
 /// path labels — simply never has a body violation to find, which the door reads off that
 /// operation's input schema, so it is served here too and nothing has to decide which
-/// operations to list. The two operations whose handlers are still scaffolded are served
-/// here for the same reason: a request they refuse before reaching a handler is refused by
-/// the same rule as every other.
+/// operations to list. The one operation whose handler is still scaffolded is served here
+/// for the same reason: a request it refuses before reaching a handler is refused by the
+/// same rule as every other.
 pub(super) fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
     let mut table = OperationRoutingTable::new();
     serve(

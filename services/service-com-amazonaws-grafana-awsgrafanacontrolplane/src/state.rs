@@ -93,6 +93,12 @@ pub const AWS_ENDPOINT_SUFFIX: &str = "amazonaws.com";
 /// absent.
 pub const DEFAULT_IP_ADDRESS_TYPE: &str = "IPv4";
 
+/// `LicenseType$ENTERPRISE_FREE_TRIAL` ("Grafana Enterprise Free Trial License"):
+/// the one of the two values that enum admits whose licence is a FREE TRIAL, so a
+/// workspace holding it is using up the trial it gets once
+/// ([`Workspace::has_consumed_free_trial`]).
+pub const LICENSE_ENTERPRISE_FREE_TRIAL: &str = "ENTERPRISE_FREE_TRIAL";
+
 /// The `AuthenticationProviderTypes` value naming SAML 2.0 authentication, one
 /// of the two that enum admits (`AWS_SSO`, `SAML`).
 pub const SAML_PROVIDER: &str = "SAML";
@@ -362,8 +368,15 @@ pub struct Workspace {
     /// which is what makes a SAML workspace's `samlConfigurationStatus`
     /// `NOT_CONFIGURED` until then.
     pub saml_configuration: Option<SamlConfiguration>,
-    /// Set by `AssociateLicense`; unset until then.
+    /// The `LicenseType` of the Grafana Enterprise licence this workspace holds, if
+    /// it holds one: set by `AssociateLicense` and removed by
+    /// `DisassociateLicense` ([`Workspace::remove_license`]).
     pub license_type: Option<String>,
+    /// Whether a free-trial licence this workspace no longer holds has already been
+    /// used up. A workspace still HOLDING one is consuming its trial too, so the
+    /// answer a read reports is [`Workspace::has_consumed_free_trial`] rather than
+    /// this field alone.
+    pub free_trial_consumed: bool,
     /// This workspace's Grafana API keys, keyed by their name: what
     /// `CreateWorkspaceApiKey` mints and `DeleteWorkspaceApiKey` removes. They
     /// live on the workspace record, so deleting the workspace forgets them too.
@@ -416,6 +429,35 @@ impl Workspace {
         // `secondsToLive` ran out is when it stopped being a key of this
         // workspace.
         self.api_keys.retain(|_, key| now < key.expires);
+    }
+
+    /// Whether this workspace has already fully used its Grafana Enterprise free
+    /// trial, which is what `WorkspaceDescription$freeTrialConsumed` reports
+    /// ("whether this workspace has already fully used its free trial for Grafana
+    /// Enterprise").
+    ///
+    /// A workspace HOLDING a free-trial licence is using that trial, and one the
+    /// licence was removed from keeps the consumption: removing a licence does not
+    /// hand the trial back.
+    pub fn has_consumed_free_trial(&self) -> bool {
+        self.free_trial_consumed
+            || self.license_type.as_deref() == Some(LICENSE_ENTERPRISE_FREE_TRIAL)
+    }
+
+    /// Remove the Grafana Enterprise licence of type `license_type` from this
+    /// workspace, answering whether it held one of that type for this call to remove.
+    ///
+    /// A workspace holds at most one licence, so the type the request NAMES is removed
+    /// only when it is the one stored; for any other type the record keeps every member
+    /// it had, there being no licence of that type on it to remove. A removed free trial
+    /// stays consumed ([`Workspace::has_consumed_free_trial`]).
+    pub fn remove_license(&mut self, license_type: &str) -> bool {
+        if self.license_type.as_deref() != Some(license_type) {
+            return false;
+        }
+        self.free_trial_consumed = self.has_consumed_free_trial();
+        self.license_type = None;
+        true
     }
 
     /// Whether this workspace's deletion has already been accepted and the
@@ -676,9 +718,7 @@ impl Workspace {
             status: self.status.clone(),
             workspace_role_arn: self.workspace_role_arn.clone(),
             license_type: self.license_type.clone(),
-            // A free trial is consumed by associating an `ENTERPRISE_FREE_TRIAL`
-            // license, so the answer is whatever licence this workspace holds.
-            free_trial_consumed: Some(self.license_type.as_deref() == Some("ENTERPRISE_FREE_TRIAL")),
+            free_trial_consumed: Some(self.has_consumed_free_trial()),
             // Both expirations belong to an associated Grafana Enterprise
             // licence; `AssociateLicense` is the operation that would set one.
             license_expiration: None,

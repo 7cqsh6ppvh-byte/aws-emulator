@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateLicense
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateLicense`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateLicense::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Takes the Grafana Enterprise licence the request names off the workspace the request
+//! names, and reports that workspace. The licence lives on the stored workspace record in
+//! [`crate::state`], so the next `DescribeWorkspace` reports the workspace without it; a
+//! workspace holding no licence of the named type keeps every member it had. The removal
+//! is accepted rather than finished, so the workspace reports `UPDATING` until the clock
+//! owes it `ACTIVE` again.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +148,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateLicense` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateLicenseErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateLicense"))
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // reading anything, so a caller whose identity-based policies do not allow this
+        // action is refused without being told anything about the workspace it named, and
+        // nothing is written.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::workspace_arn(
+                &crate::state::request_region(ctx.parts()),
+                &input.workspace_id,
+            ),
+        )
+        .map_err(DisassociateLicenseErrorModeled::AccessDeniedException)?;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DisassociateLicenseErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the grafana workspace store is unavailable".to_string(),
+                    retry_after_seconds: None,
+                },
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let authority = crate::state::announced_authority(ctx);
+        let mut store = state.lock();
+        let Some(workspace) = store.settled_mut(&input.workspace_id, now) else {
+            return Err(DisassociateLicenseErrorModeled::ResourceNotFoundException(
+                crate::state::workspace_not_found(&input.workspace_id),
+            )
+            .into());
+        };
+
+        // The licence the request path NAMES is the one this call removes, and a workspace
+        // holding no licence of that type has none for it to remove: the record is then
+        // left exactly as it was, so a repeated removal neither changes the workspace
+        // again nor restarts the work the first one began.
+        if workspace.remove_license(&input.license_type) {
+            workspace.modified = now;
+            // Removing a licence is ACCEPTED, not finished — the model answers 202 for it
+            // and carries `WorkspaceStatus$LICENSE_REMOVAL_FAILED` for an attempt that
+            // fails, so the removal is work on the workspace that outlives this call.
+            // `WorkspaceStatus` names no value for that work in particular, so the
+            // workspace carries the progressive value for a change in flight, `UPDATING`
+            // ("Workspace is being updated"), until the clock owes it `ACTIVE` again.
+            //
+            // A workspace whose DELETION is already in flight keeps the status and the
+            // removal that deletion owes it: this call takes the workspace's licence, not
+            // its place in the lifecycle.
+            if !workspace.deletion_in_flight() {
+                workspace.status = crate::state::WORKSPACE_UPDATING.to_string();
+                workspace.pending = Some(crate::state::PendingTransition {
+                    due: now + crate::state::LIFECYCLE_TRANSITION,
+                    owed: crate::state::OwedChange::Status(
+                        crate::state::WORKSPACE_ACTIVE.to_string(),
+                    ),
+                });
+            }
+        }
+
+        Ok(DisassociateLicenseOutput {
+            workspace: workspace.to_description(&authority),
+        })
     }
 }

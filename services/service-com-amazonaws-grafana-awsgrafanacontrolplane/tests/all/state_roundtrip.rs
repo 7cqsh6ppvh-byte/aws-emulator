@@ -26,6 +26,15 @@ use std::sync::Arc;
 #[path = "state_roundtrip/permissions.rs"]
 mod permissions;
 
+/// The same contract driven through the operation that owns a workspace's LICENCE record:
+/// `DisassociateLicense` removes the licence and `DescribeWorkspace` reports the workspace
+/// without it.
+///
+/// A CHILD module of this suite for the reason [`permissions`] is one: this crate still
+/// declares each suite by hand in `tests/all.rs`, which a fix may not edit.
+#[path = "state_roundtrip/workspace_license.rs"]
+mod workspace_license;
+
 /// A probe type owned by this test. `state::<T>()` is keyed by TYPE, so a test can use
 /// its own without touching `ComAmazonawsGrafanaAwsgrafanacontrolplaneState`.
 #[derive(Default)]
