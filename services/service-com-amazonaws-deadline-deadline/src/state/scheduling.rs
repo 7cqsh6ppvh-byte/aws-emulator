@@ -25,6 +25,10 @@
 //! * a task a worker reports failed is run again while the job's `maxRetriesPerTask` allows
 //!   it, and one the worker never ran, or was interrupted part way through, goes back to
 //!   waiting without charging a retry;
+//! * a worker's report of an action it is still working on says when the report was taken
+//!   and not when the action ended — only a report that completes the action says that — so
+//!   a report that breaks either is refused and none of the request is recorded (see
+//!   [`validate_reported_session_actions`]);
 //! * the job's own reported run status follows its tasks (see
 //!   [`super::Job::settle_run_status_from_tasks`]).
 //!
@@ -300,8 +304,7 @@ impl ComAmazonawsDeadlineDeadlineState {
         };
         // An action the worker has already reported finished is finished: a later report of
         // progress on it does not un-finish it, and neither does it move the task it ran.
-        if action.completed() && !info.completed_status.as_deref().is_some_and(super::is_completed_status)
-        {
+        if action.completed() && !completes_the_action(info) {
             return;
         }
         action.worker_updated_at = Some(reported_at(info.updated_at.as_ref()).unwrap_or(now));
@@ -665,6 +668,78 @@ impl ComAmazonawsDeadlineDeadlineState {
         }
         Some(ids)
     }
+}
+
+/// The refusal every malformed entry of `updatedSessionActions` is worded as, with the
+/// clause saying what is wrong appended.
+///
+/// Fixed text: neither the action's id nor any value the worker reported appears in it, so
+/// one sentence serves every report this service refuses.
+const REPORT_REFUSED: &str = "Failed to update session action";
+
+/// The clause a progress report that says when its action ended earns.
+const ENDED_AT_NOT_FOR_UPDATE: &str = "endedAt cannot be provided for update actions";
+
+/// The clause a progress report that does not say when it was taken earns.
+const UPDATED_AT_REQUIRED: &str = "updatedAt is required for update actions";
+
+/// The modeled 400 a report the service will not record earns, worded as
+/// [`REPORT_REFUSED`] followed by `clause`.
+///
+/// The member at fault is the map the entry came in, because the entry is named by an id
+/// the request chose rather than by a path the model spells.
+fn report_refused(clause: &str) -> crate::ops::types::ValidationException {
+    super::field_validation_failed(
+        "updatedSessionActions",
+        &format!("{REPORT_REFUSED}: {clause}"),
+    )
+}
+
+/// Whether `info` is the worker reporting its action FINISHED rather than progress on one
+/// it is still working on.
+///
+/// The model marks no member of `UpdatedSessionActionInfo` required
+/// (`smithy_query(query="shape", shape="UpdatedSessionActionInfo")`), and
+/// `completedStatus` is "the status of the session upon completion": an entry carrying one
+/// is a completion report, an entry carrying none is an update (progress) report. This is
+/// the same test [`ComAmazonawsDeadlineDeadlineState::apply_report`] records a report by, so
+/// what is refused and what is applied classify an entry identically.
+fn completes_the_action(info: &UpdatedSessionActionInfo) -> bool {
+    info.completed_status
+        .as_deref()
+        .is_some_and(super::is_completed_status)
+}
+
+/// Check what a worker reported about the actions it holds BEFORE any of it is recorded.
+///
+/// A progress report is about an action that has NOT ended, so it says when the report was
+/// taken and says nothing about when the action ended: an `updatedSessionActions` entry
+/// that carries no `completedStatus` must carry `updatedAt` and must not carry `endedAt` —
+/// only a completion report may say an action ended. Neither relation is one the boundary
+/// validator can check, because the model requires no member of the entry, so it is this
+/// handler's to refuse.
+///
+/// The whole report is refused for one bad entry and nothing of it is applied, which is why
+/// this answers before [`ComAmazonawsDeadlineDeadlineState::report_session_actions`] writes
+/// anything. Entries are walked in id order, so the refusal a request carrying several bad
+/// entries earns does not depend on how its map happened to be laid out.
+pub fn validate_reported_session_actions(
+    reported: &HashMap<String, UpdatedSessionActionInfo>,
+) -> Result<(), crate::ops::types::ValidationException> {
+    let mut entries: Vec<(&String, &UpdatedSessionActionInfo)> = reported.iter().collect();
+    entries.sort_by(|left, right| left.0.cmp(right.0));
+    for (_, info) in entries {
+        if completes_the_action(info) {
+            continue;
+        }
+        if info.ended_at.is_some() {
+            return Err(report_refused(ENDED_AT_NOT_FOR_UPDATE));
+        }
+        if info.updated_at.is_none() {
+            return Err(report_refused(UPDATED_AT_REQUIRED));
+        }
+    }
+    Ok(())
 }
 
 /// A timestamp the worker reported, as a stored instant.

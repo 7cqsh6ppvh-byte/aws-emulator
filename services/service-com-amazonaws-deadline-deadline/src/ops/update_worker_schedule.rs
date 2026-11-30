@@ -195,8 +195,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The report comes first: what the worker did decides what it is given next.
+        // The report comes first: what the worker did decides what it is given next. What
+        // the worker said about each action it holds is checked as a whole before any of it
+        // is recorded — and before the reported ids are resolved against this worker's own
+        // sessions, so a report this service will not record is refused for its shape
+        // whether or not the ids name actions the worker holds, and every action the request
+        // named is left exactly as it was.
         if let Some(reported) = input.updated_session_actions.as_ref() {
+            if let Err(refusal) = crate::state::validate_reported_session_actions(reported) {
+                return Err(UpdateWorkerScheduleErrorModeled::ValidationException(refusal).into());
+            }
             if let Err(session_action_id) = store.report_session_actions(
                 &input.farm_id,
                 &input.worker_id,

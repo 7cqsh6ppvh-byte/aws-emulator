@@ -70,7 +70,7 @@ fn session_action_path(
 }
 
 /// A job template declaring one step whose parameter space holds `tasks` points.
-fn template(name: &str, tasks: i64) -> String {
+pub(crate) fn template(name: &str, tasks: i64) -> String {
     json!({
         "specificationVersion": JOB_TEMPLATE_VERSION,
         "name": name,
@@ -114,7 +114,11 @@ fn attachments() -> Value {
 }
 
 /// One worker of one fleet, on a queue whose work that fleet is scheduling.
-struct Fixture {
+///
+/// Shared with the suite that drives the validation of a worker's own reports
+/// (`crate::update_worker_schedule_reports`), which needs the same farm, queue, fleet,
+/// worker and job to have an action handed to a worker at all.
+pub(crate) struct Fixture {
     emulator: Emulator,
     farm_id: String,
     queue_id: String,
@@ -124,7 +128,7 @@ struct Fixture {
 
 impl Fixture {
     /// Build the farm, queue, fleet, worker and association every test below needs.
-    async fn new(name: &str) -> Self {
+    pub(crate) async fn new(name: &str) -> Self {
         let emulator = Emulator::new();
         let farm_id = emulator.farm(name).await;
         let queue_id = emulator.queue(&farm_id, name).await;
@@ -185,7 +189,7 @@ impl Fixture {
     }
 
     /// Create a job under this fixture's queue from `body` and return its id.
-    async fn job(&self, body: Value) -> String {
+    pub(crate) async fn job(&self, body: Value) -> String {
         let (status, created) = self
             .emulator
             .post(&jobs_path(&self.farm_id, &self.queue_id), body)
@@ -197,22 +201,26 @@ impl Fixture {
         string_at(&created, "jobId")
     }
 
-    /// One `UpdateWorkerSchedule` call carrying `reported`, which must succeed.
-    async fn schedule(&self, case: &str, reported: Map<String, Value>) -> Value {
+    /// One `UpdateWorkerSchedule` call carrying `reported`, whatever it answers.
+    pub(crate) async fn schedule_call(&self, reported: Map<String, Value>) -> (u16, Value) {
         let body = if reported.is_empty() {
             json!({})
         } else {
             json!({"updatedSessionActions": Value::Object(reported)})
         };
-        let (status, response) = self
-            .emulator
+        self.emulator
             .call(
                 "PATCH",
                 &schedule_path(&self.farm_id, &self.fleet_id, &self.worker_id),
                 Some(body),
                 None,
             )
-            .await;
+            .await
+    }
+
+    /// One `UpdateWorkerSchedule` call carrying `reported`, which must succeed.
+    async fn schedule(&self, case: &str, reported: Map<String, Value>) -> Value {
+        let (status, response) = self.schedule_call(reported).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected UpdateWorkerSchedule to answer 200, got {status} with \
@@ -234,7 +242,12 @@ impl Fixture {
     }
 
     /// `GetSessionAction`, which must succeed.
-    async fn read_action_ok(&self, case: &str, job_id: &str, session_action_id: &str) -> Value {
+    pub(crate) async fn read_action_ok(
+        &self,
+        case: &str,
+        job_id: &str,
+        session_action_id: &str,
+    ) -> Value {
         let (status, action) = self.read_action(job_id, session_action_id).await;
         assert_eq!(
             status, 200,
@@ -248,7 +261,7 @@ impl Fixture {
     ///
     /// A created job reaches the status its tasks can be scheduled in by the clock, so this
     /// waits for the CONDITION rather than for a span.
-    async fn handed_until(&self, case: &str) -> Vec<Handed> {
+    pub(crate) async fn handed_until(&self, case: &str) -> Vec<Handed> {
         let deadline = Instant::now() + CONDITION_DEADLINE;
         loop {
             let response = self.schedule(case, Map::new()).await;
@@ -269,15 +282,15 @@ impl Fixture {
 /// One action the schedule handed the worker: the session it belongs to, its id, and the
 /// definition the schedule carried for it.
 #[derive(Debug, Clone)]
-struct Handed {
+pub(crate) struct Handed {
     session_id: String,
-    session_action_id: String,
+    pub(crate) session_action_id: String,
     definition: Value,
 }
 
 impl Handed {
     /// The `SessionActionDefinition` member this action's work belongs to.
-    fn kind(&self) -> String {
+    pub(crate) fn kind(&self) -> String {
         self.definition
             .as_object()
             .and_then(|members| members.keys().next().cloned())
@@ -481,8 +494,14 @@ async fn a_session_action_reports_the_outcome_its_worker_gave_it() {
             Some("NEVER_ATTEMPTED"),
         ),
         (
+            // A report that completes no action says when it was taken, which is what the
+            // service requires of one: see `crate::update_worker_schedule_reports`.
             "progress on a run still going",
-            json!({"progressPercent": 12.5, "progressMessage": "loading the scene"}),
+            json!({
+                "updatedAt": "2026-01-01T00:00:00Z",
+                "progressPercent": 12.5,
+                "progressMessage": "loading the scene",
+            }),
             None,
         ),
     ];
