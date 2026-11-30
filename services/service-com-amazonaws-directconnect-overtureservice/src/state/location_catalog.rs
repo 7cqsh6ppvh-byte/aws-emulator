@@ -257,12 +257,13 @@ pub(crate) type ProviderPresence = &'static [&'static str];
 /// roster's spellings and its order come from. The roster holds every partner ANY
 /// location in the catalog names, which is more than the partners of one building:
 /// a recorded single-building element names delivery partners (`Crown Castle`,
-/// `Cox Business`) the carrier hotel's own list does not, and the roster has to admit
-/// them for that location to publish them.
+/// `Cox Business`) the carrier hotel's own list does not, a second one names two more
+/// (`Datapath.io GmbH`, `EdgeConneX`) neither of them does, and the roster has to admit
+/// them for those locations to publish them.
 /// `Location$availableProviders` ("the name of the service provider for the
 /// location", `ProviderList`, via `smithy_query(query="shape",shape="Location")`)
 /// constrains neither the names nor their order, so both are catalog data.
-pub const DIRECT_CONNECT_PROVIDERS: [&str; 32] = [
+pub const DIRECT_CONNECT_PROVIDERS: [&str; 34] = [
     "Pureport",
     "Beanfield Metroconnect",
     "ePLDT",
@@ -273,6 +274,7 @@ pub const DIRECT_CONNECT_PROVIDERS: [&str; 32] = [
     "Console Connect",
     "Internet2",
     "Transtelco",
+    "Datapath.io GmbH",
     "Megaport",
     "GTT",
     "Layer42",
@@ -282,6 +284,7 @@ pub const DIRECT_CONNECT_PROVIDERS: [&str; 32] = [
     "Masergy",
     "CenturyLink",
     "AT&T",
+    "EdgeConneX",
     "Crown Castle",
     "IX Reach",
     "Comcast",

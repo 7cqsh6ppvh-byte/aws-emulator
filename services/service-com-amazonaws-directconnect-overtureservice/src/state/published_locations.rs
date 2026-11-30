@@ -31,21 +31,36 @@
 //! all, which is why each tier below carries its own band and nothing is derived from
 //! the tier under it.
 //!
+//! A ladder belongs to the LOCATION, not to the Region that answers it: the bands are
+//! distances from where the location stands, so two locations of ONE Region publish
+//! different ladders when they stand in different metros. The recorded `us-west-2`
+//! response shows it — measured from the Oregon metro the nearest band is the
+//! location's own Region, while measured from the Las Vegas metro the nearest band is
+//! the Region next door and the location's own Region lands a band farther out. Each
+//! ladder here is therefore named for the metro it is measured FROM, and a row carries
+//! the ladder of its own metro, with a shorter ladder taking that same ladder's nearer
+//! bands unchanged.
+//!
 //! WHICH rows are recorded: the `us-west-2` elements this emulator has a recorded
-//! `DescribeLocations` response for — the Seattle carrier hotel's two demarcations and
-//! the Las Vegas building, with their codes, names, speeds, partner rosters and (for
-//! the Las Vegas building) all five flat-rate tiers' `includedRegions`. Every other
-//! row, and every other Region's ladder, is CATALOGUED: written from the public
-//! location and delivery-partner lists under the same published shape, so a later
-//! fixer holding a recording for one of them should refine that row rather than read
-//! it as a recorded fact.
+//! `DescribeLocations` response for — the Seattle carrier hotel's two demarcations, the
+//! Las Vegas building and the Hillsboro building, with their codes, names, speeds,
+//! partner rosters and (for the Las Vegas and Hillsboro buildings) all five flat-rate
+//! tiers' `includedRegions`, one ladder each. That response also fixes how MANY
+//! locations the Region publishes — ten — so writing a recorded row in means one
+//! CATALOGUED row of that Region leaves; the one that left was a second demarcation of
+//! the building the recorded carrier-hotel rows already publish. Every other row, and
+//! every other metro's ladder, is CATALOGUED: written from the public location and
+//! delivery-partner lists under the same published shape, so a later fixer holding a
+//! recording for one of them should refine that row rather than read it as a recorded
+//! fact.
 //!
 //! The rows deliberately span the class: locations published for a whole building and
 //! for one partner's demarcation in it, port-speed sets with and without 100G and
 //! 400G, locations with and without MACsec, partner rosters from a carrier hotel's
 //! thirty names down to a handful at a metro site, a roster naming a delivery partner
 //! no other row does, and locations publishing no flat-rate mode, one, and a full
-//! five-tier ladder, in several Regions.
+//! five-tier ladder, in several Regions — including two locations of one Region whose
+//! five-tier ladders are different.
 
 use super::*;
 
@@ -136,27 +151,147 @@ const SUPERNAP_8_PROVIDERS: ProviderPresence = &[
     "XO Communications",
 ];
 
-/// `us-west-2`, tier 1: recorded — the nearest band, one Region wide.
-const US_WEST_2_TIER_1: CatalogFlatRateMode = CatalogFlatRateMode {
+/// The delivery partners the Hillsboro building publishes.
+///
+/// Recorded, and a second row showing a roster is the LOCATION's own rather than its
+/// Region's: it names the delivery partners `Datapath.io GmbH` and `EdgeConneX`, which
+/// no other row in its Region names.
+const EDGE_CONNEX_HILLSBORO_PROVIDERS: ProviderPresence = &[
+    "Datapath.io GmbH",
+    "Megaport",
+    "Zayo Group",
+    "CenturyLink",
+    "EdgeConneX",
+    "Comcast",
+    "Cox Business",
+    "XO Communications",
+    "Arelion",
+];
+
+/// The Oregon metro's tier 1: recorded — the nearest band, one Region wide, and the
+/// Region it names is the location's OWN, because the Region's own data centres are the
+/// nearest ones to a location in that Region's metro.
+const OREGON_TIER_1: CatalogFlatRateMode = CatalogFlatRateMode {
     billing_mode: "FlatRateTier1",
-    included_regions: &["us-west-1"],
+    included_regions: &["us-west-2"],
 };
 
-/// `us-west-2`, tier 2: recorded. A tier's Regions are published in the catalog's own
-/// order and include the location's OWN Region as well as one across the Atlantic,
-/// which is why a tier's list is written rather than walked out of a Region geography.
-/// It names no Region tier 1 covers, because the two fees cover different Regions.
-const US_WEST_2_TIER_2: CatalogFlatRateMode = CatalogFlatRateMode {
+/// The Oregon metro's tier 2: recorded. A tier's Regions are published in the catalog's
+/// own order and reach from the rest of the United States across the Atlantic, which is
+/// why a tier's list is written rather than walked out of a Region geography. It names
+/// no Region tier 1 covers, because the two fees cover different Regions.
+const OREGON_TIER_2: CatalogFlatRateMode = CatalogFlatRateMode {
     billing_mode: "FlatRateTier2",
-    included_regions: &["us-east-2", "eu-west-1", "us-east-1", "us-west-2"],
+    included_regions: &[
+        "us-east-2",
+        "eu-west-1",
+        "us-east-1",
+        "eu-west-2",
+        "us-west-1",
+    ],
 };
 
-/// `us-west-2`, tier 3: recorded — the band reaching the rest of Canada, Europe,
+/// The Oregon metro's tier 3: recorded — the band reaching the rest of Canada, Europe,
 /// South America and the nearer Asia Pacific.
 ///
 /// Its own band, not tier 2's with more Regions added: no Region tier 1 or tier 2
 /// covers is named again here.
-const US_WEST_2_TIER_3: CatalogFlatRateMode = CatalogFlatRateMode {
+const OREGON_TIER_3: CatalogFlatRateMode = CatalogFlatRateMode {
+    billing_mode: "FlatRateTier3",
+    included_regions: &[
+        "eu-north-1",
+        "eu-west-3",
+        "eu-central-1",
+        "sa-east-1",
+        "ap-northeast-3",
+        "eu-south-1",
+        "ap-northeast-1",
+        "ca-central-1",
+        "ca-west-1",
+        "eu-south-2",
+        "eu-central-2",
+    ],
+};
+
+/// The Oregon metro's tier 4: recorded — the band reaching South Asia, Africa, the rest
+/// of East Asia, South East Asia and Oceania, the Middle East's Israel Region and
+/// Mexico.
+///
+/// Disjoint from every nearer tier, which is what makes the Asia Pacific Regions tier
+/// 3 does not name land here rather than being repeated from it.
+const OREGON_TIER_4: CatalogFlatRateMode = CatalogFlatRateMode {
+    billing_mode: "FlatRateTier4",
+    included_regions: &[
+        "ap-south-1",
+        "af-south-1",
+        "ap-east-1",
+        "ap-northeast-2",
+        "ap-southeast-4",
+        "mx-central-1",
+        "ap-southeast-1",
+        "ap-southeast-2",
+        "il-central-1",
+    ],
+};
+
+/// The Oregon metro's tier 5: recorded — the farthest band, the Regions no nearer
+/// tier's fee covers.
+///
+/// The widest fee is still a band and not a catalog of every Region: it names the
+/// Regions left over once tiers 1 to 4 have taken theirs.
+const OREGON_TIER_5: CatalogFlatRateMode = CatalogFlatRateMode {
+    billing_mode: "FlatRateTier5",
+    included_regions: &[
+        "ap-southeast-6",
+        "me-south-1",
+        "ap-southeast-7",
+        "ap-southeast-3",
+        "me-central-1",
+        "ap-south-2",
+        "ap-southeast-5",
+        "ap-east-2",
+    ],
+};
+
+/// The whole Oregon ladder, which the recorded Hillsboro building publishes.
+const OREGON_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
+    OREGON_TIER_1,
+    OREGON_TIER_2,
+    OREGON_TIER_3,
+    OREGON_TIER_4,
+    OREGON_TIER_5,
+];
+
+/// The first tier of the Oregon ladder, for a location there offering that alone.
+const OREGON_FIRST_TIER: &[CatalogFlatRateMode] = &[OREGON_TIER_1];
+
+/// The first two tiers of the Oregon ladder.
+const OREGON_FIRST_TWO_TIERS: &[CatalogFlatRateMode] = &[OREGON_TIER_1, OREGON_TIER_2];
+
+/// The first three tiers of the Oregon ladder.
+const OREGON_FIRST_THREE_TIERS: &[CatalogFlatRateMode] =
+    &[OREGON_TIER_1, OREGON_TIER_2, OREGON_TIER_3];
+
+/// The Las Vegas metro's tier 1: recorded — one Region wide, and the Region it names is
+/// NOT the location's own, because the nearest data centres to that metro are in the
+/// Region next door.
+const LAS_VEGAS_TIER_1: CatalogFlatRateMode = CatalogFlatRateMode {
+    billing_mode: "FlatRateTier1",
+    included_regions: &["us-west-1"],
+};
+
+/// The Las Vegas metro's tier 2: recorded — the band that reaches the rest of the
+/// United States, across the Atlantic, and the location's OWN Region, which lies
+/// farther from this metro than the Region tier 1 names.
+const LAS_VEGAS_TIER_2: CatalogFlatRateMode = CatalogFlatRateMode {
+    billing_mode: "FlatRateTier2",
+    included_regions: &["us-east-2", "eu-west-1", "us-east-1", "us-west-2"],
+};
+
+/// The Las Vegas metro's tier 3: recorded — the band reaching the rest of Canada,
+/// Europe, South America and the nearer Asia Pacific, which from this metro takes in
+/// Regions the Oregon ladder bands farther out.
+const LAS_VEGAS_TIER_3: CatalogFlatRateMode = CatalogFlatRateMode {
     billing_mode: "FlatRateTier3",
     included_regions: &[
         "eu-north-1",
@@ -175,12 +310,9 @@ const US_WEST_2_TIER_3: CatalogFlatRateMode = CatalogFlatRateMode {
     ],
 };
 
-/// `us-west-2`, tier 4: recorded — the band reaching South Asia, Africa, the rest of
-/// East Asia and Oceania, the Middle East's Israel Region and Mexico.
-///
-/// Disjoint from every nearer tier, which is what makes the Asia Pacific Regions tier
-/// 3 does not name land here rather than being repeated from it.
-const US_WEST_2_TIER_4: CatalogFlatRateMode = CatalogFlatRateMode {
+/// The Las Vegas metro's tier 4: recorded — the band reaching South Asia, Africa, the
+/// rest of East Asia and Oceania, the Middle East's Israel Region and Mexico.
+const LAS_VEGAS_TIER_4: CatalogFlatRateMode = CatalogFlatRateMode {
     billing_mode: "FlatRateTier4",
     included_regions: &[
         "ap-south-1",
@@ -195,12 +327,9 @@ const US_WEST_2_TIER_4: CatalogFlatRateMode = CatalogFlatRateMode {
     ],
 };
 
-/// `us-west-2`, tier 5: recorded — the farthest band, the Regions no nearer tier's
-/// fee covers.
-///
-/// The widest fee is still a band and not a catalog of every Region: it names the
-/// Regions left over once tiers 1 to 4 have taken theirs.
-const US_WEST_2_TIER_5: CatalogFlatRateMode = CatalogFlatRateMode {
+/// The Las Vegas metro's tier 5: recorded — the farthest band, the Regions no nearer
+/// tier's fee covers.
+const LAS_VEGAS_TIER_5: CatalogFlatRateMode = CatalogFlatRateMode {
     billing_mode: "FlatRateTier5",
     included_regions: &[
         "ap-southeast-6",
@@ -213,27 +342,18 @@ const US_WEST_2_TIER_5: CatalogFlatRateMode = CatalogFlatRateMode {
     ],
 };
 
-/// The whole `us-west-2` ladder, which the recorded Las Vegas building publishes.
-const US_WEST_2_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
-    US_WEST_2_TIER_1,
-    US_WEST_2_TIER_2,
-    US_WEST_2_TIER_3,
-    US_WEST_2_TIER_4,
-    US_WEST_2_TIER_5,
+/// The whole Las Vegas ladder, which the recorded Las Vegas building publishes.
+const LAS_VEGAS_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
+    LAS_VEGAS_TIER_1,
+    LAS_VEGAS_TIER_2,
+    LAS_VEGAS_TIER_3,
+    LAS_VEGAS_TIER_4,
+    LAS_VEGAS_TIER_5,
 ];
 
-/// The first tier of the `us-west-2` ladder, for a location offering that alone.
-const US_WEST_2_FIRST_TIER: &[CatalogFlatRateMode] = &[US_WEST_2_TIER_1];
-
-/// The first two tiers of the `us-west-2` ladder.
-const US_WEST_2_FIRST_TWO_TIERS: &[CatalogFlatRateMode] = &[US_WEST_2_TIER_1, US_WEST_2_TIER_2];
-
-/// The first three tiers of the `us-west-2` ladder.
-const US_WEST_2_FIRST_THREE_TIERS: &[CatalogFlatRateMode] =
-    &[US_WEST_2_TIER_1, US_WEST_2_TIER_2, US_WEST_2_TIER_3];
-
-/// The `us-east-1` ladder: catalogued, one tier per step out from the location.
-const US_EAST_1_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
+/// The Northern Virginia ladder, measured from the metro the catalog's `us-east-1`
+/// locations stand in: catalogued, one tier per step out from the location.
+const NORTHERN_VIRGINIA_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     CatalogFlatRateMode {
         billing_mode: "FlatRateTier1",
         included_regions: &["us-east-2"],
@@ -244,14 +364,15 @@ const US_EAST_1_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     },
 ];
 
-/// The first tier of the `us-east-1` ladder.
-const US_EAST_1_FIRST_TIER: &[CatalogFlatRateMode] = &[CatalogFlatRateMode {
+/// The first tier of the Northern Virginia ladder.
+const NORTHERN_VIRGINIA_FIRST_TIER: &[CatalogFlatRateMode] = &[CatalogFlatRateMode {
     billing_mode: "FlatRateTier1",
     included_regions: &["us-east-2"],
 }];
 
-/// The `us-east-2` ladder: catalogued.
-const US_EAST_2_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
+/// The Chicago ladder, measured from the metro the catalog's `us-east-2` locations
+/// stand in: catalogued.
+const CHICAGO_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     CatalogFlatRateMode {
         billing_mode: "FlatRateTier1",
         included_regions: &["us-east-1"],
@@ -262,8 +383,9 @@ const US_EAST_2_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     },
 ];
 
-/// The `us-west-1` ladder: catalogued.
-const US_WEST_1_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
+/// The San Jose ladder, measured from the metro the catalog's `us-west-1` location
+/// stands in: catalogued.
+const SAN_JOSE_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     CatalogFlatRateMode {
         billing_mode: "FlatRateTier1",
         included_regions: &["us-west-2"],
@@ -274,11 +396,12 @@ const US_WEST_1_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     },
 ];
 
-/// The `eu-west-2` ladder: catalogued, and the one that shows a location can publish
-/// a port-pair flat-rate mode — `BillingMode` carries `PortPairFlatRateTier1` ..
+/// The London ladder, measured from the metro the catalog's `eu-west-2` locations
+/// stand in: catalogued, and the one that shows a location can publish a port-pair
+/// flat-rate mode — `BillingMode` carries `PortPairFlatRateTier1` ..
 /// `PortPairFlatRateTier5` beside the per-port tiers
 /// (`smithy_query(query="shape",shape="BillingMode")`).
-const EU_WEST_2_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
+const LONDON_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     CatalogFlatRateMode {
         billing_mode: "FlatRateTier1",
         included_regions: &["eu-west-1"],
@@ -293,8 +416,9 @@ const EU_WEST_2_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     },
 ];
 
-/// The `eu-central-1` ladder: catalogued.
-const EU_CENTRAL_1_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
+/// The Frankfurt ladder, measured from the metro the catalog's `eu-central-1`
+/// locations stand in: catalogued.
+const FRANKFURT_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     CatalogFlatRateMode {
         billing_mode: "FlatRateTier1",
         included_regions: &["eu-west-1"],
@@ -305,14 +429,16 @@ const EU_CENTRAL_1_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     },
 ];
 
-/// The `ap-southeast-1` ladder: catalogued.
-const AP_SOUTHEAST_1_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[CatalogFlatRateMode {
+/// The Singapore ladder, measured from the metro the catalog's `ap-southeast-1`
+/// location stands in: catalogued.
+const SINGAPORE_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[CatalogFlatRateMode {
     billing_mode: "FlatRateTier1",
     included_regions: &["ap-southeast-2"],
 }];
 
-/// The `ap-northeast-1` ladder: catalogued.
-const AP_NORTHEAST_1_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
+/// The Tokyo ladder, measured from the metro the catalog's `ap-northeast-1` locations
+/// stand in: catalogued.
+const TOKYO_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     CatalogFlatRateMode {
         billing_mode: "FlatRateTier1",
         included_regions: &["ap-northeast-2"],
@@ -367,7 +493,7 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
             "China Mobile International",
             "Epsilon",
         ],
-        flat_rate_modes: US_EAST_1_FLAT_RATE_LADDER,
+        flat_rate_modes: NORTHERN_VIRGINIA_FLAT_RATE_LADDER,
     },
     CatalogLocation {
         code: "EqDC2-DRT",
@@ -407,7 +533,7 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
             "PacketFabric",
             "Arelion",
         ],
-        flat_rate_modes: US_EAST_1_FIRST_TIER,
+        flat_rate_modes: NORTHERN_VIRGINIA_FIRST_TIER,
     },
     CatalogLocation {
         code: "EqCh2-EQ",
@@ -437,7 +563,7 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
             "Arelion",
             "Epsilon",
         ],
-        flat_rate_modes: US_EAST_2_FLAT_RATE_LADDER,
+        flat_rate_modes: CHICAGO_FLAT_RATE_LADDER,
     },
     CatalogLocation {
         code: "EqCh2-CL",
@@ -493,9 +619,34 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
         port_speeds: &["1G", "10G", "100G"],
         offers_mac_sec: true,
         providers: SUPERNAP_8_PROVIDERS,
-        flat_rate_modes: US_WEST_2_FLAT_RATE_LADDER,
+        // Recorded: the ladder measured from THIS location's metro, whose nearest band
+        // is the Region next door rather than its own.
+        flat_rate_modes: LAS_VEGAS_FLAT_RATE_LADDER,
     },
     CatalogLocation {
+        // Recorded: the Hillsboro building, published for the whole building under the
+        // operator's own code, with a roster naming two delivery partners no other row
+        // in this Region does.
+        code: "ECPO1",
+        name: "EdgeConnex, Hillsboro, OR",
+        region: "us-west-2",
+        port_speeds: &["1G", "10G", "100G"],
+        offers_mac_sec: true,
+        providers: EDGE_CONNEX_HILLSBORO_PROVIDERS,
+        // Recorded: the ladder measured from THIS location's metro, whose nearest band
+        // is the location's own Region — a different five-tier ladder from the one the
+        // Las Vegas building in the same Region publishes.
+        flat_rate_modes: OREGON_FLAT_RATE_LADDER,
+    },
+    CatalogLocation {
+        // Catalogued: a demarcation in a second Seattle building. Two INFERENCES, not
+        // recorded facts, shape this row: its sibling demarcation of the same building
+        // is the catalogued row that left when the recorded Hillsboro row was written in
+        // (the recorded list is ten elements long), and this row publishes the
+        // usage-based mode alone because both RECORDED locations of its own metro do —
+        // the bands of a metro the recording publishes no ladder for are not written
+        // here. A later fixer holding a recording for this metro should read both as
+        // guesses.
         code: "EqSe3-EQ",
         name: "Equinix SE3, Seattle, WA | Equinix, SE3, Seattle, WA",
         region: "us-west-2",
@@ -519,24 +670,7 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
             "Telus",
             "Arelion",
         ],
-        flat_rate_modes: US_WEST_2_FIRST_TWO_TIERS,
-    },
-    CatalogLocation {
-        code: "EqSe3-CL",
-        name: "Equinix SE3, Seattle, WA | Cologix, SEA1, Seattle, WA",
-        region: "us-west-2",
-        port_speeds: &["1G", "10G"],
-        offers_mac_sec: false,
-        providers: &[
-            "Megaport",
-            "Zayo Group",
-            "CenturyLink",
-            "AT&T",
-            "Comcast",
-            "PacketFabric",
-            "Telus",
-        ],
-        flat_rate_modes: US_WEST_2_FIRST_TIER,
+        flat_rate_modes: NO_FLAT_RATE_MODES,
     },
     CatalogLocation {
         code: "FlexHB1",
@@ -553,7 +687,7 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
             "Telus",
             "Arelion",
         ],
-        flat_rate_modes: US_WEST_2_FIRST_TWO_TIERS,
+        flat_rate_modes: OREGON_FIRST_TWO_TIERS,
     },
     CatalogLocation {
         code: "Pittock-PB",
@@ -591,7 +725,7 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
             "PacketFabric",
             "Telus",
         ],
-        flat_rate_modes: US_WEST_2_FIRST_TIER,
+        flat_rate_modes: OREGON_FIRST_TIER,
     },
     CatalogLocation {
         code: "T5PDX",
@@ -600,7 +734,7 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
         port_speeds: &["1G", "10G", "100G"],
         offers_mac_sec: true,
         providers: &["Megaport", "Zayo Group", "CenturyLink", "PacketFabric"],
-        flat_rate_modes: US_WEST_2_FIRST_THREE_TIERS,
+        flat_rate_modes: OREGON_FIRST_THREE_TIERS,
     },
     CatalogLocation {
         code: "TierPointSEA",
@@ -640,7 +774,7 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
             "China Mobile International",
             "Epsilon",
         ],
-        flat_rate_modes: US_WEST_1_FLAT_RATE_LADDER,
+        flat_rate_modes: SAN_JOSE_FLAT_RATE_LADDER,
     },
     CatalogLocation {
         code: "EqLD5-EQ",
@@ -664,7 +798,7 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
             "China Mobile International",
             "Epsilon",
         ],
-        flat_rate_modes: EU_WEST_2_FLAT_RATE_LADDER,
+        flat_rate_modes: LONDON_FLAT_RATE_LADDER,
     },
     CatalogLocation {
         code: "EqLD5-THN",
@@ -705,7 +839,7 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
             "Arelion",
             "Epsilon",
         ],
-        flat_rate_modes: EU_CENTRAL_1_FLAT_RATE_LADDER,
+        flat_rate_modes: FRANKFURT_FLAT_RATE_LADDER,
     },
     CatalogLocation {
         code: "EqFR5-ITX",
@@ -742,7 +876,7 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
             "China Mobile International",
             "Epsilon",
         ],
-        flat_rate_modes: AP_SOUTHEAST_1_FLAT_RATE_LADDER,
+        flat_rate_modes: SINGAPORE_FLAT_RATE_LADDER,
     },
     CatalogLocation {
         code: "EqTY2-EQ",
@@ -763,7 +897,7 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
             "China Mobile International",
             "Epsilon",
         ],
-        flat_rate_modes: AP_NORTHEAST_1_FLAT_RATE_LADDER,
+        flat_rate_modes: TOKYO_FLAT_RATE_LADDER,
     },
     CatalogLocation {
         code: "EqTY2-NTT",
