@@ -17,11 +17,15 @@
 //! failure reads the same.
 //!
 //! The rows differ along what the rule generalises over: WHICH type of that service failed (a
-//! launch template, a subnet, a security group, a VPC), which call of it was refused, and the
+//! launch template, a subnet, a VPC), which call of it was refused, and the
 //! error CODE it answered — a name already in use, a VPC it does not hold, a value it cannot
 //! read and a block size it does not permit — together with the `HandlerErrorCode` class each
 //! of those codes falls in. The `Proxy` field is the same for every row because every one of
 //! these calls is made directly, with no proxy between.
+//!
+//! The SECURITY GROUP's own provider is not among them: it words the attempt-counting shape
+//! instead, which `security_group_description_deferred_to_ec2.rs` pins — the shape belongs to
+//! the PROVIDER rather than to the service it called.
 
 use crate::harness::{failed_resource_reason, is_a_request_id, quoted_and_class, REGION};
 use crate::stack_lifecycle::{create_stack, ec2, router};
@@ -97,13 +101,6 @@ const ABSENT_VPC_SUBNET_TEMPLATE: &str = r#"{"Resources":{
     "Subnet":{"Type":"AWS::EC2::Subnet","Properties":{
       "VpcId":"vpc-0123456789abcdef0","CidrBlock":"10.0.1.0/24"}}}}"#;
 
-/// A security group in that same absent VPC: another type, another call, and the same error
-/// code — the diagnostic reports the code whatever call answered it.
-const ABSENT_VPC_GROUP_TEMPLATE: &str = r#"{"Resources":{
-    "Group":{"Type":"AWS::EC2::SecurityGroup","Properties":{
-      "GroupDescription":"a group in a VPC the service does not hold",
-      "VpcId":"vpc-0123456789abcdef0"}}}}"#;
-
 /// A VPC whose declared block is no CIDR block at all, which that service refuses on the
 /// VALUE.
 const UNREADABLE_CIDR_TEMPLATE: &str = r#"{"Resources":{
@@ -133,16 +130,6 @@ const ROWS: &[Row] = &[
         stack: "ec2-diag-absent-vpc-subnet",
         template: ABSENT_VPC_SUBNET_TEMPLATE,
         logical_id: "Subnet",
-        registered_launch_template: None,
-        code: "InvalidVpcID.NotFound",
-        class: NOT_FOUND,
-        sentence: Sentence::Carrying(ABSENT_VPC_ID),
-    },
-    Row {
-        case: "a security group in a VPC the service does not hold",
-        stack: "ec2-diag-absent-vpc-group",
-        template: ABSENT_VPC_GROUP_TEMPLATE,
-        logical_id: "Group",
         registered_launch_template: None,
         code: "InvalidVpcID.NotFound",
         class: NOT_FOUND,

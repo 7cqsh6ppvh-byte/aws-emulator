@@ -127,6 +127,22 @@
 //! creates the resource, LESS the name, which is required of the API and not of the template
 //! — CloudFormation generates a name for a declaration that states none
 //! ([`super::template::physical_name`]), so a template may always leave it out.
+//!
+//! A published "Required: Yes" is not by itself a row, because what refuses the operation
+//! here is the type's own SCHEMA: a type whose schema states no requirement for the property
+//! — one whose structure DEFERS the question to the owning API — is deployed as written, and
+//! that API's refusal is reported on the resource's own `CREATE_FAILED` event instead, with
+//! the service's message, name and status inside the handler envelope
+//! ([`super::provisioning::handler_failure_reason`]). So which stage judges a missing
+//! property is a fact of the TYPE, read off that type's recorded behaviour rather than from
+//! the reference's wording, exactly as it is for the two value catalogues this stage shares
+//! with the provider's own model validation ([`super::provisioning::model_validation`]).
+//! `AWS::EC2::SecurityGroup` is such a type: its `GroupDescription` is published
+//! "Required: Yes", and a stack declaring a group without it is nevertheless deployed, the
+//! group's resource failing with Amazon EC2's own refusal of `CreateSecurityGroup` (in the
+//! behavioral corpus `simparity-behavioral-aws-v1`, check
+//! `cloudformation__ec2.cfn-ec2-securitygroup-schema-structure-defers-to-ec2-api-and-warns`),
+//! so neither catalogue here holds a row for it.
 
 use ::serde_json::Value;
 
@@ -353,6 +369,10 @@ pub struct RequiredProperties {
 /// with, less the name CloudFormation itself may generate (see the module docs). That order
 /// is the order a declaration missing SEVERAL of them is reported in, and reading it off the
 /// reference is what keeps that order the contract's rather than this catalogue's.
+///
+/// A type whose schema DEFERS the presence of such a property to the owning API carries no
+/// row, whatever that reference publishes, and is deployed as written so that API's refusal
+/// reaches the resource's own failed event — see the module docs.
 pub const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
     // `AWS::Pipes::Pipe`: `CreatePipe` declares `Source`, `Target` and `RoleArn` required
     // beside the `Name` CloudFormation generates, so a pipe cannot be created without the
@@ -412,13 +432,6 @@ pub const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
     RequiredProperties {
         resource_type: "AWS::Scheduler::Schedule",
         required: &["FlexibleTimeWindow", "ScheduleExpression", "Target"],
-    },
-    // `AWS::EC2::SecurityGroup`: `CreateSecurityGroup` declares `GroupDescription`
-    // required ("you must provide a description"), the group's own name being
-    // CloudFormation's to generate.
-    RequiredProperties {
-        resource_type: "AWS::EC2::SecurityGroup",
-        required: &["GroupDescription"],
     },
     // `AWS::EC2::Subnet`: a subnet exists IN a VPC, which `CreateSubnet` declares
     // required.

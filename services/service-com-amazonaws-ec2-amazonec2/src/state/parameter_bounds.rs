@@ -150,6 +150,17 @@ pub const CORE_PARAMETER_VALIDATOR_INPUT_SHAPES: &[&str] = &[
     "CreateSubnetRequest",
     "DeleteSubnetRequest",
     "DescribeSecurityGroupReferencesRequest",
+    // The SECURITY GROUP create is one of those original objects too, and its own handler
+    // already answers the core validator's sentence for either of its required members when
+    // the request carries the member EMPTY ([`crate::ops::create_security_group`]), so the
+    // boundary that resolves the member as ABSENT has to answer the same sentence — one code
+    // and one wording whichever side of dispatch found the absence. Read from the recorded
+    // failure of an `AWS::EC2::SecurityGroup` declared without a description, whose
+    // CloudFormation event quotes this service answering `The request must contain the
+    // parameter GroupDescription` (in the behavioral corpus `simparity-behavioral-aws-v1`,
+    // check `cloudformation__ec2.cfn-ec2-securitygroup-schema-structure-defers-to-ec2-api-\
+    // and-warns`).
+    "CreateSecurityGroupRequest",
 ];
 
 /// The parameter EC2 names the security groups a reference report is asked about by.
@@ -161,17 +172,45 @@ pub const CORE_PARAMETER_VALIDATOR_INPUT_SHAPES: &[&str] = &[
 /// lowerCamel the core validator spells a parameter in.
 pub const SECURITY_GROUP_IDS_PARAMETER: &str = "groupIds";
 
+/// The parameters EC2 names the description and the name of a security group create by: the
+/// names the ec2Query wire carries `CreateSecurityGroupRequest`'s two required members under.
+///
+/// Named here so the boundary refusal of an ABSENT member and the handler's own refusal of one
+/// that arrives EMPTY answer one spelling ([`crate::ops::create_security_group`]).
+pub const SECURITY_GROUP_DESCRIPTION_PARAMETER: &str = "GroupDescription";
+/// See [`SECURITY_GROUP_DESCRIPTION_PARAMETER`].
+pub const SECURITY_GROUP_NAME_PARAMETER: &str = "GroupName";
+
 /// The parameter EC2's core validator names for a required member whose own name is not the name
 /// it reads the value under: `(input shape, member path, parameter)`.
 ///
 /// One entry per member whose target shape, rather than the member, is what the refusal names
 /// ([`SECURITY_GROUP_IDS_PARAMETER`]). A member not named here is reported by the path the
 /// constraint walk gives, which is already the wire's own spelling.
-pub const RECORDED_WIRE_PARAMETER_SPELLINGS: &[(&str, &str, &str)] = &[(
-    "DescribeSecurityGroupReferencesRequest",
-    "groupId",
-    SECURITY_GROUP_IDS_PARAMETER,
-)];
+pub const RECORDED_WIRE_PARAMETER_SPELLINGS: &[(&str, &str, &str)] = &[
+    (
+        "DescribeSecurityGroupReferencesRequest",
+        "groupId",
+        SECURITY_GROUP_IDS_PARAMETER,
+    ),
+    // The security group create's two required members are read under the names the ec2Query
+    // wire carries them: `CreateSecurityGroupRequest$Description` has the `@xmlName`
+    // `GroupDescription` (`smithy_query(query="operation",operation="CreateSecurityGroup")`),
+    // and `$GroupName` declares none, so the wire carries the member's own name. Those are the
+    // parameters EC2's validator names — the description's being the spelling the recorded
+    // CloudFormation failure of a group declared without it quotes — and the same two this
+    // operation's handler names for a member that arrives empty.
+    (
+        "CreateSecurityGroupRequest",
+        "description",
+        SECURITY_GROUP_DESCRIPTION_PARAMETER,
+    ),
+    (
+        "CreateSecurityGroupRequest",
+        "groupName",
+        SECURITY_GROUP_NAME_PARAMETER,
+    ),
+];
 
 /// The parameter EC2's core validator names the member at `path` of `input_shape` by: the path
 /// the constraint walk reports, unless that member's recorded spelling differs

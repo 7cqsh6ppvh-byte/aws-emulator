@@ -26,8 +26,10 @@
 //! (an integer, a string id, a list of ids, an enum), SEVERAL required members of one
 //! operation rather than only the one some recording left out, and — for each operation — a
 //! request that carries every required member, which must NOT be refused for a missing
-//! parameter. Both sentences are spelled here independently of the service, so the suite pins
-//! the WIRE text.
+//! parameter. A member that arrives EMPTY is the same mistake as one that is absent, and the
+//! rows cover both halves where the wire can carry them, so the boundary and the handler that
+//! resolves such a member itself cannot word one refusal differently. Both sentences are
+//! spelled here independently of the service, so the suite pins the WIRE text.
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 
@@ -155,6 +157,40 @@ fn rows() -> Vec<Row> {
             params: Vec::new(),
             message: must_contain("groupIds"),
         },
+        // The security group create is on that surface too, and its parameters are the names
+        // the ec2Query wire carries its two required members under — the description's being
+        // the member's `@xmlName`
+        // (`smithy_query(query="operation",operation="CreateSecurityGroup")`) and the name's
+        // the member's own, that member declaring none. The absent half and the EMPTY half of
+        // each are the same mistake, so both are refused the same way whichever side of
+        // dispatch resolved it.
+        Row {
+            case: "the description a security group create needs",
+            action: "CreateSecurityGroup",
+            params: vec![p("GroupName", "wording-group")],
+            message: must_contain("GroupDescription"),
+        },
+        Row {
+            case: "a security group description that arrives empty",
+            action: "CreateSecurityGroup",
+            params: vec![p("GroupName", "wording-group"), p("GroupDescription", "")],
+            message: must_contain("GroupDescription"),
+        },
+        Row {
+            case: "the name a security group create needs",
+            action: "CreateSecurityGroup",
+            params: vec![p("GroupDescription", "a group the suite describes")],
+            message: must_contain("GroupName"),
+        },
+        Row {
+            case: "a security group name that arrives empty",
+            action: "CreateSecurityGroup",
+            params: vec![
+                p("GroupName", ""),
+                p("GroupDescription", "a group the suite describes"),
+            ],
+            message: must_contain("GroupName"),
+        },
         // --- Rule 2: the later surfaces' own sentence, member spelled as the model declares
         // it. Rows span an enum, a string id and a list of ids across two surfaces.
         Row {
@@ -257,6 +293,14 @@ fn complete_requests() -> Vec<CompleteRequest> {
             "a complete reference report",
             "DescribeSecurityGroupReferences",
             indexed("GroupId", &["sg-0123456789abcdef0"]),
+        ),
+        (
+            "a complete security group create",
+            "CreateSecurityGroup",
+            vec![
+                p("GroupName", "complete-wording-group"),
+                p("GroupDescription", "a group the suite describes"),
+            ],
         ),
         (
             "a complete IPAM pool create",

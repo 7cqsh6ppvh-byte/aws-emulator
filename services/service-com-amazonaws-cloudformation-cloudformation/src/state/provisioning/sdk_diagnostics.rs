@@ -1225,6 +1225,22 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
         "DescribeClientVpnAuthorizationRules",
         SdkDiagnostic::Attempts,
     ),
+    // The SECURITY GROUP of Amazon EC2 ([`crate::state::provisioner::create_ec2_security_group`])
+    // is provisioned by a provider that words the ATTEMPT-counting shape as well, where that
+    // service's entry above carries the semicolon-separated one its launch template's provider
+    // words. Read from the recorded `ResourceStatusReason` of an `AWS::EC2::SecurityGroup`
+    // declared without the description `CreateSecurityGroup` requires — a presence that type's
+    // schema structure leaves to that API — whose reason wraps that service's sentence naming
+    // the service `Ec2` and the status `400` under `HandlerErrorCode: InvalidRequest` (in the
+    // behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__ec2.cfn-ec2-securitygroup-schema-structure-defers-to-ec2-api-and-warns`).
+    // The DELETE beside it is the same provider's other call on the group; the authorize and
+    // revoke calls an inline rule of the group becomes are NOT rows here, because the standalone
+    // `AWS::EC2::SecurityGroupIngress` and `AWS::EC2::SecurityGroupEgress` types are another
+    // provider making the same calls and no reason of one is recorded — so each keeps its
+    // service's own shape until one is.
+    ("ec2", "CreateSecurityGroup", SdkDiagnostic::Attempts),
+    ("ec2", "DeleteSecurityGroup", SdkDiagnostic::Attempts),
     // The MOUNT TARGET of an Amazon EFS file system ([`provisioning::efs_resources`]) is
     // provisioned by a provider that words NO diagnostic around a refusal of any class but a
     // refused REQUEST, where that service's entry above carries the attempt-counting shape its

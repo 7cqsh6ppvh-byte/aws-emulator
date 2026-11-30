@@ -161,7 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let group_name = input.group_name.as_str();
         if group_name.is_empty() {
             return Err(state::missing_parameter(
-                "The request must contain the parameter GroupName",
+                state::missing_wire_parameter_message(state::SECURITY_GROUP_NAME_PARAMETER),
             ));
         }
         if group_name.chars().count() > state::MAX_SECURITY_GROUP_TEXT_CHARS {
@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let description = input.description.as_str();
         if description.is_empty() {
             return Err(state::missing_parameter(
-                "The request must contain the parameter GroupDescription",
+                state::missing_wire_parameter_message(state::SECURITY_GROUP_DESCRIPTION_PARAMETER),
             ));
         }
         if description.chars().count() > state::MAX_SECURITY_GROUP_TEXT_CHARS {
