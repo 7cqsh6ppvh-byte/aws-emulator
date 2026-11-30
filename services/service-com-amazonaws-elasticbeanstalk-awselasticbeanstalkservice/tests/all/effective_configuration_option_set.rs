@@ -11,8 +11,8 @@
 //! catalogue publishes for it, else no value at all. Beside that list, the
 //! answer attributes every one of those options: `OptionSource` names the API
 //! where the configuration holds the setting, the service where the platform
-//! version put the value there, and NAMES NOTHING — the empty element — where no
-//! value is in force.
+//! version put the value there or FILLS the parameter it supplies, and NAMES
+//! NOTHING — the empty element — where the option is owed to no layer at all.
 //!
 //! So the membership of the list is decided by what the platform version
 //! defines, not by which of its options happen to carry a default, and a client
@@ -54,16 +54,16 @@ const APP_ENV: &str = "aws:elasticbeanstalk:application:environment";
 /// How one option of the reported set is identified: the
 /// `(Namespace, OptionName, ResourceName)` triple an `OptionSpecification` names
 /// one by.
-type OptionKey = (String, String, String);
+pub(crate) type OptionKey = (String, String, String);
 
 /// The value in force for one reported option: `None` where the answer carries
 /// no `Value` member at all.
-type InForce = Option<String>;
+pub(crate) type InForce = Option<String>;
 
 /// What the answer reports for each option of the set, keyed by the option: the
 /// value in force. Read member by member off ONE element, so an answer that
 /// mixes up which value belongs to which option fails here.
-fn reported_settings(answer: &Answer) -> BTreeMap<OptionKey, InForce> {
+pub(crate) fn reported_settings(answer: &Answer) -> BTreeMap<OptionKey, InForce> {
     answer
         .elements_at("OptionSettings/member")
         .iter()
@@ -72,7 +72,7 @@ fn reported_settings(answer: &Answer) -> BTreeMap<OptionKey, InForce> {
 }
 
 /// The `(Namespace, OptionName, ResourceName)` of one reported element.
-fn option_key(member: &Answer) -> OptionKey {
+pub(crate) fn option_key(member: &Answer) -> OptionKey {
     (
         member.value("Namespace").unwrap_or_default().to_string(),
         member.value("OptionName").unwrap_or_default().to_string(),
@@ -85,7 +85,7 @@ fn option_key(member: &Answer) -> OptionKey {
 /// answer from one carrying an element that names no source, and both are
 /// asserted as such below.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ReportedSource {
+pub(crate) enum ReportedSource {
     /// The entry carries no `OptionSource` element.
     Absent,
     /// The element is there and names nothing — the empty element.
@@ -96,7 +96,7 @@ enum ReportedSource {
 
 /// What the answer says about where each reported option's value came from: the
 /// option the entry is about, and the source it names, in document order.
-fn reported_details(answer: &Answer) -> Vec<(OptionKey, ReportedSource)> {
+pub(crate) fn reported_details(answer: &Answer) -> Vec<(OptionKey, ReportedSource)> {
     answer
         .elements_at("OptionSettingDetails/member")
         .iter()
@@ -120,7 +120,7 @@ fn reported_details(answer: &Answer) -> Vec<(OptionKey, ReportedSource)> {
 }
 
 /// The one configuration-settings description `answer` carries.
-fn only_set(answer: &Answer, case: &str) -> Answer {
+pub(crate) fn only_set(answer: &Answer, case: &str) -> Answer {
     let sets = answer.elements_at("ConfigurationSettings/member");
     assert_eq!(
         sets.len(),
@@ -344,6 +344,7 @@ async fn a_read_reports_every_option_the_platform_version_defines_with_its_sourc
             "case {case:?}: the detail list must name the same options in the same order, got {}",
             set.body
         );
+        let supplied = eb::state::platform_supplied_options(eb::state::solution_stack_named(&stack));
         for (key, source) in &details {
             let written_here = written.iter().any(|(namespace, option_name, _)| {
                 (*namespace, *option_name) == (key.0.as_str(), key.1.as_str())
@@ -351,12 +352,17 @@ async fn a_read_reports_every_option_the_platform_version_defines_with_its_sourc
             let named = |source: &str| {
                 ReportedSource::Named(source.to_string(), source.to_string())
             };
-            let expected = match reported.get(key) {
-                // No value in force: the source element is there and names
+            let in_force = matches!(reported.get(key), Some(Some(_)));
+            let expected = if written_here {
+                named(eb::state::OPTION_SOURCE_API)
+            } else if in_force
+                || eb::state::service_filled_option(&supplied, &key.0, &key.1)
+            {
+                named(eb::state::OPTION_SOURCE_SERVICE)
+            } else {
+                // Owed to no layer: the source element is there and names
                 // nothing.
-                Some(None) => ReportedSource::NamesNothing,
-                _ if written_here => named(eb::state::OPTION_SOURCE_API),
-                _ => named(eb::state::OPTION_SOURCE_SERVICE),
+                ReportedSource::NamesNothing
             };
             assert_eq!(
                 source,

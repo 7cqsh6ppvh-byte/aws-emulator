@@ -74,3 +74,47 @@ Model evidence (services/service-com-amazonaws-elasticbeanstalk-awselasticbeanst
 3. Cause 1: replay fixture elasticbeanstalk-configuration-template-lifecycle-and-validation and stop at step task#6 (CreateApplication -> CreateConfigurationTemplate from a solution stack -> DescribeConfigurationSettings with ApplicationName + TemplateName). Compare the returned ConfigurationSettings.member.OptionSettingDetails list element-by-element with the recorded response: entries 7, 9, 11, 13 ... carry different Namespace/OptionName than AWS, the aws:cloudformation:template:parameter options are absent, and some entries serialize OptionSource as ''. Step task#9 of the same fixture shows the identical divergence.
 4. Cause 2: replay fixture elasticbeanstalk-environment-create-option-setting-reflected and stop at step task#5 (CreateApplication -> CreateApplicationVersion -> CreateEnvironment with an explicit OptionSettings entry Namespace 'aws:elasticbeanstalk:application:environment' / OptionName 'SPRING_PROFILES_ACTIVE' -> DescribeConfigurationSettings for that environment). The API-set option is not present in OptionSettingDetails; member[1] is a catalog entry ('aws:cloudformation:template:parameter'/'StaticFiles') and its OptionSource is '' instead of {'Identifier': 'API', 'Origin': 'API'}.
 5. Both steps return HTTP 200; the divergence is entirely in the response body.
+
+## Resolution
+
+Both causes are fixed as ONE rule: every parameter of the environment STACK a
+platform version builds is part of each configuration set for that version, and
+a read attributes every option of the set to the layer it is OWED to — the API
+where the configuration set itself holds the setting, the SERVICE where the
+platform version put it there (a parameter the service derives and fills for the
+stack it builds, or an option its catalog defines a default for), and NO layer
+at all, the empty element, where nothing has filled it: an option the version
+defines without defaulting, or a parameter whose content the CONFIGURATION
+provides while the configuration provides none (the proxy's static-file
+mappings).
+
+The layer was previously derived from whether a VALUE was in force, so the four
+stack parameters this emulator derives no value for were reported owed to no
+layer where the recording attributes them to the service; and the stack's
+parameter list was missing the port the instances serve on, so that parameter
+was absent from every set. The attribution now follows WHO FILLS the parameter,
+the port is in the set at the documented default instance port, and the three
+reads of a configuration set (a template, an environment's deployed
+configuration, its draft) share the one projection, so they cannot report it
+three ways.
+
+Two claims in the report above are the positional reading of a list diff rather
+than emulator behaviour, and are left standing here so they are not re-filed:
+the `aws:cloudformation:template:parameter` options are NOT absent from a
+template's settings, and an option supplied at `CreateEnvironment` IS reported
+back with `OptionSource {API, API}` (both are asserted over the wire by
+`tests/all/configuration_resolution.rs` and
+`tests/all/effective_configuration_option_set.rs`). The report's "never as an
+empty scalar" is contradicted by the same corpus, which records `''` for the
+static-file mappings parameter: the ELEMENT is always there, its members are not.
+
+What the replay still reports, left here so the gap is not lost: the recorded
+answer's exact membership and order is still not reached. What remains is the
+CONTENT of the per-platform-version option catalog AWS publishes — a handful of
+options that version defines which this catalog does not (one of them,
+`aws:autoscaling:launchconfiguration` / `DisableDefaultEC2SecurityGroup`, is
+owned by its own open issue) — and the service's own ORDER for the list, which
+is internal to AWS: the recorded sequence interleaves namespaces (a template
+parameter at index 2, a platform property at 5, more parameters at 7, 9, 11, 13),
+so it is neither alphabetical nor grouped, and no rule this emulator can state
+produces it. Neither is a rule of the composition or of the attribution.

@@ -1346,9 +1346,28 @@ pub(super) const LINUX_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[PROXY_N
 pub(super) const NAMESPACE_TEMPLATE_PARAMETER: &str = "aws:cloudformation:template:parameter";
 
 /// The template parameter whose value is the FAMILY of the instance type the
-/// configuration runs on — the one parameter below this service puts a value in
-/// force for, derived from the type itself (see [`supplied_option_values`]).
+/// configuration runs on, derived from the type itself (see
+/// [`supplied_option_values`]).
 pub(super) const OPTION_INSTANCE_TYPE_FAMILY: &str = "InstanceTypeFamily";
+
+/// The template parameter whose value is the port the environment's instances
+/// serve the requests its load balancer forwards to them on (see
+/// [`DEFAULT_INSTANCE_PORT`]).
+pub(super) const OPTION_INSTANCE_PORT: &str = "InstancePort";
+
+/// The template parameter holding the static-file mappings the environment's
+/// proxy serves straight off disk — the one parameter below whose content is the
+/// CONFIGURATION's own (the static-files namespace of the platform's container),
+/// which is why it is listed in [`CONFIGURATION_FILLED_SUPPLIED_OPTIONS`].
+pub(super) const OPTION_STATIC_FILES: &str = "StaticFiles";
+
+/// The template parameter naming the environment properties the service passes
+/// to the application it runs.
+pub(super) const OPTION_ENVIRONMENT_VARIABLES: &str = "EnvironmentVariables";
+
+/// The template parameter naming the package of platform hooks an environment's
+/// instances run.
+pub(super) const OPTION_HOOKS_PACKAGE_URL: &str = "HooksPkgUrl";
 
 /// The options EVERY platform version SUPPLIES to the environment it provisions
 /// rather than publishes for configuration: the parameters of the
@@ -1369,18 +1388,53 @@ pub(super) const OPTION_INSTANCE_TYPE_FAMILY: &str = "InstanceTypeFamily";
 /// They are the parameters of the environment stack every platform version
 /// builds: the instance type's family, the proxy's static-file mappings, the
 /// environment properties passed to the application, the source of the
-/// application version deployed in it and the package of platform hooks its
-/// instances run.
+/// application version deployed in it, the package of platform hooks its
+/// instances run and the port those instances serve on.
 pub const PLATFORM_SUPPLIED_OPTIONS: &[(&str, &str)] = &[
     (NAMESPACE_TEMPLATE_PARAMETER, OPTION_INSTANCE_TYPE_FAMILY),
-    (NAMESPACE_TEMPLATE_PARAMETER, "StaticFiles"),
-    (NAMESPACE_TEMPLATE_PARAMETER, "EnvironmentVariables"),
+    (NAMESPACE_TEMPLATE_PARAMETER, OPTION_STATIC_FILES),
+    (NAMESPACE_TEMPLATE_PARAMETER, OPTION_ENVIRONMENT_VARIABLES),
     (
         NAMESPACE_TEMPLATE_PARAMETER,
         crate::ops::types::RUNTIME_SOURCE_PARAMETER_APP_SOURCE,
     ),
-    (NAMESPACE_TEMPLATE_PARAMETER, "HooksPkgUrl"),
+    (NAMESPACE_TEMPLATE_PARAMETER, OPTION_HOOKS_PACKAGE_URL),
+    (NAMESPACE_TEMPLATE_PARAMETER, OPTION_INSTANCE_PORT),
 ];
+
+/// The parameters above the service fills from the CONFIGURATION's own input
+/// rather than deriving for the stack it builds: the proxy's static-file
+/// mappings are the ones the configuration asks for, so the parameter stands
+/// unfilled — and owed to no layer — until the configuration asks for a mapping.
+///
+/// Every OTHER supplied parameter is one the service derives itself for the
+/// environment it provisions, which is why the service is the layer those are
+/// owed to whatever value stands behind them (see
+/// [`resolved_option_setting_details`]).
+const CONFIGURATION_FILLED_SUPPLIED_OPTIONS: &[(&str, &str)] =
+    &[(NAMESPACE_TEMPLATE_PARAMETER, OPTION_STATIC_FILES)];
+
+/// Whether the SERVICE itself is what fills the option `(namespace,
+/// option_name)` of a configuration set whose platform version supplies
+/// `supplied` ([`platform_supplied_options`]) — true for every parameter that
+/// version supplies except the ones whose content the configuration provides
+/// ([`CONFIGURATION_FILLED_SUPPLIED_OPTIONS`]).
+///
+/// The one place that question is answered, so the attribution a read reports
+/// and the parameters a platform version supplies cannot disagree about which
+/// layer a parameter is owed to.
+pub fn service_filled_option(
+    supplied: &[(&'static str, &'static str)],
+    namespace: &str,
+    option_name: &str,
+) -> bool {
+    let named = |pairs: &[(&str, &str)]| {
+        pairs.iter().any(|(listed_namespace, listed_name)| {
+            (*listed_namespace, *listed_name) == (namespace, option_name)
+        })
+    };
+    named(supplied) && !named(CONFIGURATION_FILLED_SUPPLIED_OPTIONS)
+}
 
 /// The environment properties a PYTHON platform version supplies on top of
 /// those: the module search path its application server reads. Same source as
@@ -1619,6 +1673,14 @@ fn supplied_option_values(resolved: &mut [ConfigurationOptionSetting]) {
 /// module search path points it at.
 pub const DEPLOYED_APPLICATION_DIRECTORY: &str = "/var/app/current";
 
+/// The port an environment's instances serve the requests its load balancer
+/// forwards to them on, which is what the service fills
+/// [`OPTION_INSTANCE_PORT`] with. It is the documented default instance port of
+/// the published option reference's load-balancer listener
+/// (`aws:elb:listener` / `InstancePort`), the port every platform version this
+/// service publishes proxies to.
+pub const DEFAULT_INSTANCE_PORT: &str = "80";
+
 /// The values the SERVICE puts in force for the options a platform version
 /// SUPPLIES, beside the derived instance-type family: `(Namespace, OptionName,
 /// Value)`.
@@ -1629,12 +1691,21 @@ pub const DEPLOYED_APPLICATION_DIRECTORY: &str = "/var/app/current";
 /// which is the service having put a value there rather than the property
 /// sitting unset. WHICH value is the platform's documented one for that property
 /// — the directory it runs the deployed application from
-/// ([`DEPLOYED_APPLICATION_DIRECTORY`]), not a value read off the recording.
-const SUPPLIED_OPTION_VALUES: &[(&str, &str, &str)] = &[(
-    NAMESPACE_APPLICATION_ENVIRONMENT,
-    PYTHON_MODULE_SEARCH_PATH,
-    DEPLOYED_APPLICATION_DIRECTORY,
-)];
+/// ([`DEPLOYED_APPLICATION_DIRECTORY`]), not a value read off the recording. The
+/// instance port is the same: that the service fills the parameter is recorded,
+/// and the value is the documented one ([`DEFAULT_INSTANCE_PORT`]).
+const SUPPLIED_OPTION_VALUES: &[(&str, &str, &str)] = &[
+    (
+        NAMESPACE_APPLICATION_ENVIRONMENT,
+        PYTHON_MODULE_SEARCH_PATH,
+        DEPLOYED_APPLICATION_DIRECTORY,
+    ),
+    (
+        NAMESPACE_TEMPLATE_PARAMETER,
+        OPTION_INSTANCE_PORT,
+        DEFAULT_INSTANCE_PORT,
+    ),
+];
 
 /// The FAMILY of the Amazon EC2 instance type `instance_type`: the part before
 /// the size, which is how an instance type is named (`<family>.<size>`). A name
@@ -1663,19 +1734,23 @@ pub const OPTION_SOURCE_API: &str = "API";
 /// one entry per setting [`resolved_option_settings`] reports, in the same
 /// order, so the two lists line up position for position.
 ///
-/// The source is the layer the value in force came from: an option the
-/// configuration set WROTE is in force because a request set it
-/// ([`OPTION_SOURCE_API`]), and one in force because the platform version
-/// defines that default or supplies that value is the SERVICE's
-/// ([`OPTION_SOURCE_SERVICE`]). This is the only thing that tells a value a
-/// caller set apart from an inherited default, which is what a client reads to
-/// confirm a setting it applied took effect.
+/// The source is the layer the option is OWED to: one the configuration set
+/// itself WROTE is there because a request set it ([`OPTION_SOURCE_API`]), and
+/// one the platform version put there — a parameter it supplies and fills
+/// ([`service_filled_option`]) or an option its catalog defines a default for —
+/// is the SERVICE's ([`OPTION_SOURCE_SERVICE`]). This is the only thing that
+/// tells a value a caller set apart from an inherited default, which is what a
+/// client reads to confirm a setting it applied took effect.
 ///
-/// An option the set reports at NO value came from NO layer, so its
-/// `OptionSource` NAMES none: the member is still there, as the empty structure,
-/// because every entry of the recorded `OptionSettingDetails` list carries one —
-/// which is how the recorded answers report the options a platform version
-/// supplies without a value (see [`PLATFORM_SUPPLIED_OPTIONS`]).
+/// An option owed to NO layer names none: its `OptionSource` is still there, as
+/// the empty structure, because every entry of the recorded
+/// `OptionSettingDetails` list carries one. That is an option the platform
+/// version DEFINES without defaulting, so nothing has put a value behind it
+/// yet, and a parameter the service fills from the CONFIGURATION's own input
+/// while the configuration holds none ([`CONFIGURATION_FILLED_SUPPLIED_OPTIONS`])
+/// — whereas a parameter the service derives ITSELF is the service's whatever
+/// value stands behind it, which is how the recorded answers attribute the
+/// parameters of the environment stack (see [`PLATFORM_SUPPLIED_OPTIONS`]).
 pub fn resolved_option_setting_details(
     catalog: &[&'static ConfigurationOption],
     supplied: &[(&'static str, &'static str)],
@@ -1686,14 +1761,20 @@ pub fn resolved_option_setting_details(
     resolved_option_settings(catalog, supplied, written)
         .iter()
         .map(|setting| {
-            let origin = if set_through_the_api.contains(&option_setting_key(setting)) {
-                OPTION_SOURCE_API
+            let service_filled = service_filled_option(
+                supplied,
+                setting.namespace.as_deref().unwrap_or_default(),
+                setting.option_name.as_deref().unwrap_or_default(),
+            );
+            let source = if set_through_the_api.contains(&option_setting_key(setting)) {
+                Some(OPTION_SOURCE_API.to_string())
+            } else if setting.value.is_some() || service_filled {
+                Some(OPTION_SOURCE_SERVICE.to_string())
             } else {
-                OPTION_SOURCE_SERVICE
+                // Owed to no layer: both members are left unstated, which is
+                // what serializes as the empty element.
+                None
             };
-            // Both members name the layer the value in force came from, and
-            // both are left unstated where no value is in force.
-            let source = setting.value.is_some().then(|| origin.to_string());
             OptionSettingDetail {
                 // The three members that NAME the option, the triple an
                 // `OptionSpecification` names one by, so a detail about an

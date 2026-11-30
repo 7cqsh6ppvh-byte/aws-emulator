@@ -54,7 +54,8 @@ const ASG: &str = "aws:autoscaling:asg";
 /// `ResourceName` of their own, which the detail of such a setting names.
 const SCHEDULED: &str = "aws:autoscaling:scheduledaction";
 /// The template parameter the service puts the instance type's FAMILY in force
-/// as — the one supplied option a value is in force for.
+/// as — one of the parameters a value is in force for without the configuration
+/// writing it.
 const INSTANCE_TYPE_FAMILY: &str = "InstanceTypeFamily";
 
 /// The worker tier's two members, as a request names them.
@@ -512,10 +513,11 @@ async fn a_read_of_a_configuration_set_attributes_every_option_and_names_its_tie
             read.body
         );
 
-        // The source of each value: the API where the configuration set itself
-        // holds the setting, the service where the value is the platform
-        // version's own default or one it supplies — and NO source at all where
-        // the option is in force at no value, because no layer put one there.
+        // The layer each option is owed to: the API where the configuration set
+        // itself holds the setting, the service where the value is the platform
+        // version's own default or where the service is what FILLS the parameter
+        // it supplies — and NO source at all where the option is in force at no
+        // value and no layer put it there either.
         let written: BTreeSet<(String, String)> = case
             .written
             .iter()
@@ -526,12 +528,14 @@ async fn a_read_of_a_configuration_set_attributes_every_option_and_names_its_tie
         for ((_, namespace, option_name, identifier, origin), (_, _, _, carries_a_value)) in
             details.iter().zip(reported_settings(&read))
         {
-            let expected = if !carries_a_value {
-                ""
-            } else if written.contains(&(namespace.clone(), option_name.clone())) {
+            let expected = if written.contains(&(namespace.clone(), option_name.clone())) {
                 eb::state::OPTION_SOURCE_API
-            } else {
+            } else if carries_a_value
+                || eb::state::service_filled_option(&supplied, namespace, option_name)
+            {
                 eb::state::OPTION_SOURCE_SERVICE
+            } else {
+                ""
             };
             assert_eq!(
                 (identifier.as_str(), origin.as_str()),
@@ -541,14 +545,24 @@ async fn a_read_of_a_configuration_set_attributes_every_option_and_names_its_tie
                 read.body
             );
         }
-        // At least one option is in force at no value on every platform
-        // version this service publishes — the parameters it supplies no value
-        // for — so the no-source half of the rule above is really exercised.
+        // Every platform version this service publishes defines an option it
+        // gives no default for and fills no value into, so each read really
+        // carries an option owed to no layer — the no-source half of the rule
+        // above — beside the ones it attributes.
         assert!(
             reported_settings(&read)
                 .iter()
                 .any(|(_, _, _, carries_a_value)| !carries_a_value),
             "case {:?}: expected an option in force at no value, got {}",
+            case.case,
+            read.body
+        );
+        assert!(
+            details
+                .iter()
+                .any(|(_, _, _, identifier, origin)| (identifier.as_str(), origin.as_str())
+                    == ("", "")),
+            "case {:?}: expected an option owed to no layer, got {}",
             case.case,
             read.body
         );

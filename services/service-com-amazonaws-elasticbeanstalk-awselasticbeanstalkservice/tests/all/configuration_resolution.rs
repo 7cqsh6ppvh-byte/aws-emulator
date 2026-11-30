@@ -150,9 +150,10 @@ async fn published_option_named(
 /// environment the service provisions — so WHICH they are is read from the
 /// service (`eb::state::platform_supplied_options`) rather than listed here.
 /// Each is in force at no value, reported with no `Value` (which the reader
-/// answers as the empty string), except the instance-type FAMILY, which the
-/// service derives from the instance type the configuration runs on, and the
-/// module search path a Python runtime points at the directory it runs the
+/// answers as the empty string), except the three the service FILLS: the
+/// instance-type FAMILY, which it derives from the instance type the
+/// configuration runs on, the port the environment's instances serve on, and
+/// the module search path a Python runtime points at the directory it runs the
 /// deployed application from.
 fn expected_resolved(
     stack: &str,
@@ -167,6 +168,7 @@ fn expected_resolved(
             .map(|(namespace, option_name)| {
                 let value = match option_name {
                     INSTANCE_TYPE_FAMILY => family.clone(),
+                    INSTANCE_PORT => eb::state::DEFAULT_INSTANCE_PORT.to_string(),
                     eb::state::PYTHON_MODULE_SEARCH_PATH => {
                         eb::state::DEPLOYED_APPLICATION_DIRECTORY.to_string()
                     }
@@ -207,6 +209,9 @@ fn expected_resolved(
 /// The template parameter the service puts the instance type's FAMILY in force
 /// as, and the launch-configuration option naming that type.
 const INSTANCE_TYPE_FAMILY: &str = "InstanceTypeFamily";
+/// The template parameter the service puts the port the environment's instances
+/// serve on in force as. See [`INSTANCE_TYPE_FAMILY`].
+const INSTANCE_PORT: &str = "InstancePort";
 /// See [`INSTANCE_TYPE_FAMILY`].
 const LAUNCH_CONFIGURATION: &str = "aws:autoscaling:launchconfiguration";
 /// See [`INSTANCE_TYPE_FAMILY`].
