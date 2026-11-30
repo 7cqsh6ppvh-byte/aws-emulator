@@ -1209,6 +1209,23 @@ pub fn unauthorized_source_read_message(role_arn: &str, action: &str, source_arn
     format!("Role {role_arn} is not authorized to perform: {action} on resource {source_arn}.")
 }
 
+/// A Kinesis data stream a source configuration names that Amazon Kinesis Data Streams does not
+/// hold: the stream the `KinesisStreamARN` named, and the account the lookup was scoped to,
+/// stated as the refusal states it.
+///
+/// Beside [`absent_bucket_message`] for the same reason and in the same shape: a resource a
+/// configuration names is resolved before the configuration is written, and the refusal names
+/// what could not be resolved. The stream NAME is the caller's own value, read out of the ARN it
+/// supplied, so stating it discloses nothing of what this account holds; the account is the one
+/// the source was looked up in, exactly as [`not_found_message`] scopes a lookup of this
+/// service's own resources to it.
+pub fn absent_source_stream_message(stream_name: &str) -> String {
+    format!(
+        "Stream {stream_name} under account {} not found.",
+        ::engine::emulator_account_id()
+    )
+}
+
 /// The `com-amazonaws-firehose-firehose-20150804` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///

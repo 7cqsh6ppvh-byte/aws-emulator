@@ -101,6 +101,27 @@ fn creates_its_tables(config: &IcebergDestinationConfiguration) -> bool {
         .is_some_and(|configured| configured.enabled)
 }
 
+/// Whether `catalog_arn` addresses a Data Catalog of a Region other than `region`, the Region
+/// serving the call that carried it.
+///
+/// A Data Catalog is a REGIONAL resource and the ARN the configuration carries says which one it
+/// is — "you must specify the ARN in the format `arn:aws:glue:region:account-id:catalog`"
+/// (`CatalogConfiguration$CatalogARN`) — so the catalog of another Region is a different catalog,
+/// holding different databases and tables, and no table of it is a table the destination being
+/// configured here can read.
+///
+/// Read off the ARN's own Region field ([`::service_common::arn::region_of`], the shared reading
+/// of the Region a caller-supplied ARN names), so only a value that really is a Data Catalog ARN
+/// carrying a Region LABEL answers this: a value naming no Region of that vendor — not an ARN at
+/// all, an ARN of another service, one whose Region field is empty — names no other Region, and
+/// such a configuration is resolved against the catalog this call's own Region holds, exactly as
+/// a configuration naming no catalog at all is.
+fn addresses_another_region(region: &str, catalog_arn: Option<&str>) -> bool {
+    catalog_arn
+        .and_then(|arn| ::service_common::arn::region_of(arn, GLUE_ARN_SERVICE))
+        .is_some_and(|addressed| addressed != region)
+}
+
 /// The same resolution over the parts a caller holds separately: the tables the call names, the
 /// Data Catalog they live in, and the role the destination reads them with.
 ///
@@ -128,6 +149,14 @@ pub async fn unresolvable_tables<Eng: Send + Sync + 'static>(
     role_arn: &str,
     creates_its_tables: bool,
 ) -> Option<String> {
+    // The catalog the configuration names is resolved before anything else is: the read Firehose
+    // makes is made in the Region that catalog's own ARN addresses, so a configuration naming a
+    // catalog outside the Region serving this call resolves no destination table at all —
+    // whichever tables it lists, and whether or not it creates them itself — and is refused with
+    // the one sentence this read is refused with.
+    if addresses_another_region(region, catalog_arn) {
+        return Some(crate::service::unreadable_glue_table_message(role_arn));
+    }
     let tables = tables.unwrap_or_default();
     if tables.len() > MAX_DESTINATION_TABLES {
         // A configuration listing more destination tables than one commit walks is one this

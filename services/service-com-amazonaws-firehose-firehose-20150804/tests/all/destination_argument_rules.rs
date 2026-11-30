@@ -43,6 +43,18 @@ use super::delivery_stream_lifecycle::{
     REGION, ROLE_ARN,
 };
 
+/// The same rule family over the resources a destination and a source configuration NAME, which
+/// a create and an update resolve before anything is written: the Data Catalog an Apache Iceberg
+/// destination addresses, and the Kinesis data stream a `KinesisStreamAsSource` create reads.
+///
+/// Children of THIS suite rather than suites of their own: `#[path]` is what keeps each one part
+/// of this one test target, exactly as the buffering-hints suite declares its own children, and
+/// a module of a `#[path]`-declared file resolves next to that file unless it says otherwise.
+#[path = "destination_argument_rules/iceberg_catalog_region.rs"]
+mod iceberg_catalog_region;
+#[path = "destination_argument_rules/configured_source_resolution.rs"]
+mod configured_source_resolution;
+
 /// The error code the framework answers a modelled input-constraint violation with.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 

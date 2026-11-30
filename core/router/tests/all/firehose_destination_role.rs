@@ -451,6 +451,30 @@ fn create_bucket(
     );
 }
 
+/// Create the Kinesis data stream [`SOURCE_ARN`] names, on Kinesis Data Streams' own wire: the
+/// source a `KinesisStreamAsSource` create resolves before it registers anything.
+fn create_source_stream(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+) {
+    let name = SOURCE_ARN
+        .rsplit('/')
+        .next()
+        .expect("the source ARN names a stream");
+    let (status, body) = send(
+        router,
+        runtime,
+        "kinesis",
+        "application/x-amz-json-1.1",
+        Some("Kinesis_20131202.CreateStream"),
+        serde_json::json!({ "StreamName": name, "ShardCount": 1 }).to_string(),
+    );
+    assert_eq!(
+        status, 200,
+        "setup: the source data stream {name} must be created, got {status} {body}"
+    );
+}
+
 #[test]
 fn a_stream_is_written_only_for_roles_iam_holds_and_firehose_may_assume() {
     std::thread::Builder::new()
@@ -487,11 +511,13 @@ fn a_stream_is_written_only_for_roles_iam_holds_and_firehose_may_assume() {
                 );
             }
 
-            // The two resources every row's configuration depends on and this suite does not
-            // vary: the destination bucket, and the source read the role of the Kinesis-source
-            // row makes. Firehose resolves both when the stream is written, so without them a
-            // row would be answered for its bucket or its permissions instead of its trust.
+            // The resources every row's configuration depends on and this suite does not vary:
+            // the destination bucket, the Kinesis data stream the Kinesis-source row reads, and
+            // the source read the role of that row makes. Firehose resolves all three when the
+            // stream is written, so without them a row would be answered for its bucket, its
+            // source or its permissions instead of its trust.
             create_bucket(&router, &runtime, BUCKET);
+            create_source_stream(&router, &runtime);
             let encoded = form_encode(SOURCE_READ_POLICY);
             let (status, body) = iam(
                 &router,

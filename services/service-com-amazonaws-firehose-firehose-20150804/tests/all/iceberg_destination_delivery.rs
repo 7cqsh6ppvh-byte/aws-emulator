@@ -770,6 +770,10 @@ async fn an_iceberg_destination_reports_its_documented_defaults() {
 async fn start_encryption_on_a_sourced_stream_is_refused_in_aws_wording() {
     let emulator = Emulator::new();
     emulator.create_bucket(BUCKET).await;
+    // The Kinesis data stream the sourced row names: a `KinesisStreamAsSource` create resolves
+    // its source against Kinesis Data Streams, so the source has to exist for the create to be
+    // accepted at all.
+    crate::kinesis_source_ingestion::create_source_stream(&emulator, "source", 1).await;
 
     // (the type the stream is created with, the source configuration it needs)
     let rows: Vec<(&str, Option<Value>)> = vec![

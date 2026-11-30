@@ -397,6 +397,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let (ConfiguredSource::KinesisStream, Some(configuration)) =
             (configured, input.kinesis_stream_source_configuration.as_ref())
         {
+            // And the SOURCE itself is resolved against Amazon Kinesis Data Streams before
+            // anything is registered, exactly as the destination's bucket and an Iceberg
+            // destination's table are: the stream that configuration names is the only thing
+            // this Firehose stream would ever read, so one Kinesis Data Streams does not hold is
+            // an argument fault of this call rather than a stream reported healthy that never
+            // takes a record.
+            if let Some(message) =
+                crate::state::kinesis_source::absent_source_stream(
+                    ctx,
+                    &configuration.kinesis_stream_arn,
+                )
+                .await
+            {
+                return Err(invalid_argument(message));
+            }
             if let Some(message) = crate::state::kinesis_source::unauthorized_source_read(
                 ctx,
                 &region,

@@ -177,6 +177,12 @@ async fn a_configured_sources_destination_takes_nothing_from_a_direct_put() {
     // Every stream is created before any of them is awaited, so the suite spends ONE
     // clock-owed CREATING -> ACTIVE span rather than one per row.
     for row in &rows {
+        // The Kinesis data stream a `KinesisStreamAsSource` row names: the create resolves its
+        // source against Kinesis Data Streams, so the source has to exist for the create to be
+        // accepted at all.
+        if row.stream_type == Some("KinesisStreamAsSource") {
+            crate::kinesis_source_ingestion::create_source(&emulator, row.stream, 1).await;
+        }
         let mut request = json!({ "DeliveryStreamName": row.stream });
         if let Some(stream_type) = row.stream_type {
             request["DeliveryStreamType"] = json!(stream_type);

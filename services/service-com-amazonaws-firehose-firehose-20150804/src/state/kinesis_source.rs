@@ -429,6 +429,89 @@ fn arn_region(arn: &str) -> Option<&str> {
     (!region.is_empty()).then_some(region)
 }
 
+/// Why the Kinesis data stream `source_arn` names cannot be the source of a Firehose stream —
+/// because Kinesis Data Streams reports it holds no such stream — worded as the refusal states
+/// it; `None` when it answers that it does.
+///
+/// A `KinesisStreamAsSource` create does not take the source configuration on trust, any more
+/// than it takes the ROLE that configuration names on trust ([`unauthorized_source_read`]) or the
+/// Amazon S3 location its destination names (`crate::state::absent_destination_bucket`):
+/// Firehose resolves the source while the create is being served, because the stream that
+/// configuration names is the only thing the Firehose stream would ever read, so a source that
+/// does not exist is an argument fault of the call that named it rather than a stream reported
+/// healthy that never takes a record.
+///
+/// Kinesis Data Streams is reached the way any emulated service reaches another: through the
+/// in-process callback, with the one client construction this tree shares
+/// (`service_common::kinesis_client`), addressed to the Region the ARN itself names — a data
+/// stream is a REGIONAL resource, so the ARN says which endpoint holds it, and a stream of
+/// another Region is no source of this one. The question is put with `DescribeStreamSummary`,
+/// which "provides a summarized description of the specified Kinesis data stream" and answers
+/// `ResourceNotFoundException` for a stream the endpoint does not hold.
+///
+/// Nothing is refused that could not be grounded in that answer: with no Kinesis Data Streams
+/// mounted to ask, or on any other failure to ask, nothing is known about the source and the
+/// request proceeds (worth a warning, because that is a deployment where this gate does not
+/// run).
+pub async fn absent_source_stream(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    source_arn: &str,
+) -> Option<String> {
+    // The modelled `KinesisStreamARN` pattern is checked at the boundary, so a value that
+    // reached a handler carries a Region; one that somehow carries none addresses no endpoint
+    // for this to ask.
+    let region = arn_region(source_arn)?;
+    match ::service_common::kinesis_client::kinesis_client(ctx, region)
+        .describe_stream_summary()
+        .stream_arn(source_arn)
+        .send()
+        .await
+    {
+        // The endpoint holds the stream, so the Firehose stream can read it.
+        Ok(_) => None,
+        Err(error) => {
+            // Kinesis Data Streams reporting that it holds no such stream is the one answer
+            // this refuses on; every other failure is this emulator failing to ask, so it
+            // refuses nothing.
+            if ::aws_smithy_types::error::metadata::ProvideErrorMetadata::code(&error)
+                == Some(SOURCE_NOT_FOUND_ERROR_CODE)
+            {
+                return Some(crate::service::absent_source_stream_message(
+                    source_stream_name(source_arn),
+                ));
+            }
+            ::tracing::warn!(
+                %source_arn,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "the source configuration's Kinesis data stream could not be resolved"
+            );
+            None
+        }
+    }
+}
+
+/// The error code Kinesis Data Streams answers a stream it does not hold with, as its model
+/// names that error: "The requested resource could not be found"
+/// (`DescribeStreamSummary`'s `ResourceNotFoundException`). Read off the answer's own error
+/// metadata, so a failure to REACH Kinesis — which carries no service error code at all — is
+/// never read as that answer.
+const SOURCE_NOT_FOUND_ERROR_CODE: &str = "ResourceNotFoundException";
+
+/// The NAME of the Kinesis data stream a `KinesisStreamARN` addresses: the resource id of
+/// `arn:<partition>:kinesis:<region>:<account>:stream/<name>`, which is how the refusal names a
+/// source it could not resolve.
+///
+/// A value carrying no such resource segment is named as it was submitted, so the refusal still
+/// states what the request asked for.
+fn source_stream_name(source_arn: &str) -> &str {
+    ::service_common::arn::resource_id_of_type(source_arn, SOURCE_STREAM_ARN_RESOURCE_TYPE)
+        .unwrap_or(source_arn)
+}
+
+/// The resource type a Kinesis data stream's ARN carries, as `KinesisStreamARN`'s own modelled
+/// pattern spells it (`smithy_query(query="shape", shape="KinesisStreamARN")`).
+const SOURCE_STREAM_ARN_RESOURCE_TYPE: &str = "stream";
+
 /// Append `records` to the buffer of the stream `name`, advancing its shard positions as each
 /// one is stored.
 ///

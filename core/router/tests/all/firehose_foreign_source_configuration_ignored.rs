@@ -559,6 +559,29 @@ fn error_message(body: &Value) -> String {
         .to_string()
 }
 
+/// Create the Kinesis data stream [`UPSTREAM_ARN`] names, on Kinesis Data Streams' own wire.
+fn create_upstream_stream(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+) {
+    let name = UPSTREAM_ARN
+        .rsplit('/')
+        .next()
+        .expect("the upstream ARN names a stream");
+    let (status, body) = send(
+        router,
+        runtime,
+        "kinesis",
+        "application/x-amz-json-1.1",
+        Some("Kinesis_20131202.CreateStream"),
+        json!({ "StreamName": name, "ShardCount": 1 }).to_string(),
+    );
+    assert_eq!(
+        status, 200,
+        "setup: the upstream data stream {name} must be created, got {status} {body}"
+    );
+}
+
 /// Describe `stream` until it reports `ACTIVE` — the status the clock owes a created
 /// stream — or the deadline passes. Returns the last description read.
 fn describe_until_active(
@@ -632,6 +655,12 @@ fn a_create_ignores_every_source_configuration_its_declared_type_is_not_fed_by()
             );
             assert_eq!(status, 200, "setup: PutRolePolicy got {status} {body}");
             create_bucket(&router, &runtime, BUCKET);
+            // And the third resource such a create resolves: the Kinesis data stream its
+            // source configuration names. A `KinesisStreamAsSource` create reads it from
+            // Kinesis Data Streams before it registers anything, so the upstream stream has to
+            // exist for a row to be answered for its source configuration rather than for a
+            // source that is not there.
+            create_upstream_stream(&router, &runtime);
 
             let cases = cases();
 
