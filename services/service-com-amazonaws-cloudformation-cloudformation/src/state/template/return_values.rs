@@ -2406,6 +2406,11 @@ pub(in crate::state) fn adopt_composite_identity(resource: &mut StoredResource) 
 ///   every auto-deployed HTTP api is served on are two stages, and AWS creates both;
 /// * a model belongs to ONE REST API (`GetModel` and `DeleteModel` take `restApiId` beside
 ///   `modelName`, and a method's `requestModels` names one by that name);
+/// * a DOCUMENTATION SNAPSHOT belongs to ONE REST API the same way
+///   (`GetDocumentationVersion` and `DeleteDocumentationVersion` take `restApiId` beside
+///   `documentationVersion`, and a stage's `documentationVersion` names one by that label), and
+///   "Ref returns the documentation version" — so two apis of one stack each snapshotted under
+///   one label hold two snapshots, and AWS creates both;
 /// * a lifecycle hook and a scheduled action each belong to ONE Auto Scaling group
 ///   (`PutLifecycleHook` and `DeleteLifecycleHook` take `AutoScalingGroupName` beside
 ///   `LifecycleHookName`, `PutScheduledUpdateGroupAction` and `DeleteScheduledAction` take it
@@ -2424,6 +2429,7 @@ pub fn name_scope_properties(resource_type: &str) -> &'static [&'static str] {
         }
         "AWS::ApiGateway::Stage" => &["RestApiId"],
         APIGATEWAY_MODEL => &["RestApiId"],
+        APIGATEWAY_DOCUMENTATION_VERSION => &["RestApiId"],
         APIGATEWAYV2_STAGE => &["ApiId"],
         crate::state::provisioner::auto_scaling_group_children::AUTOSCALING_LIFECYCLE_HOOK
         | crate::state::provisioner::auto_scaling_group_children::AUTOSCALING_SCHEDULED_ACTION => {

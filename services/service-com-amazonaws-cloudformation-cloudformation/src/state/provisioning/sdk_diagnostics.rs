@@ -1158,6 +1158,24 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
         "PutMethodResponse",
         SdkDiagnostic::Attempts,
     ),
+    // The `AWS::ApiGateway::GatewayResponse` type's provider
+    // ([`provisioning::apigateway_rest_api::gateway_response`]) words the ATTEMPT-counting shape
+    // too, where that service's entry above carries the bare envelope its DEPLOYMENT provider
+    // words. Read from the recorded `ResourceStatusReason` of an
+    // `AWS::ApiGateway::GatewayResponse` whose declared `StatusCode` is outside the pattern that
+    // member admits (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `apigateway__cloudformation.deploy-apigateway-gateway-response-invalid-status-code-\
+    // rejected`, whose reason reads `Resource handler returned message: "<the service's
+    // sentence> (Service: ApiGateway, Status Code: 400, Request ID: …) (SDK Attempt Count: …)"
+    // (RequestToken: …, HandlerErrorCode: GeneralServiceException)`). The put is the one call
+    // that provider makes whose operation this crate states — it is both the create and the
+    // change of a customization — and the read and the delete it makes name none, so those take
+    // their service's own shape until a reason recorded for one corrects them.
+    (
+        crate::state::provisioner::API_GATEWAY_SIGNING_NAME,
+        "PutGatewayResponse",
+        SdkDiagnostic::Attempts,
+    ),
     // The `AWS::ApiGateway::Authorizer` type's provider ([`provisioning::apigateway_rest_api::
     // access_control`]) words the ATTEMPT-counting shape too, where that service's entry above
     // carries the bare envelope its DEPLOYMENT provider words. Read from the recorded

@@ -732,6 +732,33 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // so a declaration naming another api to clone asks for a different api. Everything
         // else about an api is what those two calls write.
         APIGATEWAY_REST_API => &["CloneFrom"],
+        // An api's DOCUMENTATION is the same reading of those calls. A PART documents one
+        // ENTITY of one api: `restApiId` is an `@httpLabel` of every call API Gateway publishes
+        // for a part, and the entity it documents is `CreateDocumentationPart`'s `@required`
+        // `location` — which `UpdateDocumentationPart` takes no pointer for, its patch surface
+        // being the part's `properties` alone — so that service publishes no call that moves a
+        // part to another entity or to another api, and a declaration restating either asks for
+        // a DIFFERENT part, which CloudFormation replaces. A VERSION is a snapshot of the parts
+        // of ONE api: `restApiId` addresses every call on one the same way and
+        // `UpdateDocumentationVersion`'s patch surface is the snapshot's description, so a
+        // declaration naming another api asks for a different snapshot. (The version's own
+        // label is in that position through [`name_is_create_only`], which is what the naming
+        // rules read a snapshot's name off; the part declares no name of its own, so that rule
+        // has nothing to catch there.) Both types' remaining properties — the part's content and
+        // the version's description — are what those patch calls write.
+        APIGATEWAY_DOCUMENTATION_PART => &["Location", "RestApiId"],
+        APIGATEWAY_DOCUMENTATION_VERSION => &["RestApiId"],
+        // A gateway RESPONSE is the customization of ONE response type of ONE api, and that
+        // pair is what addresses it: `restApiId` and `responseType` are the two `@httpLabel`s
+        // of `PutGatewayResponse`, `GetGatewayResponse` and `DeleteGatewayResponse` alike, so
+        // that service publishes no call that moves a customization to another api or to
+        // another response type and a declaration restating either asks for a DIFFERENT
+        // customization. (The resource is published under that same pair
+        // ([`apigateway_gateway_response_identity`]), which is why the deployment replaces one
+        // either way; this is what the PLAN says about it.) Its status code, parameters and
+        // templates are the put's own body, so stating one differently is a change to the
+        // customization the stack already has.
+        APIGATEWAY_GATEWAY_RESPONSE => &["RestApiId", "ResponseType"],
         // An api's PROTOCOL is fixed when API Gateway v2 makes it: `ProtocolType` is a member
         // of `CreateApi` and of no member of `UpdateApi` — and no other call of that service
         // changes an api's protocol — so a declaration stating another protocol asks for a

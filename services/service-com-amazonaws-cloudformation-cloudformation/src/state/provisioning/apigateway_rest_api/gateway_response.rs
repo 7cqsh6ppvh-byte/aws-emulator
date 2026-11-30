@@ -61,6 +61,12 @@ const GATEWAY_RESPONSE_PROPERTIES: &[&str] = &[
 /// `PutGatewayResponse$statusCode`.
 const GATEWAY_STATUS_CODE: &str = "StatusCode";
 
+/// The operation this provider CALLS to put the customization on the api, stated with the call
+/// for the reason the api's own create states one ([`super::CREATE_REST_API`]): the name is what
+/// says which of this service's providers made the call, and so which diagnostic shape the
+/// exception its SDK raised carries ([`super::sdk_diagnostics::SDK_PROVIDER_SHAPES`]).
+const PUT_GATEWAY_RESPONSE: &str = "PutGatewayResponse";
+
 /// The two properties carrying a gateway response's MAPS: the parameters its headers, query
 /// strings and paths are mapped from, and the templates its body is rendered with.
 const RESPONSE_PARAMETERS: &str = "ResponseParameters";
@@ -107,10 +113,15 @@ pub(super) async fn create(
             request.insert((*member).to_string(), gateway_member(value));
         }
     }
-    call_rest_json(
+    call_rest_json_named(
         ctx,
         API_GATEWAY_SIGNING_NAME,
         region,
+        // The OPERATION is stated, because this provider's own SDK generation words a
+        // diagnostic its service's other providers do not
+        // ([`super::sdk_diagnostics::SDK_PROVIDER_SHAPES`]): a refusal API Gateway answers this
+        // put with is reported in the shape that provider's exception carries.
+        PUT_GATEWAY_RESPONSE,
         "PUT",
         &gateway_response_uri(&api_id, &response_type),
         Some(&Value::Object(request)),
