@@ -26,6 +26,7 @@ pub struct CreateNamespaceInput {
     pub manage_admin_password: Option<bool>,
     pub admin_password_secret_kms_key_id: Option<String>,
     pub redshift_idc_application_arn: Option<String>,
+    pub identity_configuration: Option<IdentityConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#CreateNamespaceResponse")]

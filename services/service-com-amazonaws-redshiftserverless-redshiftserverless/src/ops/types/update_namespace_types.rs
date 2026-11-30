@@ -28,6 +28,7 @@ pub struct UpdateNamespaceInput {
     pub s3_table_names: Option<Vec<String>>,
     pub s3_table_kms_key_id: Option<String>,
     pub s3_table_granularity: Option<String>,
+    pub identity_configuration: Option<IdentityConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#UpdateNamespaceResponse")]

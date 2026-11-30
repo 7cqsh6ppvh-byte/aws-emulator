@@ -29,8 +29,9 @@
 //! # Where a service takes it
 //!
 //! At `Service::override_protocol`, which hands back a borrow, so the service holds one
-//! [`DateTimeRestJson`] (or, for a model whose protocol is `awsJson1_0`,
-//! [`DateTimeAwsJson`]) in a field and builds it in its constructor:
+//! [`DateTimeRestJson`] (or, for a model whose protocol is `awsJson1_0` or `awsJson1_1`,
+//! [`DateTimeAwsJson`], built through the constructor for that version) in a field and
+//! builds it in its constructor:
 //!
 //! ```ignore
 //! fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
@@ -543,9 +544,15 @@ impl ServerProtocol for DateTimeRestJson {
     }
 }
 
-/// The `awsJson1_0` codec with every timestamp in the `date-time` form the model declares:
-/// the model's own protocol in every other respect — the same correction
-/// [`DateTimeRestJson`] applies, over the RPC protocol instead of the REST one.
+/// An `awsJson` codec with every timestamp in the `date-time` form the model declares: the
+/// model's own protocol in every other respect — the same correction [`DateTimeRestJson`]
+/// applies, over the RPC protocol instead of the REST one.
+///
+/// The constructors pick which version of that protocol is wrapped — [`Self::new`] /
+/// [`Self::for_members`] the framework's `awsJson1_0`, [`Self::aws_json_1_1`] /
+/// [`Self::aws_json_1_1_for_members`] its `awsJson1_1` — and nothing else differs between
+/// them: a service takes the one ITS model declares, so the media type and the error
+/// envelope stay the model's.
 ///
 /// The wrappers above are the protocol's, not the codec's: both protocols drive the same
 /// JSON codec, which resolves a timestamp's wire form from the member schema alone, so one
@@ -575,11 +582,35 @@ impl DateTimeAwsJson {
         Self::with_members(DateTimeMembers::Only(members))
     }
 
+    /// The correction over the framework's own `awsJson1_1`
+    /// ([`aws_smithy_schema_server::AwsJson11`]), for a model that declares that protocol
+    /// version: the protocol id, the routing key (the `X-Amz-Target` suffix), the media type
+    /// and the error envelope are then `awsJson1_1`'s.
+    #[must_use]
+    pub fn aws_json_1_1() -> Self {
+        Self::with_inner(
+            ::aws_smithy_schema_server::AwsJson11(),
+            DateTimeMembers::Every,
+        )
+    }
+
+    /// [`Self::aws_json_1_1`], correcting ONLY the timestamp members named here — the
+    /// selective form [`DateTimeRestJson::for_members`] documents, which is what a model
+    /// declaring `date-time` on some timestamp members and nothing on others wants.
+    #[must_use]
+    pub fn aws_json_1_1_for_members(members: &'static [&'static str]) -> Self {
+        Self::with_inner(
+            ::aws_smithy_schema_server::AwsJson11(),
+            DateTimeMembers::Only(members),
+        )
+    }
+
     fn with_members(members: DateTimeMembers) -> Self {
-        Self {
-            inner: ::aws_smithy_schema_server::AwsJson10(),
-            members,
-        }
+        Self::with_inner(::aws_smithy_schema_server::AwsJson10(), members)
+    }
+
+    fn with_inner(inner: HttpRpcServerProtocol<JsonCodec>, members: DateTimeMembers) -> Self {
+        Self { inner, members }
     }
 }
 

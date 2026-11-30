@@ -1,0 +1,51 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.redshiftserverless#UsageLimit": {
+      "type": "structure",
+      "members": {
+        "usageLimitId": { "target": "smithy.api#String" },
+        "usageLimitArn": { "target": "smithy.api#String" },
+        "resourceArn": { "target": "smithy.api#String" },
+        "usageType": { "target": "com.amazonaws.redshiftserverless#UsageLimitUsageType" },
+        "amount": { "target": "smithy.api#Long" },
+        "period": { "target": "com.amazonaws.redshiftserverless#UsageLimitPeriod" },
+        "breachAction": { "target": "com.amazonaws.redshiftserverless#UsageLimitBreachAction" },
+        "featureType": { "target": "com.amazonaws.redshiftserverless#UsageLimitUsageType" },
+        "limitType": { "target": "com.amazonaws.redshiftserverless#UsageLimitLimitType" }
+      }
+    },
+    "com.amazonaws.redshiftserverless#UsageLimitLimitType": {
+      "type": "string"
+    },
+    "com.amazonaws.redshiftserverless#UsageLimitUsageType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#enum": [
+          { "value": "serverless-compute" },
+          { "value": "cross-region-datasharing" }
+        ]
+      }
+    },
+    "com.amazonaws.redshiftserverless#UsageLimitPeriod": {
+      "type": "string",
+      "traits": {
+        "smithy.api#enum": [
+          { "value": "daily" },
+          { "value": "weekly" },
+          { "value": "monthly" }
+        ]
+      }
+    },
+    "com.amazonaws.redshiftserverless#UsageLimitBreachAction": {
+      "type": "string",
+      "traits": {
+        "smithy.api#enum": [
+          { "value": "log" },
+          { "value": "emit-metric" },
+          { "value": "deactivate" }
+        ]
+      }
+    }
+  }
+}

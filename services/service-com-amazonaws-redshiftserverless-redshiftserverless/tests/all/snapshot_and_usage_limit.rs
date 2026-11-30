@@ -27,11 +27,28 @@
 //! The harness (emulator, signed call, error-code reader, create helpers) is shared with
 //! `namespace_workgroup_lifecycle`, which owns it.
 
+use aws_smithy_types::date_time::Format;
+use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 
 use crate::namespace_workgroup_lifecycle::{
     at, call, call_in, create_namespace, create_workgroup, emulator, error_code, is_uuid, ACCOUNT,
 };
+
+/// The epoch seconds an instant reported in a `date-time` member names.
+///
+/// `Snapshot$snapshotCreateTime` declares `@timestampFormat("date-time")`, so it is carried
+/// as an RFC 3339 string, while the `ListSnapshots` window members declare no format and
+/// are carried as the protocol's epoch-seconds numbers: a window around a snapshot's own
+/// instant is built by reading the one and submitting the other.
+fn epoch_seconds(case: &str, value: &Value) -> f64 {
+    let text = value
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a date-time string, got {value}"));
+    let parsed = DateTime::from_str(text, Format::DateTime)
+        .unwrap_or_else(|error| panic!("case {case:?}: {text:?} is not RFC 3339: {error}"));
+    parsed.as_secs_f64()
+}
 
 /// A workgroup ARN for `region`/`account` naming `workgroup_id`, the shape
 /// `CreateWorkgroup` mints. Used to build ARNs that are structurally perfect and name
@@ -218,9 +235,15 @@ async fn a_snapshot_needs_a_workgroup_on_its_namespace_and_is_then_served_from_s
             "case {case:?}: the countdown starts full, got {:?}",
             snapshot["snapshotRemainingDays"]
         );
+        // `Snapshot$snapshotCreateTime` declares `@timestampFormat("date-time")`, so the
+        // instant is carried as the RFC 3339 string that format is, not as a number.
         assert!(
-            snapshot["snapshotCreateTime"].is_number(),
-            "case {case:?}: snapshotCreateTime must be set, got {:?}",
+            DateTime::from_str(
+                snapshot["snapshotCreateTime"].as_str().unwrap_or_default(),
+                Format::DateTime
+            )
+            .is_ok(),
+            "case {case:?}: snapshotCreateTime must be an RFC 3339 date-time string, got {:?}",
             snapshot["snapshotCreateTime"]
         );
         let snapshot_arn = snapshot["snapshotArn"].as_str().unwrap_or_default().to_string();
@@ -451,7 +474,7 @@ async fn list_snapshots_pages_and_narrows_by_every_filter_it_models() {
     )
     .await;
     let in_b = body["snapshot"].clone();
-    let created_at = in_b["snapshotCreateTime"].as_f64().unwrap_or_default();
+    let created_at = epoch_seconds("ListSnapshots window", &in_b["snapshotCreateTime"]);
 
     // Page bounds: 2 -> 2 + 2 + 1 with a token on the first two pages only.
     let mut seen: Vec<String> = Vec::new();

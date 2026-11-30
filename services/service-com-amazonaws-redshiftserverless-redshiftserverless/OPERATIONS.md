@@ -162,7 +162,7 @@ contents — read that shape in the model above when you need its own members.
 ## CreateNamespace
 
 - **Traits:** @idempotent
-- **Input:** `namespaceName` (string, len 3..64, pattern ^[a-z0-9-]+$, required), `adminUsername` (string), `adminUserPassword` (string), `dbName` (string), `kmsKeyId` (string), `defaultIamRoleArn` (string), `iamRoles` (list<string>), `logExports` (list<string>, len 0..16), `tags` (list<Tag>, len 0..200), `manageAdminPassword` (boolean), `adminPasswordSecretKmsKeyId` (string), `redshiftIdcApplicationArn` (string, len 1..1024)
+- **Input:** `namespaceName` (string, len 3..64, pattern ^[a-z0-9-]+$, required), `adminUsername` (string), `adminUserPassword` (string), `dbName` (string), `kmsKeyId` (string), `defaultIamRoleArn` (string), `iamRoles` (list<string>), `logExports` (list<string>, len 0..16), `tags` (list<Tag>, len 0..200), `manageAdminPassword` (boolean), `adminPasswordSecretKmsKeyId` (string), `redshiftIdcApplicationArn` (string, len 1..1024), `identityConfiguration` (IdentityConfiguration)
 - **Output:** `namespace` (Namespace)
 - **Errors:** `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `TooManyTagsException (HTTP 400)`, `ValidationException (HTTP 400)`
 
@@ -175,7 +175,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## UpdateNamespace
 
-- **Input:** `namespaceName` (string, len 3..64, pattern ^[a-z0-9-]+$, required), `adminUserPassword` (string), `adminUsername` (string), `kmsKeyId` (string), `defaultIamRoleArn` (string), `iamRoles` (list<string>), `logExports` (list<string>, len 0..16), `manageAdminPassword` (boolean), `adminPasswordSecretKmsKeyId` (string), `logDestinationType` (string, one of: cloudwatch | s3table), `s3TableAction` (string, one of: Disable | Enable), `s3TableNames` (list<string>, len 0..256), `s3TableKmsKeyId` (string), `s3TableGranularity` (string, one of: account | namespace)
+- **Input:** `namespaceName` (string, len 3..64, pattern ^[a-z0-9-]+$, required), `adminUserPassword` (string), `adminUsername` (string), `kmsKeyId` (string), `defaultIamRoleArn` (string), `iamRoles` (list<string>), `logExports` (list<string>, len 0..16), `manageAdminPassword` (boolean), `adminPasswordSecretKmsKeyId` (string), `logDestinationType` (string, one of: cloudwatch | s3table), `s3TableAction` (string, one of: Disable | Enable), `s3TableNames` (list<string>, len 0..256), `s3TableKmsKeyId` (string), `s3TableGranularity` (string, one of: account | namespace), `identityConfiguration` (IdentityConfiguration)
 - **Output:** `namespace` (Namespace, required)
 - **Errors:** `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ValidationException (HTTP 400)`
 

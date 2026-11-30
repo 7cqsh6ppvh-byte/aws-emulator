@@ -80,6 +80,10 @@ pub mod update_snapshot_copy_configuration_types;
 pub mod update_snapshot_types;
 pub mod update_usage_limit_types;
 pub mod update_workgroup_types;
+// Declared against the local model extension in `smithy-model/local-additions.json`, not
+// from the published snapshot: see `usage_limit_types` and
+// `smithy-model/LOCAL-ADDITIONS.md`.
+pub mod usage_limit_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use convert_recovery_point_to_snapshot_types::*;
@@ -213,4 +217,6 @@ pub use update_snapshot_types::*;
 pub use update_usage_limit_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_workgroup_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use usage_limit_types::*;
 
