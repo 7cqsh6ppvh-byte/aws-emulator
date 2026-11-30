@@ -2954,6 +2954,18 @@ pub fn names_nested_execution(resource: &str) -> bool {
     named.ends_with(NESTED_EXECUTION_INTEGRATION)
 }
 
+/// Whether `resource` names this service's own HTTP Task ([`super::http_task`]), read
+/// through the ONE reading of a `Resource` this service has ([`read`]).
+///
+/// Asked of a definition before any call is resolved, beside [`names_nested_execution`]:
+/// the HTTP Task's parameters say a request rather than an operation's input, so the
+/// members THEY must carry are judged by a rule of their own
+/// ([`super::asl::diagnose_http_task_connection`]), and which `Resource` that rule applies
+/// to is this module's fact.
+pub fn names_the_http_task(resource: &str) -> bool {
+    read(resource).is_ok_and(|call| call.endpoint == Some(EndpointTask::Http))
+}
+
 /// The state machine a nested-execution run-a-job call would start a child of, as its
 /// `request` names it; `None` for every other call.
 ///

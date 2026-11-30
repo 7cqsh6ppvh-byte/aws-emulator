@@ -1156,6 +1156,43 @@ pub fn one_of_fields_message(fields: &[&str]) -> String {
     )
 }
 
+/// What a schema diagnostic says about a group of fields of which an object must carry
+/// exactly one, where it carries NONE: that exactly one of them is owed, naming them in
+/// the order the service states them.
+///
+/// RECORDED text. It is told from [`one_of_fields_message`], which is the sentence the
+/// language's OWN alternative GROUPS are reported with ([`EXCLUSIVE_FIELD_GROUPS`], a
+/// state carrying two fields of one group): this one is about a field of a REQUEST a
+/// definition builds, of which the service requires exactly one — so the sentence names
+/// the FIELD as the subject and the alternatives as its values.
+pub fn exactly_one_of_fields_message(fields: &[&str]) -> String {
+    let named: Vec<String> = fields.iter().map(|field| format!("'{field}'")).collect();
+    format!(
+        "The field must contain exactly one of {}",
+        named.join(" or ")
+    )
+}
+
+/// What a schema diagnostic says about an object carrying two fields of such a group:
+/// that the one may not be written with the other.
+///
+/// RECORDED text, and the counterpart of [`exactly_one_of_fields_message`] over the same
+/// group: the field the service states first is the subject, and the one it is an
+/// alternative to is what it cannot be used with.
+pub fn fields_cannot_be_used_together_message(fields: &[&str]) -> String {
+    let named: Vec<String> = fields.iter().map(|field| format!("'{field}'")).collect();
+    format!(
+        "The field {} cannot be used with {}",
+        named.first().map_or_else(String::new, String::clone),
+        named
+            .iter()
+            .skip(1)
+            .cloned()
+            .collect::<Vec<String>>()
+            .join(" or ")
+    )
+}
+
 /// The groups of state fields the Amazon States Language declares as ALTERNATIVES, in
 /// the order the diagnostic about each group lists them.
 ///
@@ -2348,6 +2385,10 @@ fn diagnose_state<'a>(
     // ADMITS at all, judged against the payload template that state builds its request
     // in — which is the one its own query language declares.
     diagnose_task_parameters(state, state_type, language, &here, into);
+    // And the members the HTTP Task's own request owes, which are members of a REQUEST
+    // rather than of an operation's input: exactly one EventBridge connection authorizes
+    // it, named through exactly one of the two members that name one.
+    diagnose_http_task_connection(state, state_type, language, &here, into);
     // A variable the state ASSIGNS is one the definition declares AT this state, so a
     // read of it here names nothing the definition leaves undeclared: a field that reads
     // it before the assignment that writes it has been made fails when the state RUNS
@@ -2777,6 +2818,129 @@ fn diagnose_task_parameters(
             missing_parameter_message(name),
         ));
     }
+}
+
+/// The CONNECTION-REFERENCE rule of one HTTP Task: the request its payload template
+/// describes names EXACTLY ONE EventBridge connection, through exactly one of the two
+/// members that name one, and the member it names it through carries the connection's
+/// ARN.
+///
+/// This service's own HTTP Task (`arn:aws:states:::http:invoke`,
+/// [`crate::state::integration::names_the_http_task`]) performs one HTTP request, and the
+/// connection it names is what AUTHORIZES that request: "defines the authorization type
+/// and credentials to use for authorization with an API destination HTTP endpoint"
+/// (`CreateConnection`). A template that names no connection describes a request with no
+/// authorization to make it under, one that names a connection block without the ARN of a
+/// connection names none either, and one that names BOTH blocks has not said which of the
+/// two connections authorizes the request — none of which any execution's data can
+/// supply, since what the template does not write no input writes for it. Each is
+/// therefore a defect of the DEFINITION, reported here, where the document is submitted,
+/// rather than left to fail once per execution — exactly as a request omitting a member
+/// the invoked operation requires is ([`diagnose_task_parameters`]).
+///
+/// Only a state that DECLARES a payload template is judged, and only the one its own
+/// query language builds a request in, for the reason [`diagnose_task_parameters`] states:
+/// a `Task` with none passes its effective input on as the request, and what that input
+/// carries is an execution's own data. A member written for EVALUATION (`"<name>.$"`)
+/// counts as carried, and what it then holds is judged where the request is made
+/// ([`crate::state::http_task`]) — the only path by which such a task can still reach an
+/// execution naming no connection.
+///
+/// Reported under the code every defect of the language's SCHEMA is reported under
+/// ([`SCHEMA_VALIDATION_FAILED`]), located at the template that owes the member, and at
+/// the connection block itself for the ARN that block owes.
+fn diagnose_http_task_connection(
+    state: &Map<String, Value>,
+    state_type: &str,
+    language: &str,
+    here: &str,
+    into: &mut Diagnosis,
+) {
+    if state_type != "Task" {
+        return;
+    }
+    let Some(resource) = state.get(RESOURCE_MEMBER).and_then(Value::as_str) else {
+        return;
+    };
+    if !crate::state::integration::names_the_http_task(resource) {
+        return;
+    }
+    let member = match language {
+        JSONATA => ARGUMENTS_MEMBER,
+        _ => PARAMETERS_MEMBER,
+    };
+    let Some(template) = state.get(member).and_then(Value::as_object) else {
+        return;
+    };
+    let at_template = nested_at(here, format_args!("/{member}"));
+    let named: Vec<&str> = crate::state::http_task::CONNECTION_MEMBERS
+        .iter()
+        .copied()
+        .filter(|block| declares(template, block))
+        .collect();
+    match named.as_slice() {
+        // The one block that names the connection: it carries the ARN of one. The field
+        // the request owes is named relative to the TEMPLATE it is a field of — the
+        // member and the ARN under it — which is where every subject about this request
+        // is located.
+        [block] => {
+            let Some(carried) = template.get(*block).and_then(Value::as_object) else {
+                // The block itself is written for evaluation, or is not an object at all:
+                // what it holds is an execution's own data, which the field rule has
+                // already reported if it is not a document at all.
+                return;
+            };
+            if declares(carried, crate::state::http_task::CONNECTION_ARN_MEMBER) {
+                return;
+            }
+            into.push(error(
+                SCHEMA_VALIDATION_FAILED,
+                at(&at_template, ""),
+                missing_parameter_message(&connection_arn_field(block)),
+            ));
+        }
+        // NEITHER: the request owes the member the service states first, and the pair it
+        // states the alternative between — two subjects, the group's own and the member's,
+        // exactly as the service reports both.
+        [] => {
+            into.push(error(
+                SCHEMA_VALIDATION_FAILED,
+                at(&at_template, ""),
+                exactly_one_of_fields_message(crate::state::http_task::CONNECTION_MEMBERS),
+            ));
+            into.push(error(
+                SCHEMA_VALIDATION_FAILED,
+                at(&at_template, ""),
+                missing_parameter_message(&connection_arn_field(
+                    crate::state::http_task::INVOCATION_CONFIG_MEMBER,
+                )),
+            ));
+        }
+        _ => into.push(error(
+            SCHEMA_VALIDATION_FAILED,
+            at(&at_template, ""),
+            fields_cannot_be_used_together_message(crate::state::http_task::CONNECTION_MEMBERS),
+        )),
+    }
+}
+
+/// The field of a request a connection reference's ARN IS, named relative to the payload
+/// template it is a field of: the member that names the connection and the ARN under it.
+///
+/// A subject about this request is located at the TEMPLATE and names its field from there,
+/// which for a field nested inside the template is the path to it.
+fn connection_arn_field(block: &str) -> String {
+    format!(
+        "{block}.{}",
+        crate::state::http_task::CONNECTION_ARN_MEMBER
+    )
+}
+
+/// Whether `template` DECLARES `member`: the member itself, or the `"<name>.$"` the
+/// language writes a member whose value is EVALUATED under, which is the same reading
+/// [`diagnose_task_parameters`] takes of a member a request owes.
+fn declares(template: &Map<String, Value>, member: &str) -> bool {
+    template.contains_key(member) || template.contains_key(&format!("{member}.$"))
 }
 
 /// The ADMITTED-MEMBER rule of one `Task` state's payload template: every field of the

@@ -6,7 +6,7 @@
 //! The rule under test: an HTTP Task MAKES the request its parameters describe — the
 //! `Method` to the `ApiEndpoint`, carrying its `Headers`, its `QueryParameters` and its
 //! `RequestBody` under the encoding its `Transform` asks for — through the EventBridge
-//! connection `Authentication.ConnectionArn` names, and the task's result is THAT
+//! connection its one connection reference names, and the task's result is THAT
 //! endpoint's own response: the status it answered, the reason phrase for that status, the
 //! headers it carried and its body. The connection decides whether the request is made at
 //! all: one that resolves to no connection, and one whose `ConnectionState` is not a state
@@ -15,6 +15,10 @@
 //! connection's value winning where both name one key and a value it flagged secret
 //! travelling not at all. An endpoint's non-2xx answer fails the task under the error name
 //! that status gives it (`States.Http.StatusCode.NNN`).
+//!
+//! Which of the two members may name that connection, and what the definition is refused
+//! for when it names none or both, is the rule
+//! `tests/all/http_task_connection_reference.rs` holds.
 //!
 //! Every row drives both services' own wire protocols through the production
 //! `MultiServiceRouter` with Step Functions, Lambda and EventBridge mounted on ONE engine
@@ -767,14 +771,15 @@ async fn an_http_task_makes_its_request_and_reports_the_endpoints_own_response()
             },
         },
         Row {
-            case: "a task naming no Authentication at all",
+            case: "a task whose Authentication names an empty ConnectionArn",
             parameters: json!({
                 "ApiEndpoint": endpoint.clone(),
                 "Method": "GET",
+                "Authentication": { "ConnectionArn": "" },
             }),
             outcome: Outcome::Failed {
                 error: "States.Runtime".to_string(),
-                cause_has: vec!["Authentication".to_string()],
+                cause_has: vec!["ConnectionArn".to_string()],
             },
         },
     ];

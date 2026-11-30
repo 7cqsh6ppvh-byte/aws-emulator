@@ -590,8 +590,8 @@ pub struct Acting {
     /// on the evidence a decision no invoked service answers may rest on
     /// ([`Evidence::HeldDocuments`]).
     pub child_starts: Option<RoleGate>,
-    /// What resolves the connection an HTTP Task names
-    /// ([`super::http_task::connections`]).
+    /// What resolves the connection an HTTP Task names, and whether the execution role
+    /// may retrieve its credentials ([`super::http_task::connections`]).
     pub connections: Option<super::http_task::Connections>,
     /// Where the handover of a callback (`.waitForTaskToken`) token is recorded and its
     /// answer read back ([`super::callbacks::handovers`]).
@@ -708,7 +708,7 @@ pub fn acting<Eng: Send + Sync + 'static>(
             &session_name,
             Evidence::HeldDocuments,
         ),
-        connections: super::http_task::connections(engine),
+        connections: super::http_task::connections(engine, role_arn, &session_name),
         handovers: super::callbacks::handovers(engine),
         // A walk that BEGINS an attempt runs every item of every Map state it enters,
         // each under a Map Run of its own: only the call that continues an attempt
@@ -987,6 +987,61 @@ pub fn job_report_denial<Eng: Send + Sync + 'static>(
         error: TASK_FAILED_ERROR.to_string(),
         cause,
     })
+}
+
+/// The IAM action retrieving an EventBridge connection's credentials is taken under.
+///
+/// A connection "defines the authorization type and credentials to use for authorization
+/// with an API destination HTTP endpoint" (`CreateConnection`), and what obtains those
+/// credentials for a caller that invokes through the connection is EventBridge's own
+/// `RetrieveConnectionCredentials` permission, taken on the connection resource. It is
+/// not an operation of that service's model, so it is named here, in the service's
+/// published action namespace ([`Api::action_prefix`] of the `events` entry).
+const RETRIEVE_CONNECTION_CREDENTIALS_ACTION: &str = "events:RetrieveConnectionCredentials";
+
+/// Why the execution role `role_arn` may NOT retrieve the credentials of the EventBridge
+/// connection `connection_arn`, as IAM words the refusal; `None` where the documents in
+/// force allow it and wherever nothing of the kind can be shown (see the module docs).
+///
+/// An HTTP Task's request is authorized through a connection, and the credentials it
+/// carries are RETRIEVED from that connection as the state machine's execution role: a
+/// role whose documents withhold that retrieval obtains no credentials, so the request is
+/// not made — the same rule as every other call of the walk, over the one resource this
+/// one acts on. The sentence is IAM's own ([`not_authorized`], over the session the work
+/// is done as) rather than an SDK exception's envelope, because what reports it is this
+/// service's own account of a connection resource the task could not use
+/// ([`super::http_task`]) rather than an answer another service's client deserialized.
+///
+/// `session_name` is the session the role is assumed under, which is the identity the
+/// refusal blames. Call it with no store of this service locked: it takes the IAM store's
+/// own.
+pub fn connection_credentials_denial<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    role_arn: &str,
+    session_name: &str,
+    connection_arn: &str,
+) -> Option<String> {
+    if role_arn.is_empty() {
+        return None;
+    }
+    let iam = iam_state(engine)?;
+    let target_policy = super::target_resource_policy::in_force(engine, connection_arn);
+    // The guard is bound rather than taken inline, so it is given up before the store it
+    // was taken on.
+    let documents = iam.lock();
+    not_authorized(
+        &documents,
+        Acts {
+            role_arn,
+            session_name,
+        },
+        RETRIEVE_CONNECTION_CREDENTIALS_ACTION,
+        connection_arn,
+        target_policy.as_deref(),
+        // The retrieval is a call to EventBridge, which answers the same request itself:
+        // the documents are read as that service reads them, implicit deny included.
+        Evidence::Documents,
+    )
 }
 
 /// Whether this account HOLDS a role under `role_arn`, which is what makes a decision

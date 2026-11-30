@@ -19,15 +19,22 @@
 //!
 //! ## The EventBridge connection
 //!
-//! `Authentication.ConnectionArn` names an EventBridge connection, which "defines the
-//! authorization type and credentials to use for authorization with an API destination
-//! HTTP endpoint" (`CreateConnection`), and the request the task makes carries that
+//! One of `Authentication.ConnectionArn` and `InvocationConfig.ConnectionArn` names an
+//! EventBridge connection, which "defines the authorization type and credentials to use
+//! for authorization with an API destination HTTP endpoint" (`CreateConnection`), and the
+//! request the task makes carries that
 //! authorization: an `API_KEY` connection sends its key under the header name the
 //! connection names and a `BASIC` one sends the HTTP basic scheme's own header, exactly
 //! as an api-destination invocation through the same connection does — the header is
 //! built by EventBridge's own
 //! [`::service_com_amazonaws_eventbridge_awsevents::state::invocation::ConnectionSecret::authorization_header`],
 //! so one statement of it serves both callers.
+//!
+//! EXACTLY ONE of the two members ([`CONNECTION_MEMBERS`]) names it, whichever of them
+//! the definition writes: a task naming none has no connection to authorize its request
+//! through and one naming both has not said which connection does, so neither describes a
+//! request to make — which is a defect of the DEFINITION and is refused where the
+//! definition is submitted ([`super::asl::diagnose`]) rather than once per execution.
 //!
 //! The connection is read out of EventBridge's OWN store, through the shared engine
 //! ([`connections`]), which is where its state and its credentials live: what decides
@@ -40,9 +47,13 @@
 //!
 //! Beside the authorization, what the connection contributes to a request it authorizes
 //! is its `InvocationHttpParameters`, "additional parameters for the connection that
-//! are passed through with every invocation to the HTTP endpoint": its header and
-//! query-string parameters, with the connection's value winning over the task's own
-//! where both name one key, because the connection is what authorizes the call.
+//! are passed through with every invocation to the HTTP endpoint": its header,
+//! query-string and BODY parameters — the last of them members of the document the
+//! request carries ([`with_body_parameters`]) — with the connection's value winning over
+//! the task's own where both name one key, because the connection is what authorizes the
+//! call. They travel with EVERY invocation through the connection, so a task whose own
+//! `RequestBody` is not a document its body parameters can be members of is one no
+//! request is made for at all.
 //!
 //! ## Where the request goes
 //!
@@ -62,16 +73,21 @@
 //! emulated connection's own, which is meaningful to the emulated endpoint it is sent to
 //! and to nothing else.
 //!
-//! ## What this task is NOT judged against
+//! ## What the execution role decides
 //!
-//! The execution role. A `Task` state's integration call is decided against the policies
-//! in force on that role over the `(action, resource)` pair the call is subject to
-//! ([`super::integration::access_request`], over the one table that states, per
-//! integration, WHICH member of the request names the resource it acts on). This task
-//! acts on no resource of an AWS service at all — its target is an HTTP endpoint its own
-//! parameters name — so no such pair can be formed for it, and the gate the walk carries
-//! shows nothing about it, exactly as it shows nothing about an integration no entry
-//! names the target of. Nothing is refused on an access request that cannot be stated.
+//! Obtaining the connection's credentials. A `Task` state's integration call is decided
+//! against the policies in force on the execution role over the `(action, resource)` pair
+//! the call is subject to ([`super::integration::access_request`], over the one table
+//! that states, per integration, WHICH member of the request names the resource it acts
+//! on). This task calls no operation of an AWS service — its target is an HTTP endpoint
+//! its own parameters name — so no such pair can be formed for the REQUEST, and the gate
+//! the walk carries shows nothing about it. What it does act on is the connection: the
+//! credentials the request carries are retrieved from that connection resource, which is
+//! a call the role has to be allowed to make, so a role the account's documents withhold
+//! it from retrieves nothing and the request is not made at all
+//! ([`super::task_authorization::connection_credentials_denial`], decided over the
+//! connection's own ARN). The ENDPOINT the request goes to is judged by nothing here,
+//! exactly as an integration no entry names the target of is.
 //!
 //! ## What the task reports
 //!
@@ -108,11 +124,28 @@ const API_ENDPOINT_MEMBER: &str = "ApiEndpoint";
 /// The member that names the request's HTTP method.
 const METHOD_MEMBER: &str = "Method";
 
-/// The member carrying the authorization the request is made under, and the member of
-/// it that names the EventBridge connection.
-const AUTHENTICATION_MEMBER: &str = "Authentication";
+/// The two members a task names its EventBridge connection through — the authorization
+/// the request is made under, and the invocation configuration it is made with — and the
+/// member of either that names the connection itself.
+///
+/// `pub(crate)`, with [`CONNECTION_MEMBERS`]: the DEFINITION's own rule about these
+/// members ([`super::asl::diagnose`]) and the request this module makes under them are
+/// about the same members, so they are stated once here.
+pub(crate) const AUTHENTICATION_MEMBER: &str = "Authentication";
 /// See [`AUTHENTICATION_MEMBER`].
-const CONNECTION_ARN_MEMBER: &str = "ConnectionArn";
+pub(crate) const INVOCATION_CONFIG_MEMBER: &str = "InvocationConfig";
+/// See [`AUTHENTICATION_MEMBER`].
+pub(crate) const CONNECTION_ARN_MEMBER: &str = "ConnectionArn";
+
+/// The members a task may name its connection through, in the order a diagnostic about
+/// them lists them: EXACTLY ONE of them names the one connection a request is authorized
+/// through ([`connection_reference`]).
+/// The members a task may name its connection through, in the order the diagnostics
+/// about them name them — the member the service states FIRST, and the one it states as
+/// the alternative to it: EXACTLY ONE of them names the one connection a request is
+/// authorized through ([`connection_reference`]).
+pub(crate) const CONNECTION_MEMBERS: &[&str] =
+    &[INVOCATION_CONFIG_MEMBER, AUTHENTICATION_MEMBER];
 
 /// The member carrying the headers the request sends, as a map of header name to one
 /// value or a list of values.
@@ -156,6 +189,11 @@ const CONNECTION_NOT_FOUND_ERROR: &str = "Events.ConnectionResource.ResourceNotF
 /// See [`CONNECTION_NOT_FOUND_ERROR`].
 const INVALID_CONNECTION_STATE_ERROR: &str =
     "Events.ConnectionResource.InvalidConnectionState";
+/// See [`CONNECTION_NOT_FOUND_ERROR`]: the name a task whose execution role may not
+/// retrieve the connection's credentials reports, which is a failure of that same
+/// connection resource — the credentials could not be obtained, so no request carrying
+/// them was made.
+const CONNECTION_ACCESS_DENIED_ERROR: &str = "Events.ConnectionResource.AccessDenied";
 
 /// The media type a body sent as the JSON document the state built travels under, which
 /// is the encoding a task that asks for none sends.
@@ -200,7 +238,8 @@ const AUTHORIZED_CONNECTION_STATES: &[&str] = &["ACTIVE", "AUTHORIZED"];
 /// Make the HTTP request `request` describes and report what the endpoint answered.
 ///
 /// `connections` is what resolves the EventBridge connection the request is authorized
-/// through ([`connections`]); `None` is an engine carrying no EventBridge store, so
+/// through, and whether the execution role may retrieve that connection's credentials
+/// ([`connections`]); `None` is an engine carrying no EventBridge store, so
 /// there is no connection to read and no request is made.
 pub async fn invoke(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
@@ -211,6 +250,15 @@ pub async fn invoke(
     // The connection decides whether the request is made AT ALL, so it is resolved
     // first: nothing is sent for a task whose connection does not authorize one.
     let connection = resolved_connection(connections, &asked.connection_arn)?;
+    // What the connection contributes to the request is its CREDENTIALS, and obtaining
+    // them is a call on the connection resource the execution role has to be allowed to
+    // make: a role the account's documents withhold that from retrieves nothing, so the
+    // request is not made with credentials it never got. Decided before the connection's
+    // own state, because a role that may not retrieve the credentials is told nothing
+    // about the connection it may not read.
+    if let Some(refused) = connection.retrieval_refused.clone() {
+        return Err(refused);
+    }
     let authorized = AUTHORIZED_CONNECTION_STATES.contains(&connection.state.as_str());
     if !authorized {
         return Err(Failed {
@@ -255,16 +303,92 @@ struct Asked {
     headers: Vec<(String, String)>,
     /// Its query-string parameters, the same way.
     query: Vec<(String, String)>,
-    /// Its body and the media type that body travels under; `None` for a task that
-    /// sends none.
+    /// The body it sends and the encoding that body travels under; `None` for a task
+    /// that sends none.
     body: Option<Body>,
 }
 
-/// The body of one request: the bytes and the media type they travel under.
+/// The body of one request: the DOCUMENT the state's payload template built and how that
+/// document is written on the wire.
+///
+/// The document rather than the bytes, because the connection's own body parameters are
+/// members of it ([`Body::bytes`]): what the endpoint receives is the merged document
+/// under the asked-for encoding, so the bytes are rendered once the connection that
+/// authorizes the request is known.
 #[derive(Debug, Clone)]
 struct Body {
-    media_type: &'static str,
-    bytes: Vec<u8>,
+    document: Value,
+    encoding: Encoding,
+}
+
+/// How a body is written on the wire: the JSON document the state built, sent as it
+/// stands, or that document's members as form fields under one [`ArrayFormat`] — the two
+/// `RequestBodyEncoding` values a `Transform` selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    Json,
+    UrlEncoded(ArrayFormat),
+}
+
+impl Body {
+    /// The media type this body travels under, which is the one its encoding names.
+    fn media_type(&self) -> &'static str {
+        match self.encoding {
+            Encoding::Json => JSON_MEDIA_TYPE,
+            Encoding::UrlEncoded(_) => FORM_MEDIA_TYPE,
+        }
+    }
+
+    /// The bytes this body is sent as, with `added` merged into the document it carries.
+    ///
+    /// `added` is the connection's own `BodyParameters` ([`Connection::body_parameters`]),
+    /// which are MEMBERS of the document the request sends
+    /// ([`with_body_parameters`]) — so they travel under whichever encoding the task asked
+    /// for, exactly as its own members do.
+    fn bytes(&self, added: &[(String, String)]) -> Result<Vec<u8>, Failed> {
+        let document = with_body_parameters(&self.document, added)?;
+        match self.encoding {
+            Encoding::Json => Ok(document.to_string().into_bytes()),
+            Encoding::UrlEncoded(format) => {
+                Ok(form_fields(&document, format)?.into_bytes())
+            }
+        }
+    }
+}
+
+/// `document` with each of `parameters` as a member of it, the PARAMETER's value winning
+/// where both name one member, or why no request is made for it.
+///
+/// The connection's `BodyParameters` are "additional parameters for the connection that
+/// are passed through with every invocation to the HTTP endpoint"
+/// (`ConnectionHttpParameters$BodyParameters`), and what an invocation through a
+/// connection carries is a document, so such a parameter is a member of it — the same
+/// reading EventBridge's own api-destination invocation takes of the same parameters.
+///
+/// A body that is not an OBJECT has no members for them to be added to: the connection's
+/// parameters travel with EVERY invocation through it, so a task whose own body cannot
+/// carry them describes a request this service cannot assemble, and nothing is sent for
+/// it — rather than a request reaching the endpoint without what the connection
+/// contributes to it.
+fn with_body_parameters(
+    document: &Value,
+    parameters: &[(String, String)],
+) -> Result<Value, Failed> {
+    if parameters.is_empty() {
+        return Ok(document.clone());
+    }
+    let Some(members) = document.as_object() else {
+        return Err(unsent(format!(
+            "the connection this task authenticates with sends body parameters with every \
+             invocation through it, and this task's '{REQUEST_BODY_MEMBER}' is not an object, \
+             so it has no members for them to be added to and no request was made for it"
+        )));
+    };
+    let mut merged = members.clone();
+    for (key, value) in parameters {
+        merged.insert(key.clone(), Value::String(value.clone()));
+    }
+    Ok(Value::Object(merged))
 }
 
 impl Asked {
@@ -298,13 +422,15 @@ impl Asked {
                 super::asl::echoed(&named)
             ))
         })?;
-        let authentication = request.get(AUTHENTICATION_MEMBER).ok_or_else(|| {
-            unsent(format!(
-                "this task names no '{AUTHENTICATION_MEMBER}', so there is no connection to \
-                 authorize its request through and nothing was run for it"
-            ))
-        })?;
-        let connection_arn = required_text(authentication, CONNECTION_ARN_MEMBER)?;
+        let connection_arn = connection_reference(request)?;
+        let body = body_of(request)?;
+        // What the task's OWN body cannot be sent as is said here, where the parameters
+        // are read, rather than once a connection has been resolved for it: the document
+        // the state built is what the encoding cannot carry, and no connection changes
+        // that.
+        if let Some(body) = &body {
+            body.bytes(&[])?;
+        }
         Ok(Self {
             endpoint,
             authority,
@@ -312,7 +438,7 @@ impl Asked {
             connection_arn,
             headers: pairs(request, HEADERS_MEMBER)?,
             query: pairs(request, QUERY_PARAMETERS_MEMBER)?,
-            body: body_of(request)?,
+            body,
         })
     }
 
@@ -345,7 +471,7 @@ impl Asked {
         if let Some(body) = &self.body {
             headers.push((
                 ::http::header::CONTENT_TYPE.as_str().to_string(),
-                body.media_type.to_string(),
+                body.media_type().to_string(),
             ));
         }
         replacing(&mut headers, &self.headers);
@@ -362,11 +488,14 @@ impl Asked {
         for (name, value) in &headers {
             builder = builder.header(name, value);
         }
-        let body = self
-            .body
-            .as_ref()
-            .map(|body| body.bytes.clone())
-            .unwrap_or_default();
+        // The body the endpoint is given: the document the state built with the
+        // connection's own body parameters merged into it, the connection's value winning
+        // where both name one member — the same precedence its header and query
+        // parameters take, because the connection is what authorizes the call.
+        let body = match &self.body {
+            Some(body) => body.bytes(&connection.body_parameters)?,
+            None => Vec::new(),
+        };
         builder.body(body).map_err(|error| {
             unsent(format!(
                 "the request this task would have made could not be built: {error}"
@@ -393,6 +522,37 @@ pub(super) fn replacing(carried: &mut Vec<(String, String)>, incoming: &[(String
             .any(|(replaced, _)| replaced.eq_ignore_ascii_case(name))
     });
     carried.extend(incoming.iter().cloned());
+}
+
+/// The ARN of the one EventBridge connection `request` names its request's authorization
+/// through, or why no request is made for it.
+///
+/// A connection is named through EXACTLY ONE of [`CONNECTION_MEMBERS`]: a task naming
+/// none has no connection to authorize its request through, and one naming both has not
+/// said which of the two connections authorizes it. Both are defects of the DEFINITION
+/// and are refused where it is submitted ([`super::asl::diagnose`]); they are reachable
+/// here only for a task whose member was written for EVALUATION, whose value is what the
+/// execution's own data turns out to be — so each says what the parameters resolved to
+/// and never claims the request happened.
+fn connection_reference(request: &Value) -> Result<String, Failed> {
+    let named: Vec<&str> = CONNECTION_MEMBERS
+        .iter()
+        .copied()
+        .filter(|member| request.get(*member).is_some_and(|block| !block.is_null()))
+        .collect();
+    match named.as_slice() {
+        [member] => required_text(&request[*member], CONNECTION_ARN_MEMBER),
+        [] => Err(unsent(format!(
+            "this task names neither '{AUTHENTICATION_MEMBER}' nor \
+             '{INVOCATION_CONFIG_MEMBER}', so there is no connection to authorize its request \
+             through and nothing was run for it"
+        ))),
+        _ => Err(unsent(format!(
+            "this task names a connection through both '{AUTHENTICATION_MEMBER}' and \
+             '{INVOCATION_CONFIG_MEMBER}', so which of them authorizes its request is not \
+             said and nothing was run for it"
+        ))),
+    }
 }
 
 /// The text `document` names `member` with, or why the request cannot be made without
@@ -477,8 +637,8 @@ fn body_of(request: &Value) -> Result<Option<Body>, Failed> {
     match encoding {
         // The body is the document the state built, sent as it stands.
         JSON_ENCODING => Ok(Some(Body {
-            media_type: JSON_MEDIA_TYPE,
-            bytes: body.to_string().into_bytes(),
+            document: body.clone(),
+            encoding: Encoding::Json,
         })),
         URL_ENCODED_ENCODING => {
             let format = ArrayFormat::read(
@@ -488,8 +648,8 @@ fn body_of(request: &Value) -> Result<Option<Body>, Failed> {
                     .and_then(Value::as_str),
             )?;
             Ok(Some(Body {
-                media_type: FORM_MEDIA_TYPE,
-                bytes: form_fields(body, format)?.into_bytes(),
+                document: body.clone(),
+                encoding: Encoding::UrlEncoded(format),
             }))
         }
         other => Err(unsent(format!(
@@ -639,6 +799,14 @@ pub struct Connection {
     header_parameters: Vec<(String, String)>,
     /// Its query-string parameters.
     query_parameters: Vec<(String, String)>,
+    /// Its body parameters, which are members of the document every invocation through
+    /// it carries ([`with_body_parameters`]).
+    body_parameters: Vec<(String, String)>,
+    /// Why the execution role may NOT retrieve this connection's credentials, where the
+    /// account's documents withhold that from it; `None` where they allow it and wherever
+    /// nothing of the kind can be shown
+    /// ([`super::task_authorization::connection_credentials_denial`]).
+    retrieval_refused: Option<Failed>,
 }
 
 /// WHICH connection this is and what state it is in, and never what it holds: its
@@ -662,6 +830,8 @@ impl ::std::fmt::Debug for Connection {
             )
             .field("header_parameters", &self.header_parameters.len())
             .field("query_parameters", &self.query_parameters.len())
+            .field("body_parameters", &self.body_parameters.len())
+            .field("retrieval_refused", &self.retrieval_refused.is_some())
             .finish()
     }
 }
@@ -686,50 +856,88 @@ pub type Connections =
 /// clock has already made due (`CREATING` -> `AUTHORIZED`, `DEAUTHORIZING` ->
 /// `DEAUTHORIZED`) is materialised exactly as EventBridge's own readers materialise it.
 ///
+/// `role_arn` is the execution role the walk's work is done as and `session_name` the
+/// session it is assumed under: RETRIEVING a connection's credentials is a call on the
+/// connection resource that role has to be allowed to make, so the same read answers
+/// whether the account's documents withhold it
+/// ([`super::task_authorization::connection_credentials_denial`]). The decision is taken
+/// per read, with no store of this service or of EventBridge locked, so a statement
+/// withdrawn between two states of one execution stops granting from the next request.
+///
 /// It is consulted once per request a task makes, so a connection deauthorized between
 /// two states of one execution stops authorizing from the next request: nothing is read
 /// in advance and nothing is cached.
 pub fn connections<Eng: Send + Sync + 'static>(
     engine: &::std::sync::Arc<Eng>,
+    role_arn: &str,
+    session_name: &str,
 ) -> Option<Connections> {
     events_state(&**engine)?;
     let engine = ::std::sync::Arc::clone(engine);
+    let role_arn = role_arn.to_string();
+    let session_name = session_name.to_string();
     Some(::std::sync::Arc::new(move |arn: &str| {
         let state = events_state(&*engine)?;
-        let mut store = state.lock();
-        store.settle_connections(super::now());
-        let connection = store.connection_by_arn(arn)?;
-        let parameters = connection.secret.invocation_http_parameters.as_ref();
-        Some(Connection {
-            arn: connection.arn.clone(),
-            // The state the connection has SETTLED on, which is the state its clock
-            // already owes it while a transition is pending.
-            state: connection
-                .settled_state()
-                .unwrap_or(&connection.state)
-                .to_string(),
-            authorization: connection.secret.authorization_header(),
-            header_parameters: parameters
-                .and_then(|parameters| parameters.header_parameters.as_ref())
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|parameter| {
-                            Some((parameter.key.clone()?, parameter.value.clone()?))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            query_parameters: parameters
-                .and_then(|parameters| parameters.query_string_parameters.as_ref())
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|parameter| {
-                            Some((parameter.key.clone()?, parameter.value.clone()?))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-        })
+        let mut connection = {
+            let mut store = state.lock();
+            store.settle_connections(super::now());
+            let connection = store.connection_by_arn(arn)?;
+            let parameters = connection.secret.invocation_http_parameters.as_ref();
+            Connection {
+                arn: connection.arn.clone(),
+                // The state the connection has SETTLED on, which is the state its clock
+                // already owes it while a transition is pending.
+                state: connection
+                    .settled_state()
+                    .unwrap_or(&connection.state)
+                    .to_string(),
+                authorization: connection.secret.authorization_header(),
+                header_parameters: parameters
+                    .and_then(|parameters| parameters.header_parameters.as_ref())
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|parameter| {
+                                Some((parameter.key.clone()?, parameter.value.clone()?))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                query_parameters: parameters
+                    .and_then(|parameters| parameters.query_string_parameters.as_ref())
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|parameter| {
+                                Some((parameter.key.clone()?, parameter.value.clone()?))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                body_parameters: parameters
+                    .and_then(|parameters| parameters.body_parameters.as_ref())
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|parameter| {
+                                Some((parameter.key.clone()?, parameter.value.clone()?))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                // Decided below, with EventBridge's store unlocked: the documents it
+                // rests on are IAM's, and this service locks one store at a time.
+                retrieval_refused: None,
+            }
+        };
+        connection.retrieval_refused = super::task_authorization::connection_credentials_denial(
+            &*engine,
+            &role_arn,
+            &session_name,
+            &connection.arn,
+        )
+        .map(|cause| Failed {
+            error: CONNECTION_ACCESS_DENIED_ERROR.to_string(),
+            cause,
+        });
+        Some(connection)
     }))
 }
 
@@ -1100,8 +1308,8 @@ mod tests {
                 headers: owned(asked),
                 query: Vec::new(),
                 body: Some(Body {
-                    media_type: JSON_MEDIA_TYPE,
-                    bytes: b"{}".to_vec(),
+                    document: ::serde_json::json!({}),
+                    encoding: Encoding::Json,
                 }),
             };
             let connection = Connection {
@@ -1110,6 +1318,8 @@ mod tests {
                 authorization: None,
                 header_parameters: owned(parameters),
                 query_parameters: Vec::new(),
+                body_parameters: Vec::new(),
+                retrieval_refused: None,
             };
             let built = asked.wired(&connection).expect("the request is built");
             let mut written: Vec<String> = built
@@ -1158,6 +1368,138 @@ mod tests {
             assert!(
                 written.is_err(),
                 "case {case:?}: expected no fields to send, got {written:?}"
+            );
+        }
+    }
+
+    /// Exactly one of the two members names the connection a request is authorized
+    /// through, and that member carries the connection's ARN.
+    ///
+    /// The rows span what the rule generalises over: each of the two members on its own,
+    /// neither of them, both of them, and a member carrying no `ConnectionArn`.
+    #[test]
+    fn exactly_one_member_names_the_connection_a_request_is_authorized_through() {
+        let arn = "arn:aws:events:us-west-2:000000000000:connection/orders/7b3c";
+        let cases: &[(&str, Value, Option<&str>)] = &[
+            (
+                "the Authentication form",
+                ::serde_json::json!({ "Authentication": { "ConnectionArn": arn } }),
+                Some(arn),
+            ),
+            (
+                "the InvocationConfig form",
+                ::serde_json::json!({ "InvocationConfig": { "ConnectionArn": arn } }),
+                Some(arn),
+            ),
+            ("neither member", ::serde_json::json!({}), None),
+            (
+                "both members",
+                ::serde_json::json!({
+                    "Authentication": { "ConnectionArn": arn },
+                    "InvocationConfig": { "ConnectionArn": arn },
+                }),
+                None,
+            ),
+            (
+                "a member carrying no ConnectionArn",
+                ::serde_json::json!({ "Authentication": { "Other": "x" } }),
+                None,
+            ),
+        ];
+        for (case, request, expected) in cases {
+            let read = connection_reference(request).ok();
+            assert_eq!(
+                read.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {read:?}"
+            );
+        }
+    }
+
+    /// The connection's own body parameters are members of the document the request
+    /// carries, the connection's value winning where both name one member, and they
+    /// travel under whichever encoding the task asked for.
+    ///
+    /// The rows span what the rule generalises over: a member only the connection
+    /// carries, a member both name, a connection carrying none, the URL-encoded
+    /// encoding, and a body that is not an object at all — which has no members for the
+    /// connection's parameters to be added to, so no request is made for it, while the
+    /// same body under a connection that adds nothing is sent as it stands.
+    #[test]
+    fn the_connections_body_parameters_are_members_of_the_body_sent() {
+        let supplied = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect()
+        };
+        /// One row: what makes it different, the document the task's body is, how it is
+        /// encoded, the connection's own body parameters, and the bytes the request
+        /// carries — `None` for a body no request is made for.
+        type Row<'r> = (
+            &'r str,
+            Value,
+            Encoding,
+            &'r [(&'r str, &'r str)],
+            Option<&'r str>,
+        );
+        let cases: &[Row<'_>] = &[
+            (
+                "a member only the connection carries",
+                ::serde_json::json!({ "order": 7 }),
+                Encoding::Json,
+                &[("origin", "the-connection")],
+                Some(r#"{"order":7,"origin":"the-connection"}"#),
+            ),
+            (
+                "a member both the task and the connection name",
+                ::serde_json::json!({ "mode": "from-the-task" }),
+                Encoding::Json,
+                &[("mode", "from-the-connection")],
+                Some(r#"{"mode":"from-the-connection"}"#),
+            ),
+            (
+                "a connection carrying no body parameter",
+                ::serde_json::json!({ "mode": "from-the-task" }),
+                Encoding::Json,
+                &[],
+                Some(r#"{"mode":"from-the-task"}"#),
+            ),
+            (
+                "a body the task asks to URL-encode",
+                ::serde_json::json!({ "mode": "from-the-task" }),
+                Encoding::UrlEncoded(ArrayFormat::Indices),
+                &[("origin", "the connection")],
+                Some("mode=from-the-task&origin=the%20connection"),
+            ),
+            (
+                "a body that is not an object",
+                ::serde_json::json!("text"),
+                Encoding::Json,
+                &[("origin", "the-connection")],
+                None,
+            ),
+            (
+                "a body that is not an object, where the connection adds nothing",
+                ::serde_json::json!("text"),
+                Encoding::Json,
+                &[],
+                Some(r#""text""#),
+            ),
+        ];
+        for (case, document, encoding, parameters, expected) in cases {
+            let body = Body {
+                document: document.clone(),
+                encoding: *encoding,
+            };
+            let sent = body
+                .bytes(&supplied(parameters))
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).to_string());
+            assert_eq!(
+                sent.as_deref(),
+                *expected,
+                "case {case:?}: expected the body {expected:?}, got {sent:?}"
             );
         }
     }
