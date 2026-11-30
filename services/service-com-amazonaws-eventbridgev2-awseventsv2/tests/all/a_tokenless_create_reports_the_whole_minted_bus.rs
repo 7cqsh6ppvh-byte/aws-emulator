@@ -4,8 +4,8 @@
 //! wire, member by member.
 //!
 //! The premise this suite was first written on — that a create stating no idempotency token
-//! is served — is this service's rule after all: the model leaves `ClientToken` optional and
-//! only a request that STATES the member with no value in it is refused, which
+//! is served — is NOT this service's rule: a call that takes `ClientToken` is idempotent on
+//! it, so a create carrying no value in the member is refused for that member, which
 //! `crate::an_idempotency_token_is_required` pins. Every request below states a token anyway,
 //! and what is pinned HERE is unchanged: the whole BODY a served create answers.
 //!

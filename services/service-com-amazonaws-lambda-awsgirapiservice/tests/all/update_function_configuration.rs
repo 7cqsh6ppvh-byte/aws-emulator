@@ -329,12 +329,11 @@ fn cases(network: &crate::vpc_attachment_interfaces::Network) -> Vec<Case> {
             label: "environment-emptied",
             package: Package::Zip,
             patch: json!({ "Environment": { "Variables": {} } }),
-            // The member reports the environment the function HOLDS: an update that states an
-            // environment naming no variable empties the set it holds and leaves the function
-            // configured with that environment, so the member is still part of every answer,
-            // carrying an empty map (the row `no-setting-named` leaves the member out instead,
-            // and the function keeps what it had).
-            expected: json!({ "Environment": { "Variables": {} } }),
+            // The member reports the variables the function HOLDS: an update that states an
+            // environment naming no variable empties the set, leaving the function with no
+            // environment variable and so no member in any answer (the row `no-setting-named`
+            // leaves the member out instead, and the function keeps what it had).
+            expected: json!({ "Environment": null }),
         },
         Case {
             label: "tracing-mode-replaced",

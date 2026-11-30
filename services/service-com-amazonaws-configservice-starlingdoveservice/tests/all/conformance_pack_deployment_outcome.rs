@@ -6,16 +6,12 @@
 //! The rule pinned here: a conformance pack's deployment creates the Config rules its
 //! template declares under the names Config gives a pack's rules — the declared name
 //! suffixed with the pack's own id — and a Config rule a pack deploys is named by at
-//! most the 64 characters every member that names such a rule takes it as
-//! (`ConformancePackConfigRuleNames`, the list
-//! `ConformancePackComplianceFilters$ConfigRuleNames` and
-//! `ConformancePackEvaluationFilters$ConfigRuleNames` are, has `StringWithCharLimit64`
-//! members, and `GetComplianceDetailsByConfigRule$ConfigRuleName` is one). A declared
-//! name that leaves no room for that suffix therefore names a rule the deployment cannot
-//! create, so the deployment is not performed: the pack settles in the modelled
-//! `CREATE_FAILED` state carrying the reason it failed for, with no CloudFormation stack
-//! and none of the template's rules created — and the same pack redeployed from a
-//! template Config CAN name completes and is given a stack.
+//! most the characters the member that names a Config rule allows (`ConfigRuleName`,
+//! `@length(min: 1, max: 128)`). A declared name that leaves no room for that suffix
+//! therefore names a rule the deployment cannot create, so the deployment is not performed:
+//! the pack settles in the modelled `CREATE_FAILED` state carrying the reason it failed for,
+//! with no CloudFormation stack and none of the template's rules created — and the same pack
+//! redeployed from a template Config CAN name completes and is given a stack.
 //!
 //! The rows differ along the LENGTH of the declared rule name, measured against the bound
 //! the service publishes rather than against a literal: the longest that fits beside the
@@ -43,6 +39,13 @@ use crate::conformance_pack_type_and_stack_identity::settled;
 fn suffix_width(pack_id: &str) -> usize {
     conformance_pack_rule_name("", pack_id).chars().count()
 }
+
+/// The most characters a rule name the pack's own COMPLIANCE reads can address may carry:
+/// `ConformancePackComplianceFilters$ConfigRuleNames` and
+/// `GetComplianceDetailsByConfigRule$ConfigRuleName` take a rule name as a
+/// `StringWithCharLimit64` (`smithy_query(query="shape", shape="StringWithCharLimit64")`).
+/// It bounds those READS, not what a deployment may name.
+const COMPLIANCE_READ_NAME_MAX: usize = 64;
 
 /// The template of the rows below: one Config rule per declared name, built by the ONE
 /// conformance pack template builder this crate's suites share
@@ -255,11 +258,12 @@ async fn a_pack_whose_rule_config_cannot_name_settles_in_the_failed_state() {
 }
 
 #[tokio::test]
-async fn the_longest_name_a_pack_can_deploy_is_readable_through_the_pack_compliance_read() {
-    // The bound exists so that a name Config generates is one every member that names a
-    // pack's rule accepts: the longest name a pack can deploy is read back through the
-    // pack's own compliance read, which takes a rule name as a `StringWithCharLimit64`.
-    let case = "the longest declared name a pack can deploy";
+async fn the_longest_name_the_pack_compliance_read_accepts_is_readable_through_it() {
+    // A pack-deployed rule whose generated name fits the bound the pack's own compliance
+    // read takes a rule name as (`StringWithCharLimit64`) is read back through it BY that
+    // name: the deployment may name a rule up to the 128 a `ConfigRuleName` allows, and a
+    // name inside the read's own bound is addressable there.
+    let case = "the longest declared name the pack compliance read accepts";
     let emulator = Emulator::new();
     let pack = "longest-name-pack";
     emulator
@@ -277,7 +281,7 @@ async fn the_longest_name_a_pack_can_deploy_is_readable_through_the_pack_complia
         .unwrap_or_else(|| panic!("case {case:?}: expected the pack id, got {seeded}"))
         .to_string();
 
-    let declared = "z".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH - suffix_width(&pack_id));
+    let declared = "z".repeat(COMPLIANCE_READ_NAME_MAX - suffix_width(&pack_id));
     emulator
         .ok(
             "PutConformancePack",
@@ -297,7 +301,7 @@ async fn the_longest_name_a_pack_can_deploy_is_readable_through_the_pack_complia
     let deployed = conformance_pack_rule_name(&declared, &pack_id);
     assert_eq!(
         deployed.chars().count(),
-        GENERATED_CONFIG_RULE_NAME_MAX_LENGTH,
+        COMPLIANCE_READ_NAME_MAX,
         "case {case:?}: expected the generated name at the bound, got {deployed:?}"
     );
 

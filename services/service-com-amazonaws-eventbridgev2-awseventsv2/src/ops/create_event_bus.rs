@@ -232,9 +232,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is gone replays nothing and its name is free again. The lookup is per
         // region, because a bus belongs to the region its create named.
         //
-        // A create that states no token is replayed by nothing: the member is
-        // what an idempotent retry is matched on, so a request carrying none
-        // mints a bus of its own.
+        // A create carrying no value in the member is refused for it at this
+        // service's front door (`crate::service::validation`), so a create that
+        // reaches here states one and this lookup is what matches a retry to
+        // the record.
         if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
             if let Some(bus) = state.bus_by_client_token(&region, token) {
                 if !matches_stored(bus, &input) {

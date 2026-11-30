@@ -13,10 +13,11 @@
 //! the parameters its own kind of resource can only be delivered to with
 //! ([`crate::state::request_validation`]).
 //!
-//! A target whose ARN names a resource of ANOTHER account is one of those incomplete
-//! requests when it carries no `RoleArn`: EventBridge delivers across an account
-//! boundary only AS the role the target hands it ([`crate::state::target_account`]), so
-//! the role is required of such a target whatever class it names.
+//! A target whose ARN names a resource of ANOTHER account is refused for the access it
+//! asks for: a rule reaches ONE destination of another account, that account's own event
+//! bus, so a target naming any other resource of it is answered 400
+//! `AccessDeniedException` ([`crate::state::target_account`]). A cross-account bus target
+//! needs the `RoleArn` its class needs, like a bus target of this account.
 //!
 //! The call is authorized before any of that: it is the action `events:PutTargets` on the
 //! rule's ARN, decided with the ARN of every target it attaches published as
@@ -309,6 +310,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .find_map(crate::state::target_arn_violation)
         {
             return Err(crate::scaffolded::Scaffolded::validation(violation));
+        }
+        // Whose ACCOUNT each target's resource belongs to: a rule reaches ONE
+        // destination of another account, that account's own event bus ("set that
+        // account's event bus as a target of the rules in your account"), and every
+        // other resource of another account is that account's to invoke — so such a
+        // target is refused for the access it asks for, before the members the target
+        // carries are judged (`crate::state::target_account`). Reported in the
+        // request's own order, and as a WHOLE: nothing of a refused request is
+        // installed.
+        if let Some(message) = input
+            .targets
+            .iter()
+            .find_map(|target| crate::state::target_account::cross_account_denial(&target.arn))
+        {
+            return Err(PutTargetsErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(message),
+            })
+            .into());
         }
         // What each target asks for BESIDE the form of its ARNs: the role
         // EventBridge has to assume to invoke a target of its kind at all, the

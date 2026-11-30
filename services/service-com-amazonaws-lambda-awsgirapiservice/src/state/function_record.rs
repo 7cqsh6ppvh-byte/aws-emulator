@@ -957,14 +957,15 @@ impl FunctionRecord {
                     .unwrap_or_else(|| version.to_string()),
             ),
             // `FunctionConfiguration$Environment` reports "the function's environment
-            // variables", which a function HAS exactly when a call configured one: the member
-            // is part of every answer about such a function, carrying the variables it holds —
-            // an empty map for one configured with no variable — and part of no answer about a
-            // function no call ever stated the member for. An explicitly configured empty
-            // environment and no environment at all are therefore told apart by every read.
+            // variables": the member carries the variables the function holds, so it is part
+            // of an answer about a function holding at least one of them and part of no
+            // answer about a function holding none — whether because no call ever stated the
+            // member or because a call stated it with no variable in it, which leaves the
+            // function with an environment of nothing to report.
             environment: config
                 .environment
                 .as_ref()
+                .filter(|variables| !variables.is_empty())
                 .map(|variables| EnvironmentResponse {
                     variables: Some(
                         variables

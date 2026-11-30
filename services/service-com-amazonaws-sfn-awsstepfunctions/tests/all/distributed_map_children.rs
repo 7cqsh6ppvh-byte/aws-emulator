@@ -463,7 +463,11 @@ async fn a_distributed_map_starts_one_child_execution_per_item() {
                 ),
                 (
                     Some(map_run_arn.as_str()),
-                    Some(string(&runs[0], "stateMachineArn").as_str()),
+                    // The state machine a CHILD ran under is the one whose execution
+                    // entered the `Map` state — the unqualified ARN — where the Map Run
+                    // itself names the processor it executed, by that ARN with the Map
+                    // state's label after it.
+                    Some(machine.as_str()),
                     Some(1),
                 ),
                 "case {case:?}: a listed child names its Map Run, the state machine \

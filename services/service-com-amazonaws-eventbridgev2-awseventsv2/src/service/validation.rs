@@ -34,22 +34,18 @@
 //! so a request breaking an expression the walk applies and one it skips is a single counted
 //! refusal.
 //!
-//! The model's rules are the WHOLE of what this door enforces: a member the model leaves
-//! optional is optional here too, including an `@idempotencyToken` member, which this door
-//! neither requires nor refuses for absence — a request that OMITS it is a legal
-//! non-idempotent call, with no token for a later retry to replay
-//! ([`crate::state::idempotency_token_of`], the one reading of the member a handler makes).
-//! This door adds no requirement of its own: it restates the model's refusals in the
-//! modelled shape, and refuses nothing the model accepts.
-//!
-//! What it does decide is HOW one of those refusals is worded. A member stated with a value
-//! of zero length states no value for it at all, so it is a request parameter that is
-//! MISSING rather than one carrying a value that is not valid, and the idempotency token is
-//! the member of this service for which the two read differently to a caller: the model's own
-//! `@length` would otherwise state an empty token in the constraint envelope, where the
-//! service words it as the missing parameter it is ([`states_no_token`] and
-//! [`crate::state::idempotency_token_required`], the ONE wording of that refusal). Every
-//! other value the model's constraints exclude keeps the constraint envelope.
+//! The model's rules are not quite the WHOLE of what this door enforces: one requirement of
+//! this service's own is decided here too, because every call that takes the idempotency token
+//! reads it the same way. The member is `@idempotencyToken` and not `@required`, so a
+//! code-generated client fills it in; a request that reaches this service without a value in
+//! it has not stated the parameter the call is idempotent ON, and the recorded wire refuses
+//! such a request for that member whether it OMITTED it or stated it with no value in it
+//! ([`states_no_token`] and [`crate::state::idempotency_token_required`], the ONE wording of
+//! that refusal). A member stated with a value of zero length states no value for it at all,
+//! so both readings are the same missing parameter rather than a value that is not valid, and
+//! the refusal is decided from the REQUEST alone — ahead of any resource the request goes on
+//! to name. Every other value the model's constraints exclude keeps the constraint envelope,
+//! and an operation whose input declares no such member is held to nothing of the sort.
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{path, Violation};
@@ -123,18 +119,16 @@ fn stated<Op: Operation>(walked: Vec<Violation>, unapplied: Vec<Violation>) -> V
     violations
 }
 
-/// The idempotency-token member `Op`'s input declares, when this request STATES it and
-/// states an EMPTY value in it — a value of zero length.
+/// The idempotency-token member `Op`'s input declares, when this request states NO VALUE in
+/// it — the member omitted, or stated with a value of zero length.
 ///
-/// A member stated empty states no value for it, so the parameter is MISSING rather than
-/// carrying one that is not valid, and that is the refusal this service words for it
-/// ([`crate::state::idempotency_token_required`]), in one place for every call that takes
-/// the member. The neighbouring readings are deliberately left alone: a value that DOES
-/// carry characters the member's grammar excludes is a value that is not valid, stated in
-/// the constraint envelope every other bad value is stated in; and a request that OMITS
-/// the member states nothing to refuse at all — the model leaves it optional, so such a
-/// call is served and is simply idempotent on nothing
-/// ([`crate::state::idempotency_token_of`]).
+/// A call that takes the member is idempotent on the token it carries, and a request with no
+/// value in it carries none: the parameter is MISSING rather than carrying a value that is
+/// not valid, and that is the refusal this service words for it
+/// ([`crate::state::idempotency_token_required`]), in one place for every call that takes the
+/// member. The neighbouring reading is deliberately left alone: a value that DOES carry
+/// characters the member's grammar excludes is a value that is not valid, stated in the
+/// constraint envelope every other bad value is stated in.
 ///
 /// Read off `Op`'s own input schema, so an operation whose input declares no such member
 /// pays for nothing: the request is not read again for a clause that cannot arise in it.
@@ -152,10 +146,10 @@ fn states_no_token<Op: Operation>(
     let at = path::member(declared);
     let mut deserializer = protocol.deserialize_input(req, Op::INPUT_SCHEMA).ok()?;
     let input = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer).ok()?;
-    submitted_leaves(&input, Op::INPUT_SCHEMA)
+    let stated = submitted_leaves(&input, Op::INPUT_SCHEMA)
         .into_iter()
-        .any(|(leaf, value)| leaf == at && value.is_empty())
-        .then_some(IDEMPOTENCY_TOKEN_MEMBER)
+        .any(|(leaf, value)| leaf == at && !value.is_empty());
+    (!stated).then_some(IDEMPOTENCY_TOKEN_MEMBER)
 }
 
 /// The whole `Message` of a refusal of a union-typed member the request did not set exactly
@@ -227,11 +221,11 @@ impl<Op: Operation> ModelledInputRefusal<Op> {
         protocol: &dyn ServerHttpProtocol,
         req: &WireRequest,
     ) -> Option<InvalidInputException> {
-        // The idempotency token the request STATES but states no value in: a parameter that
-        // is missing rather than one whose value is not valid, so it is worded as the
-        // missing parameter it is ([`states_no_token`]) and decided here — from the request
-        // alone, before any state this service holds is looked at, so a create refused for
-        // it mints nothing.
+        // The idempotency token the request states no value in — the member omitted, or
+        // stated empty: a parameter that is missing rather than one whose value is not valid,
+        // so it is worded as the missing parameter it is ([`states_no_token`]) and decided
+        // here — from the request alone, before any state this service holds is looked at, so
+        // a create refused for it mints nothing.
         if states_no_token::<Op>(protocol, req).is_some() {
             return Some(crate::state::idempotency_token_required());
         }

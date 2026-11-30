@@ -6,11 +6,14 @@
 //! The two rules every case here asserts:
 //!
 //! 1. a member whose model gives it `@timestampFormat("date-time")` goes onto the
-//!    restJson1 wire as an ISO-8601 / RFC 3339 date-time STRING naming the stored instant
-//!    — never as restJson1's default epoch-seconds NUMBER. Every `Timestamp` of this
-//!    service is `com.amazonaws.codeguruprofiler#Timestamp`, which carries that trait
-//!    (`smithy_query(query="shape", shape="Timestamp")`), so the rule covers every
-//!    timestamp member of every response, not one operation's pair;
+//!    restJson1 wire as an ISO-8601 / RFC 3339 date-time STRING naming the stored instant,
+//!    at MILLISECOND precision — exactly three fractional-second digits, whatever the
+//!    instant holds, which is the width each member's own doc states ("Specify using the
+//!    ISO 8601 format. For example, 2020-06-01T13:15:02.001Z") — never as restJson1's
+//!    default epoch-seconds NUMBER and never with the digits of the instant alone. Every
+//!    `Timestamp` of this service is `com.amazonaws.codeguruprofiler#Timestamp`, which
+//!    carries that trait (`smithy_query(query="shape", shape="Timestamp")`), so the rule
+//!    covers every timestamp member of every response, not one operation's pair;
 //! 2. a member the service has nothing to report for is ABSENT from the body, never
 //!    present as an empty container: `profilingStatus` is left out of a CREATE's payload
 //!    while nothing has been reported about the group (a read of the stored group carries
@@ -262,7 +265,8 @@ fn iso(secs: i64) -> String {
 }
 
 /// Hold one JSON value to rule 1: it is a STRING an ISO-8601 / RFC 3339 date-time parser
-/// accepts. Returns the instant it names so a caller can compare it with what is stored.
+/// accepts, carrying exactly three fractional-second digits. Returns the instant it names
+/// so a caller can compare it with what is stored.
 fn assert_date_time_string(case: &str, member: &str, value: &Value) -> DateTime {
     let text = value.as_str().unwrap_or_else(|| {
         panic!(
@@ -270,10 +274,27 @@ fn assert_date_time_string(case: &str, member: &str, value: &Value) -> DateTime 
              an ISO-8601 string, got {value}"
         )
     });
+    // The width is part of the form this service answers: three digits after the second,
+    // for an instant on the second as much as for one inside it.
+    let fraction = text
+        .strip_suffix('Z')
+        .and_then(|civil| civil.rsplit_once('.'))
+        .map(|(_, digits)| digits.to_string())
+        .unwrap_or_default();
+    assert!(
+        fraction.len() == MILLISECOND_DIGITS && fraction.bytes().all(|byte| byte.is_ascii_digit()),
+        "case {case:?}: {member} must carry exactly {MILLISECOND_DIGITS} fractional-second \
+         digits, got {text:?}"
+    );
     DateTime::from_str(text, Format::DateTime).unwrap_or_else(|error| {
         panic!("case {case:?}: {member} {text:?} must parse as a date-time: {error}")
     })
 }
+
+/// How many fractional-second digits a date-time this service writes carries: MILLISECOND
+/// precision, the width each timestamp member's own doc states by example
+/// (`smithy_query(query="doc", shape="Timestamp")` — "2020-06-01T13:15:02.001Z").
+const MILLISECOND_DIGITS: usize = 3;
 
 /// Walk a whole response body and hold EVERY value under a [`DATE_TIME_MEMBERS`] name to
 /// rule 1, at any nesting depth. Returns how many such members the body carried, so a

@@ -838,7 +838,8 @@ async fn a_put_for_a_pack_whose_deployment_is_still_in_flight_is_refused() {
     }
 
     // The rule is about a deployment in FLIGHT, not about the pack existing: a deployment
-    // that FAILED is finished, so the pack it left behind is redeployed with no wait.
+    // that has settled is finished, whichever way it settled, so the pack a FAILED one left
+    // behind is redeployed as soon as its workflow is due.
     let emulator = Emulator::new();
     let oversized = rules_template(CONFIG_RULES_QUOTA + 1);
     emulator
@@ -847,13 +848,11 @@ async fn a_put_for_a_pack_whose_deployment_is_still_in_flight_is_refused() {
             &pack_from_body("failed-pack", &oversized),
         )
         .await;
-    let body = emulator
-        .ok("DescribeConformancePackStatus", &status_of(&["failed-pack"]))
-        .await;
+    let detail = settled("the pack past the Config rules quota", &emulator, "failed-pack").await;
     assert_eq!(
-        body["ConformancePackStatusDetails"][0]["ConformancePackState"].as_str(),
+        detail["ConformancePackState"].as_str(),
         Some("CREATE_FAILED"),
-        "a deployment past the Config rules quota of {CONFIG_RULES_QUOTA} failed, got {body}"
+        "a deployment past the Config rules quota of {CONFIG_RULES_QUOTA} failed, got {detail}"
     );
     let redeployed = emulator
         .ok(
@@ -1049,21 +1048,20 @@ async fn a_deployment_whose_rules_would_pass_the_config_rules_quota_fails_and_cr
             "case {case:?}: the pack is created, got {created}"
         );
 
-        let body = emulator
-            .ok("DescribeConformancePackStatus", &status_of(&["big-pack"]))
-            .await;
-        let detail = &body["ConformancePackStatusDetails"][0];
+        // The pack's deployment runs for the span the clock owes it and then reports what
+        // it settled at, which here is the modelled failure.
+        let detail = settled(case, &emulator, "big-pack").await;
         assert_eq!(
             detail["ConformancePackState"].as_str(),
             Some("CREATE_FAILED"),
-            "case {case:?}: a deployment that cannot be performed is CREATE_FAILED, got {body}"
+            "case {case:?}: a deployment that cannot be performed is CREATE_FAILED, got {detail}"
         );
         assert!(
             detail["ConformancePackStatusReason"]
                 .as_str()
                 .is_some_and(|reason| reason.contains(&quota.to_string()))
                 && detail["LastUpdateCompletedTime"].is_null(),
-            "case {case:?}: a failed deployment reports why and has not completed, got {detail}"
+            "case {case:?}: a failed deployment reports why and never completed, got {detail}"
         );
 
         // Nothing was created: the account holds no rule of that deployment.
@@ -1074,7 +1072,7 @@ async fn a_deployment_whose_rules_would_pass_the_config_rules_quota_fails_and_cr
             "case {case:?}: a failed deployment creates no Config rule, got {rules}"
         );
 
-        // Even past the clock-owed span the failed deployment does not become complete.
+        // And it stays failed: the clock owes a settled deployment no further state.
         tokio::time::sleep(past_the_deployment()).await;
         let body = emulator
             .ok("DescribeConformancePackStatus", &status_of(&["big-pack"]))

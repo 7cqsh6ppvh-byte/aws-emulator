@@ -13,11 +13,16 @@
 //! `Target`).
 //!
 //! `RoleArn` is optional in the model, so that requirement is a property of the
-//! REQUEST rather than of a member's bounds: a cross-account target carrying no
-//! role names nothing for EventBridge to assume, and the request is refused as the
-//! incomplete request it is ([`super::request_validation`] owns the per-target
-//! requirements, this module owns the question of whose account a target's ARN
-//! names).
+//! REQUEST rather than of a member's bounds: a cross-account event bus target
+//! carrying no role names nothing for EventBridge to assume, and the request is
+//! refused as the incomplete request it is ([`super::request_validation`] owns the
+//! per-target requirements, this module owns the question of whose account a
+//! target's ARN names).
+//!
+//! An account's own event bus is the ONE destination of another account a rule
+//! reaches at all ([`cross_account_denial`]): every other resource of that account is
+//! that account's to invoke, so a target naming one is refused for the access it asks
+//! for before the role it hands over is read.
 //!
 //! The account a request speaks for is this emulator's own ([`super::account_id`]),
 //! the account every resource it mints belongs to.
@@ -60,4 +65,28 @@ pub fn names_an_event_bus(arn: &str) -> bool {
     };
     let (vendor, resource_type) = EVENT_BUS_TARGET_CLASS;
     parsed.vendor == vendor && parsed.resource_type() == resource_type
+}
+
+/// Why the resource `arn` names is one no rule of this account may be wired to, or
+/// `None` when it may.
+///
+/// The ONE destination of another account a rule reaches is that account's event bus:
+/// "if another Amazon Web Services account is in the same region and has granted you
+/// permission (using `PutPermission`), you can send events to that account — set that
+/// account's event bus as a target of the rules in your account" (`PutTargets`). The
+/// resources of another account are that account's to invoke, so a target naming one of
+/// any other class asks for a delivery this account cannot be given permission for at
+/// all, and the request is refused for the ACCESS it asks for rather than for a member
+/// it left out.
+///
+/// FIXED text of that refusal class, whose one variable part is the target's own ARN as
+/// the request wrote it: the resource access was denied TO, and then the reason it was.
+#[must_use]
+pub fn cross_account_denial(arn: &str) -> Option<String> {
+    (names_another_account(arn) && !names_an_event_bus(arn)).then(|| {
+        format!(
+            "Access to the resource {arn} is denied. Reason: Adding cross-account target is \
+             not permitted."
+        )
+    })
 }

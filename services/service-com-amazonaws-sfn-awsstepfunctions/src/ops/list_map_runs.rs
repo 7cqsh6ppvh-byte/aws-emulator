@@ -218,14 +218,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|map_run| MapRunListItem {
                 execution_arn: map_run.execution_arn.clone(),
                 map_run_arn: map_run.arn.clone(),
-                // "The Amazon Resource Name (ARN) of the executed state machine": the
-                // state machine whose execution entered the Distributed Map state, as
-                // the Map Run's own record carries it — the unqualified
-                // `stateMachine:<name>` ARN its child workflow executions report as
-                // theirs too. The Map state's label stays where the API puts it, in
-                // `mapRunArn` and in the children's own ARNs
-                // ([`crate::state::map_run_identity`]).
-                state_machine_arn: map_run.state_machine_arn.clone(),
+                // "The Amazon Resource Name (ARN) of the executed state machine": a
+                // Distributed Map state runs its items on the `ItemProcessor` it
+                // declares, which is the state machine that label identifies and which
+                // the LABELED state machine ARN names — the same ARN
+                // `DescribeStateMachine` resolves to that processor
+                // ([`crate::state::map_run_identity`]). The state machine whose
+                // execution entered the `Map` state is named by `executionArn`.
+                state_machine_arn: crate::state::map_run_identity::labeled_state_machine_arn(
+                    &map_run.state_machine_arn,
+                    &map_run.label,
+                ),
                 start_date: crate::state::to_date_time(map_run.start_date),
                 // "The date on which the Map Run stopped": absent while its items
                 // are still owed to the clock.

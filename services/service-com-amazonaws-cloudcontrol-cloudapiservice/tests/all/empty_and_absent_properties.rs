@@ -5,23 +5,22 @@
 //! none of — and no property dropped because the structure it carries is empty.
 //!
 //! RULE: a resource model carries the properties the resource itself carries, read off the
-//! owning service's own answer — so a structure-valued property the resource has CONFIGURED
-//! is in the model with the value it holds, the empty collection inside it included, while a
-//! property no call ever configured is absent from the model rather than reported as an empty
-//! structure. A client that reads the model back to decide what to change (a drift read, a
-//! patch built from the reported model) can then tell a configured-but-empty property from an
-//! unconfigured one, instead of computing a spurious difference for it on every refresh.
+//! owning service's own answer — so a property the owning service reports is in the model
+//! with exactly the value it reports, and a property that service reports no member for is
+//! absent from the model rather than invented as an empty value. A client that reads the
+//! model back to decide what to change (a drift read, a patch built from the reported model)
+//! then sees what the resource holds, instead of computing a spurious difference for a
+//! property neither side carries.
 //!
 //! `AWS::Lambda::Function` is the type driven here, over the property whose value is itself a
 //! structure of one map (`Environment`, whose `Variables` is "environment variables that are
 //! accessible from function code during execution"). AWS Lambda reports
-//! `FunctionConfiguration$Environment` for a function an environment was configured for,
-//! carrying the variables it holds — of which there may be none — and reports no such member
-//! for a function no call stated the property for. The fact is the OWNING service's —
-//! `GetFunction` is what answers the member — so each row asserts AWS Lambda's own read beside
-//! the Cloud Control model, and the rows are created through BOTH write paths (this service's
-//! `CreateResource` and AWS Lambda's own `CreateFunction`), because the model is the
-//! function's own however it was created.
+//! `FunctionConfiguration$Environment` for a function holding environment variables, carrying
+//! the variables it holds, and reports no such member for a function holding none. The fact is
+//! the OWNING service's — `GetFunction` is what answers the member — so each row asserts AWS
+//! Lambda's own read beside the Cloud Control model, and the rows are created through BOTH
+//! write paths (this service's `CreateResource` and AWS Lambda's own `CreateFunction`),
+//! because the model is the function's own however it was created.
 //!
 //! The rows differ along what the rule generalises over: how the create states the property
 //! (absent, present but carrying no member, present carrying an empty map, present carrying
@@ -147,21 +146,17 @@ async fn created_and_read(emulator: &Emulator, wrote: Wrote, model: &Value) -> V
 #[tokio::test]
 async fn a_property_the_owning_service_reports_is_in_the_model_and_one_it_omits_is_not() {
     // Each row: how the create states `Environment`, and what both reads must then report
-    // for it — `None` meaning the property is part of no model and no API answer. A create
-    // that STATES the property leaves the function configured with an environment, reported
-    // with the variables it holds; only a create that stated none leaves the function with no
-    // environment to report.
+    // for it — `None` meaning the property is part of no model and no API answer. The property
+    // carries the variables the function holds, so a create naming variables is reported with
+    // them and one that names none — by stating no property, an empty structure or an empty
+    // map — is reported with no property at all.
     let rows: [(&str, Option<Value>, Option<Value>); 4] = [
         ("no Environment property at all", None, None),
-        (
-            "an Environment carrying no member",
-            Some(json!({})),
-            Some(json!({ VARIABLES: {} })),
-        ),
+        ("an Environment carrying no member", Some(json!({})), None),
         (
             "an Environment carrying an empty Variables map",
             Some(json!({ VARIABLES: {} })),
-            Some(json!({ VARIABLES: {} })),
+            None,
         ),
         (
             "an Environment carrying variables",
@@ -231,8 +226,8 @@ async fn await_active(emulator: &Emulator, name: &str) {
 async fn the_model_follows_every_change_of_the_property() {
     // The property is driven through each of its states by the owning service's own update,
     // so what the model reports is what the function carries NOW rather than what its create
-    // stated: no environment at all, then one configured with no variable, then one carrying
-    // variables, then an emptied one again.
+    // stated: no variable at all, then one carrying no variable, then one carrying variables,
+    // then an emptied one again.
     let emulator = Emulator::with_lambda();
     let name = "environment-changes-fn";
     let properties = created_and_read(
@@ -252,18 +247,14 @@ async fn the_model_follows_every_change_of_the_property() {
         (
             "an update stating an environment with no variables",
             json!({ VARIABLES: {} }),
-            Some(json!({ VARIABLES: {} })),
+            None,
         ),
         (
             "an update stating variables",
             json!({ VARIABLES: { "STAGE": "beta" } }),
             Some(json!({ VARIABLES: { "STAGE": "beta" } })),
         ),
-        (
-            "an update emptying them again",
-            json!({ VARIABLES: {} }),
-            Some(json!({ VARIABLES: {} })),
-        ),
+        ("an update emptying them again", json!({ VARIABLES: {} }), None),
     ] {
         await_active(&emulator, name).await;
         emulator
@@ -285,36 +276,39 @@ async fn the_model_follows_every_change_of_the_property() {
 }
 
 #[tokio::test]
-async fn a_configured_empty_property_and_an_unconfigured_one_are_different_models() {
-    // Two functions created the same way but for the property: one states it carrying no
-    // variable, the other states it not at all. A client that reads a model back to decide
-    // what to change keys on which properties are THERE, so the two models have to differ in
-    // exactly that property and in nothing else about it.
+async fn a_property_the_resource_holds_and_one_it_does_not_are_different_models() {
+    // Two functions created the same way but for the property: one holds a variable, the
+    // other holds none. A client that reads a model back to decide what to change keys on
+    // which properties are THERE, so the two models have to differ in exactly that property
+    // and in nothing else about it.
     let emulator = Emulator::with_lambda();
     let configured = created_and_read(
         &emulator,
         Wrote::CloudControl,
-        &model("configured-empty-fn", Some(json!({ VARIABLES: {} }))),
+        &model(
+            "configured-env-fn",
+            Some(json!({ VARIABLES: { "STAGE": "beta" } })),
+        ),
     )
     .await;
     let unconfigured = created_and_read(
         &emulator,
         Wrote::CloudControl,
-        &model("unconfigured-fn", None),
+        &model("unconfigured-fn", Some(json!({ VARIABLES: {} }))),
     )
     .await;
 
     assert_eq!(
         configured.get(ENVIRONMENT),
-        Some(&json!({ VARIABLES: {} })),
-        "expected the configured function's model to carry {ENVIRONMENT} with an empty \
-         {VARIABLES} map, got {:?} in {configured:?}",
+        Some(&json!({ VARIABLES: { "STAGE": "beta" } })),
+        "expected the configured function's model to carry {ENVIRONMENT} with the \
+         {VARIABLES} it holds, got {:?} in {configured:?}",
         configured.get(ENVIRONMENT)
     );
     assert_eq!(
         unconfigured.get(ENVIRONMENT),
         None,
-        "expected the unconfigured function's model to carry no {ENVIRONMENT}, got {:?} in \
+        "expected the function holding no variable to carry no {ENVIRONMENT}, got {:?} in \
          {unconfigured:?}",
         unconfigured.get(ENVIRONMENT)
     );

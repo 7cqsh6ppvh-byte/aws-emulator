@@ -451,10 +451,11 @@ fn reserve(
     // lookup is per region, because an EventSource belongs to the region of
     // its bus.
     //
-    // The member is `@idempotencyToken` and not `@required`, so a create
-    // that states none is matched against nothing and mints a source of its
-    // own: there is no token for a later retry to replay, which is the whole
-    // of what omitting it costs the caller.
+    // The member is `@idempotencyToken` and not `@required`, but a call that
+    // takes it is idempotent ON it: a request carrying no value in the member
+    // is refused for it at this service's front door
+    // ([`crate::service::validation`]), so a create that reaches here states
+    // one and the lookup below is what matches a retry to the record.
     if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
         if let Some(source) = state.event_source_by_client_token(&region, token) {
             if !matches_stored(source, input) {

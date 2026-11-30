@@ -2623,16 +2623,16 @@ pub fn instant_key(at: DateTime) -> (i64, u32) {
 /// Falls back to epoch seconds if the instant cannot be rendered, so a refusal is never
 /// lost to a formatting failure.
 pub fn iso8601(at: DateTime) -> String {
-    const NANOS_PER_MILLISECOND: u32 = 1_000_000;
-    match DateTime::from_secs(at.secs()).fmt(::aws_smithy_types::date_time::Format::DateTime) {
-        // The whole-second instant carries no fraction of its own, so its trailing zone
-        // designator is exactly where the millisecond field goes.
-        Ok(whole_second) => format!(
-            "{}.{:03}Z",
-            whole_second.strip_suffix('Z').unwrap_or(&whole_second),
-            at.subsec_nanos() / NANOS_PER_MILLISECOND
-        ),
-        Err(_) => format!("{} (epoch seconds)", at.as_secs_f64()),
+    // The ONE renderer of that form in this workspace, which is also what every
+    // `date-time` member of this service's responses is written through
+    // (`crate::ops::types::date_time_wire`), so a refusal names an instant exactly as a
+    // member reporting it would.
+    match ::service_common::date_time_json::date_time_text_with(
+        &at,
+        ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+    ) {
+        Some(rendered) => rendered,
+        None => format!("{} (epoch seconds)", at.as_secs_f64()),
     }
 }
 

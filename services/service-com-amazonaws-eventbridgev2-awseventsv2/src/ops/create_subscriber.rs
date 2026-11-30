@@ -402,9 +402,10 @@ fn create(
     // one that is gone replays nothing and its name is free again. The lookup
     // is per region, because a subscriber belongs to the region of its bus.
     //
-    // A request that states no token is matched against nothing and mints a
-    // subscriber of its own: there is no token for a later retry to replay, which
-    // is the whole of what omitting it costs the caller.
+    // A request carrying no value in the member is refused for it at this
+    // service's front door (`crate::service::validation`), so a create that
+    // reaches here states one and this lookup is what matches a retry to the
+    // record.
     if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
         if let Some(subscriber) = state.subscriber_by_client_token(&region, token) {
             if !matches_stored(subscriber, input) {

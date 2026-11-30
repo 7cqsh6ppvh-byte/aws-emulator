@@ -11,17 +11,17 @@
 //!   service generates for a state that declares none. That label is what the API puts
 //!   the identity in — the Map Run's own ARN
 //!   (`mapRun:<stateMachineName>/<label>:<id>`, [`super::map_run_arn`]), the ARN of
-//!   every child workflow execution the run dispatched, and the `label` member
-//!   `DescribeStateMachineForExecution` and `DescribeStateMachine` report. It is never
-//!   part of a STATE MACHINE ARN a report names: the state machine of a Map Run, and of
-//!   each child workflow execution it dispatched, is the unqualified state machine whose
-//!   execution entered the `Map` state, which the Map Run and the execution records both
-//!   carry;
-//! * a LABELED state machine ARN (`stateMachine:<name>/<label>`) is a qualified ARN a
+//!   every child workflow execution the run dispatched, the `label` member
+//!   `DescribeStateMachineForExecution` and `DescribeStateMachine` report, and the
+//!   LABELED state machine ARN below;
+//! * a LABELED state machine ARN (`stateMachine:<name>/<label>`,
+//!   [`labeled_state_machine_arn`]) is a qualified ARN a
 //!   request may address `DescribeStateMachine` by — `label` "is present only if the
 //!   stateMachineArn specified in input is a qualified state machine ARN" — and what it
 //!   resolves to is the `ItemProcessor` of the `Map` state that label identifies
-//!   ([`child_state_machine`]);
+//!   ([`child_state_machine`]). It is also the state machine a Map Run EXECUTED, which
+//!   is what `ListMapRuns` reports for it: the items ran on that processor rather than
+//!   on the state list around it;
 //! * that processor's DEFINITION is its own state list, and its TYPE is the
 //!   `ExecutionType` its `ProcessorConfig` runs the child workflow executions as, which
 //!   is what `DescribeStateMachine` reports for the labeled ARN.
@@ -85,6 +85,18 @@ pub fn map_state_label(machine_name: &str, state_name: &str, declared: Option<&s
         )
         .to_string(),
     }
+}
+
+/// The LABELED state machine ARN of the `Map` state `label` of the state machine
+/// `state_machine_arn`: that state machine's own ARN with the label after it
+/// (`stateMachine:<name>/<label>`).
+///
+/// The one place the form is written, so the ARN a report names, the ARN
+/// `DescribeStateMachine` resolves to the `Map` state's `ItemProcessor` for
+/// ([`child_state_machine`]) and the ARN an operation refuses as a labeled one are the
+/// same string.
+pub fn labeled_state_machine_arn(state_machine_arn: &str, label: &str) -> String {
+    format!("{state_machine_arn}/{label}")
 }
 
 /// The CHILD state machine a labeled state machine ARN names: what

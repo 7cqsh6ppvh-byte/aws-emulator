@@ -60,9 +60,9 @@ pub const CONFORMANCE_PACK_KIND_IS_FIXED_MESSAGE: &str =
 /// carries both its own ARN and the stack's ([`ConformancePackStatusDetail$StackArn`]).
 /// Its deployment is NOT finished when `PutConformancePack` answers: the pack is
 /// `CREATE_IN_PROGRESS` until the deployment is due (see
-/// [`CONFORMANCE_PACK_DEPLOY_SETTLE_AFTER`]) and `CREATE_COMPLETE` from then on. The
-/// entry therefore stores the two INSTANTS and derives the state from the clock, so no
-/// read has to move it and two reads at the same instant agree.
+/// [`CONFORMANCE_PACK_DEPLOY_SETTLE_AFTER`]) and, from then on, what that deployment
+/// settled to. The entry therefore stores the two INSTANTS and derives the state from the
+/// clock, so no read has to move it and two reads at the same instant agree.
 ///
 /// What the deployment CREATED is part of the pack: the Config rules its template
 /// declares are written into
@@ -149,16 +149,17 @@ pub struct ConformancePackEntry {
 }
 
 impl ConformancePackEntry {
-    /// The `ConformancePackState` the pack is in at `now`: a deployment that could not
-    /// create the resources the template declares FAILED, and otherwise it is in
-    /// progress until the instant it is due to complete, and complete from then on.
+    /// The `ConformancePackState` the pack is in at `now`: the deployment is in progress
+    /// until the instant it is due to have settled, and from then on it is what it
+    /// settled to — complete, or failed where it could not create what the template
+    /// declares.
     pub fn state_at(&self, now: SystemTime) -> &'static str {
-        if self.failure_reason.is_some() {
-            CONFORMANCE_PACK_STATE_CREATE_FAILED
-        } else if now >= self.deployment_completes_at {
-            CONFORMANCE_PACK_STATE_CREATE_COMPLETE
-        } else {
+        if now < self.deployment_completes_at {
             CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS
+        } else if self.failure_reason.is_some() {
+            CONFORMANCE_PACK_STATE_CREATE_FAILED
+        } else {
+            CONFORMANCE_PACK_STATE_CREATE_COMPLETE
         }
     }
 

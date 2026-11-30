@@ -3,16 +3,17 @@
 //! End-to-end tests for WHICH state machine a Map Run and its child workflow executions
 //! are reported under, driven over this service's own wire protocol.
 //!
-//! The rule under test: the state machine ARN a report names for a Map Run, and for each
-//! child workflow execution a Distributed Map state dispatched, is the UNQUALIFIED ARN
-//! of the state machine whose execution entered that `Map` state — the one value the
-//! children themselves read through `$$.StateMachine.Id` — so `ListMapRuns`'
-//! `mapRuns[].stateMachineArn`, `ListExecutions`' and `DescribeExecution`'s
-//! `stateMachineArn` and the children's own context object all carry it, and every API
-//! that takes a state machine ARN accepts what `ListMapRuns` named. The `Map` state's
-//! label is reported elsewhere: in `mapRunArn`, in the child executions' own ARNs and in
-//! the `label` member (`tests/all/map_run_child_state_machine.rs` is the suite for what
-//! the label addresses).
+//! The rule under test: the state machine ARN a report names for a MAP RUN is the state
+//! machine it EXECUTED — the `ItemProcessor` of the `Map` state the run came from, which the
+//! state machine's own ARN with that state's label after it addresses — so `ListMapRuns`'
+//! `mapRuns[].stateMachineArn` carries the label, and `DescribeStateMachine` on it describes
+//! that processor. The state machine ARN a report names for a CHILD WORKFLOW EXECUTION the
+//! run dispatched is the UNQUALIFIED ARN of the state machine whose execution entered the
+//! `Map` state — the one value the children themselves read through `$$.StateMachine.Id` — so
+//! `ListExecutions`' and `DescribeExecution`'s `stateMachineArn` and the children's own
+//! context object all carry that one, and the label is reported elsewhere: in `mapRunArn`, in
+//! the child executions' own ARNs and in the `label` member
+//! (`tests/all/map_run_child_state_machine.rs` is the suite for what the label addresses).
 //!
 //! The table below spans what the rule generalises over: whether the Map state declares
 //! a `Label`, which `ExecutionType` its processor runs children as, how many items it
@@ -46,6 +47,12 @@ fn processor(execution_type: Option<&str>) -> String {
         r#"{{"ProcessorConfig":{config},"StartAt":"P","States":{{"P":{{"Type":"Pass","Parameters":{{"{OBSERVED}.$":"$$.StateMachine.Id"}},"End":true}}}}}}"#
     )
 }
+
+/// The definition `DescribeStateMachine` reports for the processor every row below runs its
+/// items on: [`processor`]'s own state list, with the `ProcessorConfig` that says how the
+/// PARENT runs it dropped, and the insignificant whitespace between its tokens removed. One
+/// constant serves every row, because the rows differ only in that dropped member.
+const EXECUTED_DEFINITION: &str = r#"{"StartAt":"P","States":{"P":{"Type":"Pass","Parameters":{"machineId.$":"$$.StateMachine.Id"},"End":true}}}"#;
 
 /// A top-level Distributed Map state over `items` literal items, with the `Label` it
 /// declares (if any) and the `ExecutionType` its processor names (if any).
@@ -148,11 +155,12 @@ async fn children(emulator: &Emulator, case: &str, map_run_arn: &str) -> Vec<Val
     children
 }
 
-/// A Map Run names the state machine whose execution entered its `Map` state, and so do
-/// the child workflow executions it dispatched — through the listing, through the
-/// describe and through the `$$.StateMachine.Id` each child itself recorded.
+/// A Map Run names the state machine it executed — its `Map` state's processor, addressed by
+/// the labeled ARN — and the child workflow executions it dispatched name the state machine
+/// whose execution entered that state, through the listing, through the describe and through
+/// the `$$.StateMachine.Id` each child itself recorded.
 #[tokio::test]
-async fn a_map_run_and_its_children_name_the_state_machine_the_run_belongs_to() {
+async fn a_map_run_names_the_processor_it_executed_and_its_children_the_state_machine() {
     let emulator = Emulator::new();
     let rows = rows();
 
@@ -170,9 +178,9 @@ async fn a_map_run_and_its_children_name_the_state_machine_the_run_belongs_to() 
         let case = row.case;
         let listed = map_runs_once_settled(&emulator, case, execution, row.labels.len()).await;
 
-        // The ARN every Map Run of this execution names is the state machine's own,
-        // which is the ARN `CreateStateMachine` answered and the ARN its resource field
-        // is the state machine's name alone.
+        // The ARN every child workflow execution of this execution names is the state
+        // machine's own, which is the ARN `CreateStateMachine` answered and the ARN whose
+        // resource field is the state machine's name alone.
         let expected = format!("arn:aws:states:{REGION}:{ACCOUNT}:stateMachine:{name}");
         assert_eq!(
             machine, &expected,
@@ -181,19 +189,13 @@ async fn a_map_run_and_its_children_name_the_state_machine_the_run_belongs_to() 
         let mut labels: Vec<String> = Vec::new();
         for map_run in &listed {
             assert_eq!(
-                string(map_run, "stateMachineArn"),
-                expected,
-                "case {case:?}: a Map Run names the state machine whose execution \
-                 entered the Map state, got {map_run:?}"
-            );
-            assert_eq!(
                 string(map_run, "executionArn"),
                 *execution,
                 "case {case:?}: a Map Run names the execution that started it, got \
                  {map_run:?}"
             );
-            // The label the state machine ARN does NOT carry is carried by the Map Run's
-            // own ARN, after the state machine's name.
+            // The label the children's reports do NOT carry is carried by the Map Run's
+            // own ARN, after the state machine's name...
             let map_run_arn = string(map_run, "mapRunArn");
             let label = map_run_label(case, &map_run_arn);
             assert!(
@@ -203,6 +205,13 @@ async fn a_map_run_and_its_children_name_the_state_machine_the_run_belongs_to() 
                     )),
                 "case {case:?}: expected the label inside the Map Run ARN, got \
                  {map_run_arn:?}"
+            );
+            // ... and by the state machine the Map Run reports having EXECUTED, which is
+            // that processor.
+            assert_eq!(
+                string(map_run, "stateMachineArn"),
+                format!("{expected}/{label}"),
+                "case {case:?}: a Map Run names the processor it executed, got {map_run:?}"
             );
             if !labels.contains(&label) {
                 labels.push(label);
@@ -280,12 +289,13 @@ async fn a_map_run_and_its_children_name_the_state_machine_the_run_belongs_to() 
     }
 }
 
-/// The ARN a Map Run names is a state machine ARN the API accepts: the operations that
-/// take one answer for it exactly as they answer for the ARN `CreateStateMachine`
-/// returned, and the listing of the state machine's own executions holds the execution
-/// that started the Map Run and none of the children it dispatched.
+/// The ARN a Map Run names is the state machine's own ARN with its `Map` state's label
+/// after it: `DescribeStateMachine` on it describes the processor the run executed and
+/// reports that label, while the same ARN with the label removed describes the state
+/// machine itself, whose own listing holds the execution that started the Map Run and
+/// none of the children it dispatched.
 #[tokio::test]
-async fn the_arn_a_map_run_names_is_accepted_wherever_a_state_machine_arn_is() {
+async fn the_arn_a_map_run_names_addresses_the_processor_it_executed() {
     let emulator = Emulator::new();
     // Two definitions, so the rule is read off a declared label and a generated one.
     let cases = [
@@ -306,7 +316,16 @@ async fn the_arn_a_map_run_names_is_accepted_wherever_a_state_machine_arn_is() {
         let execution = start_execution(&emulator, &machine, "parent", "{}").await;
         let listed = map_runs_once_settled(&emulator, case, &execution, 1).await;
         let named = string(&listed[0], "stateMachineArn");
+        let label = map_run_label(case, &string(&listed[0], "mapRunArn"));
+        assert_eq!(
+            named,
+            format!("{machine}/{label}"),
+            "case {case:?}: expected the state machine's ARN carrying the Map state's \
+             label, got {named:?}"
+        );
 
+        // What that ARN addresses is the `ItemProcessor` the Map Run ran its items on:
+        // the processor's own definition and the label the ARN carried.
         let described = emulator
             .ok("DescribeStateMachine", &json!({ "stateMachineArn": &named }))
             .await;
@@ -320,17 +339,39 @@ async fn the_arn_a_map_run_names_is_accepted_wherever_a_state_machine_arn_is() {
             (
                 Some(named.as_str()),
                 Some(*name),
+                Some(EXECUTED_DEFINITION),
+                Some(label.as_str()),
+            ),
+            "case {case:?}: the ARN a Map Run names describes the processor it executed, \
+             got {described:?}"
+        );
+
+        // The same ARN with the label removed is the state machine itself, as the create
+        // answered it.
+        let described = emulator
+            .ok("DescribeStateMachine", &json!({ "stateMachineArn": &machine }))
+            .await;
+        assert_eq!(
+            (
+                described.get("stateMachineArn").and_then(Value::as_str),
+                described.get("name").and_then(Value::as_str),
+                described.get("definition").and_then(Value::as_str),
+                described.get("label").and_then(Value::as_str),
+            ),
+            (
+                Some(machine.as_str()),
+                Some(*name),
                 Some(definition.as_str()),
                 None,
             ),
-            "case {case:?}: the ARN a Map Run names describes the state machine itself, \
-             got {described:?}"
+            "case {case:?}: the unqualified ARN describes the state machine itself, got \
+             {described:?}"
         );
 
         // "A child is indexed under its Map Run and not under its state machine": the
         // state machine's own listing holds the execution that started the Map Run.
         let executions = emulator
-            .ok("ListExecutions", &json!({ "stateMachineArn": &named }))
+            .ok("ListExecutions", &json!({ "stateMachineArn": &machine }))
             .await;
         let arns: Vec<String> = executions
             .get("executions")
@@ -352,12 +393,12 @@ async fn the_arn_a_map_run_names_is_accepted_wherever_a_state_machine_arn_is() {
         let started = emulator
             .ok(
                 "StartExecution",
-                &json!({ "stateMachineArn": &named, "name": "fed-back" }),
+                &json!({ "stateMachineArn": &machine, "name": "fed-back" }),
             )
             .await;
         assert!(
             string(&started, "executionArn").ends_with(":fed-back"),
-            "case {case:?}: the ARN a Map Run names starts an execution, got {started:?}"
+            "case {case:?}: the state machine's own ARN starts an execution, got {started:?}"
         );
     }
 }

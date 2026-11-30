@@ -55,7 +55,8 @@
 //!   `CREATE_FAILED` state carrying the reason, with no CloudFormation stack and none of
 //!   the template's resources created: a declared resource the account could not create
 //!   ([`crate::state::unusable_config_rule`], [`crate::state::unusable_remediation`]), a
-//!   declared rule whose name leaves no room for the suffix Config gives a pack's rule
+//!   declared rule whose name leaves no room beside the suffix Config gives a pack's rule
+//!   under the published bound on a Config rule's name
 //!   ([`crate::state::unnameable_conformance_pack_rule`]), or more Config rules than this
 //!   Region's quota has room for.
 //!

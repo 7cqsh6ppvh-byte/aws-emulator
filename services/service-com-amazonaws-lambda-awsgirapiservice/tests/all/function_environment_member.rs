@@ -3,13 +3,11 @@
 //! The `Environment` a function CARRIES, as every read of its configuration reports it,
 //! end to end over HTTP.
 //!
-//! RULE: `FunctionConfiguration$Environment` reports "the function's environment variables",
-//! which a function HAS exactly when a call CONFIGURED one: the member is part of every
-//! answer about such a function, carrying `Variables` as the map it holds — empty where it
-//! holds no variable, since an empty map is a value of that map rather than its absence — and
-//! part of no answer about a function no call ever stated the member for. An explicitly
-//! configured empty environment and no environment at all are therefore different
-//! configurations, which every read tells apart.
+//! RULE: `FunctionConfiguration$Environment` reports "the function's environment variables":
+//! the member carries the variables the function HOLDS, so it is part of every answer about a
+//! function holding at least one of them and part of no answer about a function holding none —
+//! whether because no call ever stated the member, or because a call stated it with no
+//! variable in it, which leaves the function with nothing to report.
 //!
 //! The rows differ along what the rule generalises over: how the create states the member
 //! (absent, present with no member of its own, present with an empty map, present with
@@ -166,21 +164,17 @@ async fn reported(
 #[tokio::test]
 async fn the_environment_a_function_carries_is_reported_and_an_absent_one_is_not() {
     // Each row: how the create states the member, and what every read must report for it —
-    // `None` meaning the member is part of no answer. A create that STATES the member leaves
-    // the function configured with an environment, which is reported with the variables it
-    // holds; only a create that stated none leaves the function with no environment to
-    // report.
+    // `None` meaning the member is part of no answer. The member reports the variables the
+    // function holds, so a create naming variables is answered with them and one that names
+    // none — whether by stating no member, an empty object or an empty map — is answered with
+    // no member at all.
     let rows: [(&str, Option<Value>, Option<Value>); 4] = [
         ("no Environment member at all", None, None),
-        (
-            "an Environment stating no variables",
-            Some(json!({})),
-            Some(json!({ VARIABLES: {} })),
-        ),
+        ("an Environment stating no variables", Some(json!({})), None),
         (
             "an Environment stating an empty set of variables",
             Some(json!({ VARIABLES: {} })),
-            Some(json!({ VARIABLES: {} })),
+            None,
         ),
         (
             "an Environment stating variables",
@@ -223,10 +217,10 @@ async fn the_environment_a_function_carries_is_reported_and_an_absent_one_is_not
 
 #[tokio::test]
 async fn an_update_moves_the_environment_between_the_sets_of_variables_it_holds() {
-    // The member reports the environment the function holds NOW: an update that states the
-    // member replaces the variables with the ones it names — leaving the function configured
-    // with an environment of none where it names none — and one that leaves the member out
-    // changes nothing about it.
+    // The member reports the variables the function holds NOW: an update that states the
+    // member replaces them with the ones it names — leaving the function with none, and so
+    // nothing to report, where it names none — and one that leaves the member out changes
+    // nothing about them.
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let name = "environment-updated";
@@ -241,7 +235,7 @@ async fn an_update_moves_the_environment_between_the_sets_of_variables_it_holds(
         (
             "an update stating an environment with no variables",
             json!({ ENVIRONMENT: { VARIABLES: {} } }),
-            Some(json!({ VARIABLES: {} })),
+            None,
         ),
         (
             "an update stating variables",
@@ -256,7 +250,7 @@ async fn an_update_moves_the_environment_between_the_sets_of_variables_it_holds(
         (
             "an update emptying the variables again",
             json!({ ENVIRONMENT: { VARIABLES: {} } }),
-            Some(json!({ VARIABLES: {} })),
+            None,
         ),
         (
             "an update naming variables after the set was emptied",

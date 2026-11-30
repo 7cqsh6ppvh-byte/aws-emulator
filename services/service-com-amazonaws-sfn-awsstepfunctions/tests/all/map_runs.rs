@@ -348,9 +348,9 @@ async fn list_map_runs_reports_the_map_runs_the_execution_started() {
                 );
                 assert_eq!(
                     &string(map_run, "stateMachineArn"),
-                    machine,
-                    "case {case:?}: a Map Run names the state machine whose execution \
-                     entered the Map state — the label stays in its own ARN — got \
+                    &format!("{machine}/{label}"),
+                    "case {case:?}: a Map Run names the state machine it EXECUTED — its \
+                     Map state's processor, which the labeled ARN addresses — got \
                      {map_run:?}"
                 );
                 assert!(

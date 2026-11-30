@@ -175,21 +175,25 @@ fn rows() -> Vec<Row> {
             accepted: false,
         },
         Row {
-            // Another partition: the ARN text is echoed whole, partition included.
+            // Another partition: the ARN text is echoed whole, partition included. The
+            // account is the caller's, because a target of ANOTHER account is refused for
+            // the access it asks for before its configuration is read at all
+            // (`tests/all/cross_account_target_role.rs` is the suite for that rule).
             case: "two Regions of another partition",
-            cluster: "arn:aws-cn:ecs:cn-north-1:111122223333:cluster/orders".to_string(),
-            task_definition: "arn:aws-cn:ecs:cn-northwest-1:111122223333:task-definition/orders:9"
-                .to_string(),
+            cluster: format!("arn:aws-cn:ecs:cn-north-1:{account}:cluster/orders"),
+            task_definition: format!(
+                "arn:aws-cn:ecs:cn-northwest-1:{account}:task-definition/orders:9"
+            ),
             accepted: false,
         },
         Row {
-            // An account this caller has nothing in is refused for the account it
-            // names, but only once its own configuration is installable: the pair of
-            // Regions is judged first, so these ARNs are the ones echoed.
-            case: "a pair in an account that is not the caller's",
-            cluster: "arn:aws:ecs:us-east-2:444455556666:cluster/orders".to_string(),
-            task_definition: "arn:aws:ecs:sa-east-1:444455556666:task-definition/orders:42"
-                .to_string(),
+            // A Region pair in which neither ARN names the signing Region, written with
+            // names and a revision of their own.
+            case: "a pair of Regions written with other names",
+            cluster: format!("arn:aws:ecs:us-east-2:{account}:cluster/orders"),
+            task_definition: format!(
+                "arn:aws:ecs:sa-east-1:{account}:task-definition/orders:42"
+            ),
             accepted: false,
         },
         Row {

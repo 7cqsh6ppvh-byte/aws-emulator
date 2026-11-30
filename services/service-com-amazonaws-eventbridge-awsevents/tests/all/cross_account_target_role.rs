@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `RoleArn` a target naming a resource of ANOTHER account has to carry, driven
-//! over the wire (`awsJson1_1`, `POST /` with `X-Amz-Target: AWSEvents.<Operation>`)
-//! through the real `MultiServiceRouter`, so routing, deserialization, the
-//! modelled-constraint validator, the handler and serialization are all exercised.
+//! WHICH destinations of another account a rule may be wired to, driven over the wire
+//! (`awsJson1_1`, `POST /` with `X-Amz-Target: AWSEvents.<Operation>`) through the real
+//! `MultiServiceRouter`, so routing, deserialization, the modelled-constraint validator,
+//! the handler and serialization are all exercised.
 //!
-//! EventBridge invokes the resources of the account the rule lives in under the
-//! permissions that account gave it, so a target outside that account is reached
-//! only by assuming "the IAM role to be used for this target when the rule is
-//! triggered" (`Target$RoleArn`): "you must specify a `RoleArn` with proper
-//! permissions in the `Target` structure" (`Target`). `RoleArn` is optional in the
-//! model, so a cross-account target carrying none is an INCOMPLETE request — HTTP
-//! 400 `ValidationException`, whose sentence names the target's own ARN as the
-//! request gave it — and the same target naming a role is installed.
+//! The rule under test: the ONE destination of another account a rule reaches is that
+//! account's EVENT BUS — "if another Amazon Web Services account is in the same region and
+//! has granted you permission (using `PutPermission`), you can send events to that account:
+//! set that account's event bus as a target of the rules in your account" (`PutTargets`) — so
+//! a target naming any OTHER resource of another account is refused HTTP 400
+//! `AccessDeniedException`, whose sentence names the target's own ARN as the request gave it
+//! and the reason it was denied, whatever role the target hands over. A target of THIS
+//! account is judged only by its class, as is a cross-account bus target: the classes
+//! EventBridge delivers to by making an API call need "the IAM role to be used for this
+//! target when the rule is triggered" (`Target$RoleArn`) and are refused
+//! `ValidationException` when the entry names none.
 //!
 //! The rows differ along the SERVICE and resource type the ARN names (a function, a
 //! queue, a topic, a log group, a delivery stream, an ECS cluster, an event bus, a
@@ -113,6 +116,16 @@ fn role_required(arn: &str) -> String {
     format!("RoleArn is required for target {arn}.")
 }
 
+/// What the service states for a target naming a resource of another account that is not
+/// that account's event bus: the fixed text, the target's ARN as the request gave it, and
+/// the reason the access was denied.
+fn access_denied(arn: &str) -> String {
+    format!(
+        "Access to the resource {arn} is denied. Reason: Adding cross-account target is not \
+         permitted."
+    )
+}
+
 /// A rule on the default bus carrying [`PATTERN`], asserted to be created.
 async fn given_rule(router: &MultiServiceRouter, case: &str, name: &str) {
     let (status, body) = call(
@@ -137,28 +150,38 @@ async fn listed_targets(router: &MultiServiceRouter, case: &str, name: &str) -> 
     body["Targets"].as_array().cloned().unwrap_or_default()
 }
 
-/// One row: the target entry a `PutTargets` request carries, and whether the
-/// account its ARN names leaves the entry incomplete without a `RoleArn`.
+/// One row: the target entry a `PutTargets` request carries, and what the service
+/// answers for it.
 struct Row {
     case: &'static str,
     target: Value,
-    /// Whether this entry is refused for the role it does not name.
-    refused: bool,
+    expected: Expected,
+}
+
+/// What a target entry is answered with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Expected {
+    /// It is installed on the rule.
+    Installed,
+    /// 400 `AccessDeniedException`: a resource of another account that is not that
+    /// account's event bus.
+    Denied,
+    /// 400 `ValidationException`: a class EventBridge invokes AS a role, naming none.
+    RoleRequired,
 }
 
 fn rows() -> Vec<Row> {
     let account = account();
     vec![
         Row {
-            // The function of another account: EventBridge relies on a
-            // resource-based policy for a function of the rule's OWN account, which
-            // the other account's function has none of for this one.
+            // The function of another account: the account's own resources are that
+            // account's to invoke, so the target is denied whatever role it hands over.
             case: "a function of another account, naming no role",
             target: json!({
                 "Id": "t1",
                 "Arn": format!("arn:aws:lambda:{REGION}:{FOREIGN_ACCOUNT}:function:orders"),
             }),
-            refused: true,
+            expected: Expected::Denied,
         },
         Row {
             case: "a function of another account, naming a role",
@@ -167,7 +190,7 @@ fn rows() -> Vec<Row> {
                 "Arn": format!("arn:aws:lambda:{REGION}:{FOREIGN_ACCOUNT}:function:orders"),
                 "RoleArn": invoke_role(),
             }),
-            refused: false,
+            expected: Expected::Denied,
         },
         Row {
             case: "a queue of another account, naming no role",
@@ -175,7 +198,7 @@ fn rows() -> Vec<Row> {
                 "Id": "t3",
                 "Arn": format!("arn:aws:sqs:{REGION}:{FOREIGN_ACCOUNT}:orders"),
             }),
-            refused: true,
+            expected: Expected::Denied,
         },
         Row {
             case: "a queue of another account, naming a role",
@@ -184,7 +207,7 @@ fn rows() -> Vec<Row> {
                 "Arn": format!("arn:aws:sqs:{REGION}:{FOREIGN_ACCOUNT}:orders"),
                 "RoleArn": invoke_role(),
             }),
-            refused: false,
+            expected: Expected::Denied,
         },
         Row {
             // A second foreign account, and a Region that is not the request's: the
@@ -194,7 +217,7 @@ fn rows() -> Vec<Row> {
                 "Id": "t5",
                 "Arn": format!("arn:aws:sns:us-east-1:{OTHER_FOREIGN_ACCOUNT}:orders"),
             }),
-            refused: true,
+            expected: Expected::Denied,
         },
         Row {
             case: "a log group of another account, naming no role",
@@ -202,7 +225,7 @@ fn rows() -> Vec<Row> {
                 "Id": "t6",
                 "Arn": format!("arn:aws:logs:{REGION}:{FOREIGN_ACCOUNT}:log-group:/demo:*"),
             }),
-            refused: true,
+            expected: Expected::Denied,
         },
         Row {
             case: "a delivery stream of another account, naming no role",
@@ -212,7 +235,7 @@ fn rows() -> Vec<Row> {
                     "arn:aws:firehose:{REGION}:{FOREIGN_ACCOUNT}:deliverystream/orders"
                 ),
             }),
-            refused: true,
+            expected: Expected::Denied,
         },
         Row {
             // Another PARTITION, where the account is still another account.
@@ -223,11 +246,11 @@ fn rows() -> Vec<Row> {
                     "arn:aws-cn:lambda:cn-north-1:{OTHER_FOREIGN_ACCOUNT}:function:orders"
                 ),
             }),
-            refused: true,
+            expected: Expected::Denied,
         },
         Row {
-            // An ECS cluster of another account: its class needs a role in any
-            // account, and naming one is all that class asks for here.
+            // An ECS cluster of another account, with everything its own class asks for:
+            // the account is what it is refused for.
             case: "an ECS cluster of another account, naming a role",
             target: json!({
                 "Id": "t9",
@@ -239,18 +262,18 @@ fn rows() -> Vec<Row> {
                     ),
                 },
             }),
-            refused: false,
+            expected: Expected::Denied,
         },
         Row {
             // The destination `PutTargets` documents by name, which is reached as
-            // the role the target hands it exactly as the rest are.
+            // the role the target hands it exactly as a bus of this account is.
             case: "the event bus of another account, naming a role",
             target: json!({
                 "Id": "t10",
                 "Arn": format!("arn:aws:events:{REGION}:{FOREIGN_ACCOUNT}:event-bus/partner"),
                 "RoleArn": invoke_role(),
             }),
-            refused: false,
+            expected: Expected::Installed,
         },
         Row {
             case: "the event bus of another account, naming no role",
@@ -258,17 +281,17 @@ fn rows() -> Vec<Row> {
                 "Id": "t11",
                 "Arn": format!("arn:aws:events:{REGION}:{FOREIGN_ACCOUNT}:event-bus/partner"),
             }),
-            refused: true,
+            expected: Expected::RoleRequired,
         },
         Row {
-            // A function of THIS account needs no role: the requirement is about
-            // whose resource the target names.
+            // A function of THIS account needs no role: the denial is about whose
+            // resource the target names.
             case: "a function of this account, naming no role",
             target: json!({
                 "Id": "t12",
                 "Arn": format!("arn:aws:lambda:{REGION}:{account}:function:orders"),
             }),
-            refused: false,
+            expected: Expected::Installed,
         },
         Row {
             // Another REGION of this account is still a resource this account owns.
@@ -277,20 +300,30 @@ fn rows() -> Vec<Row> {
                 "Id": "t13",
                 "Arn": format!("arn:aws:sqs:us-west-2:{account}:orders"),
             }),
-            refused: false,
+            expected: Expected::Installed,
         },
         Row {
             // An ARN carrying no account at all is nobody's account to be outside
             // of.
             case: "an ARN carrying no account, naming no role",
             target: json!({ "Id": "t14", "Arn": "arn:aws:s3:::orders-archive" }),
-            refused: false,
+            expected: Expected::Installed,
+        },
+        Row {
+            // The class rule still holds INSIDE the account: a stream EventBridge
+            // delivers to by calling Kinesis is refused for the role it names none of.
+            case: "a data stream of this account, naming no role",
+            target: json!({
+                "Id": "t15",
+                "Arn": format!("arn:aws:kinesis:{REGION}:{account}:stream/telemetry"),
+            }),
+            expected: Expected::RoleRequired,
         },
     ]
 }
 
 #[tokio::test]
-async fn a_target_of_another_account_is_refused_unless_it_names_the_role_to_assume() {
+async fn a_target_of_another_account_is_denied_unless_it_is_that_accounts_event_bus() {
     let router = emulator();
 
     for (index, row) in rows().into_iter().enumerate() {
@@ -309,21 +342,24 @@ async fn a_target_of_another_account_is_refused_unless_it_names_the_role_to_assu
         .await;
 
         let stored = listed_targets(&router, case, &rule).await;
-        if row.refused {
+        if row.expected != Expected::Installed {
+            let (expected_code, expected_message) = match row.expected {
+                Expected::Denied => ("AccessDeniedException", access_denied(&arn)),
+                _ => ("ValidationException", role_required(&arn)),
+            };
             assert_eq!(
                 status, 400,
                 "case {case:?}: expected the request to be refused, got {status} {body}"
             );
             let code = error_code(&body);
             assert_eq!(
-                code, "ValidationException",
-                "case {case:?}: expected ValidationException, got {code:?} in {body}"
+                code, expected_code,
+                "case {case:?}: expected {expected_code}, got {code:?} in {body}"
             );
-            let expected = role_required(&arn);
             let actual = detail(&body);
             assert_eq!(
-                actual, expected,
-                "case {case:?}: expected {expected:?}, got {actual:?}"
+                actual, expected_message,
+                "case {case:?}: expected {expected_message:?}, got {actual:?}"
             );
             assert!(
                 stored.is_empty(),
@@ -367,9 +403,9 @@ async fn a_target_of_another_account_is_refused_unless_it_names_the_role_to_assu
 }
 
 #[tokio::test]
-async fn one_cross_account_entry_naming_no_role_refuses_the_whole_request() {
+async fn one_cross_account_entry_refuses_the_whole_request() {
     let router = emulator();
-    let case = "a batch whose second entry names another account's function and no role";
+    let case = "a batch whose second entry names another account's function";
     let rule = "cross-account-role-batch";
     given_rule(&router, case, rule).await;
     let account = account();
@@ -394,10 +430,10 @@ async fn one_cross_account_entry_naming_no_role_refuses_the_whole_request() {
     );
     let code = error_code(&body);
     assert_eq!(
-        code, "ValidationException",
-        "case {case:?}: expected ValidationException, got {code:?} in {body}"
+        code, "AccessDeniedException",
+        "case {case:?}: expected AccessDeniedException, got {code:?} in {body}"
     );
-    let expected = role_required(&foreign);
+    let expected = access_denied(&foreign);
     let actual = detail(&body);
     assert_eq!(
         actual, expected,
@@ -409,8 +445,8 @@ async fn one_cross_account_entry_naming_no_role_refuses_the_whole_request() {
         "case {case:?}: a refused request installs no target, got {stored:?}"
     );
 
-    // The same batch with the role on the cross-account entry is installed whole,
-    // in the order the request carried.
+    // The same batch whose second entry names a function of THIS account is installed
+    // whole, in the order the request carried.
     let (status, body) = call(
         &router,
         "PutTargets",
@@ -420,7 +456,7 @@ async fn one_cross_account_entry_naming_no_role_refuses_the_whole_request() {
                 { "Id": "own", "Arn": format!("arn:aws:sqs:{REGION}:{account}:orders") },
                 {
                     "Id": "foreign",
-                    "Arn": format!("arn:aws:lambda:{REGION}:{FOREIGN_ACCOUNT}:function:orders"),
+                    "Arn": format!("arn:aws:lambda:{REGION}:{account}:function:orders"),
                     "RoleArn": invoke_role(),
                 },
             ],

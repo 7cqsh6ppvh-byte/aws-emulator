@@ -154,7 +154,24 @@ macro_rules! profiler_write_member {
     ($s:ident, $m:expr, $v:expr, string) => { $s.write_string($m, $v.as_str())?; };
     ($s:ident, $m:expr, $v:expr, integer) => { $s.write_integer($m, *$v)?; };
     ($s:ident, $m:expr, $v:expr, double) => { $s.write_double($m, *$v)?; };
-    ($s:ident, $m:expr, $v:expr, date_time) => { $s.write_timestamp($m, $v)?; };
+    ($s:ident, $m:expr, $v:expr, date_time) => {
+        // This service answers every date-time at MILLISECOND precision — three
+        // fractional-second digits, whatever the instant holds, which is the form each
+        // member's own doc states ("Specify using the ISO 8601 format. For example,
+        // 2020-06-01T13:15:02.001Z"). The codec's own rendering is the canonical one,
+        // carrying exactly the digits the instant has, so an instant whose milliseconds
+        // end in a zero would go out a digit short. Rendered through the shared renderer
+        // (`service_common::date_time_json::date_time_text_with`), so every service that
+        // answers that form renders one instant alike; an instant with no date-time
+        // rendering at all keeps the codec's own write rather than a made-up string.
+        match ::service_common::date_time_json::date_time_text_with(
+            $v,
+            ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+        ) {
+            ::std::option::Option::Some(__text) => $s.write_string($m, __text.as_str())?,
+            ::std::option::Option::None => $s.write_timestamp($m, $v)?,
+        }
+    };
     ($s:ident, $m:expr, $v:expr, list_of_string) => {
         $s.write_list($m, &|__sl| {
             for __it in $v.iter() {

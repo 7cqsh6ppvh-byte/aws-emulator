@@ -8,11 +8,12 @@
 //! generates for it — and a state machine ARN qualified with that label after a `/`
 //! addresses it. So
 //!
-//! 1. the label a Map Run's own `mapRunArn` carries identifies the Map state, while the
-//!    state machine every report names for that Map Run and for the child workflow
-//!    executions it started is the UNQUALIFIED state machine whose execution entered the
-//!    state (`ListMapRuns`, `ListExecutions`, `DescribeExecution` — the rule those
-//!    reports are tested against is `tests/all/map_run_executed_state_machine.rs`);
+//! 1. the label a Map Run's own `mapRunArn` carries identifies the Map state, and the
+//!    state machine the Map Run reports as the one it EXECUTED is that labeled ARN, while
+//!    every report about the child workflow executions it started names the UNQUALIFIED
+//!    state machine whose execution entered the state (`ListExecutions`,
+//!    `DescribeExecution` — the rule those reports are tested against is
+//!    `tests/all/map_run_executed_state_machine.rs`);
 //! 2. `DescribeStateMachine` on that labeled ARN reports the child state machine: the
 //!    `ItemProcessor`'s OWN definition (the `ProcessorConfig` that says how the parent
 //!    runs it is not part of it), the `type` its `ExecutionType` runs child workflow
@@ -277,8 +278,8 @@ async fn a_map_run_reports_the_label_of_the_child_state_machine_it_executed() {
              {listed:?}"
         );
 
-        // Rule 1: one label per Map Run, carried by its own ARN — and never by the
-        // state machine ARN it reports, which is the state machine itself.
+        // Rule 1: one label per Map Run, carried by its own ARN — and by the state
+        // machine ARN it reports, which is the processor it EXECUTED.
         let mut labels: Vec<String> = Vec::new();
         for map_run in &listed {
             let map_run_arn = string(map_run, "mapRunArn");
@@ -296,9 +297,10 @@ async fn a_map_run_reports_the_label_of_the_child_state_machine_it_executed() {
             );
             assert_eq!(
                 &string(map_run, "stateMachineArn"),
-                machine,
-                "case {case:?}: a Map Run names the state machine whose execution \
-                 entered the Map state, got {map_run:?}"
+                &format!("{machine}/{label}"),
+                "case {case:?}: a Map Run names the state machine it executed, which is \
+                 the state machine's ARN with its Map state's label after it, got \
+                 {map_run:?}"
             );
             if !labels.contains(&label) {
                 labels.push(label);
@@ -354,10 +356,12 @@ async fn a_map_run_reports_the_label_of_the_child_state_machine_it_executed() {
         }
 
         // Rule 1, the other half: every child workflow execution the first Map Run
-        // started names the same state machine that Map Run does, through both reads.
+        // started names the state machine whose execution entered the `Map` state —
+        // the unqualified ARN, which is NOT the labeled one the Map Run reports —
+        // through both reads.
         let first = &listed[0];
         let map_run_arn = string(first, "mapRunArn");
-        let executed = string(first, "stateMachineArn");
+        let executed = machine.clone();
         let children = emulator
             .ok("ListExecutions", &json!({ "mapRunArn": &map_run_arn }))
             .await;

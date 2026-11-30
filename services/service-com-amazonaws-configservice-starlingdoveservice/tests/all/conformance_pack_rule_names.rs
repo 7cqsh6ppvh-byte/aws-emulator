@@ -2,17 +2,16 @@
 
 //! The names Config gives the Config rules a conformance pack deploys.
 //!
-//! The rule pinned here: a rule name CONFIG ITSELF generates stays within the tightest
-//! published bound on a member that names a Config rule — the 64 characters
-//! `StringWithCharLimit64` allows, which `GetComplianceDetailsByConfigRule`,
-//! `DeleteEvaluationResults` and every member that names a rule a conformance pack
-//! deployed (`ConformancePackConfigRuleNames`) take the name as — so a rule a conformance
-//! pack deployed is always readable through the compliance paths of the same API that
-//! generated its name. The generated name is the declared name suffixed WHOLE with the
-//! pack's own id, which is what keeps two packs declaring one rule name from deploying
-//! over each other; a declared name that leaves no room for that suffix is a rule the
-//! deployment cannot create, so the pack's deployment fails rather than deploying a rule
-//! under a name its template never declared.
+//! The rule pinned here: a rule name CONFIG ITSELF generates stays within the published
+//! bound on the name of a Config rule — the 128 characters `ConfigRuleName` allows
+//! (`smithy_query(query="shape", shape="ConfigRuleName")`) — so a rule a conformance pack
+//! deployed is a rule of this account like any other. The generated name is the declared
+//! name suffixed WHOLE with the pack's own id, which is what keeps two packs declaring one
+//! rule name from deploying over each other; a declared name that leaves no room for that
+//! suffix is a rule the deployment cannot create, so the pack's deployment fails rather than
+//! deploying a rule under a name its template never declared. A generated name inside the
+//! TIGHTER bound the compliance reads take a rule name as (`StringWithCharLimit64`) is
+//! addressable through them too, which the rows that stay inside it assert.
 //!
 //! Every case drives the emulator the way a client does — an `awsJson1_1` `POST /`
 //! through the same `MultiServiceRouter` the production router builds, using the
@@ -36,6 +35,11 @@ const CONFIG_RULE_TYPE: &str = "AWS::Config::ConfigRule";
 /// A Config managed rule identifier a declared rule's `Source` names; the process check
 /// is the managed rule whose evaluations are delivered from outside Config.
 const PROCESS_CHECK: &str = "AWS_CONFIG_PROCESS_CHECK";
+
+/// The most characters a rule name the COMPLIANCE reads can address may carry:
+/// `GetComplianceDetailsByConfigRule$ConfigRuleName` takes it as a
+/// `StringWithCharLimit64` (`smithy_query(query="shape", shape="StringWithCharLimit64")`).
+const COMPLIANCE_READ_NAME_MAX: usize = 64;
 
 /// A conformance pack template declaring one Config rule named `rule_name`.
 fn rule_template(rule_name: &str) -> String {
@@ -81,10 +85,10 @@ async fn pack_status(case: &str, emulator: &Emulator, name: &str) -> (String, Va
 }
 
 #[tokio::test]
-async fn a_pack_deployed_rule_name_is_one_the_compliance_reads_accept() {
+async fn a_pack_deployed_rule_name_is_the_declared_name_and_the_packs_own_id() {
     // (case, the pack's name, the rule name the template declares). The rows differ
     // along the length of the declared name — including the longest that still fits
-    // whole beside the generated suffix, one past it, and one far past the 64-character
+    // whole beside the generated suffix, one past it, and one far past the published
     // ceiling — and along the pack name's own length.
     let cases: [(&str, &str, String); 7] = [
         ("a short declared name", "pack", "versioning".to_string()),
@@ -104,14 +108,14 @@ async fn a_pack_deployed_rule_name_is_one_the_compliance_reads_accept() {
             "e".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH - 25),
         ),
         (
-            "a declared name at the 64-character ceiling itself",
+            "a declared name at the published ceiling itself",
             "pack",
             "f".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH),
         ),
         (
-            "a declared name at the 128 a ConfigRuleName allows",
+            "a declared name far past the ceiling",
             "pack",
-            "g".repeat(128),
+            "g".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH * 2),
         ),
         (
             "a long pack name, which the rule name does not carry",
@@ -172,8 +176,7 @@ async fn a_pack_deployed_rule_name_is_one_the_compliance_reads_accept() {
             panic!("case {case:?}: expected exactly the pack's one rule, got {names:?}");
         };
 
-        // The generated name is readable through the member with the tightest bound on
-        // a rule name...
+        // The generated name is one a Config rule of this account may carry...
         assert!(
             deployed.chars().count() <= GENERATED_CONFIG_RULE_NAME_MAX_LENGTH,
             "case {case:?}: expected a name of at most \
@@ -188,9 +191,12 @@ async fn a_pack_deployed_rule_name_is_one_the_compliance_reads_accept() {
              {deployed:?}"
         );
 
-        // The compliance read that takes the name ACCEPTS it: that is the property the
-        // ceiling exists for, and it is served rather than refused on a length
-        // constraint.
+        // A name inside the bound the compliance read takes a rule name as is addressable
+        // through it: that read's own member is a `StringWithCharLimit64`, so it bounds
+        // what the READ can address rather than what the deployment created.
+        if deployed.chars().count() > COMPLIANCE_READ_NAME_MAX {
+            continue;
+        }
         let details = emulator
             .ok(
                 "GetComplianceDetailsByConfigRule",
