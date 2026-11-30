@@ -500,7 +500,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 store
                     .functions
                     .get(&reference.name)
-                    .map(|record| record.config.environment.clone())
+                    .map(|record| record.config.environment.clone().unwrap_or_default())
             };
             let Some(stored_variables) = stored else {
                 return Err(not_found(&region, &reference.name));
@@ -891,9 +891,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(environment) = environment {
             // An update that STATES the member replaces the variables the function holds
-            // with the ones it names, so one that names none leaves the function holding
-            // none — the environment is cleared rather than kept as an empty one.
-            config.environment = environment;
+            // with the ones it names, and leaves the function CONFIGURED with an environment
+            // whichever they are: one naming no variable empties the set rather than
+            // unconfiguring the member, so that function holds an environment of no
+            // variables and every read reports it as such.
+            config.environment = Some(environment);
         }
         if let Some(layers) = layers {
             config.layers = layers;

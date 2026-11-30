@@ -957,20 +957,23 @@ impl FunctionRecord {
                     .unwrap_or_else(|| version.to_string()),
             ),
             // `FunctionConfiguration$Environment` reports "the function's environment
-            // variables", so it is reported exactly while the configuration HOLDS one: a
-            // configuration with no variable in it has no environment to report, whether
-            // the create named the member or an update emptied it, and the member is part
-            // of no answer about it.
-            environment: (!config.environment.is_empty()).then(|| EnvironmentResponse {
-                variables: Some(
-                    config
-                        .environment
-                        .iter()
-                        .map(|(name, value)| (name.clone(), value.clone()))
-                        .collect(),
-                ),
-                error: None,
-            }),
+            // variables", which a function HAS exactly when a call configured one: the member
+            // is part of every answer about such a function, carrying the variables it holds —
+            // an empty map for one configured with no variable — and part of no answer about a
+            // function no call ever stated the member for. An explicitly configured empty
+            // environment and no environment at all are therefore told apart by every read.
+            environment: config
+                .environment
+                .as_ref()
+                .map(|variables| EnvironmentResponse {
+                    variables: Some(
+                        variables
+                            .iter()
+                            .map(|(name, value)| (name.clone(), value.clone()))
+                            .collect(),
+                    ),
+                    error: None,
+                }),
             kms_key_arn: config.kms_key_arn.clone(),
             tracing_config: Some(TracingConfigResponse {
                 mode: Some(config.tracing_mode.clone()),

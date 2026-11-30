@@ -708,10 +708,14 @@ fn model(
     }
     if let Some(environment) = configuration.environment.as_ref() {
         // The property is reported for the environment the FUNCTION CARRIES, which is what
-        // `GetFunction` answers the member as: AWS Lambda reports the member exactly while
-        // the function holds at least one variable, so the model carries the property for
-        // such a function and no property at all for one holding none — this projection
-        // takes the owning service's own answer rather than deciding it.
+        // `GetFunction` answers the member as: AWS Lambda reports the member for a function
+        // an environment was CONFIGURED for — carrying the variables it holds, of which there
+        // may be none — and reports no member at all for a function no call configured one
+        // for. The model carries the property exactly where that answer carries the member,
+        // so a function configured with an empty environment is told apart from one with no
+        // environment, and this projection takes the owning service's own answer rather than
+        // deciding it. `Variables` is part of the property whenever the property is: the
+        // member is the map the function holds, empty where it holds no variable.
         model.insert(
             ENVIRONMENT.to_string(),
             Value::Object(Map::from_iter([(
@@ -1093,6 +1097,10 @@ fn members<'a>(
 }
 
 /// The function's environment, as `CreateFunction$Environment` carries it.
+///
+/// A model stating the `Variables` member carries it to the owning service as stated, EMPTY
+/// included: an environment of no variables is a configured environment, so the call that
+/// applies it has to state the map rather than leave the member out of the request.
 fn environment_of(value: &Value) -> Result<::aws_sdk_lambda::types::Environment, Refusal> {
     let members = members(ENVIRONMENT, value, &[ENVIRONMENT_VARIABLES])?;
     let mut environment = ::aws_sdk_lambda::types::Environment::builder();
@@ -1102,9 +1110,11 @@ fn environment_of(value: &Value) -> Result<::aws_sdk_lambda::types::Environment,
                 "{ENVIRONMENT_VARIABLES} of {ENVIRONMENT} must be an object of variables"
             )));
         };
+        let mut named: HashMap<String, String> = HashMap::new();
         for (name, value) in variables {
-            environment = environment.variables(name, text(name, value)?);
+            named.insert(name.clone(), text(name, value)?);
         }
+        environment = environment.set_variables(Some(named));
     }
     Ok(environment.build())
 }

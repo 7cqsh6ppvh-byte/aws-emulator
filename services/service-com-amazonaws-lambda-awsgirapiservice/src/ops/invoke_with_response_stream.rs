@@ -471,7 +471,7 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
             handler: resolved_config.handler.clone(),
             code_revision: record
                 .serving_revision_of(&executed_version, &resolved_config.revision_id),
-            variables: resolved_config.environment.clone(),
+            variables: resolved_config.environment.clone().unwrap_or_default(),
             memory_size: resolved_config.memory_size,
             ephemeral_storage_mb: resolved_config.ephemeral_storage_mb,
             timeout: resolved_config.timeout,

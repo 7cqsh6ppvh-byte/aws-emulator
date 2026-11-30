@@ -2,32 +2,32 @@
 
 //! The property a resource CARRIES, as Cloud Control API reports it: exactly what the
 //! OWNING service reports, with no empty value invented for a property the resource holds
-//! none of.
+//! none of — and no property dropped because the structure it carries is empty.
 //!
 //! RULE: a resource model carries the properties the resource itself carries, read off the
-//! owning service's own answer — so a property that service reports no value for is absent
-//! from the model rather than reported as an empty structure, and the two reads agree on
-//! that property in every state. A client that reads the model back to decide what to
-//! change (a drift read, a patch built from the reported model) is then reading the owning
-//! service's facts rather than this service's rendering of them.
+//! owning service's own answer — so a structure-valued property the resource has CONFIGURED
+//! is in the model with the value it holds, the empty collection inside it included, while a
+//! property no call ever configured is absent from the model rather than reported as an empty
+//! structure. A client that reads the model back to decide what to change (a drift read, a
+//! patch built from the reported model) can then tell a configured-but-empty property from an
+//! unconfigured one, instead of computing a spurious difference for it on every refresh.
 //!
 //! `AWS::Lambda::Function` is the type driven here, over the property whose value is itself a
 //! structure of one map (`Environment`, whose `Variables` is "environment variables that are
 //! accessible from function code during execution"). AWS Lambda reports
-//! `FunctionConfiguration$Environment` exactly while the function HOLDS at least one
-//! variable — a create or an update stating an environment with no variables leaves it
-//! holding none — so the model reports the property for a function carrying variables and no
-//! such property for one carrying none, however the create stated it. The fact is the OWNING
-//! service's — `GetFunction` is what answers the member — so each row asserts AWS Lambda's
-//! own read beside the Cloud Control model, and the rows are created through BOTH write paths
-//! (this service's `CreateResource` and AWS Lambda's own `CreateFunction`), because the model
-//! is the function's own however it was created.
+//! `FunctionConfiguration$Environment` for a function an environment was configured for,
+//! carrying the variables it holds — of which there may be none — and reports no such member
+//! for a function no call stated the property for. The fact is the OWNING service's —
+//! `GetFunction` is what answers the member — so each row asserts AWS Lambda's own read beside
+//! the Cloud Control model, and the rows are created through BOTH write paths (this service's
+//! `CreateResource` and AWS Lambda's own `CreateFunction`), because the model is the
+//! function's own however it was created.
 //!
 //! The rows differ along what the rule generalises over: how the create states the property
 //! (absent, present but carrying no member, present carrying an empty map, present carrying
-//! variables) and which API performed the create. One further row drives the property from
-//! absent to filled and back through the owning service's own update, because what the model
-//! reports has to follow a CHANGE rather than only a create.
+//! variables) and which API performed the create. One further row drives the property through
+//! the owning service's own update, because what the model reports has to follow a CHANGE
+//! rather than only a create.
 //!
 //! The harness is [`crate::emulator`]'s, which mounts this service and AWS Lambda on ONE
 //! engine — the shape `core/router/src/lib.rs` mounts them in — so the model is built from
@@ -147,16 +147,21 @@ async fn created_and_read(emulator: &Emulator, wrote: Wrote, model: &Value) -> V
 #[tokio::test]
 async fn a_property_the_owning_service_reports_is_in_the_model_and_one_it_omits_is_not() {
     // Each row: how the create states `Environment`, and what both reads must then report
-    // for it — `None` meaning the property is part of no model and no API answer. An
-    // environment stating no variable leaves the function holding none, which is the same
-    // function as one created with no environment at all.
+    // for it — `None` meaning the property is part of no model and no API answer. A create
+    // that STATES the property leaves the function configured with an environment, reported
+    // with the variables it holds; only a create that stated none leaves the function with no
+    // environment to report.
     let rows: [(&str, Option<Value>, Option<Value>); 4] = [
         ("no Environment property at all", None, None),
-        ("an Environment carrying no member", Some(json!({})), None),
+        (
+            "an Environment carrying no member",
+            Some(json!({})),
+            Some(json!({ VARIABLES: {} })),
+        ),
         (
             "an Environment carrying an empty Variables map",
             Some(json!({ VARIABLES: {} })),
-            None,
+            Some(json!({ VARIABLES: {} })),
         ),
         (
             "an Environment carrying variables",
@@ -226,8 +231,8 @@ async fn await_active(emulator: &Emulator, name: &str) {
 async fn the_model_follows_every_change_of_the_property() {
     // The property is driven through each of its states by the owning service's own update,
     // so what the model reports is what the function carries NOW rather than what its create
-    // stated: nothing, nothing again (an environment stating no variable holds none),
-    // variables, and nothing once the update empties them.
+    // stated: no environment at all, then one configured with no variable, then one carrying
+    // variables, then an emptied one again.
     let emulator = Emulator::with_lambda();
     let name = "environment-changes-fn";
     let properties = created_and_read(
@@ -247,7 +252,7 @@ async fn the_model_follows_every_change_of_the_property() {
         (
             "an update stating an environment with no variables",
             json!({ VARIABLES: {} }),
-            None,
+            Some(json!({ VARIABLES: {} })),
         ),
         (
             "an update stating variables",
@@ -257,7 +262,7 @@ async fn the_model_follows_every_change_of_the_property() {
         (
             "an update emptying them again",
             json!({ VARIABLES: {} }),
-            None,
+            Some(json!({ VARIABLES: {} })),
         ),
     ] {
         await_active(&emulator, name).await;
@@ -277,4 +282,65 @@ async fn the_model_follows_every_change_of_the_property() {
             properties.get(ENVIRONMENT)
         );
     }
+}
+
+#[tokio::test]
+async fn a_configured_empty_property_and_an_unconfigured_one_are_different_models() {
+    // Two functions created the same way but for the property: one states it carrying no
+    // variable, the other states it not at all. A client that reads a model back to decide
+    // what to change keys on which properties are THERE, so the two models have to differ in
+    // exactly that property and in nothing else about it.
+    let emulator = Emulator::with_lambda();
+    let configured = created_and_read(
+        &emulator,
+        Wrote::CloudControl,
+        &model("configured-empty-fn", Some(json!({ VARIABLES: {} }))),
+    )
+    .await;
+    let unconfigured = created_and_read(
+        &emulator,
+        Wrote::CloudControl,
+        &model("unconfigured-fn", None),
+    )
+    .await;
+
+    assert_eq!(
+        configured.get(ENVIRONMENT),
+        Some(&json!({ VARIABLES: {} })),
+        "expected the configured function's model to carry {ENVIRONMENT} with an empty \
+         {VARIABLES} map, got {:?} in {configured:?}",
+        configured.get(ENVIRONMENT)
+    );
+    assert_eq!(
+        unconfigured.get(ENVIRONMENT),
+        None,
+        "expected the unconfigured function's model to carry no {ENVIRONMENT}, got {:?} in \
+         {unconfigured:?}",
+        unconfigured.get(ENVIRONMENT)
+    );
+
+    // The property sets differ by that property alone: everything else the two models carry
+    // is the same property of the same type, so the distinction a client reads is this one.
+    let names_of = |model: &Value| -> Vec<String> {
+        model
+            .as_object()
+            .map(|properties| properties.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    let configured_names = names_of(&configured);
+    let unconfigured_names = names_of(&unconfigured);
+    let extra: Vec<&String> = configured_names
+        .iter()
+        .filter(|name| !unconfigured_names.contains(name))
+        .collect();
+    let missing: Vec<&String> = unconfigured_names
+        .iter()
+        .filter(|name| !configured_names.contains(name))
+        .collect();
+    assert_eq!(
+        (extra.as_slice(), missing.as_slice()),
+        (&[&ENVIRONMENT.to_string()][..], &[][..]),
+        "expected the two models to differ by {ENVIRONMENT} alone, got {extra:?} only in the \
+         configured model and {missing:?} only in the unconfigured one"
+    );
 }

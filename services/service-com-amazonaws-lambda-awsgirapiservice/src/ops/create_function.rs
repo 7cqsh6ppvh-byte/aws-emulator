@@ -859,7 +859,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The environment variables read above, answered HERE with every other refusal, so
         // that nothing below it can turn the request away.
+        //
+        // The configuration carries an environment exactly when the request STATED the
+        // member: a create that stated one naming no variable asks for a function configured
+        // with an environment of no variables, which is not the same configuration as a
+        // create that stated no environment at all, so the two are stored differently and
+        // read back differently.
         let environment = requested_environment.map_err(invalid_parameter)?;
+        let environment = input.environment.as_ref().map(|_| environment);
 
         // "To connect a function to a VPC, Lambda creates an elastic network interface for
         // each subnet in your function's VPC configuration": the attachment IS those
