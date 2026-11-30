@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListUploads
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListUploads`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListUploads::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the uploads registered under the project its `arn` names, in ARN order, one
+//! page at a time, and writes nothing of its own. The `nextToken` it emits is the upload
+//! ARN the next page resumes from, so a resumed call continues exactly where the truncated
+//! page stopped, and `type` narrows the report to the uploads registered under that type.
+//!
+//! An upload is held by its own ARN and OUTLIVES the project it was minted under (which is
+//! all `DeleteProject` releases), so the report is of the uploads the store holds for that
+//! project ARN: it is refused as not found only when the ARN names nothing this account
+//! holds — no project record and no upload of it.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +161,95 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListUploads` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListUploadsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListUploads"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListUploadsErrorModeled::ServiceAccountException(
+                ServiceAccountException {
+                    message: Some("the Device Farm state store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        // `arn` names the PROJECT whose uploads are reported, and the model constrains it
+        // only to `^arn:aws:devicefarm:.+$` — so an ARN naming another Device Farm resource
+        // type reaches here. That is a bad argument, not a missing project.
+        if !crate::state::is_project_arn(&input.arn) {
+            return Err(ListUploadsErrorModeled::ArgumentException(ArgumentException {
+                message: Some(crate::state::invalid_arn_message(&input.arn)),
+            })
+            .into());
+        }
+
+        // Every token this operation hands out is the upload ARN its page resumes from, so
+        // a token that is not one in FORM cannot have come from here: it is a bad argument,
+        // not a page, since seeking with it would answer from an arbitrary point in the
+        // store. The check is on the form only — a well-formed upload ARN this store never
+        // minted, or one whose upload has since been deleted, still resumes the scan from
+        // where that ARN sorts, which is what a resumable ARN-ordered page means.
+        let resume_from = match input.next_token {
+            None => String::new(),
+            Some(token) if crate::state::is_upload_arn(&token) => token,
+            Some(token) => {
+                return Err(ListUploadsErrorModeled::ArgumentException(ArgumentException {
+                    message: Some(format!(
+                        "nextToken {token} is not a pagination token ListUploads issues"
+                    )),
+                })
+                .into());
+            }
+        };
+
+        let now = ::std::time::Instant::now();
+        let mut store = state.lock();
+
+        // An upload is held by its own ARN and outlives the project it was minted under, so
+        // an ARN whose uploads the store still holds names something this account has. Only
+        // an ARN with neither a project record nor an upload of its own resolves to nothing.
+        if !store.projects.contains_key(&input.arn)
+            && !store
+                .uploads
+                .values()
+                .any(|record| record.project_arn == input.arn)
+        {
+            return Err(ListUploadsErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::project_not_found_message(&input.arn)),
+            })
+            .into());
+        }
+
+        // One page of the ARN-ordered uploads of this project, SEEKING to the token's ARN
+        // when one was handed back rather than scanning from the front. `nextToken` is
+        // emitted ONLY when a further upload of this project remains, and `type` selects
+        // the uploads registered under exactly that type.
+        let mut uploads = Vec::new();
+        let mut next_token = None;
+        for (arn, record) in store.uploads.range_mut(resume_from..) {
+            if record.project_arn != input.arn {
+                continue;
+            }
+            if input
+                .r#type
+                .as_deref()
+                .is_some_and(|wanted| record.r#type != wanted)
+            {
+                continue;
+            }
+            if uploads.len() == crate::state::UPLOADS_PAGE_SIZE {
+                next_token = Some(arn.clone());
+                break;
+            }
+            // The processing outcome the clock has already made due becomes the reported
+            // status here, exactly as `GetUpload` reports it: it was owed at this instant
+            // whether or not anybody listed the project, so nothing about the report
+            // depends on this call having been made.
+            record.settle(now);
+            uploads.push(record.to_upload());
+        }
+
+        Ok(ListUploadsOutput {
+            uploads: Some(uploads),
+            next_token,
+        })
     }
 }

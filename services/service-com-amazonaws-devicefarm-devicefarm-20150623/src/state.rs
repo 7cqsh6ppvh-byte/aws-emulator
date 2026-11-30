@@ -125,6 +125,14 @@ pub const DEFAULT_NETWORK_PROFILE_DELAY_MS: i64 = 0;
 /// truncated page hands back a `nextToken` and a resumed call continues from it.
 pub const PROJECTS_PAGE_SIZE: usize = 50;
 
+/// How many uploads one `ListUploads` page carries.
+///
+/// Device Farm's `ListUploads` models no `maxResults`, and AWS documents no page size for
+/// it, so this bound is CHOSEN, for the same reason as [`PROJECTS_PAGE_SIZE`]: it only has
+/// to be a fixed positive number so a truncated page hands back a `nextToken` and a
+/// resumed call continues from it.
+pub const UPLOADS_PAGE_SIZE: usize = 50;
+
 /// How many projects the store holds before `CreateProject` refuses with the modelled
 /// `LimitExceededException`.
 ///

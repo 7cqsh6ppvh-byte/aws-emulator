@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end behaviour of the Device Farm **upload** operations and the content plane
-//! they publish: `CreateUpload`, the `PUT` to the locator it hands back (`Upload$url`), and
-//! `GetUpload`.
+//! they publish: `CreateUpload`, the `PUT` to the locator it hands back (`Upload$url`),
+//! `GetUpload` and `ListUploads`.
 //!
 //! Every case drives the real wire path through the shared harness in [`crate::projects`]
 //! — `POST /` with `X-Amz-Target: DeviceFarm_20150623.<Operation>` for the modelled
@@ -18,12 +18,21 @@
 //! the rule generalises over: the upload type (each kind the `UploadType` enum carries),
 //! the form of the content (the package, an archive that is not it, bytes that are no
 //! archive at all, nothing at all), and the step of the processing that fails.
+//!
+//! The rule `ListUploads`' own tables span: the report is of the uploads the store holds
+//! for the project the request names, in ARN order, one page at a time, narrowed to one
+//! `type` when the request names one — and an upload is held by its own ARN, so it outlives
+//! the project it was minted under. The rows differ along the upload's type, the number of
+//! uploads a project holds (none, several, one page, more than one page), which project
+//! holds them, and whether that project is still there.
 
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_devicefarm_devicefarm_20150623::state::UPLOAD_PROCESSING_SPAN;
+use service_com_amazonaws_devicefarm_devicefarm_20150623::state::{
+    UPLOADS_PAGE_SIZE, UPLOAD_PROCESSING_SPAN,
+};
 
 use crate::projects::{arn_of, error_code, foreign_arn, Emulator, EMULATOR_HOST, REGION};
 
@@ -680,5 +689,406 @@ async fn the_published_locator_serves_only_the_write_it_documents() {
         json!("INITIALIZED"),
         "case the upload after five refused requests to its locator: expected INITIALIZED, \
          got {untouched}"
+    );
+}
+
+/// The uploads a project holds for the `ListUploads` tables: one row per kind of upload the
+/// `UploadType` enum carries that `CreateUpload` accepts a name for, with two rows of the
+/// same type and name so a report of one type is never a report of one upload.
+const UPLOADS_TO_LIST: [(&str, &str, &str); 5] = [
+    ("external data", "fixtures.zip", "EXTERNAL_DATA"),
+    ("external data again, under the same name", "fixtures.zip", "EXTERNAL_DATA"),
+    ("an Android app package", "demo.apk", "ANDROID_APP"),
+    ("an iOS app archive", "demo.ipa", "IOS_APP"),
+    ("a test spec", "spec.yml", "APPIUM_PYTHON_TEST_SPEC"),
+];
+
+/// The `uploads` array and the `nextToken` of a successful `ListUploads` answer.
+async fn listed_uploads(emu: &Emulator, request: &Value) -> (Vec<Value>, Option<String>) {
+    let (status, response) = emu.call("ListUploads", REGION, request).await;
+    assert_eq!(
+        status, 200,
+        "case ListUploads {request}: expected 200, got {status:?} with {response}"
+    );
+    let uploads = response["uploads"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!("case ListUploads {request}: expected an uploads array, got {response}")
+        })
+        .clone();
+    let token = response["nextToken"].as_str().map(str::to_string);
+    (uploads, token)
+}
+
+/// Register one upload in `project_arn` and return its ARN.
+async fn registered_upload(
+    emu: &Emulator,
+    project_arn: &str,
+    name: &str,
+    upload_type: &str,
+) -> String {
+    arn_of(
+        &upload_of(
+            emu,
+            "CreateUpload",
+            &json!({ "projectArn": project_arn, "name": name, "type": upload_type }),
+        )
+        .await,
+    )
+}
+
+/// `ListUploads` reports the uploads the store holds for the project its `arn` names — all
+/// of them in ARN order, exactly as `GetUpload` reports each one, narrowed to one `type`
+/// when the request names one, never another project's, and still after the project that
+/// held them has been released.
+#[tokio::test]
+async fn list_uploads_reports_the_uploads_of_the_project_it_names() {
+    let emu = Emulator::new();
+    let project_arn = arn_of(&emu.create(&json!({ "name": "upload-listing" })).await);
+    let other_arn = arn_of(&emu.create(&json!({ "name": "upload-listing-neighbour" })).await);
+    let empty_arn = arn_of(&emu.create(&json!({ "name": "upload-listing-empty" })).await);
+
+    // A project that holds nothing reports an empty list, never a refusal and never
+    // somebody else's uploads.
+    let (uploads, token) = listed_uploads(&emu, &json!({ "arn": empty_arn })).await;
+    assert!(
+        uploads.is_empty() && token.is_none(),
+        "case a project holding no uploads: expected an empty page with no nextToken, got \
+         {uploads:?} and {token:?}"
+    );
+
+    // The uploads of the table, and one upload of a NEIGHBOURING project, so a report of
+    // one project can never be a report of the store.
+    let mut by_type: std::collections::BTreeMap<&str, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut all: Vec<String> = Vec::new();
+    for (case, name, upload_type) in UPLOADS_TO_LIST {
+        let arn = registered_upload(&emu, &project_arn, name, upload_type).await;
+        assert!(
+            !all.contains(&arn),
+            "case {case:?}: expected a fresh ARN, got the already-registered {arn:?}"
+        );
+        by_type.entry(upload_type).or_default().push(arn.clone());
+        all.push(arn);
+    }
+    let neighbour = registered_upload(&emu, &other_arn, "neighbour.zip", "EXTERNAL_DATA").await;
+    all.sort();
+
+    // The whole project, in ARN order, each upload identical to what GetUpload reports.
+    let (uploads, token) = listed_uploads(&emu, &json!({ "arn": project_arn })).await;
+    let listed: Vec<String> = uploads.iter().map(arn_of).collect();
+    assert_eq!(
+        listed, all,
+        "case the whole project: expected the uploads {all:?} in ARN order, got {listed:?}"
+    );
+    assert_eq!(
+        token, None,
+        "case the whole project: {} uploads fit one page of {UPLOADS_PAGE_SIZE}, so no \
+         nextToken is owed, got {token:?}",
+        all.len()
+    );
+    for upload in &uploads {
+        let arn = arn_of(upload);
+        let read_back = upload_of(&emu, "GetUpload", &json!({ "arn": arn })).await;
+        assert_eq!(
+            *upload, read_back,
+            "case the listed upload {arn:?}: expected the identical record GetUpload reports \
+             ({read_back}), got {upload}"
+        );
+    }
+
+    // The neighbouring project reports its own upload and nothing else.
+    let (uploads, _token) = listed_uploads(&emu, &json!({ "arn": other_arn })).await;
+    let listed: Vec<String> = uploads.iter().map(arn_of).collect();
+    assert_eq!(
+        listed,
+        vec![neighbour.clone()],
+        "case the neighbouring project: expected only {neighbour:?}, got {listed:?}"
+    );
+
+    // `type` narrows the report to the uploads registered under exactly that type. The last
+    // row is a type the `UploadType` enum carries that this project holds none of
+    // (`smithy_query(query="operation", operation="ListUploads")`: the `type` member's
+    // UploadType enum), so the filter is a selection and not a no-op.
+    let mut filters: Vec<(&str, Vec<String>)> = by_type
+        .iter()
+        .map(|(upload_type, arns)| {
+            let mut arns = arns.clone();
+            arns.sort();
+            (*upload_type, arns)
+        })
+        .collect();
+    filters.push(("WEB_APP", Vec::new()));
+    for (upload_type, expected) in &filters {
+        let (uploads, token) =
+            listed_uploads(&emu, &json!({ "arn": project_arn, "type": upload_type })).await;
+        let listed: Vec<String> = uploads.iter().map(arn_of).collect();
+        assert_eq!(
+            listed, *expected,
+            "case the type {upload_type:?}: expected {expected:?}, got {listed:?}"
+        );
+        assert_eq!(
+            token, None,
+            "case the type {upload_type:?}: expected no nextToken, got {token:?}"
+        );
+    }
+
+    // A read does not change what a later caller sees.
+    let (again, token) = listed_uploads(&emu, &json!({ "arn": project_arn })).await;
+    let listed: Vec<String> = again.iter().map(arn_of).collect();
+    assert_eq!(
+        listed, all,
+        "case a second report of the same project: expected {all:?}, got {listed:?}"
+    );
+    assert_eq!(
+        token, None,
+        "case a second report of the same project: expected no nextToken, got {token:?}"
+    );
+
+    // An upload is held by its own ARN, so releasing the project it was minted under leaves
+    // every upload of it exactly where it is — and the report of that project ARN with it.
+    let (status, response) = emu
+        .call("DeleteProject", REGION, &json!({ "arn": project_arn }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case releasing the project: expected 200, got {status:?} with {response}"
+    );
+    let (uploads, token) = listed_uploads(&emu, &json!({ "arn": project_arn })).await;
+    let listed: Vec<String> = uploads.iter().map(arn_of).collect();
+    assert_eq!(
+        listed, all,
+        "case the project after it was released: expected its uploads {all:?} to be kept, got \
+         {listed:?}"
+    );
+    assert_eq!(
+        token, None,
+        "case the project after it was released: expected no nextToken, got {token:?}"
+    );
+    for arn in &all {
+        let kept = upload_of(&emu, "GetUpload", &json!({ "arn": arn })).await;
+        assert_eq!(
+            arn_of(&kept),
+            *arn,
+            "case the released project's upload {arn:?}: expected GetUpload to keep reporting \
+             it, got {kept}"
+        );
+    }
+}
+
+/// `ListUploads` answers one page at a time: a truncated page hands back the upload ARN the
+/// next page resumes from, the resumed page continues exactly there, and the pages
+/// concatenate to the project's uploads in ARN order with nothing repeated or dropped.
+#[tokio::test]
+async fn list_uploads_pages_a_project_in_arn_order() {
+    let emu = Emulator::new();
+    let project_arn = arn_of(&emu.create(&json!({ "name": "upload-paging" })).await);
+
+    // Three uploads past one page, so the second page is a short one and the token of the
+    // first is in the middle of the project rather than at its end.
+    let beyond = 3;
+    let mut all: Vec<String> = Vec::new();
+    for index in 0..UPLOADS_PAGE_SIZE + beyond {
+        let name = format!("page-{index}.zip");
+        all.push(registered_upload(&emu, &project_arn, &name, "EXTERNAL_DATA").await);
+    }
+    all.sort();
+
+    let (first, token) = listed_uploads(&emu, &json!({ "arn": project_arn })).await;
+    let listed: Vec<String> = first.iter().map(arn_of).collect();
+    assert_eq!(
+        listed,
+        all[..UPLOADS_PAGE_SIZE].to_vec(),
+        "case the first page: expected {:?}, got {listed:?}",
+        &all[..UPLOADS_PAGE_SIZE]
+    );
+    assert_eq!(
+        token.as_deref(),
+        Some(all[UPLOADS_PAGE_SIZE].as_str()),
+        "case the first page: expected the nextToken to be the ARN the next page resumes \
+         from ({:?}), got {token:?}",
+        all[UPLOADS_PAGE_SIZE]
+    );
+
+    let token = token.expect("a truncated page hands back a token");
+    let (second, next) =
+        listed_uploads(&emu, &json!({ "arn": project_arn, "nextToken": token })).await;
+    let listed: Vec<String> = second.iter().map(arn_of).collect();
+    assert_eq!(
+        listed,
+        all[UPLOADS_PAGE_SIZE..].to_vec(),
+        "case the resumed page: expected {:?}, got {listed:?}",
+        &all[UPLOADS_PAGE_SIZE..]
+    );
+    assert_eq!(
+        next, None,
+        "case the resumed page: the project has no further upload, so no nextToken is owed, \
+         got {next:?}"
+    );
+
+    // The token names an ARN, not a live record: once that upload is deleted the same token
+    // still resumes, from where its ARN sorts.
+    let (status, response) = emu
+        .call("DeleteUpload", REGION, &json!({ "arn": token }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case releasing the token's upload: expected 200, got {status:?} with {response}"
+    );
+    let (resumed, next) =
+        listed_uploads(&emu, &json!({ "arn": project_arn, "nextToken": token })).await;
+    let listed: Vec<String> = resumed.iter().map(arn_of).collect();
+    assert_eq!(
+        listed,
+        all[UPLOADS_PAGE_SIZE + 1..].to_vec(),
+        "case a token naming a deleted upload: expected {:?}, got {listed:?}",
+        &all[UPLOADS_PAGE_SIZE + 1..]
+    );
+    assert_eq!(
+        next, None,
+        "case a token naming a deleted upload: expected no nextToken, got {next:?}"
+    );
+}
+
+/// Every way a `ListUploads` request can name something it cannot report is refused with
+/// the modelled HTTP 400 — an ARN that is not a project's as a bad argument, a project ARN
+/// that resolves to nothing as not found, and a token this operation never issued as a bad
+/// argument rather than a page read from an arbitrary point in the store.
+#[tokio::test]
+async fn list_uploads_requests_the_service_cannot_serve_are_refused() {
+    let emu = Emulator::new();
+    let project_arn = arn_of(&emu.create(&json!({ "name": "upload-listing-refusals" })).await);
+    let upload_arn = registered_upload(&emu, &project_arn, "present.zip", "EXTERNAL_DATA").await;
+
+    // The rows differ along the FORM of the `arn`: the resource type it names, and the form
+    // of the resource id a project ARN carries.
+    let bad_arns: Vec<(&str, String)> = vec![
+        ("an upload ARN", upload_arn.clone()),
+        ("a device-pool ARN", foreign_arn("devicepool")),
+        ("a network-profile ARN", foreign_arn("networkprofile")),
+        (
+            "a project ARN with an empty resource id",
+            format!(
+                "arn:aws:devicefarm:us-west-2:{}:project:",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
+        ),
+        (
+            "a project ARN carrying another resource's id after a separator",
+            format!(
+                "arn:aws:devicefarm:us-west-2:{}:project:0f0f0f0f-project/0b0b0b0b-resource",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
+        ),
+    ];
+    for (case, arn) in &bad_arns {
+        let (status, response) = emu.call("ListUploads", REGION, &json!({ "arn": arn })).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a 400 refusal, got {status:?} with {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ArgumentException",
+            "case {case:?}: expected ArgumentException, got {response}"
+        );
+        let expected = format!("Invalid arn {arn}");
+        assert_eq!(
+            response["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the message {expected:?}, got {:?}",
+            response["message"]
+        );
+    }
+
+    // A well-formed project ARN that names nothing this account holds — no project and no
+    // upload of its own — resolves to nothing.
+    let absent = foreign_arn("project");
+    let (status, response) = emu
+        .call("ListUploads", REGION, &json!({ "arn": absent }))
+        .await;
+    assert_eq!(
+        status, 400,
+        "case a project ARN no project has: expected a 400 refusal, got {status:?} with \
+         {response}"
+    );
+    assert_eq!(
+        error_code(&response),
+        "NotFoundException",
+        "case a project ARN no project has: expected NotFoundException, got {response}"
+    );
+    let expected = format!("No project was found for arn {absent}");
+    assert_eq!(
+        response["message"].as_str(),
+        Some(expected.as_str()),
+        "case a project ARN no project has: expected the message {expected:?}, got {:?}",
+        response["message"]
+    );
+
+    // The rows differ along the FORM of the token. The model constrains `PaginationToken` to
+    // length 4..1024, so every row is at least four characters and therefore reaches the
+    // handler rather than the framework's length check.
+    let bad_tokens: Vec<(&str, String)> = vec![
+        ("not an ARN at all", "page-2".to_string()),
+        ("the project's own ARN", project_arn.clone()),
+        ("another Device Farm resource type", foreign_arn("devicepool")),
+        (
+            "an upload ARN with an empty resource id",
+            format!(
+                "arn:aws:devicefarm:us-west-2:{}:upload:",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
+        ),
+        (
+            "another service's ARN",
+            format!("arn:aws:iam::{}:role/SomeRole", engine::EMULATOR_ACCOUNT_ID),
+        ),
+        ("an opaque base64-looking token", "eyJhIjoxfQ==".to_string()),
+    ];
+    for (case, token) in &bad_tokens {
+        let (status, response) = emu
+            .call(
+                "ListUploads",
+                REGION,
+                &json!({ "arn": project_arn, "nextToken": token }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case the token {case:?}: expected a 400 refusal, got {status:?} with {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ArgumentException",
+            "case the token {case:?}: expected ArgumentException, got {response}"
+        );
+    }
+
+    // A value the modelled `UploadType` enum does not carry is refused before the handler
+    // runs, never answered with a page.
+    let (status, response) = emu
+        .call(
+            "ListUploads",
+            REGION,
+            &json!({ "arn": project_arn, "type": "NOT_AN_UPLOAD_TYPE" }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case a type the UploadType enum does not carry: expected a 400 refusal, got \
+         {status:?} with {response}"
+    );
+
+    // Every refusal left the project exactly as it was: its one upload still reports.
+    let (uploads, token) = listed_uploads(&emu, &json!({ "arn": project_arn })).await;
+    let listed: Vec<String> = uploads.iter().map(arn_of).collect();
+    assert_eq!(
+        listed,
+        vec![upload_arn.clone()],
+        "case the project after every refusal: expected only {upload_arn:?}, got {listed:?}"
+    );
+    assert_eq!(
+        token, None,
+        "case the project after every refusal: expected no nextToken, got {token:?}"
     );
 }
