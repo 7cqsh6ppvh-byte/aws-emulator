@@ -1,15 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyVpcPeeringConnectionOptions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyVpcPeeringConnectionOptions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: sets the peering options of ONE SIDE of the peering connection the request
+//! names on the side the request carries options for, and answers each of those sides' options
+//! as they then stand. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyVpcPeeringConnectionOptions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What a call changes, and what it leaves
+//!
+//! "Modifies the VPC peering connection options on one side of a VPC peering connection" (the
+//! contract reproduced below): the request carries a set of options per side
+//! (`$RequesterPeeringConnectionOptions` / `$AccepterPeeringConnectionOptions`), and a side the
+//! request carries none for is a side it asks nothing about — nothing of it is changed and
+//! nothing of it is answered. Inside a side, an option the request names is set to the value it
+//! names and one it does not name is left where it stands, so a caller enabling DNS resolution
+//! does not turn the other options off. The change is held on the connection
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::set_vpc_peering_connection_options`], the
+//! store's one writer of a side's options), which is what makes
+//! `DescribeVpcPeeringConnections` report it afterwards under that side's `PeeringOptions`.
+//!
+//! ## Whose side it is
+//!
+//! A side's options belong to the VPC on that side, so two facts of that VPC decide whether
+//! this caller may change them: "For peered VPCs in different Amazon Web Services accounts,
+//! each Amazon Web Services account owner must initiate a separate request to modify the
+//! peering connection options" and "For inter-region peering connections, you must use the
+//! Region for the requester VPC to modify the requester VPC peering options and the Region for
+//! the accepter VPC to modify the accepter VPC peering options". A side owned by another
+//! account, and one in another Region than the call was made in, are therefore refused —
+//! the standing `AcceptVpcPeeringConnection` asks of the side it answers, asked here of each
+//! side the request names.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +170,142 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyVpcPeeringConnectionOptions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyVpcPeeringConnectionOptionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyVpcPeeringConnectionOptions"))
+        use crate::state::{self, VpcPeeringConnectionSide};
+
+        // The Region this request was signed for: a side's options can only be changed from
+        // that side's own Region ("you must use the Region for the requester VPC to modify the
+        // requester VPC peering options"), so WHERE the call was made is part of whether it may
+        // be served.
+        let region = state::request_region(ctx.parts());
+
+        // A value that is no peering connection id at all names no connection in any account,
+        // so it is refused as malformed BEFORE the store is asked about it and before the
+        // DryRun arm below — the ordering `require_well_formed_id` holds every resource of
+        // this crate to.
+        state::require_well_formed_id(
+            state::VPC_PEERING_CONNECTION_ID_PREFIX,
+            &input.vpc_peering_connection_id,
+            state::INVALID_VPC_PEERING_CONNECTION_ID_MALFORMED,
+        )?;
+
+        // "Checks whether you have the required permissions for the action, WITHOUT actually
+        // making the request, and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation" (`DryRun`): the flag asks about
+        // PERMISSION, not about the named connection, so it is answered once the request's own
+        // form has been checked and before anything is resolved — the point the rest of this
+        // family answers it at (`AcceptVpcPeeringConnection`) — and every caller of this
+        // emulator is permitted. Nothing is written on this path.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // The clock first: a request that reached `pending-acceptance`, one whose own expiry has
+        // passed and a deletion that has finished all moved at those instants whether or not
+        // anybody called, so this call acts on the connection as it ACTUALLY stands.
+        store.materialize_due_transitions();
+
+        // "To verify which VPCs are the accepter and the requester for a VPC peering connection,
+        // use the DescribeVpcPeeringConnections command" (`ModifyVpcPeeringConnectionOptions`):
+        // an id this account holds no connection for names nothing to modify, and is refused
+        // with the code every operation of this crate refuses an unknown peering connection id
+        // with, in the words this operation words that refusal in.
+        if !store
+            .vpc_peering_connections
+            .contains_key(&input.vpc_peering_connection_id)
+        {
+            return Err(state::invalid_peering_id_not_found(
+                &input.vpc_peering_connection_id,
+            ));
+        }
+
+        // The two sides, each with the options the request carries FOR that side — a side the
+        // request carries none for is one it asks nothing about, so it is neither checked nor
+        // changed nor answered.
+        let asked = [
+            (
+                VpcPeeringConnectionSide::Requester,
+                input.requester_peering_connection_options.as_ref(),
+            ),
+            (
+                VpcPeeringConnectionSide::Accepter,
+                input.accepter_peering_connection_options.as_ref(),
+            ),
+        ];
+
+        // Whose side each named side is, asked of EVERY named side before anything is written:
+        // a request that may not change one of the sides it names changes neither, so a refusal
+        // never leaves half of it applied.
+        let caller_account_id = ::engine::emulator_account_id();
+        for (side, options) in asked {
+            if options.is_none() {
+                continue;
+            }
+            let info = store
+                .vpc_peering_connection_vpc_info(&input.vpc_peering_connection_id, side)
+                .unwrap_or_default();
+            // "each Amazon Web Services account owner must initiate a separate request to
+            // modify the peering connection options": the side's owner is the account the
+            // connection records for it, and this emulator serves one account, so a side
+            // another account owns is not this caller's to change.
+            let owner_id = info.owner_id.unwrap_or_default();
+            if owner_id != caller_account_id {
+                return Err(state::vpc_peering_connection_options_wrong_account(
+                    caller_account_id,
+                    &input.vpc_peering_connection_id,
+                    side,
+                    &owner_id,
+                ));
+            }
+            // "you must use the Region for the requester VPC to modify the requester VPC
+            // peering options and the Region for the accepter VPC to modify the accepter VPC
+            // peering options": a side's options are the Region of that side's VPC to change.
+            let side_region = info.region.unwrap_or_default();
+            if side_region != region {
+                return Err(state::vpc_peering_connection_options_wrong_region(
+                    &region,
+                    &input.vpc_peering_connection_id,
+                    side,
+                    &side_region,
+                ));
+            }
+        }
+
+        // The change itself, through the store's ONE writer of a side's options, which settles
+        // what that side is described with from here on. The connection was resolved a moment
+        // ago under this same lock, so the store holding none now would mean this handler
+        // disagrees with itself rather than that the request was wrong.
+        let mut requester: Option<PeeringConnectionOptions> = None;
+        let mut accepter: Option<PeeringConnectionOptions> = None;
+        for (side, options) in asked {
+            let Some(options) = options else {
+                continue;
+            };
+            let Some(set) = store.set_vpc_peering_connection_options(
+                &input.vpc_peering_connection_id,
+                side,
+                options,
+            ) else {
+                return Err(state::internal_error(
+                    "the VPC peering connection just resolved could not be modified",
+                ));
+            };
+            // Each side's answer is kept under the side it IS, so which output member carries
+            // it is a fact of the side rather than of the order they were asked in.
+            match side {
+                VpcPeeringConnectionSide::Requester => requester = Some(set),
+                VpcPeeringConnectionSide::Accepter => accepter = Some(set),
+            }
+        }
+
+        // "Information about the VPC peering connection options for the requester VPC" /
+        // "… for the accepter VPC" (`$RequesterPeeringConnectionOptions` /
+        // `$AccepterPeeringConnectionOptions`): what the call changed, which is the side or
+        // sides it was asked about and no other.
+        Ok(ModifyVpcPeeringConnectionOptionsOutput {
+            accepter_peering_connection_options: accepter,
+            requester_peering_connection_options: requester,
+        })
     }
 }

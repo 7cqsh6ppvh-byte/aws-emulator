@@ -1,17 +1,17 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: ec2.dpeer-bidirectional-traffic-needs-the-peer-route-on-both-sides ec2.droute-longest-prefix-match-decides-between-overlapping-route-targets ec2.op-contract-modify-vpc-peering-connection-options-notfound-rejected ec2.vpc-peering-connection-lifecycle
+Issue-Trace-Ids: ec2.op-contract-modify-vpc-peering-connection-options-notfound-rejected ec2.vpc-peering-connection-lifecycle
 Issue-Shape-Id: com.amazonaws.ec2#AmazonEC2
-Issue-Key: ec2.dpeer-bidirectional-traffic-needs-the-peer-route-on-both-sides|_json_line#5|AssertionError|assert lines, (
-Issue-Key: ec2.droute-longest-prefix-match-decides-between-overlapping-route-targets|_json_line#5|AssertionError|assert lines, (
 Issue-Key: ec2.op-contract-modify-vpc-peering-connection-options-notfound-rejected|run#13|AssertionError|assert err == "InvalidVpcPeeringConnectionID.NotFound", err
 Issue-Key: ec2.vpc-peering-connection-lifecycle|run#33|AssertionError|assert (code, message) == expected, (
 Issue-Commit: 015bd153266295538afd2721c5b6fd3d37297a70
 
-# ec2: 3 net-new causes — in-guest commands return no output so VPC peering/route-table data-plane behaviour is unobservable, ModifyVpcPeeringConnectionOptions answers 501 NotImplemented, and AcceptVpcPeeringConnection on a deleted connection uses emulator-authored message text
+# ec2: ModifyVpcPeeringConnectionOptions answers 501 NotImplemented, and AcceptVpcPeeringConnection on a deleted connection uses emulator-authored message text
 
 > _Note: this issue was identified against the code base at commit `015bd153266295538afd2721c5b6fd3d37297a70`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+> _Note: this report was filed as a bundle of THREE causes. Causes 2 and 3 below are fixed, which is why it lives here. Cause 1 — a command run inside a launched guest producing no output, so the VPC peering / route-table data plane cannot be observed — is NOT fixed: it is re-filed on its own, with its own two replay keys and trace ids, as `issues/things-that-do-not-work/20261115T122414Z-ec2-in-guest-commands-return-no-output-so-vpc-routing-is-unobservable.md`. Its two keys and trace ids moved with it and are no longer carried here; the text of cause 1 is kept below only as the record of what this bundle reported._
 
 ## Operation
 ModifyVpcPeeringConnectionOptions
@@ -25,6 +25,7 @@ Emulator: the invocation ends in status `Failed` with an EMPTY stdout and an emp
 Why: every client contract that depends on packets actually following VPC routes — bidirectional peering requiring a route on both sides, and a /24 beating a /16 for the same destination — is unverifiable; a wrong route table produces the same observation as a correct one.
 Fix: the guest execution/data-plane side of the launched instance (the component that runs a managed node's shell document and returns its stdout), plus the VPC routing that those scripts probe.
 Traces: ec2.dpeer-bidirectional-traffic-needs-the-peer-route-on-both-sides, ec2.droute-longest-prefix-match-decides-between-overlapping-route-targets
+NOT FIXED — re-filed on its own, with these two traces and their replay keys, as `issues/things-that-do-not-work/20261115T122414Z-ec2-in-guest-commands-return-no-output-so-vpc-routing-is-unobservable.md`.
 
 Cause 2 of 3 — ModifyVpcPeeringConnectionOptions is an unimplemented scaffold stub and answers HTTP 501 `NotImplemented` for every request.
 AWS: ModifyVpcPeeringConnectionOptions sets the peering options on one side of a peering connection — for a same-account connection it enables DNS resolution for queries from the local VPC — and returns RequesterPeeringConnectionOptions / AccepterPeeringConnectionOptions reflecting the change (Smithy: ModifyVpcPeeringConnectionOptions input VpcPeeringConnectionId required, RequesterPeeringConnectionOptions / AccepterPeeringConnectionOptions of PeeringConnectionOptionsRequest; output PeeringConnectionOptions for each side). The change is then visible on the connection: DescribeVpcPeeringConnections reports RequesterVpcInfo.PeeringOptions.AllowDnsResolutionFromRemoteVpc == true. A VpcPeeringConnectionId that names no connection is refused with error code `InvalidVpcPeeringConnectionID.NotFound` and the message `The peering ID '<VpcPeeringConnectionId>' does not exist` (recorded behavior; the ec2Query model declares no modeled error shapes for this operation). Fixed text: "The peering ID '" … "' does not exist"; the quoted id is the value from the request.

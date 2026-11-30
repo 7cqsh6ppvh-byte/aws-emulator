@@ -29,7 +29,8 @@ use super::{
     ipv4_cidr_blocks_overlap, system_time_to_date_time, tag_list_bytes,
 };
 use crate::ops::types::{
-    CidrBlock, Ipv6CidrBlock, Tag, Vpc, VpcPeeringConnection, VpcPeeringConnectionStateReason,
+    CidrBlock, Ipv6CidrBlock, PeeringConnectionOptions, PeeringConnectionOptionsRequest, Tag, Vpc,
+    VpcPeeringConnection, VpcPeeringConnectionOptionsDescription, VpcPeeringConnectionStateReason,
     VpcPeeringConnectionVpcInfo,
 };
 use crate::scaffolded::Scaffolded;
@@ -313,6 +314,22 @@ pub fn invalid_vpc_peering_connection_id_not_found<E>(
     )
 }
 
+/// The same refusal as [`invalid_vpc_peering_connection_id_not_found`], in the words
+/// `ModifyVpcPeeringConnectionOptions` refuses an unknown id with.
+///
+/// The CODE is the one every operation of this crate refuses an unknown peering connection id
+/// with; only the sentence differs, because EC2 words the id in that sentence as the operation
+/// that refuses it names the thing it was given — the peering itself here, rather than the
+/// `vpcPeeringConnection` resource the lifecycle operations name. Both live side by side so
+/// neither is written twice.
+pub fn invalid_peering_id_not_found<E>(vpc_peering_connection_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_VPC_PEERING_CONNECTION_ID_NOT_FOUND,
+        400,
+        format!("The peering ID '{vpc_peering_connection_id}' does not exist"),
+    )
+}
+
 /// Refuse a create that would take the store past [`MAX_VPC_PEERING_CONNECTIONS`]: HTTP 400
 /// [`VPC_PEERING_CONNECTION_LIMIT_EXCEEDED`].
 pub fn vpc_peering_connection_limit_exceeded<E>(message: impl Into<String>) -> Scaffolded<E> {
@@ -320,16 +337,30 @@ pub fn vpc_peering_connection_limit_exceeded<E>(message: impl Into<String>) -> S
 }
 
 /// Refuse a request the state of the peering connection it names does not admit: HTTP 400
-/// [`INVALID_STATE_TRANSITION`], naming the connection and the state it IS in, so the caller
-/// can tell a connection that has already left the lifecycle from one it may still act on.
+/// [`INVALID_STATE_TRANSITION`], naming the connection, the state it IS in and the state the
+/// call would have moved it to.
+///
+/// The refusal is about a MOVE: what it says is that the state the connection is in is not one
+/// the state this call asks for can be reached from, so both ends of the attempted move are in
+/// the sentence — the caller can then tell a connection that has already left the lifecycle
+/// from one it may still act on, and which of the lifecycle's calls it made.
+///
+/// `attempted` is the state the CALL moves a connection it can act on into: `provisioning` for
+/// an acceptance ([`VPC_PEERING_CONNECTION_STATE_PROVISIONING`], the state EC2 sets a request
+/// up in once its owner accepts it), `rejected` for a refusal and `deleting` for a deletion —
+/// each the state that call's own writer records.
 pub fn vpc_peering_connection_invalid_state_transition<E>(
     vpc_peering_connection_id: &str,
     state: &str,
+    attempted: &str,
 ) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_STATE_TRANSITION,
         400,
-        format!("Invalid state transition for {vpc_peering_connection_id}, state: {state}"),
+        format!(
+            "Invalid state transition for {vpc_peering_connection_id}, attempted to transition \
+             from {state} to {attempted}"
+        ),
     )
 }
 
@@ -391,6 +422,118 @@ pub fn vpc_peering_connection_wrong_account<E>(
          connection {vpc_peering_connection_id} must be accepted by account \
          {accepter_owner_id}"
     ))
+}
+
+/// WHICH SIDE of a peering connection a request acts on: the two sides the connection reports
+/// (`VpcPeeringConnection$RequesterVpcInfo` and `$AccepterVpcInfo`), each with options of its
+/// own (`VpcPeeringConnectionVpcInfo$PeeringOptions`).
+///
+/// `ModifyVpcPeeringConnectionOptions` carries a request per side
+/// (`$RequesterPeeringConnectionOptions` / `$AccepterPeeringConnectionOptions`), so which side
+/// a change is being asked of is a value rather than two near-identical code paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VpcPeeringConnectionSide {
+    /// The VPC the peering request was made FROM.
+    Requester,
+    /// The VPC it was made TO.
+    Accepter,
+}
+
+impl VpcPeeringConnectionSide {
+    /// The side's name as EC2 words it in the member that carries its options, which is what a
+    /// refusal naming the side says.
+    #[must_use]
+    pub fn named(self) -> &'static str {
+        match self {
+            Self::Requester => "requester",
+            Self::Accepter => "accepter",
+        }
+    }
+}
+
+/// Refuse a change to a side's peering options asked for in a Region other than that side's:
+/// HTTP 400 `OperationNotPermitted`, naming the Region the request was made in and the one the
+/// side's options can be changed in.
+///
+/// "For inter-region peering connections, you must use the Region for the requester VPC to
+/// modify the requester VPC peering options and the Region for the accepter VPC to modify the
+/// accepter VPC peering options" (`ModifyVpcPeeringConnectionOptions`): a side's options belong
+/// to the VPC on that side, and that VPC is in one Region, so the endpoint of that Region is
+/// the one that owns them. Worded like the Region refusal an acceptance makes
+/// ([`vpc_peering_connection_wrong_region`]), with the act it refuses named.
+pub fn vpc_peering_connection_options_wrong_region<E>(
+    request_region: &str,
+    vpc_peering_connection_id: &str,
+    side: VpcPeeringConnectionSide,
+    side_region: &str,
+) -> Scaffolded<E> {
+    Scaffolded::operation_not_permitted(format!(
+        "Incorrect region ({request_region}) specified for this request. The {} VPC peering \
+         options of VPC peering connection {vpc_peering_connection_id} must be modified in \
+         region {side_region}",
+        side.named()
+    ))
+}
+
+/// Refuse a change to a side's peering options asked for by an account other than the one that
+/// owns that side's VPC: HTTP 400 `OperationNotPermitted`, naming the account that asked and
+/// the account whose request it is.
+///
+/// "For peered VPCs in different Amazon Web Services accounts, each Amazon Web Services account
+/// owner must initiate a separate request to modify the peering connection options"
+/// (`ModifyVpcPeeringConnectionOptions`): a side's options are the owner of that side's VPC to
+/// change, and this emulator serves one account ([`::engine::emulator_account_id`]), so a side
+/// another account owns is one no caller here can change. Worded like the account refusal an
+/// acceptance makes ([`vpc_peering_connection_wrong_account`]), with the act it refuses named.
+pub fn vpc_peering_connection_options_wrong_account<E>(
+    caller_account_id: &str,
+    vpc_peering_connection_id: &str,
+    side: VpcPeeringConnectionSide,
+    side_owner_id: &str,
+) -> Scaffolded<E> {
+    Scaffolded::operation_not_permitted(format!(
+        "Incorrect account ({caller_account_id}) specified for this request. The {} VPC peering \
+         options of VPC peering connection {vpc_peering_connection_id} must be modified by \
+         account {side_owner_id}",
+        side.named()
+    ))
+}
+
+/// The peering options a side of a freshly created connection has: every one of them OFF.
+///
+/// Each option is something a side ENABLES — "If true, enables a local VPC to resolve public
+/// DNS hostnames to private IP addresses when queried from instances in the peer VPC"
+/// (`PeeringConnectionOptionsRequest$AllowDnsResolutionFromRemoteVpc`) — and nothing has
+/// enabled any of them on a connection nobody has asked
+/// `ModifyVpcPeeringConnectionOptions` of, so each is reported `false` rather than absent: the
+/// option exists on the side from the moment the side does.
+#[must_use]
+pub fn vpc_peering_connection_default_options() -> VpcPeeringConnectionOptionsDescription {
+    VpcPeeringConnectionOptionsDescription {
+        allow_dns_resolution_from_remote_vpc: Some(false),
+        allow_egress_from_local_classic_link_to_remote_vpc: Some(false),
+        allow_egress_from_local_vpc_to_remote_classic_link: Some(false),
+    }
+}
+
+/// One side's options as `ModifyVpcPeeringConnectionOptions` ANSWERS them
+/// (`PeeringConnectionOptions`), read off the description that side is reported with
+/// (`VpcPeeringConnectionOptionsDescription`).
+///
+/// The two shapes carry the same three members, so this is the one crossing between them: the
+/// options a modify answers are the ones the connection is then described with, never a second
+/// reading of what the request asked for.
+#[must_use]
+pub fn reported_peering_connection_options(
+    options: &VpcPeeringConnectionOptionsDescription,
+) -> PeeringConnectionOptions {
+    PeeringConnectionOptions {
+        allow_dns_resolution_from_remote_vpc: options.allow_dns_resolution_from_remote_vpc,
+        allow_egress_from_local_classic_link_to_remote_vpc: options
+            .allow_egress_from_local_classic_link_to_remote_vpc,
+        allow_egress_from_local_vpc_to_remote_classic_link: options
+            .allow_egress_from_local_vpc_to_remote_classic_link,
+    }
 }
 
 /// What one peering connection is created with, beyond everything the service itself
@@ -569,12 +712,20 @@ impl ComAmazonawsEc2Amazonec2State {
                 vpc_id: Some(spec.vpc_id),
                 owner_id: Some(requester_owner_id),
                 region: Some(spec.region),
+                // "Information about the VPC peering connection options for the accepter or
+                // requester VPC" (`VpcPeeringConnectionVpcInfo$PeeringOptions`): each side has
+                // its own set, off until that side's owner turns one on
+                // ([`vpc_peering_connection_default_options`]), and
+                // [`ComAmazonawsEc2Amazonec2State::set_vpc_peering_connection_options`] is the
+                // one writer of them.
+                peering_options: Some(vpc_peering_connection_default_options()),
                 ..VpcPeeringConnectionVpcInfo::default()
             }),
             accepter_vpc_info: Some(VpcPeeringConnectionVpcInfo {
                 vpc_id: Some(spec.peer_vpc_id),
                 owner_id: Some(spec.peer_owner_id.clone()),
                 region: Some(spec.peer_region),
+                peering_options: Some(vpc_peering_connection_default_options()),
                 ..VpcPeeringConnectionVpcInfo::default()
             }),
             status: Some(VpcPeeringConnectionStateReason {
@@ -659,6 +810,69 @@ impl ComAmazonawsEc2Amazonec2State {
         // the describe that follows it cannot answer differently.
         let accepted = record.clone();
         Some(self.vpc_peering_connection_view(&accepted))
+    }
+
+    /// The side `side` names of the connection `vpc_peering_connection_id` names, for a caller
+    /// that has to read a fact OF that side — whose account owns it and which Region it is in.
+    ///
+    /// `None` when this store holds no such connection; a side the connection carries no
+    /// information for is the empty one, which names no account and no Region.
+    #[must_use]
+    pub fn vpc_peering_connection_vpc_info(
+        &self,
+        vpc_peering_connection_id: &str,
+        side: VpcPeeringConnectionSide,
+    ) -> Option<VpcPeeringConnectionVpcInfo> {
+        let record = self.vpc_peering_connections.get(vpc_peering_connection_id)?;
+        let info = match side {
+            VpcPeeringConnectionSide::Requester => &record.view.requester_vpc_info,
+            VpcPeeringConnectionSide::Accepter => &record.view.accepter_vpc_info,
+        };
+        Some(info.clone().unwrap_or_default())
+    }
+
+    /// Set the peering options of ONE SIDE of the connection `vpc_peering_connection_id` names
+    /// to what `asked` asks for, and answer that side's options as they then stand — `None`
+    /// when this store holds no such connection.
+    ///
+    /// The ONE writer of a side's options, as [`Self::accept_vpc_peering_connection`] is of an
+    /// acceptance: "Modifies the VPC peering connection options on one side of a VPC peering
+    /// connection" (`ModifyVpcPeeringConnectionOptions`), so a change reaches the side the
+    /// caller named and nothing of the other side moves.
+    ///
+    /// An option the request NAMES is set to the value it names; one it does not name is left
+    /// where it stands, because the request asks nothing about it — which is what lets a caller
+    /// turn one option on without turning the others off. The answer is read back off the
+    /// stored side through the one crossing to the answered shape
+    /// ([`reported_peering_connection_options`]), so what the modify reports is what the
+    /// connection is described with from here on.
+    pub fn set_vpc_peering_connection_options(
+        &mut self,
+        vpc_peering_connection_id: &str,
+        side: VpcPeeringConnectionSide,
+        asked: &PeeringConnectionOptionsRequest,
+    ) -> Option<PeeringConnectionOptions> {
+        let record = self
+            .vpc_peering_connections
+            .get_mut(vpc_peering_connection_id)?;
+        let info = match side {
+            VpcPeeringConnectionSide::Requester => &mut record.view.requester_vpc_info,
+            VpcPeeringConnectionSide::Accepter => &mut record.view.accepter_vpc_info,
+        };
+        let info = info.get_or_insert_with(VpcPeeringConnectionVpcInfo::default);
+        let options = info
+            .peering_options
+            .get_or_insert_with(vpc_peering_connection_default_options);
+        if let Some(allowed) = asked.allow_dns_resolution_from_remote_vpc {
+            options.allow_dns_resolution_from_remote_vpc = Some(allowed);
+        }
+        if let Some(allowed) = asked.allow_egress_from_local_classic_link_to_remote_vpc {
+            options.allow_egress_from_local_classic_link_to_remote_vpc = Some(allowed);
+        }
+        if let Some(allowed) = asked.allow_egress_from_local_vpc_to_remote_classic_link {
+            options.allow_egress_from_local_vpc_to_remote_classic_link = Some(allowed);
+        }
+        Some(reported_peering_connection_options(options))
     }
 
     /// Record the refusal of the peering request `vpc_peering_connection_id` names, and

@@ -241,6 +241,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::vpc_peering_connection_invalid_state_transition(
                 &input.vpc_peering_connection_id,
                 &status_code,
+                // What an acceptance moves a request it CAN answer into: EC2 sets an accepted
+                // request up before it carries traffic, so that is the state this call was
+                // asking for and the one the refusal names as attempted.
+                state::VPC_PEERING_CONNECTION_STATE_PROVISIONING,
             ));
         }
 

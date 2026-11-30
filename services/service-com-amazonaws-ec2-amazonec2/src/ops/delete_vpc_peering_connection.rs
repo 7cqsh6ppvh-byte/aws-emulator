@@ -192,6 +192,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::vpc_peering_connection_invalid_state_transition(
                 &input.vpc_peering_connection_id,
                 &status_code,
+                // The state a deletion puts a connection it can act on into, which is the move
+                // this call was asking for.
+                state::VPC_PEERING_CONNECTION_STATE_DELETING,
             ));
         }
 
