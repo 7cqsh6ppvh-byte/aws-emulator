@@ -2423,7 +2423,9 @@ fn layout_page(
 
     // A line of two columns labels its value only where it stands ALONE: several such lines
     // one after another are the rows of a two-column table, and a row labels nothing (see
-    // the split above).
+    // the split above) — UNLESS the row's first cell is a LABEL rather than a data cell, in
+    // which case the column gap is where that label ends and nothing else
+    // ([`labels_its_value`]).
     let rows: Vec<bool> = laid_out
         .iter()
         .map(|line: &LineLayout| line.cells.len() > 1)
@@ -2433,11 +2435,39 @@ fn layout_page(
             .checked_sub(1)
             .is_some_and(|before| rows[before])
             || rows.get(index + 1).copied().unwrap_or(false);
-        if rows[index] && beside {
+        if rows[index] && beside && !labels_its_value(line) {
             line.split = None;
         }
     }
     laid_out
+}
+
+/// Whether a table row of TWO columns sets a LABEL apart from its value rather than holding
+/// two data cells.
+///
+/// What makes a line labelled is that it NAMES the thing it reports, and the width of the
+/// gap after that name is how the page sets it out, not what it is: a receipt that right-
+/// aligns its amounts puts its total a column gap away from the word `TOTAL`, and the field
+/// it reports is the same field a receipt that leaves one space there reports. So such a row
+/// keeps the split a line of one column would have, and is read as the labelled line it is
+/// by every path that reads one — the `FORMS` KEY/VALUE pairs and `AnalyzeExpense`'s summary
+/// fields.
+///
+/// A first cell is a LABEL when the page punctuates it as one (the colon the label
+/// punctuation puts after it) or when it names a field in this service's own catalogue of
+/// invoice and receipt labels ([`summary_field_type`]); a cell naming neither is a data cell,
+/// so a run of such rows stays the table it is.
+fn labels_its_value(line: &LineLayout) -> bool {
+    let cells = cell_texts(line);
+    let [label, value] = cells.as_slice() else {
+        return false;
+    };
+    if value.is_empty() {
+        return false;
+    }
+    let label = label.trim();
+    label.ends_with(':')
+        || summary_field_type(label.trim_end_matches(':')) != UNRECOGNISED_FIELD_TYPE
 }
 
 /// Every `Block` for a document's stored text, for the requested features.

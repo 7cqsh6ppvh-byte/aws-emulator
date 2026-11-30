@@ -4,16 +4,16 @@
 //! to end over the wire.
 //!
 //! RULE under test: the `Item` member of an `ItemResponse` is the MAP the read projected to
-//! and is reported for every read — "Each ItemResponse object contains a Map of the name-value
-//! pairs that are the projected attributes of the requested item [...] or if the requested
-//! item has no projected attributes, the corresponding ItemResponse object is an empty Map"
+//! and is there exactly where the key held an item — "If a requested item could not be
+//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
+//! projected attributes, the corresponding ItemResponse object is an empty Map"
 //! (`TransactGetItems$Responses`;
 //! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
-//! else). So an item the projection named something of reports those pairs, and both an item
-//! whose projection named nothing of it and a key that held no item report the map with
-//! nothing in it. A client asking "does this key hold an item" therefore reads a pair every
-//! stored item carries — `SELECT *`, or a key attribute — and tells a sparse row from a row
-//! that is not there by what the map holds.
+//! else). So an item the projection named something of reports those pairs, an item whose
+//! projection named nothing of it reports the map with nothing in it, and a key that held no
+//! item reports no member at all. A client asking "does this key hold an item" therefore
+//! reads the member itself, and tells a sparse row from a row that is not there by whether
+//! the member is there at all.
 //!
 //! The rows span the three answers the shape has — an item carrying the projected attribute,
 //! an item carrying none of it, and a key holding no item — over what varies between them:
@@ -143,9 +143,9 @@ async fn a_projecting_read_transaction_reports_the_member_its_read_decides() {
         .await;
         assert_eq!(
             answered,
-            json!([{"Item": carried}, {"Item": {}}, {"Item": {}}]),
-            "case {case:?}: expected the hit to carry its pairs and both reads that came to \
-             no pair to carry the map with nothing in it, got {answered}"
+            json!([{"Item": carried}, {"Item": {}}, {}]),
+            "case {case:?}: expected the hit to carry its pairs, the sparse row the map with \
+             nothing in it and the absent key no member at all, got {answered}"
         );
     }
 
@@ -162,13 +162,12 @@ async fn a_projecting_read_transaction_reports_the_member_its_read_decides() {
     .await;
     assert_eq!(
         answered,
-        json!([{"Item": {}}, {"Item": {}}, {"Item": {"attr": {"S": "v1"}}}]),
+        json!([{}, {"Item": {}}, {"Item": {"attr": {"S": "v1"}}}]),
         "the slots are answered in the order the statements were sent, got {answered}"
     );
 
-    // `SELECT *` over the same keys reports the whole item for both stored rows, so the
-    // sparse row and the key that holds nothing ARE told apart by a read that asks for a
-    // pair every stored item carries.
+    // `SELECT *` over the same keys reports the whole item for the stored row, so the sparse
+    // row and the key that holds nothing ARE told apart by whichever read is asked.
     let answered = responses(
         &router,
         vec![
@@ -179,7 +178,7 @@ async fn a_projecting_read_transaction_reports_the_member_its_read_decides() {
     .await;
     assert_eq!(
         answered,
-        json!([{"Item": {"pk": {"S": "without"}}}, {"Item": {}}]),
+        json!([{"Item": {"pk": {"S": "without"}}}, {}]),
         "SELECT * reports the stored item wherever the key held one, got {answered}"
     );
 }

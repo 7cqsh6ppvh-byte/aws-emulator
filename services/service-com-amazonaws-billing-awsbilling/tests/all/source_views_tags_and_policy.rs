@@ -487,10 +487,10 @@ async fn list_source_views_tells_a_missing_view_from_a_managed_one() {
         );
     }
 
-    // A view that EXISTS but holds no source list of the caller's — the account's
-    // managed PRIMARY view — is the modeled 400 instead, which is the answer the
-    // 404 above must stay distinguishable from: a client can tell "no such view"
-    // from "this view's sources are not yours to read".
+    // A view that EXISTS and draws from no other view — the account's managed
+    // PRIMARY view — is answered with the list it holds, which is the empty one:
+    // the read reports a stored member, so only the ARN that resolves to nothing
+    // is a refusal at all.
     let (status, body) = call(
         &router,
         "ListSourceViewsForBillingView",
@@ -498,9 +498,14 @@ async fn list_source_views_tells_a_missing_view_from_a_managed_one() {
     )
     .await;
     assert_eq!(
-        (status, error_code(&body).as_str()),
-        (400, "ValidationException"),
-        "case \"a managed view\": expected 400 ValidationException, got {status} {body:?}"
+        status, 200,
+        "case \"a view drawing from nothing\": expected 200, got {status} {body:?}"
+    );
+    assert!(
+        body["sourceViews"]
+            .as_array()
+            .is_none_or(|entries| entries.is_empty()),
+        "case \"a view drawing from nothing\": expected the empty stored list, got {body:?}"
     );
 
     let listed = list_source_views(&router, &with_sources, None).await;

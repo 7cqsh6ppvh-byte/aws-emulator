@@ -350,12 +350,12 @@ fn read_table() -> Vec<ReadRow> {
         ReadRow {
             case: "the addressed key holds no item",
             statement: statement("SELECT * FROM accounts WHERE id = 'absent'"),
-            response: json!({"Item": {}}),
+            response: json!({}),
         },
         ReadRow {
             case: "a further predicate the stored item does not satisfy",
             statement: statement("SELECT * FROM accounts WHERE id = 'a3' AND balance = 999"),
-            response: json!({"Item": {}}),
+            response: json!({}),
         },
     ]
 }

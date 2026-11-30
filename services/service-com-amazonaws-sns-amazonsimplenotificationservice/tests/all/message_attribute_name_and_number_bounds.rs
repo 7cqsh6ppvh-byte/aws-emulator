@@ -14,9 +14,9 @@
 //! "Amazon SNS message attributes", a span its smaller power lies inside and its larger
 //! power stops at), each sentence naming the attribute and — for a
 //! value of the right type but the wrong size — the value, and nothing else of the
-//! request. Nothing is published either way — a batch reports the refusal in the row of
-//! the entry whose attribute broke the rule — and the value on each side of a bound is
-//! served.
+//! request. Nothing is published either way — a batch is refused the same way, since it
+//! validates every entry's attributes before it publishes any of them — and the value on
+//! each side of a bound is served.
 //!
 //! The rows differ along what the rule generalises over: which rule the name breaks and
 //! in what form it breaks it, how far past the bound it stands, the ATTRIBUTE the
@@ -27,13 +27,12 @@
 use super::topics_subscriptions_publish::{Answer, Sns};
 
 /// The status and awsQuery code SNS answers a message attribute it will not take with.
-/// A batch answers the SAME code against the entry whose attribute broke the rule, in a
-/// `Failed` row under HTTP 200 (the `PublishBatch` doc).
+/// A batch answers the SAME status, code and sentence, because an attribute of any entry it
+/// will not take refuses the whole request.
 const REFUSAL_STATUS: u16 = 400;
-const BATCH_STATUS: u16 = 200;
 const REFUSAL_CODE: &str = "ParameterValueInvalid";
 
-/// The `Id` the batched call below gives its single entry, which its failure row carries.
+/// The `Id` the batched call below gives its single entry.
 const BATCH_ENTRY_ID: &str = "one";
 
 /// Publish one message carrying the single attribute `(name, data_type, value)`.
@@ -80,15 +79,12 @@ async fn publish_batch(sns: &Sns, topic: &str, name: &str, data_type: &str, valu
 /// Assert that `answer` refuses the publish with `expected`, through `call`, and that it
 /// published nothing.
 ///
-/// A single publish reports one message, so the refusal is the call's; a batch reports
-/// each entry's own result, so it answers 200 and carries the same code and sentence in
-/// that entry's row.
+/// Both calls answer the same refusal: a batch validates every entry's parameters before it
+/// publishes any of them, so an attribute it will not take is the REQUEST's refusal.
 fn assert_refused(case: &str, call: &str, answer: &Answer, expected: &str) {
-    let batched = call == "PublishBatch";
-    let expected_status = if batched { BATCH_STATUS } else { REFUSAL_STATUS };
     assert_eq!(
-        answer.status, expected_status,
-        "case {case:?} through {call}: expected HTTP {expected_status}, got {} / {}",
+        answer.status, REFUSAL_STATUS,
+        "case {case:?} through {call}: expected HTTP {REFUSAL_STATUS}, got {} / {}",
         answer.status, answer.body
     );
     assert_eq!(
@@ -109,21 +105,12 @@ fn assert_refused(case: &str, call: &str, answer: &Answer, expected: &str) {
         "case {case:?} through {call}: a refused publish must report no message, got {}",
         answer.body
     );
-    if batched {
-        assert_eq!(
-            answer.element("Id").as_deref(),
-            Some(BATCH_ENTRY_ID),
-            "case {case:?} through {call}: the failure must be reported under the entry's \
-             own id, got {}",
-            answer.body
-        );
-        assert_eq!(
-            answer.element("SenderFault").as_deref(),
-            Some("true"),
-            "case {case:?} through {call}: the failure is the caller's, got {}",
-            answer.body
-        );
-    }
+    assert_eq!(
+        answer.element("Id"),
+        None,
+        "case {case:?} through {call}: a refused request reports no entry result, got {}",
+        answer.body
+    );
 }
 
 /// Assert that `answer` served the publish.

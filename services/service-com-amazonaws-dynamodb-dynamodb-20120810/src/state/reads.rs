@@ -15,11 +15,11 @@
 //! reported, and the projection decides only the CONTENTS of what is reported — the map
 //! with nothing in it, when it names no location of the item it was applied to.
 //!
-//! The one place that is not how the member is decided is the `ItemResponse` a
-//! TRANSACTIONAL read hands each read back through, where the member is the MAP the read
-//! projected to and is reported for every read: a read that came to no pair — a key that held
-//! no item, or a projection that named no location of the item it found — reports the map with
-//! nothing in it ([`item_response_item`]).
+//! The `ItemResponse` a TRANSACTIONAL read hands each read back through states the same two
+//! facts in the same two places, which is why both shapes are decided here: its optional
+//! `Item` member is there exactly where the key held an item, holding the map that read
+//! projected to — the map with nothing in it where the projection named no location of the
+//! item it found ([`reported_item`]).
 //!
 //! A file of its own beside the item store rather than inside it, for the reason the
 //! other read modules are: this is about what one REQUEST reports, not about what the
@@ -42,37 +42,19 @@ use super::{project_paths, DocumentPath, Item};
 ///
 /// The same holds for a read that reports its items as a LIST — `Query`, `Scan` and the
 /// per-table list of a batched read: an element that projected nothing is still an element.
+///
+/// It holds for the `Item` member of an `ItemResponse` as well — `TransactGetItems$Responses`
+/// and the `Responses` of a PartiQL read transaction — which states those same two facts in
+/// the same two places: "If a requested item could not be retrieved, the corresponding
+/// ItemResponse object is Null, or if the requested item has no projected attributes, the
+/// corresponding ItemResponse object is an empty Map" (`TransactGetItems$Responses`). So a
+/// slot whose key held no item carries no member at all, and a slot whose item the
+/// projection named no location of carries the member holding the map with nothing in it; a
+/// caller reading `Responses` tells the two apart by whether the member is there, exactly as
+/// it does on a `GetItem`.
 pub fn reported_item(item: Option<Item>, projection: Option<&[DocumentPath]>) -> Option<Item> {
     match (item, projection) {
         (Some(item), Some(paths)) => Some(project_paths(&item, paths)),
         (item, _) => item,
     }
-}
-
-/// The `Item` member of an `ItemResponse` — the shape a TRANSACTIONAL read hands each of
-/// its reads back through, in `TransactGetItems$Responses` and in the `Responses` of a
-/// PartiQL read transaction.
-///
-/// There the member is the MAP the read projected to, and it is reported for every read:
-/// "Each ItemResponse object contains a Map of the name-value pairs that are the projected
-/// attributes of the requested item [...] or if the requested item has no projected
-/// attributes, the corresponding ItemResponse object is an empty Map"
-/// (`TransactGetItems$Responses`) — so a read that came to at least one pair reports those
-/// pairs, and a read that came to none reports the map with nothing in it, whether its key
-/// held no item or its projection named no location of the one it held. A caller indexing
-/// `Responses` therefore finds a map in every slot and tells the two outcomes apart by what
-/// is IN it rather than by the member being there.
-///
-/// A single-item read reports its own `Item` member on a different rule — whether the key
-/// held an item at all ([`reported_item`]) — so the two shapes are not one rule, which is
-/// why this is the only place that words this one.
-///
-/// That the member is there for BOTH readings of "no projected attributes" is recorded
-/// behaviour, observed in the same transaction: one slot whose key held no item and one
-/// whose projection named no location of the item it found each came back carrying the
-/// member with nothing in it. The model makes the member optional, so a reader of this
-/// function cannot derive the presence rule from it — do not drop the member again without a
-/// recording that shows it dropped.
-pub fn item_response_item(reported: Option<Item>) -> Option<Item> {
-    Some(reported.unwrap_or_default())
 }

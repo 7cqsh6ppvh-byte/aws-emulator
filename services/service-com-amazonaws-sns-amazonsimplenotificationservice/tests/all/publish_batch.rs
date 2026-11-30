@@ -7,17 +7,16 @@
 //! The rule under test: `PublishBatch` publishes each entry of the batch to the topic
 //! its `TopicArn` names, in request order, reporting EVERY entry's own result
 //! individually — a `Successful` member carrying that entry's `Id`, a freshly minted
-//! `MessageId` and (for a FIFO topic only) an increasing `SequenceNumber`, or a `Failed`
-//! member carrying that entry's `Id`, the code and the message a single `Publish` of it
-//! would be refused with and `SenderFault` true — and refusing the request AS A WHOLE
-//! only on the batch-level conditions the model names (no entries,
-//! `EmptyBatchRequestException`; more than ten,
+//! `MessageId` and (for a FIFO topic only) an increasing `SequenceNumber` — and VALIDATING
+//! the whole request before it publishes any of it: a batch-level condition the model names
+//! (no entries, `EmptyBatchRequestException`; more than ten,
 //! `TooManyEntriesInBatchRequestException`; an `Id` outside its documented form,
 //! `InvalidBatchEntryIdException`; two entries sharing an `Id`,
 //! `BatchEntryIdsNotDistinctException`; a combined size over the topic's ceiling,
-//! `BatchRequestTooLongException`; a topic that is not stored, `NotFoundException`) and on
-//! an ordering parameter a FIFO topic REQUIRES and an entry does not carry, which leaves
-//! the service nothing to order that publish by (`InvalidParameterException`).
+//! `BatchRequestTooLongException`; a topic that is not stored, `NotFoundException`) and a
+//! PARAMETER of any one entry that SNS would refuse a single `Publish` for alike refuse the
+//! CALL, under the error and in the sentence that single `Publish` answers, leaving the
+//! batch published nowhere.
 //!
 //! The rows differ in entry count, body size and form, which members an entry carries,
 //! topic type and which entry of one batch is unacceptable — what the rule generalises
@@ -482,12 +481,11 @@ async fn publish_batch_refuses_the_batch_level_failures_the_model_names() {
     );
 }
 
-/// An entry SNS would refuse a single `Publish` for fails THAT ENTRY ALONE: the call is
-/// answered 200, the entry comes back in `Failed` under its own `Id` with the code, the
-/// message and the `SenderFault` flag of the refusal a single `Publish` of it would
-/// answer, and every sibling entry is published and delivered.
+/// An entry SNS would refuse a single `Publish` for refuses THE WHOLE REQUEST: the call is
+/// answered with the code and the sentence that single `Publish` answers, no entry of the
+/// batch is published, and nothing reaches the topic's subscriptions.
 #[tokio::test]
-async fn publish_batch_fails_only_the_entry_publish_would_refuse() {
+async fn publish_batch_refuses_the_whole_request_for_an_entry_publish_would_refuse() {
     let sns = Sns::new();
     let topic = sns.topic("batch-mixed-topic").await;
     let subscription = sns
@@ -507,7 +505,7 @@ async fn publish_batch_fails_only_the_entry_publish_would_refuse() {
     let long_ordering_id = "d".repeat(129);
     let ordering_id_refusal = ordering_id_refusal("MessageGroupId");
     // The two entries every row below is batched with, so the refused entry is never the
-    // whole batch: what the rows show is that a sibling is published anyway.
+    // whole batch: what the rows show is that a sibling is NOT published either.
     let siblings: Vec<Entry> = vec![
         Entry::new("ok-first", "first body"),
         Entry::new("ok-last", "last body"),
@@ -543,80 +541,58 @@ async fn publish_batch_fails_only_the_entry_publish_would_refuse() {
             ordering_id_refusal.as_str(),
         ),
     ];
-    let mut delivered_bodies = 0usize;
     for (case, entry, expected) in &cases {
+        // The faulty entry in the MIDDLE of the batch, so the refusal is about the request
+        // and not about where the entry sits.
         let mut batch = siblings.clone();
         batch.insert(1, entry.clone());
         let answer = publish_batch(&sns, &topic, &batch).await;
         assert_eq!(
-            answer.status, 200,
-            "case {case:?}: one unpublishable entry must not refuse the request, got {} / {}",
-            answer.status, answer.body
-        );
-        let failed = result_entries(&answer, "Failed");
-        assert_eq!(
-            failed.len(),
-            1,
-            "case {case:?}: exactly the unpublishable entry must fail, got {}",
+            (answer.status, answer.code().as_str()),
+            (400, "InvalidParameter"),
+            "case {case:?}: expected the request to be refused as a single publish is, got {} / {}",
+            answer.status,
             answer.body
         );
-        let row = &failed[0];
         assert_eq!(
-            row.get("Id").map(String::as_str),
-            Some(entry.id.as_str()),
-            "case {case:?}: the failure must be reported under the entry's own id, got {row:?}"
-        );
-        assert_eq!(
-            row.get("Code").map(String::as_str),
-            Some("InvalidParameter"),
-            "case {case:?}: expected the code a single publish answers, got {row:?}"
-        );
-        assert_eq!(
-            row.get("Message").map(String::as_str),
+            answer.element("Message").as_deref(),
             Some(*expected),
-            "case {case:?}: expected the sentence a single publish answers, got {row:?}"
-        );
-        assert_eq!(
-            row.get("SenderFault").map(String::as_str),
-            Some("true"),
-            "case {case:?}: the entry's own parameters are the caller's fault, got {row:?}"
-        );
-        assert_eq!(
-            ids(&answer, "Successful"),
-            siblings
-                .iter()
-                .map(|sibling| sibling.id.clone())
-                .collect::<Vec<_>>(),
-            "case {case:?}: every sibling entry must be published, got {}",
+            "case {case:?}: expected the sentence a single publish answers, got {}",
             answer.body
         );
-        delivered_bodies += siblings.len();
+        assert!(
+            ids(&answer, "Successful").is_empty() && ids(&answer, "Failed").is_empty(),
+            "case {case:?}: a refused request reports no entry result at all, got {}",
+            answer.body
+        );
+        // The siblings are publishable on their own: the refusal above is the faulty
+        // entry's, not the batch's shape.
+        let served = publish_batch(&sns, &topic, &siblings).await;
+        assert_eq!(
+            served.status, 200,
+            "case {case:?}: the siblings alone must be published, got {} / {}",
+            served.status, served.body
+        );
     }
 
-    // Every entry unpublishable: `Successful` is empty and `Failed` holds one row per
-    // entry, since the rules are judged entry by entry whether or not any entry succeeds.
+    // Every entry unpublishable: the same refusal, earned by the FIRST faulty entry of the
+    // batch, since the request is judged in entry order before anything is published.
     let all_bad: Vec<Entry> = cases
         .iter()
         .map(|(_, entry, _)| entry.clone())
         .collect();
     let answer = publish_batch(&sns, &topic, &all_bad).await;
     assert_eq!(
-        answer.status, 200,
-        "a batch of none but unpublishable entries must still be served, got {} / {}",
-        answer.status, answer.body
-    );
-    assert!(
-        ids(&answer, "Successful").is_empty(),
-        "no entry of that batch is published, got {}",
+        (answer.status, answer.code().as_str()),
+        (400, "InvalidParameter"),
+        "a batch of none but unpublishable entries is refused whole, got {} / {}",
+        answer.status,
         answer.body
     );
     assert_eq!(
-        ids(&answer, "Failed"),
-        all_bad
-            .iter()
-            .map(|entry| entry.id.clone())
-            .collect::<Vec<_>>(),
-        "every entry must be reported failed, in request order, got {}",
+        answer.element("Message").as_deref(),
+        Some(cases[0].2),
+        "the refusal is the first faulty entry's, got {}",
         answer.body
     );
 
@@ -629,15 +605,15 @@ async fn publish_batch_fails_only_the_entry_publish_would_refuse() {
         .unwrap_or_default();
     assert_eq!(
         delivered.len(),
-        delivered_bodies,
-        "only the publishable entries must have been delivered, got {}",
+        cases.len() * siblings.len(),
+        "only the batches of publishable entries must have been delivered, got {}",
         delivered.len()
     );
     assert!(
         delivered
             .iter()
             .all(|message| ["first body", "last body"].contains(&&*message.message)),
-        "an entry reported as failed must be delivered nowhere"
+        "an entry of a refused request must be delivered nowhere"
     );
 }
 
@@ -709,19 +685,6 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
             vec!["hashed-one", "hashed-two"],
             Vec::new(),
         ),
-        (
-            // The entry's own MESSAGE is still that entry's concern on a FIFO topic: only
-            // its ordering parameters are the request's
-            // ([`a_fifo_ordering_parameter_refuses_the_whole_request`]).
-            "an entry with an empty body fails alone",
-            &plain_fifo,
-            vec![
-                Entry::new("sound", "m4").group("g1").deduplication("d4"),
-                Entry::new("empty", "").group("g1").deduplication("d5"),
-            ],
-            vec!["sound"],
-            vec!["empty"],
-        ),
     ];
 
     let mut sequence_numbers: Vec<String> = Vec::new();
@@ -759,6 +722,31 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
             sequence_numbers.push(sequence);
         }
     }
+
+    // An entry whose MESSAGE breaks a rule refuses the whole request on a FIFO topic too,
+    // so no sibling of it is sequenced: the batch below publishes nothing, which is why the
+    // sequence numbers collected above are all there are.
+    let refused = publish_batch(
+        &sns,
+        &plain_fifo,
+        &[
+            Entry::new("sound", "m4").group("g1").deduplication("d4"),
+            Entry::new("empty", "").group("g1").deduplication("d5"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.code().as_str()),
+        (400, "InvalidParameter"),
+        "case \"an entry with an empty body\": expected the request refused, got {} / {}",
+        refused.status,
+        refused.body
+    );
+    assert!(
+        ids(&refused, "Successful").is_empty(),
+        "case \"an entry with an empty body\": no sibling is published, got {}",
+        refused.body
+    );
 
     let mut sorted = sequence_numbers.clone();
     sorted.sort();

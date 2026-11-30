@@ -14,20 +14,17 @@
 //! [`crate::state::BillingView::source_views`], so a caller can poll it without
 //! changing what the next caller sees.
 //!
-//! The list it reports is a `CUSTOM` view's: the source views a caller chose for
-//! a view it created, which the output member describes as the sources "for the
-//! custom billing view". A view of any other `BillingViewType` is one the
-//! service maintains on the account's behalf
-//! ([`crate::state::BillingView::is_managed`]), so it carries no such
-//! customer-owned list — `GetBillingView` reports no `sourceViewCount` for it
-//! either — and naming one here is refused with the modeled `ValidationException`
-//! (400), the answer this service's other source-view operations give for the
-//! same target. That refusal is also the only one the model admits: `sourceViews`
-//! is `@required` and its target `BillingViewSourceViewsList` is
-//! `@length(min: 1, max: 10)`, so there is no legal answer carrying no entry.
+//! The list it reports is the one PERSISTED on the view the `arn` names, whatever
+//! that view's `BillingViewType` is: this is a read of a stored member, so a view
+//! the service maintains on the account's behalf
+//! ([`crate::state::BillingView::is_managed`]) is answered with the list it holds
+//! — the empty one for a view that draws from no other view — rather than
+//! refused for the kind of view it is. The operations that WRITE that list, or
+//! that end the view's life, are the ones a managed target is refused for,
+//! because the change they ask for is one only a customer-created view admits.
 //! An ARN no view is stored under is refused with the modeled
-//! `ResourceNotFoundException` instead, so "no such view" stays distinguishable
-//! from "a view whose sources are not the caller's".
+//! `ResourceNotFoundException`, so "no such view" stays distinguishable from "a
+//! view that draws from nothing".
 //!
 //! The caller-account boundary is decided before that lookup, as it is for every
 //! operation that identifies a billing view by ARN: an ARN whose embedded account
@@ -193,30 +190,6 @@ fn invalid_field(member: &str, why: &str) -> ListSourceViewsForBillingViewError 
 /// (`^arn:aws[a-z-]*:(billing)::[0-9]{12}:billingview/[a-zA-Z0-9/:_\+=\.\-@]{0,75}[a-zA-Z0-9]$`)
 /// admits no `#`, so every ARN the token carries reads back whole.
 const PAGE_TOKEN_SEPARATOR: char = crate::state::PAGE_TOKEN_FIELD_SEPARATOR;
-
-/// The sentence this read answers when the `arn` names a billing view that is
-/// not a `CUSTOM` one. Entirely FIXED for the error class: it interpolates no
-/// ARN, name or account, because the refusal is about the KIND of view rather
-/// than about any value the caller sent — the form `DisassociateSourceViews`
-/// states for the same target, naming this operation's own action.
-const NOT_A_CUSTOM_VIEW_MESSAGE: &str = "Only custom billing views can have source views listed";
-
-/// The modeled `ValidationException` (HTTP 400) for an `arn` that names a
-/// billing view this account holds which is not `CUSTOM`.
-///
-/// `reason`/`fieldList` report `arn` as the member the decision was made from,
-/// as every other field-level `ValidationException` of this service does.
-fn not_a_custom_view() -> ListSourceViewsForBillingViewError {
-    ListSourceViewsForBillingViewErrorModeled::ValidationException(ValidationException {
-        message: NOT_A_CUSTOM_VIEW_MESSAGE.to_string(),
-        reason: crate::state::VALIDATION_REASON_FIELD.to_string(),
-        field_list: Some(vec![ValidationExceptionField {
-            name: "arn".to_string(),
-            message: NOT_A_CUSTOM_VIEW_MESSAGE.to_string(),
-        }]),
-    })
-    .into()
-}
 
 /// What the member that chooses the sequence this read walks names — the
 /// billing view whose source views are paged — as the refusal of a token minted
@@ -425,17 +398,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::unresolved_billing_view_arn(&input.arn),
             )
         })?;
-        // Only a `CUSTOM` view has a source-view list the customer chose: every
-        // other `BillingViewType` names a view the service maintains, whose
-        // composition is none of the metadata this surface reports for it (the
-        // line `GetBillingView` draws for `sourceViewCount`, and the one the two
-        // writers of this list draw for a managed target). The modeled
-        // `sourceViews` member admits 1..10 entries, so such a view has no legal
-        // answer here either, and the request is refused rather than served the
-        // empty list the member forbids.
-        if view.is_managed() {
-            return Err(not_a_custom_view());
-        }
+        // The view's TYPE decides nothing here: this read reports the
+        // source-view list the record holds, so a view the service maintains is
+        // answered with its own list — empty where it draws from no other view —
+        // exactly as a customer-created one is. Eligibility belongs to the
+        // operations that change the list or the view, not to a read of it.
 
         // The page resumes strictly AFTER the entries the previous pages
         // reported, keyed by their VALUES rather than by a position in the list,

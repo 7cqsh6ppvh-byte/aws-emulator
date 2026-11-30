@@ -427,10 +427,9 @@ async fn a_view_whose_association_is_not_the_callers_is_refused() {
         "case \"PRIMARY after the refusals\": a service-managed view reports no \
          sourceViewCount, got {primary:?}"
     );
-    // Nor does the list read report a source list for it: a managed view has no
-    // source-view list of the caller's, so that surface refuses the ARN the same
-    // way the writers above did. That the record itself came through untouched is
-    // read off the store.
+    // The list read reports the PRIMARY view's own stored list instead — a read
+    // of a stored member, served whatever kind of view holds it. That the record
+    // itself came through untouched is read off both that answer and the store.
     let (status, listed) = call(
         &router,
         "ListSourceViewsForBillingView",
@@ -438,10 +437,16 @@ async fn a_view_whose_association_is_not_the_callers_is_refused() {
     )
     .await;
     assert_eq!(
-        (status, error_code(&listed).as_str()),
-        (400, "ValidationException"),
-        "case \"PRIMARY after the refusals\": a service-managed view reports no source \
-         views, got {status} {listed:?}"
+        status, 200,
+        "case \"PRIMARY after the refusals\": expected the stored list to be served, \
+         got {status} {listed:?}"
+    );
+    assert!(
+        listed["sourceViews"]
+            .as_array()
+            .is_none_or(|entries| entries.is_empty()),
+        "case \"PRIMARY after the refusals\": the refused writes associated nothing, \
+         got {listed:?}"
     );
     let stored = {
         let state = engine.state::<ComAmazonawsBillingAwsbillingState>();

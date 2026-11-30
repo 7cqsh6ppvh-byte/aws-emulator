@@ -4,15 +4,17 @@
 //! for, driven end to end over the wire.
 //!
 //! RULE under test: an `ItemResponse` carries "a Map of the name-value pairs that are the
-//! projected attributes of the requested item" in its one `Item` member, reported for every
-//! read — "or if the requested item has no projected attributes, the corresponding
-//! ItemResponse object is an empty Map" (`TransactGetItems$Responses`). That is a fact of the
+//! projected attributes of the requested item" in its one optional `Item` member, there
+//! exactly where the key held an item — "If a requested item could not be retrieved, the
+//! corresponding ItemResponse object is Null, or if the requested item has no projected
+//! attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`). That is a fact of the
 //! `ItemResponse` SHAPE (`smithy_query(query="shape", shape="ItemResponse")` — one OPTIONAL
 //! `Item` member and nothing else), so it holds for every read that reports those structures:
 //! `ExecuteTransaction` reports its `SELECT`s in the same list `TransactGetItems` reports its
-//! `Get`s in, so a statement that came to at least one pair reports the map it projected to
-//! and a statement that came to none — a key that held no item, or an item the projection
-//! named nothing of — reports the map with nothing in it.
+//! `Get`s in, so a statement that came to at least one pair reports the map it projected to,
+//! a statement whose item the projection named nothing of reports the map with nothing in it,
+//! and a statement whose key held no item reports no member at all.
 //!
 //! The transactional GET surface of the same rule — every reason a get comes to no pair, and
 //! the position of such a get among its neighbours — is `transactional_item_response_presence`;
@@ -71,7 +73,7 @@ async fn a_statement_reports_the_map_it_projected_and_nothing_for_a_slot_without
         (
             "a key that holds no item",
             vec![format!("SELECT note FROM {TABLE} WHERE pk = 'absent'")],
-            json!([{"Item": {}}]),
+            json!([{}]),
         ),
         (
             "such a statement before one that selects a stored attribute",
@@ -96,7 +98,7 @@ async fn a_statement_reports_the_map_it_projected_and_nothing_for_a_slot_without
                 format!("SELECT note FROM {TABLE} WHERE pk = 'absent'"),
                 format!("SELECT note FROM {TABLE} WHERE pk = 'other'"),
             ],
-            json!([{"Item": {}}, {"Item": {}}, {"Item": {"note": {"S": "hello"}}}]),
+            json!([{"Item": {}}, {}, {"Item": {"note": {"S": "hello"}}}]),
         ),
         (
             "a statement that selects a stored attribute",

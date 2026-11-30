@@ -95,10 +95,12 @@ fn get(key: Value, expression: Option<&str>, names: &Value) -> Value {
     json!({"Get": element})
 }
 
-/// What the element at `at` reported of the item it addressed: its `Item`, or the empty
-/// map where it reported no attributes at all — "if the requested item has no projected
+/// What the element at `at` reported of the item it addressed: its `Item`, read as the empty
+/// map where the slot carried no member at all — "If a requested item could not be retrieved,
+/// the corresponding ItemResponse object is Null, or if the requested item has no projected
 /// attributes, the corresponding ItemResponse object is an empty Map"
-/// (`TransactGetItems$Responses`).
+/// (`TransactGetItems$Responses`), the distinction `transactional_item_response_presence`
+/// pins.
 fn reported(response: &Value, at: usize) -> Value {
     response["Responses"][at]
         .get("Item")

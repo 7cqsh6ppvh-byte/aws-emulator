@@ -18,16 +18,16 @@
 //! asserted is the rule and not one request.
 //!
 //! RULE 2 — the `Item` member of the `ItemResponse` a transactional read reports per slot is
-//! the MAP that slot's read projected to, reported for every slot: "Each ItemResponse object
-//! contains a Map of the name-value pairs that are the projected attributes of the requested
-//! item [...] or if the requested item has no projected attributes, the corresponding
-//! ItemResponse object is an empty Map" (`TransactGetItems$Responses`) — so a slot that came
-//! to pairs reports those pairs, and a key that held no item and a projection that named no
-//! location of the item it found alike report the map with nothing in it.
+//! the MAP that slot's read projected to, there exactly where the key held an item: "If a
+//! requested item could not be retrieved, the corresponding ItemResponse object is Null, or
+//! if the requested item has no projected attributes, the corresponding ItemResponse object
+//! is an empty Map" (`TransactGetItems$Responses`) — so a slot that came to pairs reports
+//! those pairs, a slot whose projection named no location of the item it found reports the
+//! map with nothing in it, and a slot whose key held no item reports no member at all.
 //! The rows span the slot outcome, the form of a projection that comes to nothing, the
 //! position of such a slot, and both readers that answer in that envelope
 //! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
-//! `GetItem`, whose own `Item` member states instead whether the key held an item at all.
+//! `GetItem`, which states the same two facts in its own `Item` member.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -250,10 +250,10 @@ struct Slot {
 
 impl Slot {
     /// The `Item` member the readers that answer in an `ItemResponse` report for this slot:
-    /// the map the read projected to — the single-item reader's map wherever it holds one,
-    /// and the map with nothing in it where the key held no item.
-    fn in_envelope(&self) -> Value {
-        self.reported.clone().unwrap_or_else(|| json!({}))
+    /// the map the read projected to where the key held an item, and no member at all where
+    /// it held none — the single-item reader's own answer, member for member.
+    fn in_envelope(&self) -> Option<Value> {
+        self.reported.clone()
     }
 }
 
@@ -362,20 +362,21 @@ async fn a_transactional_slot_reports_the_item_member_its_pairs_decide() {
             let envelope = slot.in_envelope();
             assert_eq!(
                 answered["Responses"][0].get("Item"),
-                Some(&envelope),
+                envelope.as_ref(),
                 "case {:?} ({reader}): expected Item {envelope:?}, got {answered}",
                 slot.case
             );
-            // An `ItemResponse` carries that one member and nothing else, whatever the slot
-            // came to.
+            // An `ItemResponse` carries that one member and nothing else, and carries it
+            // only where the slot's key held an item.
             assert_eq!(
                 answered["Responses"][0]
                     .as_object()
                     .map(serde_json::Map::len),
-                Some(1),
-                "case {:?} ({reader}): expected one member in the ItemResponse, got \
+                Some(usize::from(envelope.is_some())),
+                "case {:?} ({reader}): expected the ItemResponse to carry {} member(s), got \
                  {answered}",
                 slot.case,
+                usize::from(envelope.is_some()),
             );
         }
     }
@@ -420,7 +421,7 @@ async fn each_slot_of_a_transactional_read_reports_its_own_member() {
             );
             assert_eq!(
                 answered["Responses"][at].get("Item"),
-                Some(&slot.in_envelope()),
+                slot.in_envelope().as_ref(),
                 "case {case:?}: expected Item {:?} at {at}, got {answered}",
                 slot.in_envelope()
             );

@@ -8,7 +8,7 @@
 //! statement of a transaction returns none: the transaction is applied as a whole, so no
 //! statement of it has an image of its own to report, and the clause that asks for one is
 //! refused behind the slot that carried it rather than served. A READ returns the item its
-//! key addresses, with the empty item where that key holds none, exactly as a
+//! key addresses, and reports no `Item` member at all where that key holds none, exactly as a
 //! transactional read reports a missing item.
 //!
 //! The rows differ in how many statements the transaction carries, in which verb writes,
@@ -115,8 +115,8 @@ async fn a_transaction_reports_one_response_per_item_its_statements_returned() {
         );
     }
 
-    // A READ reports the item its key addresses: one entry per statement, and the empty item
-    // for the key that holds none.
+    // A READ reports the item its key addresses: one entry per statement, and no `Item`
+    // member for the key that holds none.
     let read = transact(
         &router,
         "a read of a stored key and of an absent one",
@@ -131,7 +131,7 @@ async fn a_transaction_reports_one_response_per_item_its_statements_returned() {
         responses(&read),
         vec![
             json!({"Item": {"id": {"S": "a"}, "balance": {"N": "13"}}}),
-            json!({"Item": {}}),
+            json!({}),
             json!({"Item": {"balance": {"N": "22"}}}),
         ],
         "case a read of a stored key and of an absent one: one response per statement, got \

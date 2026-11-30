@@ -3,13 +3,12 @@
 //! @op TransactGetItems
 //! IMPLEMENTED: reports one `ItemResponse` per `TransactItems` entry, in request order,
 //! each carrying the projected attributes of the stored item behind that `Get`'s `Key` —
-//! "Each ItemResponse object contains a Map of the name-value pairs that are the projected
-//! attributes of the requested item [...] or if the requested item has no projected
-//! attributes, the corresponding ItemResponse object is an empty Map". Its `Item` member is
-//! therefore the MAP the read projected to, reported for every entry: the pairs the read came
-//! to, and the map with nothing in it for a read that came to none — a key that held no item,
-//! or a projection that named no location of the item it found
-//! ([`crate::state::item_response_item`]).
+//! "If a requested item could not be retrieved, the corresponding ItemResponse object is
+//! Null, or if the requested item has no projected attributes, the corresponding
+//! ItemResponse object is an empty Map". Its `Item` member is therefore there exactly where
+//! the key held an item, holding the map the read projected to: the pairs the read came to,
+//! and the map with nothing in it where the projection named no location of the item it
+//! found ([`crate::state::reported_item`]).
 //!
 //! The items are read against the SAME stored items `GetItem` reads, so a transactional
 //! read sees what any earlier write left. An unknown — or not yet `ACTIVE` — table is
@@ -369,22 +368,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
             *per_table.entry(name.clone()).or_default() += units;
             ledger.record(&name, units);
-            // "ProjectionExpression - One or more attributes of the specified item to
-            // retrieve from the table. [...] If no attribute names are specified, then
-            // all attributes of the specified item are returned" (`Get`): what this
-            // element asked for of the item it found. The `ItemResponse` it reports carries
-            // that as its `Item` member for every element: "Each ItemResponse object contains
-            // a Map of the name-value pairs that are the projected attributes of the requested
-            // item", and "if the requested item has no projected attributes, the corresponding
-            // ItemResponse object is an empty Map" (`TransactGetItems$Responses`) — so a key
-            // that held no item and a projection that named no location of the item it found
-            // both report the map with nothing in it
-            // ([`crate::state::item_response_item`]).
             responses.push(ItemResponse {
-                item: crate::state::item_response_item(crate::state::reported_item(
-                    item,
-                    projected.as_deref(),
-                )),
+                // "ProjectionExpression - One or more attributes of the specified item to
+                // retrieve from the table. [...] If no attribute names are specified, then
+                // all attributes of the specified item are returned" (`Get`): what this
+                // element asked for of the item it found, which is its `Item` member — and
+                // the member is there exactly where the key held an item: "If a requested
+                // item could not be retrieved, the corresponding ItemResponse object is
+                // Null, or if the requested item has no projected attributes, the
+                // corresponding ItemResponse object is an empty Map"
+                // (`TransactGetItems$Responses`), the one rule
+                // [`crate::state::reported_item`] states.
+                item: crate::state::reported_item(item, projected.as_deref()),
             });
         }
 
