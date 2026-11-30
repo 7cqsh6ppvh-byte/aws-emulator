@@ -52,8 +52,9 @@ use service_com_amazonaws_freetier_awsfreetierservice::scaffolded::Scaffolded;
 use service_com_amazonaws_freetier_awsfreetierservice::state::{
     enum_element_refusal, enum_value_refusal, stated_validation,
     ComAmazonawsFreetierAwsfreetierserviceState, ACCOUNT_PLAN_TYPE_VALUE_SET,
-    ACTIVITIES_INVALID_NEXT_TOKEN, INVALID_NEXT_TOKEN, PAYMENT_INSTRUMENT_VET_FAILURE,
-    PLAN_STATUS_ACTIVE, PLAN_STATUS_EXPIRED, PLAN_TYPE_FREE, PLAN_TYPE_PAID,
+    ACTIVITIES_INVALID_NEXT_TOKEN, INVALID_NEXT_TOKEN, LANGUAGE_CODE_VALUE_SET,
+    PAYMENT_INSTRUMENT_VET_FAILURE, PLAN_STATUS_ACTIVE, PLAN_STATUS_EXPIRED, PLAN_TYPE_FREE,
+    PLAN_TYPE_PAID,
 };
 use service_com_amazonaws_freetier_awsfreetierservice::EmulatedService;
 
@@ -2045,4 +2046,338 @@ fn a_clause_the_handler_words_itself_is_held_to_the_same_maximum() {
             ),
         }
     }
+}
+
+/// The envelope of rule 1 over ONE violated constraint, up to the clause itself.
+const ONE_VIOLATION_PREFIX: &str = "1 validation error detected: ";
+
+/// What a clause puts between its subject and the member it is about.
+const AT_MEMBER: &str = " at ";
+
+/// What a clause puts between that member and the requirement it failed.
+const CLAUSE_MARKER: &str = " failed to satisfy constraint: ";
+
+/// The maximum either listing's page size may be by the MODEL
+/// (`smithy_query(query="shape", shape="MaxResults")`: `@range(min: 1, max: 1000)`) — the
+/// bound the framework's constraint walk enforces, above the ceiling the activity listing
+/// serves.
+const MODELLED_MAX_RESULTS: i32 = 1000;
+
+/// The minimum of that same `@range`.
+const MODELLED_MIN_RESULTS: i32 = 1;
+
+/// Which bound refuses a row, and so which layer worded its clause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    /// A bound the SERVICE enforces for itself, which the constraint walk never sees.
+    ServiceEnforced,
+    /// A bound the MODEL declares, which that walk refuses in front of the handler.
+    Modelled,
+}
+
+/// One row of the clause-form table: the request, which bound refuses it, and the three
+/// parts its one clause states.
+struct ClauseRow {
+    case: String,
+    bound: Bound,
+    operation: &'static str,
+    body: Value,
+    /// The subject half of the clause — the bare one for a clause that quotes no value.
+    subject: String,
+    member: &'static str,
+    requirement: String,
+}
+
+/// The spellings a clause's frame is made of, as one answer shows them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Frame {
+    prefix: String,
+    joiner: String,
+    marker: String,
+}
+
+/// The ONE clause form, written here once and expected of both bounds.
+fn one_clause_form(subject: &str, member: &str, requirement: &str) -> String {
+    format!("{ONE_VIOLATION_PREFIX}{subject}{AT_MEMBER}'{member}'{CLAUSE_MARKER}{requirement}")
+}
+
+/// The frame `stated` put a clause's parts in, read off the ANSWER rather than spelled
+/// here: what precedes the subject, what joins the subject to the quoted member, and what
+/// joins that member to the requirement.
+///
+/// Each part has to sit exactly where the frame leaves room for it and nothing may trail
+/// the requirement, so a message stating an extra word anywhere fails here rather than
+/// being read as a longer separator.
+fn clause_frame_of(
+    case: &str,
+    stated: &str,
+    subject: &str,
+    member: &str,
+    requirement: &str,
+) -> Frame {
+    let (prefix, rest) = stated.split_once(subject).unwrap_or_else(|| {
+        panic!("case {case}: expected the subject {subject:?} in the message, got {stated:?}")
+    });
+    let rest = rest.strip_suffix(requirement).unwrap_or_else(|| {
+        panic!(
+            "case {case}: expected the message to end in the requirement {requirement:?}, got \
+             {stated:?}"
+        )
+    });
+    let quoted = format!("'{member}'");
+    let (joiner, marker) = rest.split_once(quoted.as_str()).unwrap_or_else(|| {
+        panic!("case {case}: expected the member {quoted} in the message, got {stated:?}")
+    });
+    Frame {
+        prefix: prefix.to_string(),
+        joiner: joiner.to_string(),
+        marker: marker.to_string(),
+    }
+}
+
+/// The requirement the framework words a broken numeric maximum with.
+fn at_most(bound: i32) -> String {
+    format!("Member must have value less than or equal to {bound}")
+}
+
+/// The requirement the framework words a broken numeric minimum with.
+fn at_least(bound: i32) -> String {
+    format!("Member must have value greater than or equal to {bound}")
+}
+
+/// The requirement a value outside an enumerated type states, over the value set in the
+/// order the SERVICE states that enum in.
+fn outside_enum_requirement(value_set: &[&str]) -> String {
+    format!(
+        "Member must satisfy enum value set: [{}]",
+        value_set.join(", ")
+    )
+}
+
+/// The rows of that table: both bounds, each over several inputs.
+fn clause_rows() -> Vec<ClauseRow> {
+    let ceiling = ACTIVITIES_PAGE_SIZE_CEILING;
+    let mut rows: Vec<ClauseRow> = Vec::new();
+
+    // The SERVICE-enforced bound: the page size the activity listing serves. The sizes span
+    // one past the ceiling, well past it and the modelled maximum; the second shape carries
+    // every other member the listing models, so the clause cannot depend on the rest of the
+    // request.
+    for (shape, extra) in [
+        ("alone", json!({})),
+        (
+            "beside the listing's other members",
+            json!({
+                "languageCode": LANGUAGE_CODE_VALUES[0],
+                "filterActivityStatuses": [ACTIVITY_STATUS_VALUES[0]],
+            }),
+        ),
+    ] {
+        for size in [ceiling + 1, ceiling * 2, MODELLED_MAX_RESULTS] {
+            let mut body = extra.clone();
+            body["maxResults"] = json!(size);
+            rows.push(ClauseRow {
+                case: format!("the listing's own ceiling at maxResults {size} {shape}"),
+                bound: Bound::ServiceEnforced,
+                operation: "ListAccountActivities",
+                body,
+                // A service-enforced bound quotes no value, so its subject is the bare one.
+                subject: "Value".to_string(),
+                member: "maxResults",
+                requirement: at_most(ceiling),
+            });
+        }
+    }
+
+    // The MODELLED bound of the same member, on the listing the ceiling belongs to and on
+    // the OTHER listing that asks its page size through the same shape: the two bounds are
+    // told apart by the value the clause quotes and by nothing else.
+    for operation in ["ListAccountActivities", "GetFreeTierUsage"] {
+        for (edge, size, requirement) in [
+            (
+                "above the modelled maximum",
+                MODELLED_MAX_RESULTS + 1,
+                at_most(MODELLED_MAX_RESULTS),
+            ),
+            (
+                "below the modelled minimum",
+                MODELLED_MIN_RESULTS - 1,
+                at_least(MODELLED_MIN_RESULTS),
+            ),
+        ] {
+            rows.push(ClauseRow {
+                case: format!("{operation} maxResults {edge}"),
+                bound: Bound::Modelled,
+                operation,
+                body: json!({"maxResults": size}),
+                subject: format!("Value '{size}'"),
+                member: "maxResults",
+                requirement,
+            });
+        }
+    }
+
+    // The modelled bound again over an enumerated type rather than a number, carried by two
+    // more members of two operations: the clause form is a property of the refusal and not
+    // of the requirement class, the member or the operation.
+    rows.push(ClauseRow {
+        case: "a languageCode outside its enum".to_string(),
+        bound: Bound::Modelled,
+        operation: "ListAccountActivities",
+        body: json!({"languageCode": "xx-XX"}),
+        subject: "Value 'xx-XX'".to_string(),
+        member: "languageCode",
+        requirement: outside_enum_requirement(&LANGUAGE_CODE_VALUE_SET),
+    });
+    rows.push(ClauseRow {
+        case: "an accountPlanType outside its enum".to_string(),
+        bound: Bound::Modelled,
+        operation: "UpgradeAccountPlan",
+        body: json!({"accountPlanType": "GOLD"}),
+        subject: "Value 'GOLD'".to_string(),
+        member: "accountPlanType",
+        requirement: outside_enum_requirement(&ACCOUNT_PLAN_TYPE_VALUE_SET),
+    });
+    rows
+}
+
+/// RULE: this service states ONE clause form — the AWS envelope over
+/// `<subject> at '<member>' failed to satisfy constraint: <requirement>` — whichever layer
+/// found the violation, so a bound the SERVICE enforces for itself reads exactly like a
+/// bound the MODEL declares and differs only in the value it quotes (a service-enforced one
+/// quotes none).
+///
+/// The rows drive both bounds over the wire: the page size `ListAccountActivities` serves
+/// (a bound no model declares, so no boundary walk sees it) over sizes just past its
+/// ceiling, well past it, at the modelled maximum and beside the listing's other members;
+/// and the modelled bounds of the same member on both listings, above the maximum and below
+/// the minimum, plus the value set of two enumerated types on two more operations.
+///
+/// The frame around the parts is DERIVED from each answer and the two bounds' frames are
+/// then required to be equal, so a re-spelled clause on either path fails this test even if
+/// each spelling reads plausibly on its own. Every row is held to [`MESSAGE_MAX`] too, the
+/// bound that belongs to the member a refusal is carried in rather than to the layer that
+/// worded it.
+#[tokio::test]
+async fn one_clause_form_states_a_service_enforced_bound_and_a_modelled_one() {
+    let router = harness().0;
+    const {
+        assert!(
+            ACTIVITIES_PAGE_SIZE_CEILING < MODELLED_MAX_RESULTS,
+            "the listing's own ceiling must sit below the maximum the model declares"
+        )
+    };
+    // The enum probes miss the value sets the MODEL declares, so those rows are refused by
+    // the rule under test and not by a value the service happens to reject.
+    assert!(
+        !LANGUAGE_CODE_VALUES.contains(&"xx-XX"),
+        "case xx-XX: the probe must not be a modelled LanguageCode, got \
+         {LANGUAGE_CODE_VALUES:?}"
+    );
+    assert!(
+        !ACCOUNT_PLAN_TYPE_VALUES.contains(&"GOLD"),
+        "case GOLD: the probe must not be a modelled AccountPlanType, got \
+         {ACCOUNT_PLAN_TYPE_VALUES:?}"
+    );
+
+    let served_before = ok(
+        &router,
+        "ListAccountActivities",
+        &json!({"maxResults": ACTIVITIES_PAGE_SIZE_CEILING}),
+    )
+    .await;
+
+    // The frame each bound stated, so the two can be compared against each other and not
+    // only against the expectation.
+    let expected_frame = Frame {
+        prefix: ONE_VIOLATION_PREFIX.to_string(),
+        joiner: AT_MEMBER.to_string(),
+        marker: CLAUSE_MARKER.to_string(),
+    };
+    let mut stated_frames: Vec<(Bound, String, Frame)> = Vec::new();
+
+    for row in &clause_rows() {
+        let ClauseRow {
+            case,
+            bound,
+            operation,
+            body,
+            subject,
+            member,
+            requirement,
+        } = row;
+        let stated = refusal_message(&router, case, operation, body).await;
+
+        let expected = one_clause_form(subject, member, requirement);
+        assert_eq!(
+            stated, expected,
+            "case {case}: expected {expected:?}, got {stated:?}"
+        );
+
+        let frame = clause_frame_of(case, &stated, subject, member, requirement);
+        assert_eq!(
+            frame, expected_frame,
+            "case {case}: expected the clause frame {expected_frame:?}, got {frame:?} in \
+             {stated:?}"
+        );
+        assert!(
+            stated.len() <= MESSAGE_MAX && stated.chars().count() <= MESSAGE_MAX,
+            "case {case}: the message must fit the modelled @length(0, {MESSAGE_MAX}), got {} \
+             bytes: {stated:?}",
+            stated.len()
+        );
+        stated_frames.push((*bound, case.clone(), frame));
+    }
+
+    // The rule itself: each bound stated exactly ONE frame over its rows, and it is the
+    // same frame for both — a bound the service enforces is worded by the writer a modelled
+    // one is worded by.
+    for bound in [Bound::ServiceEnforced, Bound::Modelled] {
+        let stated: Vec<(&String, &Frame)> = stated_frames
+            .iter()
+            .filter(|(seen, _, _)| *seen == bound)
+            .map(|(_, case, frame)| (case, frame))
+            .collect();
+        let (first_case, first) = *stated
+            .first()
+            .unwrap_or_else(|| panic!("case {bound:?}: the table must hold a row for it"));
+        for (case, frame) in &stated {
+            assert_eq!(
+                *frame, first,
+                "case {case}: {bound:?} must state one clause frame, got {frame:?} beside \
+                 {first:?} from {first_case}"
+            );
+        }
+    }
+
+    // The accepted side of the service-enforced bound, so the refused rows are not passing
+    // merely because the listing refuses everything, and the refusals changed nothing a
+    // later caller sees.
+    for size in [
+        MODELLED_MIN_RESULTS,
+        ACTIVITIES_PAGE_SIZE_CEILING - 1,
+        ACTIVITIES_PAGE_SIZE_CEILING,
+    ] {
+        let served = ok(
+            &router,
+            "ListAccountActivities",
+            &json!({"maxResults": size}),
+        )
+        .await;
+        assert!(
+            served["activities"].is_array(),
+            "case served maxResults {size}: expected a page, got {served}"
+        );
+    }
+    let served_after = ok(
+        &router,
+        "ListAccountActivities",
+        &json!({"maxResults": ACTIVITIES_PAGE_SIZE_CEILING}),
+    )
+    .await;
+    assert_eq!(
+        served_after, served_before,
+        "case after the refusals: a refused request must leave the listing unchanged, got \
+         {served_after} against {served_before}"
+    );
 }

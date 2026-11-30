@@ -35,7 +35,8 @@
 //!    the member itself or nested inside one about the list that holds it;
 //! 7. a bound the SERVICE enforces for itself — one the model does not declare, so the
 //!    constraint walk never sees it — is stated in the same envelope and the same
-//!    requirement sentence, and quotes NO value ([`above_ceiling`]);
+//!    requirement sentence, through the very clause writer the walk's own refusal goes
+//!    through, and quotes NO value ([`above_ceiling`]);
 //! 8. a MODELLED constraint a handler re-checks for itself, so its refusal stays this
 //!    operation's 400 whatever the boundary does with the value, is stated through the
 //!    very clause writer the walk's own refusal goes through
@@ -168,13 +169,23 @@ pub(super) fn refusal(
 /// requirements nested, which is why two bad elements of one list are ONE clause rather
 /// than two, while a member that broke two different rules still states both.
 ///
-/// THE ONE renderer every refusal of this service reaches, which is why rule 9's bound is
-/// applied here: a sentence past the member that has to carry it is worded again with what
-/// its clauses quote held to what their prose leaves, so neither the boundary walk's refusal
-/// nor a handler's own re-check can state a message sized by the request.
+/// The renderer every refusal worded from a [`Violation`] reaches, which words its clauses
+/// through [`stated_sentence`] — the one place a set of clauses becomes text.
 fn message(violations: &[Violation], lists: &HashMap<String, String>) -> Option<String> {
-    let clauses = stated_clauses(violations, lists)?;
-    let sentence = envelope(&worded(&clauses))?;
+    stated_sentence(&stated_clauses(violations, lists)?)
+}
+
+/// The whole `message` the clauses of one refusal read as: the envelope of rule 1 over every
+/// clause as [`worded`] states it.
+///
+/// THE ONE place a refusal of this service becomes a sentence — whether its clauses were
+/// read off the boundary walk's violations ([`message`]) or built by this module for a bound
+/// the service enforces itself ([`above_ceiling`]) — which is why rule 9's bound is applied
+/// here: a sentence past the member that has to carry it is worded again with what its
+/// clauses quote held to what their prose leaves, so no refusal path of this service can
+/// state a message sized by the request.
+fn stated_sentence(clauses: &[Clause]) -> Option<String> {
+    let sentence = envelope(&worded(clauses))?;
     if sentence.len() <= LARGEST_MESSAGE_BYTES {
         return Some(sentence);
     }
@@ -183,7 +194,7 @@ fn message(violations: &[Violation], lists: &HashMap<String, String>) -> Option<
     // PROSE already fills the member keeps every clause, each value reduced to the byte
     // count it names — the one case rule 9's bound does not bring the whole sentence inside
     // the member, stated here rather than by dropping a clause a caller has to act on.
-    Some(held_within_the_message_maximum(&clauses, &sentence).unwrap_or(sentence))
+    Some(held_within_the_message_maximum(clauses, &sentence).unwrap_or(sentence))
 }
 
 /// The clauses of one refusal, in the order the walk found the violations, or `None` for a
@@ -325,8 +336,11 @@ impl Clause {
 enum Quoted {
     /// The member was ABSENT, so there is no value at all.
     Null,
-    /// A clause about a COLLECTION's own `@length`, whose only rendering from the walk is an
-    /// element count rather than something the caller sent (rule 5).
+    /// A clause that quotes NO value, so its subject is the bare one: a clause about a
+    /// COLLECTION's own `@length`, whose only rendering from the walk is an element count
+    /// rather than something the caller sent (rule 5), and a clause about a bound the
+    /// SERVICE enforces for itself, which is checked after the value was accepted (rule 7,
+    /// [`above_ceiling`]).
     Counted,
     /// The value the caller submitted, as this clause quotes it.
     Value(String),
@@ -408,6 +422,18 @@ fn states_a_count(violation: &Violation) -> bool {
 /// `None` when the marker is absent, which leaves the framework's whole message
 /// standing.
 fn framework_requirement(kind: &ViolationKind) -> Option<String> {
+    let stated = framework_message(kind);
+    stated
+        .rsplit_once(CLAUSE_MARKER)
+        .map(|(_, requirement)| requirement.to_string())
+}
+
+/// The framework's WHOLE sentence for `kind`, which is what a class it words without the
+/// clause marker leaves as the requirement ([`framework_requirement`] returning `None`).
+///
+/// The one construction of a violation standing for a requirement CLASS rather than for a
+/// request's value, so neither the empty path nor the absent value is restated by a caller.
+fn framework_message(kind: &ViolationKind) -> String {
     let reported = match kind {
         ViolationKind::Pattern(pattern) => ViolationKind::Pattern(unanchored(pattern)),
         // Rule 6. Applied here, where every requirement sentence is built, so a value set
@@ -418,16 +444,13 @@ fn framework_requirement(kind: &ViolationKind) -> Option<String> {
         }
         other => other.clone(),
     };
-    let stated = Violation {
+    Violation {
         path: String::new(),
         kind: reported,
         value: None,
         sensitive: false,
     }
-    .message();
-    stated
-        .rsplit_once(CLAUSE_MARKER)
-        .map(|(_, requirement)| requirement.to_string())
+    .message()
 }
 
 /// This service's refusal of a value above a ceiling the SERVICE enforces on the member
@@ -440,24 +463,27 @@ fn framework_requirement(kind: &ViolationKind) -> Option<String> {
 /// the clause the live service answers it with quotes nothing — which is also the one
 /// thing that tells the two bounds apart in the response. The requirement itself is the
 /// framework's own sentence for the class, read off [`ViolationKind`] exactly as every
-/// other requirement here is, so a service-enforced bound cannot be worded differently
-/// from a modelled one.
+/// other requirement here is, and the clause is written by [`Clause`] and worded by
+/// [`stated_sentence`] — the writer and the renderer the walk's own refusal goes through —
+/// so a service-enforced bound cannot be worded differently from a modelled one, nor escape
+/// the bound of rule 9.
 pub(crate) fn above_ceiling(path: &str, ceiling: i32) -> String {
     let kind = ViolationKind::MaxValue(ceiling.to_string());
-    // A class the framework words without the clause marker keeps its whole message,
-    // which still states the bound — the same fallback [`framework_requirement`]'s callers
-    // make, written out because there is no framework wording to fall back TO here.
-    let requirement = framework_requirement(&kind).unwrap_or_else(|| {
-        Violation {
-            path: String::new(),
-            kind,
-            value: None,
-            sensitive: false,
-        }
-        .message()
-    });
-    let clause = format!("Value at '{path}' {CLAUSE_MARKER}{requirement}");
-    envelope(std::slice::from_ref(&clause)).unwrap_or(clause)
+    let clause = Clause {
+        path: path.to_string(),
+        // A class the framework words without the clause marker keeps its whole message,
+        // which still states the bound — the same fallback [`framework_requirement`]'s
+        // callers make.
+        requirement: framework_requirement(&kind).unwrap_or_else(|| framework_message(&kind)),
+        // The clause quotes no value, which is what tells this bound from a modelled one in
+        // the response: the subject [`Quoted::Counted`] states is the bare one, the same a
+        // clause about a value the walk has no scalar rendering for carries.
+        quoted: Quoted::Counted,
+    };
+    // One clause always words, so the fallback states the renderer's contract rather than a
+    // case a request can reach: a clause is kept as written rather than lost.
+    stated_sentence(std::slice::from_ref(&clause))
+        .unwrap_or_else(|| clause.stated(&clause.quoted))
 }
 
 /// The whole `message` of this service's refusal of a value outside the enumerated type
