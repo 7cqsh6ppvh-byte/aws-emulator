@@ -44,6 +44,52 @@ Check apigateway__cognito-idp__lambda.apigw-cognito-authorizer-missing-token-not
   Never reached, all behind that same first request: (b) Authorization "Bearer not-a-real-jwt.at.all" must also answer 401 (a 2xx would mean an arbitrary string was admitted as a pool token); the absence window asserting no BACKEND-INVOKED log line for either refused request; (c) the control — Authorization = the pool's real IdToken must answer 200 with body {"marker": "<marker>"} and the BACKEND-INVOKED log line must then appear (the control is what proves the asserted absence was the authorizer's decision and not a broken observation).
   The check's own poll budgets (150 s for the invoke URL, 120 s for the control's log line) are deadlines on propagation, not expected durations; the recording settles the first request well inside the 60 s the suite allows.
 
+## Resolution
+
+Cause 1 of 1 — FIXED, and fixed before this report was worked, which the report's own drift note
+anticipates. A deployed method whose `authorizationType` is `COGNITO_USER_POOLS` is decided at the
+edge, before its integration, and answered terminally on the connection the request arrived on: a
+value at the authorizer's `identitySource` that is not a token signed by one of the user pools its
+`providerARNs` name authorized nobody, so the request is answered `401`
+`{"message":"Unauthorized"}` with `UnauthorizedException` in `x-amzn-errortype` and the method's
+`AWS_PROXY` function is never run; a token such a pool minted reaches the integration and the
+client is served the envelope that run returned. The decision lives in
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/src/service/invoke.rs`
+(`authorization_refusal` -> `invoke/cognito_user_pools.rs::evaluate` -> `cognito_refusal`, then
+`invoke/lambda_proxy.rs`), and `src/service.rs` claims every addressing of a deployed stage. The
+earlier reports carrying this same replay key are
+`20261105T223150Z-apigateway-cognito-idp-lambda-a-deployed-rest-api.md` and
+`20261119T065828Z-apigateway-cognito-idp-lambda-a-request-with-no.md`.
+
+Two things were added for this report.
+
+First, the build: `Cargo.lock` carried the `[[package]]` entry for
+`service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane` repeated several times, so
+cargo refused to parse the lockfile at all (`package ... is specified twice in the lockfile`) and
+nothing in the workspace compiled. The repeats are collapsed onto one entry; no entry's name,
+version or resolution changed.
+
+Second, the one level at which "the caller is answered at all" was still unasserted — the STARTED
+binary, which is the position the check itself is in:
+`core/router/tests/all/apigateway_started_cognito_user_pools_gate.rs`. A real process over a real
+TLS connection, with the front door's own request-signature verification on, an execution role
+carrying AWS's managed execution-role policy, a function archived from inline source by
+CloudFormation, a pool that minted the presented token, the wildcard `{api}/*/*` invoke grant and
+the backend's own CloudWatch Logs group. Ten rows span what is presented at the identity source
+(nothing, an empty header, a value that is no token, that value behind the bearer scheme, three
+segments that are no pool's token, the minted identity token, that token behind the bearer scheme)
+and all four addressings of a deployed stage (the api's own `execute-api` host, the reserved
+`/_aws/execute-api/{api-id}` prefix, the api id ahead of the stage, the stage alone), with the
+refusals driven both before anything has ever run and again once the group holds another request's
+run. Every row's FIRST answer is asserted, with no retry of the request. The whole scenario —
+role, function, pool, app client, user, sign-in, api, authorizer, method, integration, grant,
+deployment, ten served invokes, three Lambda runs and twenty log reads — takes about 4 s.
+
+What still fails on replay is the check's own wall clock: `Error: Check timed out after 60.0s`,
+whose recorded failure site is the check's fixed-window absence watch (`_stays_absent`, at
+`time.sleep(interval_s)`) — a span the check sleeps out whatever the emulator answers, and not an
+answer of this emulator, which serves every leg of the scenario in about four seconds.
+
 ## Steps to Reproduce
 1. CreateUserPool with a client; AdminCreateUser + AdminSetUserPassword(Permanent=true); AdminInitiateAuth to obtain an IdToken.
 2. CreateFunction a python handler that prints "BACKEND-INVOKED <marker>" (marker from an env var) and returns {"statusCode": 200, "headers": {"Content-Type": "application/json"}, "body": "{\"marker\": \"<marker>\"}"}.
