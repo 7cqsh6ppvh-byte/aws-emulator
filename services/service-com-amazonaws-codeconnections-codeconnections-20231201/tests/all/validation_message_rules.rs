@@ -32,7 +32,9 @@
 //! `connection_lifecycle` suite's helpers, so these tests exercise the same path a signed
 //! SDK request takes.
 
-use super::connection_lifecycle::{REGION, call, create, router};
+use super::connection_lifecycle::{
+    PROVIDER_TYPES as DECLARED_PROVIDERS, REGION, call, create, router,
+};
 
 /// `HostArn`'s `@pattern`, as a clause must quote it: the model's expression
 /// (`^arn:aws(-[\w]+)*:(codestar-connections|codeconnections):.+:[0-9]{12}:host\/.+$`)
@@ -938,4 +940,178 @@ async fn a_declared_provider_the_advertised_sentence_does_not_name_is_still_acce
         "case the read-back of {DECLARED_BUT_NOT_ADVERTISED:?}: expected the stored provider, \
          got {read_back}"
     );
+}
+
+/// The advertised sequence ENTRY BY ENTRY: the names this service states inside the
+/// brackets, in the order it states them.
+///
+/// Spelled as a sequence rather than as the one string [`PROVIDER_TYPES`] holds so that a
+/// name appended to, dropped from or reordered inside the sentence is reported as the
+/// sequence it leaves behind rather than as one long mismatching line — and so the count is
+/// an assertion of its own: the sentence names exactly these, never a further value the
+/// shape happens to declare.
+const ADVERTISED_PROVIDER_SEQUENCE: [&str; 6] = [
+    "GitLab",
+    "GitHub",
+    "GitHubEnterpriseServer",
+    "AzureDevOps",
+    "GitLabSelfManaged",
+    "Bitbucket",
+];
+
+/// The sequence an enum clause advertises, read back out of
+/// `… failed to satisfy constraint: Member must be one of: [a, b, c]`.
+fn advertised_sequence(case: &str, message: &str) -> Vec<String> {
+    let after_bracket = message
+        .split_once("Member must be one of: [")
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the clause advertises no value set, got {message:?}")
+        })
+        .1;
+    let inside = after_bracket
+        .split_once(']')
+        .unwrap_or_else(|| panic!("case {case:?}: the value set is not closed, got {message:?}"))
+        .0;
+    inside.split(", ").map(ToString::to_string).collect()
+}
+
+/// RULE: the bracketed sequence a provider clause advertises is the FIXED sequence this
+/// service states — exactly those names, in that order — whichever member was refused and
+/// whatever the rejected value was, and never a further value only because the shape
+/// declares it.
+///
+/// Rows span every input member judged by the provider value set and every way a value can
+/// miss it (an unknown provider, a declared member in the wrong case, one carrying trailing
+/// whitespace, the empty value). Each row also checks the sequence against the shape's own
+/// catalog, so a name the sentence advertises is always a name a request may send.
+#[tokio::test]
+async fn a_provider_clause_advertises_exactly_the_sequence_this_service_states() {
+    let router = router();
+    let expected: Vec<String> = ADVERTISED_PROVIDER_SEQUENCE
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+
+    for member in PROVIDER_MEMBERS {
+        for value in OUTSIDE_THE_PROVIDER_SET {
+            let case = format!("{} with {value:?}", member.operation);
+            let (status, answered) = call(&router, member.operation, (member.body)(value)).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} {answered}"
+            );
+            let message = refusal_message(&case, &answered);
+            let actual = advertised_sequence(&case, &message);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the advertised sequence {expected:?}, got {actual:?}"
+            );
+            for name in &actual {
+                assert!(
+                    DECLARED_PROVIDERS.contains(&name.as_str()),
+                    "case {case:?}: the sentence advertises {name:?}, which the shape does not \
+                     declare, so it offers a value the same request would be refused for; \
+                     declared {DECLARED_PROVIDERS:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The other half of the same rule, over the WHOLE declared catalog: the wording of the
+/// refusal is not the membership a request is judged against, so every provider the shape
+/// declares is created and reads back — including one the sentence does not name — while a
+/// value outside the shape's catalog creates nothing.
+///
+/// Rows are the shape's own value list
+/// (`smithy_query(query="shape", shape="ProviderType")`, re-stated as
+/// `connection_lifecycle::PROVIDER_TYPES`), so a provider added to the model is covered as
+/// soon as the catalog carries it, plus the four non-members above.
+#[tokio::test]
+async fn the_advertised_sentence_does_not_decide_which_providers_are_accepted() {
+    let router = router();
+
+    let mut accepted: Vec<(String, &str)> = Vec::new();
+    for (index, provider) in DECLARED_PROVIDERS.iter().enumerate() {
+        let name = format!("declared-{index}");
+        let arn = create(&router, &name, provider).await;
+        let (status, read_back) = call(
+            &router,
+            "GetConnection",
+            serde_json::json!({ "ConnectionArn": arn }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case the declared provider {provider:?}: expected 200 from GetConnection, got \
+             {status} {read_back}"
+        );
+        assert_eq!(
+            read_back["Connection"]["ProviderType"].as_str(),
+            Some(*provider),
+            "case the declared provider {provider:?}: expected the stored provider, got \
+             {read_back}"
+        );
+        accepted.push((name, provider));
+    }
+
+    for (index, value) in OUTSIDE_THE_PROVIDER_SET.iter().enumerate() {
+        let name = format!("outside-{index}");
+        let case = format!("the non-member {value:?}");
+        let (status, answered) = call(
+            &router,
+            "CreateConnection",
+            serde_json::json!({ "ConnectionName": name, "ProviderType": value }),
+        )
+        .await;
+        assert_validation_message(
+            &case,
+            &one_error(&quoted(
+                value,
+                "providerType",
+                &enum_requirement(PROVIDER_TYPES),
+            )),
+            status,
+            &answered,
+        );
+    }
+
+    // What the store holds is exactly the declared catalog: every refused row created
+    // nothing, and no accepted row was dropped.
+    let (status, listed) = call(&router, "ListConnections", serde_json::json!({})).await;
+    assert_eq!(
+        status, 200,
+        "ListConnections: expected 200, got {status} {listed}"
+    );
+    let items = listed["Connections"]
+        .as_array()
+        .unwrap_or_else(|| panic!("ListConnections reported no Connections, got {listed}"))
+        .clone();
+    assert_eq!(
+        items.len(),
+        DECLARED_PROVIDERS.len(),
+        "expected one connection per declared provider and none for a refused row, got {listed}"
+    );
+    for (name, provider) in &accepted {
+        let found = items
+            .iter()
+            .find(|item| item["ConnectionName"].as_str() == Some(name.as_str()))
+            .unwrap_or_else(|| {
+                panic!("case {name:?}/{provider:?}: the created connection is not listed: {listed}")
+            });
+        assert_eq!(
+            found["ProviderType"].as_str(),
+            Some(*provider),
+            "case {name:?}: expected the stored provider {provider:?}, got {found}"
+        );
+    }
+    for index in 0..OUTSIDE_THE_PROVIDER_SET.len() {
+        let name = format!("outside-{index}");
+        assert!(
+            !items
+                .iter()
+                .any(|item| item["ConnectionName"].as_str() == Some(name.as_str())),
+            "a refused request created the connection {name:?}: {listed}"
+        );
+    }
 }
