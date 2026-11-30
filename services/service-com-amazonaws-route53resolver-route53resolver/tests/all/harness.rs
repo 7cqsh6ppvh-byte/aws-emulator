@@ -773,6 +773,41 @@ pub async fn settled_association(router: &MultiServiceRouter, id: &str, case: &s
     }
 }
 
+/// The statuses a Resolver RULE association that is in force reports, as
+/// opposed to the transient one it is created in, from the modelled
+/// `ResolverRuleAssociationStatus`
+/// (`smithy_query(query="shape",shape="ResolverRuleAssociationStatus")`:
+/// COMPLETE, CREATING, DELETING, FAILED, OVERRIDDEN).
+const SETTLED_RULE_ASSOCIATION_STATUSES: &[&str] = &["COMPLETE", "OVERRIDDEN"];
+
+/// Look at the Resolver RULE association `id` again until it reports a status
+/// the service holds one in rather than the transient status it is created in —
+/// the rule-association twin of [`settled_association`], waiting on the
+/// CONDITION the association REPORTS and never on a span of the clock.
+pub async fn settled_rule_association(router: &MultiServiceRouter, id: &str, case: &str) {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let read = ok(
+            router,
+            "GetResolverRuleAssociation",
+            serde_json::json!({ "ResolverRuleAssociationId": id }),
+        )
+        .await;
+        let association = read
+            .get("ResolverRuleAssociation")
+            .unwrap_or_else(|| panic!("case {case:?}: the read answers an association, got {read}"));
+        let status = string_member(association, "Status");
+        if SETTLED_RULE_ASSOCIATION_STATUSES.contains(&status.as_str()) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the association must settle, it still reports {status:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// Look at the DNS Firewall rule group `id` again until the change in flight
 /// has settled, so a case that needs a settled one reads a settled one — the
 /// rule-group twin of [`settled_association`], waiting on the CONDITION the

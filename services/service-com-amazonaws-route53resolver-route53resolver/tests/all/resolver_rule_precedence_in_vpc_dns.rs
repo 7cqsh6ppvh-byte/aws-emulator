@@ -39,12 +39,12 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use service_com_amazonaws_route53resolver_route53resolver::state::{
     Answer, Resolution, ResponseCode, StoredVpcDns, VpcDnsView, ENDPOINT_STATUS_OPERATIONAL,
-    IP_STATUS_ATTACHED, PROTOCOL_UDP, RULE_ASSOCIATION_STATUS_COMPLETE, TYPE_A, TYPE_AAAA,
+    IP_STATUS_ATTACHED, PROTOCOL_UDP, TYPE_A, TYPE_AAAA,
     VPC_RESOLVER_LINK_LOCAL_OCTETS,
 };
 use service_common::vpc_private_dns::{ForwardedQuery, VpcPrivateDnsPlane};
 
-use super::harness::{emulator_on, ok, string_member, Emulator};
+use super::harness::{emulator_on, ok, settled_rule_association, string_member, Emulator};
 
 /// The names this suite asks about, which are names a DNS STANDARD reserves for documentation —
 /// the public names every resolver of this emulator answers out of its one reading of them
@@ -301,28 +301,10 @@ async fn associated_rule(router: &Emulator, rule: &str, vpc: &str, case: &str) -
             .expect("the associate answers a ResolverRuleAssociation"),
         "Id",
     );
-    let deadline = Instant::now() + SETTLE_DEADLINE;
-    loop {
-        let read = ok(
-            router,
-            "GetResolverRuleAssociation",
-            json!({ "ResolverRuleAssociationId": association_id.clone() }),
-        )
-        .await;
-        let status = string_member(
-            read.get("ResolverRuleAssociation").unwrap_or(&Value::Null),
-            "Status",
-        );
-        if status == RULE_ASSOCIATION_STATUS_COMPLETE {
-            return association_id;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the association of {rule} with {vpc} must reach \
-             {RULE_ASSOCIATION_STATUS_COMPLETE}, it still reports {status:?}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
+    // The settle poll is the shared one, so this suite and the others that need
+    // an association in force wait on the one condition.
+    settled_rule_association(router, &association_id, case).await;
+    association_id
 }
 
 /// Remove the association between `rule` and `vpc`.
