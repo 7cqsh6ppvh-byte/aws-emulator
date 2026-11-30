@@ -10,17 +10,21 @@
 //! told both composes `https://<displayName>.<defaultDomain>/` — the deployed page, the
 //! branch's basic-authorization challenge, or the redirect a rule states.
 //!
-//! The member is the DOMAIN an app's sites are published under, which this service GENERATES
-//! from the app's own id in the zone this emulator may announce a name of its own in
-//! ([`announced_default_domain`]), so one app's domain names that app and no other and the
-//! name leads back to this process rather than to a zone AWS serves.
+//! The member is the address an app's sites are published at, so it is DIALLED — and an
+//! address nothing answers at serves no site at all. What this service announces is therefore
+//! the address this emulator ANSWERED the caller at ([`announced_default_domain`]): a
+//! `host[:port]` of a listener this process really serves on, handed over as it was read.
+//! Never a name of this service's own composing, however well-formed: nothing on the machine
+//! this emulator runs on resolves such a name, so a client handed one reaches nothing — and a
+//! name in a zone AWS serves leads out of the emulated environment altogether.
 //!
-//! A DNS name is a name a client RESOLVES and then dials, and a client configured with this
-//! emulator's endpoint resolves nothing else — so what such a name cannot carry (WHICH app,
-//! and which of its branches) is carried in the PATH this plane ALSO serves a site under
-//! ([`hosted_site_path`]), exactly as the shared data-plane reading states for a plane served
-//! on the emulator's own endpoint. Nothing here dials the generated domain: it is a value the
-//! control plane reports and the edge compares an addressed host against.
+//! What such an address cannot carry (WHICH app, and which of its branches) is carried in the
+//! PATH this plane ALSO serves a site under ([`hosted_site_path`]), exactly as the shared
+//! data-plane reading states for a plane served on the emulator's own endpoint: the complete
+//! address of one branch's site is the announced domain, the reserved data-plane marker, the
+//! app's id and the branch's label, every part of it reported by the same responses. Nothing
+//! here dials anything: the value is what the control plane reports and what the edge compares
+//! an addressed host against.
 //!
 //! The member is a DOMAIN, so the value is an address and nothing else: no scheme, no path.
 //!
@@ -37,41 +41,47 @@
 //! are written — and the PATH that names the app and the branch for a client that resolves
 //! nothing but this emulator's own endpoint ([`hosted_site_path`], read back by
 //! [`addressed_hosted_site`]).
+//!
+//! A host composed that way carries a BRANCH label and the address of this emulator, so it
+//! names no app: the apps of one emulator are announced at the one address it answers on.
+//! Which site such a host addresses is therefore only decided where exactly one branch of one
+//! app answers at it (`crate::state::ComAmazonawsAmplifyAmplifyState::hosted_branch_at`); the
+//! PATH is the addressing that names the app, and the one a client uses to reach a particular
+//! app's site.
 
-/// The default domain an app's hosting is ANNOUNCED under: the app's own id as a label in the
-/// zone this emulator may announce a name of its own in, `<appId>.<zone>`.
+/// The address an app's hosting is ANNOUNCED at: the `host[:port]` of the endpoint this
+/// emulator ANSWERED this caller at, taken whole.
 ///
 /// `App$defaultDomain` is "the default domain for the Amplify app" and a client composes a
-/// branch's site address by prefixing the branch's label to it, so the member carries a
-/// GENERATED DNS name of that app's hosting and nothing else: no scheme and no path. The LABEL
-/// is the one thing that names the app — its id — so two apps never share a domain and one
-/// app's domain names that app.
+/// branch's site address by prefixing the branch's label to it, so the member carries an
+/// ADDRESS and nothing else: no scheme and no path. Being dialled is what decides WHICH
+/// address, because a value nothing answers at serves no site: it is the endpoint this very
+/// request arrived on — the emulator's own endpoint a client configured with one local
+/// address reached, else the address this process is served at, for an in-process call of
+/// another service or a caller that resolves AWS's own hosts — read through the workspace's
+/// one reading of the address a plane served at this emulator's FRONT DOOR announces
+/// ([`::service_common::data_plane_addressing::announced_emulator_authority`]).
 ///
-/// The ZONE is the one this emulator may announce in
-/// ([`::service_common::data_plane_addressing::announced_zone_of_authority`], the workspace's
-/// one reading of that question): a name a service hands a client is a name the client RESOLVES
-/// and then dials, so it has to lead back to this process — the zone of the endpoint the
-/// request reached this emulator on, and the loopback zone RFC 6761 reserves where that
-/// endpoint is an address rather than a name. A name in a zone AWS serves resolves nowhere near
-/// this process, or at genuine AWS infrastructure, so this never announces one.
+/// It is handed over AS READ, port included, because that is what a client dials: this
+/// emulator answers on the port the core bound, not on the port a browser would assume for a
+/// name. A name this service composed instead — the app's id under some zone, however
+/// well-formed — is resolved by nothing on the machine this emulator runs on, and a name
+/// under a zone AWS serves resolves at AWS's own hosting edge, so neither is ever announced.
 ///
-/// What such a name cannot carry (which branch, and which app for a client that resolves
-/// nothing but this emulator's endpoint) is the label a client writes in front of it and the
-/// PATH this plane serves the same site under ([`hosted_site_path`]), which names the app and
-/// the branch.
+/// What such an address cannot carry — WHICH app, and which of its branches — is carried in
+/// the PATH this plane serves the same site under ([`hosted_site_path`]): the app's id and the
+/// branch's label behind the reserved data-plane marker, both reported by the very responses
+/// that carry this value, so the complete address of a branch's site is composable from what
+/// the API hands back.
 ///
 /// Composed ONCE, by the create, and persisted as the app's `defaultDomain`, so every later
 /// read of that app reports the same string whatever it is addressed at.
-pub fn announced_default_domain(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    app_id: &str,
-) -> String {
-    let addressed = ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
+pub fn announced_default_domain(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
+    let served = ctx.endpoint();
+    ::service_common::data_plane_addressing::announced_emulator_authority(
         ctx.parts(),
+        served.as_str(),
     )
-    .unwrap_or_else(|| ::service_common::data_plane_addressing::emulator_endpoint_authority(ctx));
-    let zone = ::service_common::data_plane_addressing::announced_zone_of_authority(&addressed);
-    format!("{app_id}.{zone}")
 }
 
 /// The segment that names THIS plane under the reserved data-plane marker, ahead of the
@@ -99,7 +109,9 @@ pub fn hosting_plane_prefix(app_id: &str) -> String {
 /// the branch's display name, then the default domain of its app, in the one normal form
 /// [`hosted_site_host`] reads a host in.
 ///
-/// This is the composition for a DNS default domain, the one a client prefixes a label to.
+/// This is the composition a client that was told both members writes, and the port the
+/// announced address carries is dropped on both sides, so the host a client dialled and the
+/// host a branch answers at are compared as the same host.
 pub fn hosted_branch_host(display_name: &str, default_domain: &str) -> String {
     hosted_site_host(&format!("{display_name}.{default_domain}"))
 }

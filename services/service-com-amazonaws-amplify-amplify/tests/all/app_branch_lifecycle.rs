@@ -36,22 +36,21 @@ const SIGNED_FOR_AMPLIFY: &str = "AWS4-HMAC-SHA256 \
 pub(crate) const ACCOUNT_ID: &str = "000000000000";
 pub(crate) const REGION: &str = "us-east-1";
 
-/// The DNS default domain this service generates for the app `app_id` created through
-/// `endpoint`: the app's own id as a label in the zone this emulator may announce a name of
-/// its own in, which is what `App$defaultDomain` carries.
+/// The address this emulator ANNOUNCES an app's hosting at, for a create addressed at
+/// `endpoint` — which is what `App$defaultDomain` carries.
 ///
-/// Written here independently of the service, so a suite pins the announced domain and not
-/// the code that composes it: the zone is the endpoint's own host, the loopback zone RFC 6761
-/// reserves where that endpoint is an ADDRESS (which names no zone, and names the interface
-/// that zone resolves to), and — for a request that addressed a host naming some SERVICE, a
-/// caller resolving AWS's own hostnames, which is no zone this emulator may announce in — the
-/// host of the base an unserved emulator publishes (`smithy_server_runtime::UNSERVED_URL_BASE`,
-/// a name RFC 6761 reserves so nothing resolves it), which is what this in-process harness,
-/// serving no port at all, is reached at.
+/// Written here independently of the service, so a suite pins the announced address and not
+/// the code that reads it: a client configured with this emulator's OWN address is announced
+/// that very address, port included, because it is the one address such a client can dial;
+/// and a request that addressed a host naming some SERVICE — a caller that resolves AWS's own
+/// hostnames — is announced the address this process is served at, which for this in-process
+/// harness, serving no port at all, is the host of the base an unserved emulator publishes
+/// (`smithy_server_runtime::UNSERVED_URL_BASE`, a name RFC 6761 reserves so nothing resolves
+/// it).
 ///
-/// `pub(crate)` so the sibling suites that assert the announced domain and compose a site's
+/// `pub(crate)` so the sibling suites that assert the announced address and compose a site's
 /// address from it read the one spelling rather than each writing it.
-pub(crate) fn announced_domain(app_id: &str, endpoint: &str) -> String {
+pub(crate) fn announced_domain(endpoint: &str) -> String {
     let host = endpoint.rsplit('@').next().unwrap_or(endpoint);
     let bare = match host.find(']') {
         Some(end) => &host[1..end],
@@ -61,20 +60,13 @@ pub(crate) fn announced_domain(app_id: &str, endpoint: &str) -> String {
     let names_an_aws_endpoint = [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"]
         .iter()
         .any(|suffix| bare.ends_with(suffix));
-    let zone = if names_an_aws_endpoint {
-        smithy_server_runtime::UNSERVED_URL_BASE
+    match names_an_aws_endpoint {
+        true => smithy_server_runtime::UNSERVED_URL_BASE
             .trim_start_matches("https://")
-            .to_string()
-    } else if bare.parse::<std::net::IpAddr>().is_ok() {
-        LOOPBACK_ZONE.to_string()
-    } else {
-        bare
-    };
-    format!("{app_id}.{zone}")
+            .to_string(),
+        false => endpoint.to_ascii_lowercase(),
+    }
 }
-
-/// The zone a resolver answers with the loopback interface, which RFC 6761 reserves.
-pub(crate) const LOOPBACK_ZONE: &str = "localhost";
 
 /// One response, reduced to what a client branches on.
 ///
@@ -566,8 +558,8 @@ async fn create_app_mints_and_persists_a_record_get_app_reads_back_field_for_fie
         );
         assert_eq!(
             string_member(&app, "defaultDomain"),
-            announced_domain(&app_id, &format!("amplify.{REGION}.amazonaws.com")),
-            "case {label:?}: defaultDomain must be the hosting domain this app announces, \
+            announced_domain(&format!("amplify.{REGION}.amazonaws.com")),
+            "case {label:?}: defaultDomain must be the hosting address this app announces, \
              got {:?}",
             app.get("defaultDomain")
         );

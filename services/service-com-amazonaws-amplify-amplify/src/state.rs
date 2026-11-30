@@ -1833,22 +1833,33 @@ impl ComAmazonawsAmplifyAmplifyState {
     ///   composition addresses that branch's site. The match is case-insensitive and ignores
     ///   any port, because a host is; and the composition always carries the branch's own
     ///   label ahead of the domain, so a request addressed to the domain ITSELF is no site's
-    ///   address and reaches the control plane as it always did;
+    ///   address and reaches the control plane as it always did. The announced domain is the
+    ///   ADDRESS this emulator answers on (`announced_default_domain`), which the apps of one
+    ///   emulator share, so such a host names a branch LABEL and no app: it addresses a site
+    ///   only where exactly ONE branch of one app answers at it, and a label two apps both
+    ///   hold a branch under addresses no single site, so none is served for it;
     /// * by PATH, where the app is named by its id and the branch by that same display name
     ///   ([`hosted_site_path`]) — compared case-insensitively too, because it is the same
-    ///   label. This is how a client that resolves nothing but this emulator's own endpoint
-    ///   reaches the site, since such a client cannot dial the app's hosting domain at all.
+    ///   label. This is the addressing that names the APP, so it is how a client reaches one
+    ///   particular app's site, and the only one a client that resolves nothing but this
+    ///   emulator's own endpoint can use.
     fn hosted_branch_at(&self, address: &HostedSiteAddress<'_>) -> Option<(String, String)> {
         match *address {
             HostedSiteAddress::Host(host) => {
                 let host = hosted_site_host(host);
-                self.apps.iter().find_map(|(app_id, app)| {
+                let mut answering: Vec<(String, String)> = Vec::new();
+                for (app_id, app) in &self.apps {
                     let domain = &app.app.default_domain;
-                    app.branches.iter().find_map(|(name, branch)| {
-                        (hosted_branch_host(&branch.branch.display_name, domain) == host)
-                            .then(|| (app_id.clone(), name.clone()))
-                    })
-                })
+                    for (name, branch) in &app.branches {
+                        if hosted_branch_host(&branch.branch.display_name, domain) == host {
+                            answering.push((app_id.clone(), name.clone()));
+                        }
+                    }
+                }
+                match answering.len() {
+                    1 => answering.pop(),
+                    _ => None,
+                }
             }
             HostedSiteAddress::Local { app_id, label } => {
                 let app = self.apps.get(app_id)?;

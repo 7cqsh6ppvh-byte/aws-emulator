@@ -86,15 +86,16 @@
 //! A deployed branch is VISITED, at the default domain the control plane reports for it:
 //! `Branch$displayName` "is used as the default domain prefix" and `App$defaultDomain`
 //! is "the default domain for the Amplify app", so the site of a branch answers at
-//! `<displayName>.<defaultDomain>`. Every app's default domain is the DNS name this service
-//! generates from the app's own id in the zone this emulator may announce in
-//! (`crate::state::announced_default_domain`), so such a site is
+//! `<displayName>.<defaultDomain>`. Every app's default domain is the ADDRESS this emulator
+//! answered the create at (`crate::state::announced_default_domain`), so such a site is
 //! addressed by a HOST whose
 //! first label names a branch rather than a service, and the framework resolves no
-//! service from it, so nothing would claim the request; a client that resolves nothing but
-//! this emulator's OWN endpoint addresses the same site by the PATH this plane serves its
+//! service from it, so nothing would claim the request; the same site is addressed on that
+//! very endpoint by the PATH this plane serves its
 //! sites under, which names the app and the branch and binds no modelled operation
-//! (`crate::state::hosted_site_path`). Either way [`Service::can_handle`] claims a request
+//! (`crate::state::hosted_site_path`) — the addressing a client composes from the announced
+//! domain, the app's id and the branch's label, all three reported by the control plane.
+//! Either way [`Service::can_handle`] claims a request
 //! that addresses a branch THIS store holds, and [`Service::override_routing_error`]
 //! answers it with the files that branch's latest successful deployment published
 //! (`crate::state::AmplifyBranch::site`).
