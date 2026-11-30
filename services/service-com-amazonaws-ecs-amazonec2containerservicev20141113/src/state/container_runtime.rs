@@ -293,6 +293,10 @@ pub struct ContainerLaunch {
     /// maintains, so nothing is waiting for its program to END
     /// ([`ContainerShell::maintained_by_a_service`]).
     maintained_by_a_service: bool,
+    /// Whether the task this container belongs to declares a health check Amazon ECS MONITORS
+    /// it through, which is read for that check's own readings rather than for the end of its
+    /// containers' programs ([`ContainerShell::monitored_by_a_health_check`]).
+    monitored_by_a_health_check: bool,
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
@@ -587,6 +591,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     // RUNNING, so nothing is waiting for its containers' programs to end.
                     maintained_by_a_service: task.service_name.is_some()
                         || task.daemon_arn.is_some(),
+                    // And whether this task is one Amazon ECS MONITORS: a container of it
+                    // declares a health check, so what the task is read for is the reading that
+                    // check produces, over the schedule the check's own members name.
+                    monitored_by_a_health_check: task
+                        .containers
+                        .iter()
+                        .any(|container| container.health.is_some()),
                 });
             }
             for started in started {
@@ -1103,9 +1114,13 @@ async fn run_container<Eng: Send + Sync + 'static>(
     }
     // Whether anything is waiting for this container's program to END, which is what decides
     // whether this emulator puts a ceiling on the waits that program names
-    // ([`ContainerShell::maintained_by_a_service`]).
+    // ([`ContainerShell::maintained_by_a_service`],
+    // [`ContainerShell::monitored_by_a_health_check`]).
     if launch.maintained_by_a_service {
         shell = shell.maintained_by_a_service();
+    }
+    if launch.monitored_by_a_health_check {
+        shell = shell.monitored_by_a_health_check();
     }
     let outcome = shell.run(program).await;
     // What is known about the run beside the status it ended with: the kill the runtime made,

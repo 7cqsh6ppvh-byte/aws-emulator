@@ -248,6 +248,23 @@
 //! waits: a service "runs and maintains your desired number of tasks from a specified task
 //! definition" (`CreateService`), so the end of such a container is not a verdict a caller polls
 //! for — it is the task leaving the set the service holds, which the scheduler replaces.
+//!
+//! Neither has a container of a task Amazon ECS MONITORS
+//! ([`ContainerShell::monitored_by_a_health_check`]): a definition that declares a `healthCheck`
+//! is one "the Amazon ECS container agent ... monitors and reports on", and what a caller reads
+//! such a task for is the reading that check produces — `Container$healthStatus` and the
+//! `Task$healthStatus` that follows from it — rather than the end of its containers' programs.
+//! The schedule those readings arrive on is the check's OWN members, each with a published range
+//! ([`super::container_health`]): a `startPeriod` of up to five minutes "to provide containers
+//! time to bootstrap before failed health checks count towards the maximum number of retries",
+//! and then `retries` executions one `interval` apart. A ceiling shorter than that schedule would
+//! end the container's wait — and so its task, under the stop an essential container's exit earns
+//! — before the verdict its own definition asked for could be read at all, which is why those
+//! waits take none. What still bounds them is this emulator's own: every wait is clamped to what
+//! is left of the run's deadline ([`ContainerShell::wait_for`], the deadline of
+//! [`super::container_runtime::CONTAINER_RUN_LIFETIME`]), and this store holds at most
+//! [`super::container_runtime::MAX_CONTAINER_RUNS`] runs at a time, so no request chooses how
+//! long this process waits for anything.
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
@@ -300,8 +317,9 @@ const EXIT_SUCCESS: i32 = 0;
 /// It bounds the wall clock ONE wait spends, not what the program then does: past the ceiling
 /// the program carries on from the wait, to its next step or to its own end, so what the
 /// container reports is still its own program's outcome ([`ContainerShell::run_sleep`]). A wait
-/// that names no end of its own, and every wait of a container whose task a SERVICE maintains,
-/// take no ceiling at all: see the module docs for why neither has a verdict behind it.
+/// that names no end of its own, and every wait of a container whose task a SERVICE maintains or
+/// whose task declares a health check, take no ceiling at all: see the module docs for why none
+/// of them has a verdict behind it.
 #[must_use]
 pub fn wait_ceiling(stated: Duration) -> Duration {
     let cap = CONTAINER_WORK_SPAN.saturating_mul(WAIT_CEILING_WORK_SPANS);
@@ -1130,10 +1148,12 @@ pub struct ContainerShell {
     /// interactive session of an execute-command call runs in the pseudo-terminal its client
     /// states the size of ([`ContainerShell::resize_terminal`]).
     terminal: Option<TerminalSize>,
-    /// Whether the container whose program this session performs belongs to a task a SERVICE's
-    /// or a DAEMON's scheduler maintains, so nothing is waiting for that program to END and no
-    /// ceiling is put on the waits it names ([`Self::wait_ceiling_for`]).
-    maintained_by_a_service: bool,
+    /// Whether NOTHING is waiting for the program this session performs to END — the container
+    /// of a task a SERVICE's or a DAEMON's scheduler maintains
+    /// ([`Self::maintained_by_a_service`]), and the container Amazon ECS MONITORS through the
+    /// health check its task declares ([`Self::monitored_by_a_health_check`]) — so no ceiling
+    /// is put on the waits it names ([`Self::wait_ceiling_for`]).
+    end_awaited_by_nobody: bool,
     /// The memory HARD LIMIT this container runs under, in bytes — what its definition gives
     /// it ([`super::container_process::ContainerProcess::memory_limit_bytes`]) — and `None`
     /// for a container whose launch states none, which runs under no limit of its own.
@@ -1220,7 +1240,7 @@ impl ContainerShell {
             consumption: Arc::new(ContainerConsumption::new()),
             executing_since: Instant::now(),
             terminal: None,
-            maintained_by_a_service: false,
+            end_awaited_by_nobody: false,
             memory_limit: None,
             memory_killed: false,
             allocations: container_byte_copy::ContainerAllocations::new(),
@@ -1248,7 +1268,17 @@ impl ContainerShell {
     /// the module docs).
     #[must_use]
     pub fn maintained_by_a_service(mut self) -> Self {
-        self.maintained_by_a_service = true;
+        self.end_awaited_by_nobody = true;
+        self
+    }
+
+    /// This session performing the program of a container of a task Amazon ECS MONITORS through
+    /// a health check its definition declares: what such a task is read for is the reading that
+    /// check produces rather than the end of its containers' programs, so the waits they name
+    /// take no ceiling of this emulator's either (see the module docs).
+    #[must_use]
+    pub fn monitored_by_a_health_check(mut self) -> Self {
+        self.end_awaited_by_nobody = true;
         self
     }
 
@@ -2055,10 +2085,10 @@ impl ContainerShell {
 
     /// The ceiling on the wall clock ONE wait of `stated` may spend in this session
     /// ([`wait_ceiling`]), and `None` for a session no ceiling applies to: the program of a
-    /// container whose task a SERVICE maintains, which has no verdict waiting on its end (see
-    /// the module docs).
+    /// container whose task a SERVICE maintains or whose task declares a health check, neither
+    /// of which has a verdict waiting on its end (see the module docs).
     fn wait_ceiling_for(&self, stated: Duration) -> Option<Duration> {
-        (!self.maintained_by_a_service).then(|| wait_ceiling(stated))
+        (!self.end_awaited_by_nobody).then(|| wait_ceiling(stated))
     }
 
     /// The action this session has recorded for the termination signal, under any of the
