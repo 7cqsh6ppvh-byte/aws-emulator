@@ -1335,18 +1335,59 @@ fn rfc3339(instant: SystemTime) -> String {
         .unwrap_or_default()
 }
 
+/// The stored severity spellings that name one of the four rated severities,
+/// each paired with the bucket a finding rated at it is summarised under.
+///
+/// ONE table, read by both report forms through [`SeverityBucket::of`], so a
+/// spelling added here reaches the CycloneDX `ratings[].severity` and the
+/// Inspector-native `severity` — and the per-bucket totals beside it — together
+/// instead of one form rating an advisory the other rates differently. A
+/// spelling is matched case-folded: the store keeps Inspector's uppercase
+/// spelling and every report form spells a severity in lowercase, which is also
+/// why the table's own spelling is the reported one.
+const NAMED_SEVERITIES: &[(&str, SeverityBucket)] = &[
+    ("critical", SeverityBucket::Critical),
+    ("high", SeverityBucket::High),
+    ("medium", SeverityBucket::Medium),
+    ("low", SeverityBucket::Low),
+];
+
+/// What a scan summary counts a finding rated outside [`NAMED_SEVERITIES`]
+/// under, and the spelling the Inspector forms report such a rating as.
+const OTHER_SEVERITY: &str = "other";
+
+/// The CycloneDX `ratings[].severity` spellings for a stored severity that is
+/// none of [`NAMED_SEVERITIES`]: the remaining rated values the CycloneDX 1.5
+/// schema enumerates (`info`, `none`), each with the stored spellings that state
+/// it.
+const CYCLONEDX_UNRATED_SEVERITIES: &[(&str, &str)] =
+    &[("info", "info"), ("informational", "info"), ("none", "none")];
+
+/// What the CycloneDX form rates a stored severity it recognises no spelling of:
+/// the schema's own catch-all, rather than a value the schema does not allow
+/// there.
+const CYCLONEDX_UNKNOWN_SEVERITY: &str = "unknown";
+
 /// The CycloneDX `ratings[].severity` spelling of a stored severity.
 ///
 /// The CycloneDX 1.5 schema enumerates the severity values in lowercase
-/// (`critical`, `high`, `medium`, `low`, `info`, `none`, `unknown`); the store
-/// keeps Inspector's uppercase spelling, so this is the one place they are
-/// mapped.
+/// (`critical`, `high`, `medium`, `low`, `info`, `none`, `unknown`). The four
+/// rated ones are spelled by [`NAMED_SEVERITIES`], the table the Inspector forms
+/// read as well; only the values that exist in this schema alone
+/// ([`CYCLONEDX_UNRATED_SEVERITIES`]) and this form's own fallback are decided
+/// here.
 fn cyclonedx_severity(stored: &str) -> String {
-    let lowered = stored.to_ascii_lowercase();
-    match lowered.as_str() {
-        "critical" | "high" | "medium" | "low" | "info" | "none" => lowered,
-        "informational" => "info".to_string(),
-        _ => "unknown".to_string(),
+    match SeverityBucket::of(stored) {
+        // The spellings only this schema rates, folded once for the lookup.
+        SeverityBucket::Other => {
+            let lowered = stored.to_ascii_lowercase();
+            CYCLONEDX_UNRATED_SEVERITIES
+                .iter()
+                .find(|(spelling, _)| *spelling == lowered)
+                .map_or(CYCLONEDX_UNKNOWN_SEVERITY, |(_, severity)| *severity)
+                .to_string()
+        }
+        named => named.as_str().to_string(),
     }
 }
 
@@ -1366,26 +1407,29 @@ enum SeverityBucket {
 }
 
 impl SeverityBucket {
-    /// The bucket a stored severity falls in. The store keeps Inspector's
-    /// uppercase spelling; a report spells a severity in lowercase.
+    /// The bucket a stored severity falls in, read from [`NAMED_SEVERITIES`]:
+    /// a spelling that table does not carry is rated at none of the four named
+    /// severities, so it falls in [`Self::Other`].
     fn of(stored: &str) -> Self {
-        match stored.to_ascii_lowercase().as_str() {
-            "critical" => Self::Critical,
-            "high" => Self::High,
-            "medium" => Self::Medium,
-            "low" => Self::Low,
-            _ => Self::Other,
-        }
+        let lowered = stored.to_ascii_lowercase();
+        NAMED_SEVERITIES
+            .iter()
+            .find(|(spelling, _)| *spelling == lowered)
+            .map_or(Self::Other, |(_, bucket)| *bucket)
     }
 
-    /// The bucket's reported spelling.
+    /// The bucket's reported spelling — the same table's spelling the CycloneDX
+    /// rating is rendered from, so the two forms spell one rating alike. Only
+    /// the catch-all bucket, which no stored spelling names, is spelled here:
+    /// every other variant is spelled by [`NAMED_SEVERITIES`], which must carry
+    /// one spelling for each of them.
     fn as_str(self) -> &'static str {
         match self {
-            Self::Critical => "critical",
-            Self::High => "high",
-            Self::Medium => "medium",
-            Self::Low => "low",
-            Self::Other => "other",
+            Self::Other => OTHER_SEVERITY,
+            named => NAMED_SEVERITIES
+                .iter()
+                .find(|(_, bucket)| *bucket == named)
+                .map_or(OTHER_SEVERITY, |(spelling, _)| *spelling),
         }
     }
 }
