@@ -2223,12 +2223,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let submitted =
             document_to_json(&input.sbom, 0).ok_or_else(|| invalid(SbomDefect::CannotParse))?;
         let parsed = parse_sbom(&submitted)?;
+        // The submitted document as the object every member is read off.
+        // `parse_sbom` has already refused anything that is not one, so this
+        // arm is the defensive floor under that check.
+        let document = submitted
+            .as_object()
+            .ok_or_else(|| internal("the submitted document is not an object"))?;
         let digest = sbom_digest(&submitted)
             .ok_or_else(|| internal("the submitted document could not be canonicalized"))?;
-        let serial_number = submitted
-            .get("serialNumber")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+        // Read through the same accessor the report and the validation pass read
+        // this member with, so ONE rule decides what the recorded scan carries
+        // and what a report carries.
+        let serial_number = submitted_serial_number(document)?.map(str::to_string);
 
         // Match every component against the stored advisories, note WHY the
         // scan drew no conclusion about the ones it could not rule on, read the
@@ -2353,9 +2359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let report = match output_format {
             OutputFormat::CycloneDx15 => cyclonedx_report(
-                submitted
-                    .as_object()
-                    .ok_or_else(|| internal("the submitted document is not an object"))?,
+                document,
                 &parsed,
                 &findings,
                 &skipped,
