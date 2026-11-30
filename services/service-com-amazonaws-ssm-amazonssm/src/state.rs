@@ -487,8 +487,8 @@ pub mod maintenance_window_execution_task_invocations;
 pub mod maintenance_window_runs;
 
 /// What a dispatched maintenance-window task PERFORMS in the service its `TaskArn` names: the
-/// `STEP_FUNCTIONS` task starting the state machine it was registered to run, as the role the
-/// task runs as.
+/// command sent, the runbook started or the state machine started, as the role the task runs
+/// as.
 pub mod maintenance_window_dispatch;
 
 /// The EventBridge events a maintenance window publishes: its own state changing, a target's

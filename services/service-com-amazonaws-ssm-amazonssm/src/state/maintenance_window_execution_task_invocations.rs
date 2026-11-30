@@ -4,8 +4,8 @@
 //! target the task execution reached, reached by the triple
 //! `(WindowExecutionId, TaskExecutionId, InvocationId)`.
 //!
-//! "Retrieves information about a specific task running on a specific target"
-//! (`smithy_query(query="doc",shape="GetMaintenanceWindowExecutionTaskInvocation")`): a
+//! "Retrieves information about a specific task running on a specific target", as
+//! `GetMaintenanceWindowExecutionTaskInvocation`'s own documentation puts it: a
 //! read resolves that triple against the invocations THIS store holds for the Region it was
 //! asked through
 //! ([`super::ComAmazonawsSsmAmazonssmState::maintenance_window_execution_task_invocation`])

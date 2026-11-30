@@ -50,9 +50,8 @@
 //! ([`START_CLAIM_LEASE`]), so one dispatch performs one piece of work.
 //!
 //! A dispatch a cancel of the run reached never ran at all — "cancels any tasks in the window
-//! that haven't already starting running"
-//! (`smithy_query(query="doc",shape="CancelMaintenanceWindowExecution")`) — so the call it
-//! owed is given up rather than made.
+//! that haven't already starting running", as `CancelMaintenanceWindowExecution`'s own
+//! documentation puts it — so the call it owed is given up rather than made.
 //!
 //! The same seam PUBLISHES what the clock carried this Region's runs to
 //! ([`super::maintenance_window_events`]): the walk that carries a run forward holds this
@@ -102,11 +101,11 @@ pub const SSM_SERVICE: &str = "ssm";
 pub const START_EXECUTION_OPERATION: &str = "StartExecution";
 
 /// The operation a dispatched `RUN_COMMAND` task performs: "runs commands on one or more
-/// managed nodes" (`smithy_query(query="doc",shape="SendCommand")`).
+/// managed nodes", as `SendCommand`'s own documentation puts it.
 pub const SEND_COMMAND_OPERATION: &str = "SendCommand";
 
 /// The operation a dispatched `AUTOMATION` task performs: "initiates execution of an
-/// Automation runbook" (`smithy_query(query="doc",shape="StartAutomationExecution")`).
+/// Automation runbook", as `StartAutomationExecution`'s own documentation puts it.
 pub const START_AUTOMATION_OPERATION: &str = "StartAutomationExecution";
 
 /// Where in a served `StartExecution`'s answer the started execution's ARN is — the id this
@@ -479,8 +478,10 @@ fn started(operation: &str, id_path: &[&str], body: &str) -> StartOutcome {
 mod tests {
     //! The rules this module owns, over a SET of inputs rather than one dispatch. What the
     //! whole surface answers — a window's `STEP_FUNCTIONS` task really starting its state
-    //! machine — is driven through real requests across both services in
-    //! `core/router/tests/all/ssm_maintenance_window_starts_its_state_machine.rs`.
+    //! machine, and its `RUN_COMMAND` and `AUTOMATION` tasks really sending the command and
+    //! starting the runbook — is driven through real requests in
+    //! `core/router/tests/all/ssm_maintenance_window_starts_its_state_machine.rs` and
+    //! `tests/all/maintenance_window_task_execution_ids.rs`.
 
     use super::*;
     use crate::state::maintenance_window_execution_task_invocations::MaintenanceWindowExecutionTaskInvocationRecord;

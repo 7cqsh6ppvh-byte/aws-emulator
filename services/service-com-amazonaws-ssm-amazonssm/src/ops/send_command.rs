@@ -318,16 +318,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a refused send mints no command. A send that names several nodes addresses each of
         // them, so each is decided; one that names none describes its nodes instead, which
         // addresses the account's resources rather than one record.
+        //
+        // "The IDs of the managed nodes where the command should run" is an identity, and a
+        // target keyed by node id is the OTHER SPELLING of that same list
+        // (`crate::state::commands::node_ids_a_target_names`) — so the nodes such a target
+        // names are addressed exactly as the ones `InstanceIds` names, and a grant scoped to
+        // the account's nodes covers a send that says which nodes either way. A send that
+        // DESCRIBES nodes as well — by a tag, a resource group, or the wildcard that selects
+        // every node whatever else the target's values name
+        // (`crate::state::commands::target_describes_nodes`) — addresses whatever matches,
+        // which is the account's resources.
         let signed_for = crate::state::request_region(ctx.parts());
-        let addressed: Vec<String> = match input.instance_ids.as_deref().unwrap_or_default() {
-            [] => vec![crate::state::identity_authorization::ANY_RESOURCE.to_string()],
-            named => named
-                .iter()
-                .map(|id| {
-                    crate::state::identity_authorization::instance_resource(&signed_for, id)
-                })
-                .collect(),
-        };
+        let described_targets = input.targets.clone().unwrap_or_default();
+        let describes_nodes = described_targets
+            .iter()
+            .any(crate::state::commands::target_describes_nodes);
+        // The nodes the send NAMES, in both spellings of that one list, and — for a send that
+        // describes nodes as well — the account's resources beside them, because the nodes
+        // those criteria select are not known from the request: every resource the send
+        // addresses is decided, so naming one node the caller may command does not carry the
+        // nodes a criterion matches.
+        let mut addressed: Vec<String> = Vec::new();
+        for id in input.instance_ids.iter().flatten() {
+            addressed.push(crate::state::identity_authorization::instance_resource(
+                &signed_for,
+                id,
+            ));
+        }
+        for target in &described_targets {
+            for id in crate::state::commands::node_ids_a_target_names(target) {
+                addressed.push(crate::state::identity_authorization::instance_resource(
+                    &signed_for,
+                    id,
+                ));
+            }
+        }
+        if describes_nodes || addressed.is_empty() {
+            addressed.push(crate::state::identity_authorization::ANY_RESOURCE.to_string());
+        }
         for resource in &addressed {
             if let Some(message) = crate::state::identity_authorization::refusal(
                 &*self.engine,

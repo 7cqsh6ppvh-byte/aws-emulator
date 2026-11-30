@@ -1094,6 +1094,28 @@ pub fn node_ids_a_target_names(target: &Target) -> Vec<&str> {
         .collect()
 }
 
+/// Whether one target DESCRIBES nodes rather than NAMING them.
+///
+/// A target keyed by node id names its nodes ([`node_ids_a_target_names`]) — unless its values
+/// carry the wildcard, which selects every node the key can select whatever else those values
+/// name ([`nodes_matching_target`]), so such a target describes the account's nodes rather than
+/// naming any of them. Every other key — a tag, a resource group — describes whatever matches
+/// it. This is the reading an authorization decision about a send is taken over, so a target
+/// that selects every node is never decided as though it named one.
+#[must_use]
+pub fn target_describes_nodes(target: &Target) -> bool {
+    if target
+        .values
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|value| value == TARGET_VALUE_ALL)
+    {
+        return true;
+    }
+    node_ids_a_target_names(target).is_empty()
+}
+
 ///
 /// A target is CRITERIA, not an identity: "an array of search criteria that targets
 /// managed nodes using a Key,Value combination that you specify" (`SendCommand`'s

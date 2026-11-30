@@ -4,11 +4,14 @@
 //! IAM policies before anything is resolved.
 //!
 //! RULE: the action is this operation's own (`ssm:SendCommand`) and the resource is the EC2
-//! instance ARN of each node the request NAMES — the account's resources for a request that
-//! names none and describes its nodes instead — so a caller no readable document allows is
-//! refused the modelled `AccessDeniedException`, naming the principal, the action, the
-//! resource and the rule that withheld the grant, and the refused send mints no command at
-//! all. A caller whose documents allow it reaches the send, which is then answered by the Run
+//! instance ARN of each node the request NAMES — in either spelling of that list, an
+//! `InstanceIds` member or a target keyed by node id — and the account's resources for a
+//! request that DESCRIBES nodes as well, by a tag or by the wildcard that selects whatever
+//! matches: every resource such a send addresses is decided, so naming one node the caller may
+//! command does not carry the nodes a criterion matches. A caller no readable document allows
+//! is refused the modelled `AccessDeniedException`, naming the principal, the action, the
+//! resource and the rule that withheld the grant, and the refused send mints no command at all.
+//! A caller whose documents allow it reaches the send, which is then answered by the Run
 //! Command slice.
 //!
 //! Every case goes through the front door: `AmazonSSM.SendCommand` over `awsJson1_1`, signed
@@ -18,8 +21,8 @@
 //!
 //! The rows differ along what the rule generalises over: which principal signs the call (the
 //! account's own published credential, a session carrying no policy, one allowed everything,
-//! one explicitly denied, one allowed on another instance, one allowed on this one), and
-//! whether the request names its node or describes it.
+//! one explicitly denied, one allowed on another instance, one allowed on this one), and which
+//! form the request says its nodes in.
 
 use serde_json::{json, Value};
 
@@ -282,9 +285,15 @@ async fn a_caller_whose_policies_do_not_allow_the_send_is_refused() {
     }
 }
 
-/// RULE: a send that NAMES no node describes its nodes instead, which addresses the account's
-/// resources rather than one record — so a grant scoped to one instance does not allow it,
-/// while one covering the account's resources does.
+/// RULE: the resource a send is decided about is the node it NAMES — "the IDs of the managed
+/// nodes where the command should run", in either of the two spellings that same list takes, an
+/// `InstanceIds` member or a target keyed by node id — and the account's resources beside them
+/// for a send that DESCRIBES nodes as well, by a tag or by the wildcard that selects whatever
+/// matches. So a grant scoped to one instance allows a send that says THAT node either way and
+/// allows none that describes nodes, whatever it names beside them, while a grant covering the
+/// account's resources allows both.
+///
+/// The rows differ along the form the send says its nodes in.
 #[tokio::test]
 async fn a_send_that_describes_its_nodes_is_decided_about_the_accounts_resources() {
     let emulator = Emulator::new();
@@ -304,38 +313,130 @@ async fn a_send_that_describes_its_nodes_is_decided_about_the_accounts_resources
             {"Effect":"Allow","Action":"ssm:SendCommand","Resource":"*"}]}"#),
     )
     .await;
-    let describing = json!({
-        "DocumentName": RUN_SHELL_SCRIPT,
-        "Targets": [{ "Key": "InstanceIds", "Values": [instance] }],
-        "Parameters": {"commands": ["echo described"]},
-    });
 
-    let (status, answered) = emulator
-        .ssm_as(&narrow.access_key_id, REGION, "SendCommand", &describing)
-        .await;
-    assert_eq!(
-        (status, error_code(&answered).as_str()),
-        (400, "AccessDeniedException"),
-        "case {case:?}: expected a grant scoped to one instance not to allow a send that names \
-         none, got {status}: {answered}"
-    );
-    assert_eq!(
-        answered["Message"].as_str().unwrap_or_default(),
-        format!(
-            "User: {} is not authorized to perform: ssm:SendCommand on resource: * because no \
-             identity-based policy allows the ssm:SendCommand action",
-            narrow.arn
+    // (case, the `InstanceIds` the send names, the `Targets` it carries, the resource the
+    // decision is about, whether the grant scoped to this one instance allows it)
+    let rows: Vec<(&str, Value, Value, String, bool)> = vec![
+        (
+            "a target keyed by node id, which names that node",
+            json!([]),
+            json!([{ "Key": "InstanceIds", "Values": [instance.clone()] }]),
+            instance_arn(&instance),
+            true,
         ),
-        "case {case:?}: expected the refusal to be about the account's resources, got {answered}"
-    );
+        (
+            "the same selection spelled as the EC2 instance resource type",
+            json!([]),
+            json!([{ "Key": "AWS::EC2::Instance", "Values": [instance.clone()] }]),
+            instance_arn(&instance),
+            true,
+        ),
+        (
+            "a target keyed by a tag, which describes whatever carries it",
+            json!([]),
+            json!([{ "Key": "tag:Group", "Values": ["web"] }]),
+            "*".to_string(),
+            false,
+        ),
+        (
+            "the wildcard, which describes every node",
+            json!([]),
+            json!([{ "Key": "InstanceIds", "Values": ["*"] }]),
+            "*".to_string(),
+            false,
+        ),
+        (
+            "the wildcard beside a node id, which still describes every node",
+            json!([]),
+            json!([{ "Key": "InstanceIds", "Values": ["*", instance.clone()] }]),
+            "*".to_string(),
+            false,
+        ),
+        (
+            "a node id named in a target beside one that describes nodes",
+            json!([]),
+            json!([
+                { "Key": "InstanceIds", "Values": [instance.clone()] },
+                { "Key": "tag:Group", "Values": ["web"] },
+            ]),
+            "*".to_string(),
+            false,
+        ),
+        (
+            "a node named in the IDs member beside a target that describes nodes",
+            json!([instance.clone()]),
+            json!([{ "Key": "tag:Group", "Values": ["web"] }]),
+            "*".to_string(),
+            false,
+        ),
+    ];
 
+    for (row, named, targets, resource, allowed) in rows {
+        let mut describing = json!({
+            "DocumentName": RUN_SHELL_SCRIPT,
+            "Parameters": {"commands": ["echo described"]},
+        });
+        if !targets.as_array().is_some_and(|held| held.is_empty()) {
+            describing["Targets"] = targets;
+        }
+        if !named.as_array().is_some_and(|held| held.is_empty()) {
+            describing["InstanceIds"] = named;
+        }
+        let (status, answered) = emulator
+            .ssm_as(&narrow.access_key_id, REGION, "SendCommand", &describing)
+            .await;
+        if allowed {
+            assert_eq!(
+                status, 200,
+                "case {row:?}: expected the grant on {resource} to allow it, got {status}: \
+                 {answered}"
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, "AccessDeniedException"),
+                "case {row:?}: expected a grant scoped to one instance not to allow a send that \
+                 names none, got {status}: {answered}"
+            );
+            assert_eq!(
+                answered["Message"].as_str().unwrap_or_default(),
+                format!(
+                    "User: {} is not authorized to perform: ssm:SendCommand on resource: \
+                     {resource} because no identity-based policy allows the ssm:SendCommand \
+                     action",
+                    narrow.arn
+                ),
+                "case {row:?}: expected the refusal to be about {resource}, got {answered}"
+            );
+        }
+
+        // A grant covering the account's resources allows every form of the send.
+        let (status, answered) = emulator
+            .ssm_as(&wide.access_key_id, REGION, "SendCommand", &describing)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {row:?}: expected a grant covering the account's resources to allow it, got \
+             {status}: {answered}"
+        );
+    }
+
+    // And the node a send NAMES through a target is the one the command runs on.
     let (status, answered) = emulator
-        .ssm_as(&wide.access_key_id, REGION, "SendCommand", &describing)
+        .ssm_as(
+            &wide.access_key_id,
+            REGION,
+            "SendCommand",
+            &json!({
+                "DocumentName": RUN_SHELL_SCRIPT,
+                "Targets": [{ "Key": "InstanceIds", "Values": [instance] }],
+                "Parameters": {"commands": ["echo described"]},
+            }),
+        )
         .await;
     assert_eq!(
         status, 200,
-        "case {case:?}: expected a grant covering the account's resources to allow it, got \
-         {status}: {answered}"
+        "case {case:?}: expected the send to be served, got {status}: {answered}"
     );
     assert_eq!(
         answered["Command"]["TargetCount"].as_i64(),

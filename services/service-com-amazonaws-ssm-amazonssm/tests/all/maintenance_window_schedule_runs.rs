@@ -5,7 +5,7 @@
 //! invocations each of those records per target, and what a cancel of a run does.
 //!
 //! "A maintenance window […] defines a schedule for performing potentially disruptive
-//! actions on your nodes" (`smithy_query(query="doc",shape="CreateMaintenanceWindow")`). ONE
+//! actions on your nodes", as `CreateMaintenanceWindow`'s own documentation puts it. ONE
 //! rule spans this suite: at each occurrence a window is scheduled to open at — inside its
 //! activation interval, while it is enabled — the service opens one `WindowExecution` for it,
 //! dispatches every task registered with the window, records one task execution per task and
@@ -46,8 +46,7 @@ const DEADLINE: Duration = Duration::from_secs(60);
 /// How long such a read waits before looking again.
 const POLL_PAUSE: Duration = Duration::from_millis(100);
 
-/// The modelled `MaintenanceWindowExecutionStatus` values
-/// (`smithy_query(query="shape",shape="MaintenanceWindowExecutionStatus")`), which is what
+/// The modelled `MaintenanceWindowExecutionStatus` values, which is what
 /// every status this surface reports has to be one of.
 const EXECUTION_STATUSES: [&str; 8] = [
     "PENDING",
@@ -78,6 +77,15 @@ struct TaskSpec {
     invocation_parameters: Option<Value>,
     /// How many invocations ONE dispatch of this task records.
     invocations: usize,
+    /// The terminal `MaintenanceWindowExecutionStatus` a dispatch of this task settles on.
+    ///
+    /// A task type whose `TaskArn` names an action this emulator PERFORMS is really performed
+    /// by the serving service when the window dispatches it
+    /// (`crate::state::maintenance_window_dispatch`), so a task the serving service ADMITS
+    /// settles on `SUCCESS` and one it REFUSES — a runbook whose required parameter the
+    /// registration does not state, a command addressed to a node this Region holds none of —
+    /// settles on `FAILED`, carrying that service's own refusal.
+    settles: &'static str,
 }
 
 /// Create a maintenance window carrying `members` beside its name and schedule, returning the
@@ -281,8 +289,10 @@ async fn given_runbook(router: &MultiServiceRouter, case: &str) {
 /// RULE: a window whose schedule names an occurrence the clock has reached opens ONE run per
 /// occurrence, dispatching every task registered with it; the run carries the task executions
 /// it dispatched, each of those the invocations it ran, and all three settle on a terminal
-/// status. The rows differ along the schedule's form and period, how long the window has been
-/// scheduled for, how many tasks it holds, each task's type and what its targets name.
+/// status — the one the dispatch of each task reached, with each level as good as what it
+/// holds. The rows differ along the schedule's form and period, how long the window has been
+/// scheduled for, how many tasks it holds, each task's type, what its targets name and whether
+/// the service that performs its type admits the action it names.
 #[tokio::test]
 async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
     let (router, engine) = router_with_engine();
@@ -295,12 +305,16 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
             "rate(30 minutes)".to_string(),
             Duration::from_secs(40 * 60),
             vec![TaskSpec {
+                // A `LAMBDA` task names a function this emulator's window runner does not
+                // invoke, so its dispatch performs no call at all and settles on the status
+                // the clock's own progression reached.
                 task_type: "LAMBDA",
                 task_arn: "arn:aws:lambda:us-west-2:123456789012:function:patch-report",
                 priority: 1,
                 targets: None,
                 invocation_parameters: None,
                 invocations: 1,
+                settles: "SUCCESS",
             }],
         ),
         (
@@ -309,15 +323,15 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
             Duration::from_secs(95 * 60),
             vec![
                 TaskSpec {
-                    task_type: "RUN_COMMAND",
-                    task_arn: "AWS-RunShellScript",
-                    priority: 10,
                     // Node CRITERIA rather than node ids: a dispatch of this task really
                     // sends the command its document names
                     // (`crate::state::maintenance_window_task_calls`), and Run Command
                     // refuses a send that NAMES a node this Region holds none of — criteria no
                     // node meets are a command that reaches none, which is what a window task
                     // registered ahead of its nodes does.
+                    task_type: "RUN_COMMAND",
+                    task_arn: "AWS-RunShellScript",
+                    priority: 10,
                     targets: Some(json!([{ "Key": "tag:Patch Group", "Values": ["prod"] }])),
                     // "The parameters for the RUN_COMMAND task execution": the document's
                     // `commands` parameter carries no default, so the task states it.
@@ -325,8 +339,11 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
                         "RunCommand": { "Parameters": { "commands": ["echo scheduled"] } },
                     })),
                     invocations: 1,
+                    settles: "SUCCESS",
                 },
                 TaskSpec {
+                    // A runbook whose required parameter the registration DOES state, so
+                    // Automation admits the start.
                     task_type: "AUTOMATION",
                     // A runbook Automation can run, whose every parameter carries a default,
                     // so the dispatch really starts the execution it names.
@@ -335,6 +352,7 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
                     targets: None,
                     invocation_parameters: None,
                     invocations: 1,
+                    settles: "SUCCESS",
                 },
             ],
         ),
@@ -349,6 +367,7 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
                 targets: None,
                 invocation_parameters: None,
                 invocations: 1,
+                settles: "SUCCESS",
             }],
         ),
         (
@@ -362,13 +381,16 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
                 // service alone — so the task types here are the ones whose work this service
                 // performs itself or does not perform at all. The `STEP_FUNCTIONS` dispatch is
                 // driven across both services in
-                // `core/router/tests/all/ssm_maintenance_window_starts_its_state_machine.rs`.
+                // `core/router/tests/all/ssm_maintenance_window_starts_its_state_machine.rs`,
+                // and the `RUN_COMMAND` and `AUTOMATION` dispatches a window performs against
+                // a real managed node in `tests/all/maintenance_window_task_execution_ids.rs`.
                 task_type: "AUTOMATION",
                 task_arn: RUNBOOK,
                 priority: 1,
                 targets: Some(json!([{ "Key": "tag:Patch Group", "Values": ["prod"] }])),
                 invocation_parameters: None,
                 invocations: 1,
+                settles: "SUCCESS",
             }],
         ),
         (
@@ -379,12 +401,16 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
             ),
             Duration::from_secs(2 * 3_600),
             vec![TaskSpec {
+                // A `RUN_COMMAND` task that names no node and no criteria at all: there is
+                // nothing to run a command ON, so the dispatch owes no call and the invocation
+                // settles on what the clock's own progression reached.
                 task_type: "RUN_COMMAND",
                 task_arn: "AWS-UpdateSSMAgent",
                 priority: 1,
                 targets: None,
                 invocation_parameters: None,
                 invocations: 1,
+                settles: "SUCCESS",
             }],
         ),
     ];
@@ -434,10 +460,18 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
                 "case {case:?}: {status:?} is no modelled execution status, got {reported}"
             );
         }
+        // A run is as good as the dispatches it made: one whose every task the serving service
+        // admitted settles on SUCCESS, and one holding a task that service refused reports that
+        // failure.
+        let settled_run = if tasks.iter().any(|task| task.settles == "FAILED") {
+            "FAILED"
+        } else {
+            "SUCCESS"
+        };
         assert_eq!(
             status_of(&run),
-            "SUCCESS",
-            "case {case:?}: a run whose tasks all ran settles on SUCCESS, got {run}"
+            settled_run,
+            "case {case:?}: a run is as good as the tasks it dispatched, got {run}"
         );
         assert!(
             run["StartTime"].as_f64().is_some() && run["EndTime"].as_f64().is_some(),
@@ -505,11 +539,6 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
                 Some(run_id.as_str()),
                 "case {case:?}: a task execution names its run, got {identity}"
             );
-            assert_eq!(
-                status_of(identity),
-                "SUCCESS",
-                "case {case:?}: a dispatched task settles on SUCCESS, got {identity}"
-            );
             let reported_arn = identity["TaskArn"].as_str().unwrap_or_default();
             let task = tasks
                 .iter()
@@ -517,6 +546,12 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
                 .unwrap_or_else(|| {
                     panic!("case {case:?}: {reported_arn:?} is no registered task, got {identity}")
                 });
+            assert_eq!(
+                status_of(identity),
+                task.settles,
+                "case {case:?}: a dispatched task settles on what its dispatch came to, got \
+                 {identity}"
+            );
             assert_eq!(
                 identity["TaskType"].as_str(),
                 Some(task.task_type),
@@ -573,9 +608,24 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
             for invocation in &invocations {
                 assert_eq!(
                     status_of(invocation),
-                    "SUCCESS",
-                    "case {case:?}: a finished invocation settles on SUCCESS, got {invocation}"
+                    task.settles,
+                    "case {case:?}: a finished invocation settles on what its dispatch came \
+                     to, got {invocation}"
                 );
+                // An invocation the serving service REFUSED reports that service's own
+                // sentence, and one it admitted reports the id it minted — never both.
+                if task.settles == "FAILED" {
+                    assert!(
+                        invocation["StatusDetails"]
+                            .as_str()
+                            .is_some_and(|why| !why.is_empty()),
+                        "case {case:?}: a refused dispatch reports why, got {invocation}"
+                    );
+                    assert!(
+                        invocation["ExecutionId"].as_str().is_none(),
+                        "case {case:?}: a refused dispatch minted no action, got {invocation}"
+                    );
+                }
                 assert_eq!(
                     invocation["TaskType"].as_str(),
                     Some(task.task_type),
@@ -701,6 +751,7 @@ async fn a_window_the_clock_has_reached_no_occurrence_of_opens_no_run() {
                     targets: None,
                     invocation_parameters: None,
                     invocations: 1,
+                    settles: "SUCCESS",
                 },
             )
             .await;
@@ -735,6 +786,7 @@ async fn a_window_the_clock_has_reached_no_occurrence_of_opens_no_run() {
             targets: None,
             invocation_parameters: None,
             invocations: 1,
+            settles: "SUCCESS",
         },
     )
     .await;
@@ -789,6 +841,10 @@ async fn an_invocation_names_the_registered_target_it_ran_against() {
             }])),
             invocation_parameters: None,
             invocations: 2,
+            // Each registered target names a node this Region holds none of, so Run Command
+            // refuses the send this invocation addresses to it — which is beside the point
+            // here: what this case is about is WHICH target each invocation ran against.
+            settles: "FAILED",
         },
     )
     .await;
@@ -893,6 +949,7 @@ async fn a_cancel_stops_a_run_that_is_still_going() {
             targets: None,
             invocation_parameters: None,
             invocations: 1,
+            settles: "SUCCESS",
         },
     )
     .await;
@@ -1041,6 +1098,7 @@ async fn a_cancel_stops_a_run_that_is_still_going() {
             targets: None,
             invocation_parameters: None,
             invocations: 1,
+            settles: "SUCCESS",
         },
     )
     .await;
@@ -1145,6 +1203,7 @@ async fn the_tasks_of_a_run_are_dispatched_in_priority_order() {
                 targets: None,
                 invocation_parameters: None,
                 invocations: 1,
+                settles: "SUCCESS",
             },
         )
         .await;
@@ -1242,6 +1301,7 @@ async fn reading_a_window_s_runs_leaves_them_where_they_were() {
             targets: None,
             invocation_parameters: None,
             invocations: 1,
+            settles: "SUCCESS",
         },
     )
     .await;

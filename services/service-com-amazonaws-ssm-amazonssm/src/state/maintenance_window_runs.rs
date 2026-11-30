@@ -5,7 +5,7 @@
 //! drives the execution, its task executions and their invocations to a terminal status.
 //!
 //! "A maintenance window […] defines a schedule for performing potentially disruptive
-//! actions on your nodes" (`smithy_query(query="doc",shape="CreateMaintenanceWindow")`), and
+//! actions on your nodes", as `CreateMaintenanceWindow`'s own documentation puts it, and
 //! the schedule is what makes those actions happen: at each occurrence the schedule names
 //! inside the interval the window is active over, Systems Manager opens ONE run of the window
 //! and runs every task registered with it. The three record levels those runs are read back
@@ -46,16 +46,16 @@
 //! ([`super::maintenance_window_dispatch::advance_maintenance_window_dispatches`]).
 //!
 //! What this module does NOT invent: the work a task would do on a node. A run records that
-//! its registered tasks were dispatched and what became of each dispatch. For the one task
-//! type whose `TaskArn` names an action this emulator PERFORMS — a `STEP_FUNCTIONS` task's
-//! state machine — the dispatch really starts it in that service and reports the `ExecutionId`
-//! that service minted ([`super::maintenance_window_dispatch`]); for every other task type it
-//! reports no `ExecutionId`, because nothing in this emulator ran a Lambda function or an
-//! Automation runbook on a window's behalf. The window's own `Cutoff` is read by the schedule
-//! series that places a run inside the window's open period; it stops no task here, because
-//! the whole of a run's progression (a handful of seconds) falls inside the shortest window
-//! the model admits (`Duration` 1..24 hours), so no task of it is ever still waiting when the
-//! cutoff is reached.
+//! its registered tasks were dispatched and what became of each dispatch. For each task type
+//! whose `TaskArn` names an action this emulator PERFORMS — a `RUN_COMMAND` task's command
+//! document, an `AUTOMATION` task's runbook, a `STEP_FUNCTIONS` task's state machine — the
+//! dispatch really performs it in the serving service and reports the `ExecutionId` that
+//! service minted ([`super::maintenance_window_dispatch`]); a `LAMBDA` task reports no
+//! `ExecutionId`, because nothing in this emulator invoked a function on a window's behalf.
+//! The window's own `Cutoff` is read by the schedule series that places a run inside the
+//! window's open period; it stops no task here, because the whole of a run's progression (a
+//! handful of seconds) falls inside the shortest window the model admits (`Duration` 1..24
+//! hours), so no task of it is ever still waiting when the cutoff is reached.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -71,6 +71,8 @@ use super::maintenance_window_events::{
 };
 use super::maintenance_window_tasks::{MaintenanceWindowTaskRecord, WINDOW_TARGET_IDS_KEY};
 use super::ComAmazonawsSsmAmazonssmState;
+
+use crate::ops::types::Target;
 
 /// The span this emulator gives ONE level of a run of a maintenance window: how long a run
 /// waits before its tasks are dispatched, how long an invocation runs for, and how long each
@@ -129,8 +131,8 @@ pub const AUTOMATION_INVOCATION_COMPLETE: &str = "COMPLETE";
 
 /// The status of a run that a cancel has reached and that is still winding down: "stops a
 /// maintenance window execution that is already in progress and cancels any tasks in the
-/// window that haven't already starting running"
-/// (`smithy_query(query="doc",shape="CancelMaintenanceWindowExecution")`) — the run is
+/// window that haven't already starting running", as
+/// `CancelMaintenanceWindowExecution`'s own documentation puts it — the run is
 /// stopping what it dispatched, which is what a caller that has just cancelled it reads.
 pub const EXECUTION_STATUS_CANCELLING: &str = "CANCELLING";
 
@@ -325,15 +327,24 @@ pub fn rolled_up_status<'a>(
 
 /// How far along a status stands, so the CLOCK only ever carries a record forward.
 ///
-/// `PENDING` is where a dispatch starts, `IN_PROGRESS` where it runs, `CANCELLING` where it
-/// is stopping and every other value of the modelled enum is an outcome it has reached, which
-/// nothing moves it off.
+/// `PENDING` is where a dispatch starts, `IN_PROGRESS` where it runs and `CANCELLING` where it
+/// is stopping. Past them a record has reached an OUTCOME, and the outcomes are ordered by how
+/// much a caller has to act on — the order a level holding others reads its own status off
+/// ([`rolled_up_status`]) — so a level that had settled without a failure reports the failure
+/// of a dispatch it holds once that dispatch reports one (a dispatch the serving service
+/// refused, recorded by [`super::maintenance_window_dispatch`]), and nothing ever trades a
+/// failure for a success.
 #[must_use]
 fn progress_rank(status: &str) -> u8 {
     match status {
         EXECUTION_STATUS_PENDING => 0,
         EXECUTION_STATUS_IN_PROGRESS => 1,
         EXECUTION_STATUS_CANCELLING => 2,
+        EXECUTION_STATUS_CANCELLED => 4,
+        EXECUTION_STATUS_TIMED_OUT => 5,
+        EXECUTION_STATUS_FAILED => 6,
+        // `SUCCESS`, and every other value of the modelled enum: an outcome reached without a
+        // failure.
         _ => 3,
     }
 }
@@ -343,7 +354,9 @@ fn progress_rank(status: &str) -> u8 {
 ///
 /// A record the clock would place EARLIER than where it already stands is left exactly where
 /// it stands: materialising what the clock owes moves a run along and never back, so two
-/// reads in a row leave the same record and a record that has reached an outcome keeps it.
+/// reads in a row leave the same record and a record that has reached an outcome keeps it —
+/// which is also what makes a status a level REACHED publishable once, since a level left
+/// where it stood reached nothing ([`super::maintenance_window_events`]).
 fn carried_forward(
     held_status: &mut String,
     held_end: &mut Option<SystemTime>,
@@ -381,6 +394,16 @@ fn priority_group_of(priority: i32, held: impl IntoIterator<Item = i32>) -> usiz
         .unwrap_or_default()
 }
 
+/// Whether the target criterion `criterion` names REGISTERED targets of the window by id
+/// ([`WINDOW_TARGET_IDS_KEY`]) rather than describing nodes.
+#[must_use]
+fn names_registered_targets(criterion: &Target) -> bool {
+    criterion
+        .key
+        .as_deref()
+        .is_some_and(|key| key.eq_ignore_ascii_case(WINDOW_TARGET_IDS_KEY))
+}
+
 /// The targets ONE dispatch of `task` records an invocation for.
 ///
 /// Each registered target of the window the task names by id
@@ -397,11 +420,7 @@ fn invocation_targets(task: &MaintenanceWindowTaskRecord) -> Vec<Option<String>>
     let mut targets: Vec<Option<String>> = Vec::new();
     let mut names_nodes = false;
     for criterion in &task.targets {
-        let names_registered_target = criterion
-            .key
-            .as_deref()
-            .is_some_and(|key| key.eq_ignore_ascii_case(WINDOW_TARGET_IDS_KEY));
-        if !names_registered_target {
+        if !names_registered_targets(criterion) {
             names_nodes = true;
             continue;
         }
@@ -652,6 +671,12 @@ impl ComAmazonawsSsmAmazonssmState {
     /// ([`rolled_up_status`]) rather than deciding one of its own. The clock only ever carries
     /// a record FORWARD ([`carried_forward`]): a record already further along than the
     /// instant it opened at would place it is left where it stands.
+    ///
+    /// A record the clock MOVED is a state change of that record, which this service publishes
+    /// onto the account's default event bus ([`super::maintenance_window_events`]): the change
+    /// is recorded here, where the move is made, and published with no store guard held by
+    /// whichever request next reports this surface — so a move owed at `now` is reported and
+    /// published whether or not anybody was reading when it fell due.
     fn settle_maintenance_window_runs(&mut self, now: SystemTime) {
         let runs: Vec<(String, String)> = self
             .maintenance_window_executions
@@ -702,9 +727,10 @@ impl ComAmazonawsSsmAmazonssmState {
                     continue;
                 }
                 let group = groups.get(task_execution_id).copied().unwrap_or_default();
+                let dispatched_at = phases.dispatched_at(group);
                 let (status, ended_at) = dispatch_progress(
                     now,
-                    phases.dispatched_at(group),
+                    dispatched_at,
                     phases.invocations_end_at(group),
                     cancelled_at,
                 );
@@ -759,9 +785,10 @@ impl ComAmazonawsSsmAmazonssmState {
                     continue;
                 }
                 let group = groups.get(task_execution_id).copied().unwrap_or_default();
+                let dispatched_at = phases.dispatched_at(group);
                 let (progress, ended_at) = dispatch_progress(
                     now,
-                    phases.dispatched_at(group),
+                    dispatched_at,
                     phases.tasks_end_at(group),
                     cancelled_at,
                 );
@@ -1159,7 +1186,7 @@ mod tests {
         let ended_at = epoch(1_893_456_000);
 
         // (case, the status held, the status the clock computes, the status it stands at)
-        let rows: [(&str, &str, &'static str, &str); 6] = [
+        let rows: [(&str, &str, &'static str, &str); 7] = [
             (
                 "a record the clock has started",
                 EXECUTION_STATUS_PENDING,
@@ -1189,6 +1216,12 @@ mod tests {
                 EXECUTION_STATUS_IN_PROGRESS,
                 EXECUTION_STATUS_CANCELLING,
                 EXECUTION_STATUS_CANCELLING,
+            ),
+            (
+                "a record whose dispatch then reported a failure",
+                EXECUTION_STATUS_SUCCESS,
+                EXECUTION_STATUS_FAILED,
+                EXECUTION_STATUS_FAILED,
             ),
             (
                 "a record the clock leaves where it is",

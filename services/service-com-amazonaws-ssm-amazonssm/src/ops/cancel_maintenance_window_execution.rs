@@ -165,8 +165,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is stopped through that same endpoint — the signed credential scope's Region, never
         // one from the request body.
         let region = crate::state::request_region(ctx.parts());
-        // A `STEP_FUNCTIONS` task of a run this window has already dispatched owes Step
-        // Functions one start, from the dispatch instant on whether or not anybody called, so
+        // A task of a run this window has already dispatched owes the service that performs it
+        // one call, from the dispatch instant on whether or not anybody called, so
         // the calls the clock owes are made BEFORE the cancel reaches the run: a dispatch the
         // cancel then stops is one that had already started, which is what "cancels any tasks
         // in the window that haven't already starting running" distinguishes. Made with no
@@ -177,12 +177,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
         )
         .await;
-        let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // The cancel reaches the run as the clock has left it: the runs a window's schedule
-        // already owed, and how far each has got, are materialised inside the cancel itself,
-        // so a run that had finished by now is one this call leaves alone.
-        if !store.cancel_maintenance_window_run(&region, &input.window_execution_id, now) {
+        let stopped = {
+            let now = ::std::time::SystemTime::now();
+            let mut store = state.lock();
+            // The cancel reaches the run as the clock has left it: the runs a window's schedule
+            // already owed, and how far each has got, are materialised inside the cancel itself,
+            // so a run that had finished by now is one this call leaves alone.
+            store.cancel_maintenance_window_run(&region, &input.window_execution_id, now)
+        };
+        if !stopped {
             return Err(
                 CancelMaintenanceWindowExecutionErrorModeled::DoesNotExistException(
                     DoesNotExistException {
@@ -195,6 +198,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // What the cancel MOVED is a state change of the run and of everything it stopped, so
+        // the statuses it carried them to are owed to the account's event bus and published
+        // with no guard of this store held, by the one seam that drains what the walk recorded
+        // (`crate::state::maintenance_window_dispatch`).
+        crate::state::maintenance_window_dispatch::advance_maintenance_window_dispatches(
+            &*self.engine,
+            ctx,
+            &region,
+        )
+        .await;
 
         // "The ID of the maintenance window execution that has been stopped": the run this
         // call reached, which is the id it was asked for.
