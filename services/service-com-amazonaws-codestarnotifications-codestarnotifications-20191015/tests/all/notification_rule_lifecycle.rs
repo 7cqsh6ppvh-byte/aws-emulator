@@ -1115,6 +1115,211 @@ async fn a_subscribe_token_is_scoped_to_the_region_it_was_first_used_in() {
     }
 }
 
+/// One row of the cross-region `Subscribe` replay table.
+struct CrossRegionReplayCase {
+    label: &'static str,
+    /// The region the token is first used in, and so the only one holding the rule the
+    /// request names.
+    first: &'static str,
+    /// The region the IDENTICAL request is then signed for.
+    other: &'static str,
+    /// The type the target is subscribed with.
+    target_type: &'static str,
+    /// The token both requests carry; the forms are what `ClientRequestToken`'s
+    /// `^[\w:/-]+$` admits.
+    token: &'static str,
+}
+
+/// The table the cross-region replay rule runs over. The rows differ in the pair of
+/// regions and the direction it runs in (including two regions of one geography), in the
+/// target type — `Target$TargetType`'s documented values — and in the token's form, the
+/// dimensions a replay generalises over.
+const CROSS_REGION_REPLAY_CASES: &[CrossRegionReplayCase] = &[
+    CrossRegionReplayCase {
+        label: "us-east-1 then eu-west-1, an SNS topic",
+        first: "us-east-1",
+        other: "eu-west-1",
+        target_type: "SNS",
+        token: "tok-1",
+    },
+    CrossRegionReplayCase {
+        label: "eu-west-1 then us-east-1, a Slack client, a token with separators",
+        first: "eu-west-1",
+        other: "us-east-1",
+        target_type: "AWSChatbotSlack",
+        token: "client/token:2",
+    },
+    CrossRegionReplayCase {
+        label: "ap-northeast-1 then ap-southeast-2, a Microsoft Teams client",
+        first: "ap-northeast-1",
+        other: "ap-southeast-2",
+        target_type: "AWSChatbotMicrosoftTeams",
+        token: "A-very_long-token-3",
+    },
+    CrossRegionReplayCase {
+        label: "us-west-2 then us-west-1, two regions of one geography",
+        first: "us-west-2",
+        other: "us-west-1",
+        target_type: "SNS",
+        token: "tok-4",
+    },
+];
+
+/// A `ClientRequestToken` cannot buy a rule the endpoint serving the request does not
+/// hold: a `Subscribe` whose `Arn` names a rule of another region is refused exactly as
+/// the same request WITHOUT the token is — same status, same error code, same message —
+/// it leaves that endpoint's state untouched, and the region that does hold the rule still
+/// answers the replay with its one subscription.
+#[tokio::test]
+async fn a_cross_region_subscribe_replay_is_refused_exactly_as_the_tokenless_request() {
+    for case in CROSS_REGION_REPLAY_CASES {
+        let label = case.label;
+        // A store per row, so what each endpoint lists is this row's state and nothing a
+        // previous row left behind.
+        let emulator = Emulator::new();
+        let address = subscription_address(case.target_type, "cross-region-topic");
+
+        // The named rule lives in `first`; `other` holds a rule of its own, so the refusal
+        // is about the ARN the request names rather than about an empty endpoint.
+        let (status, created_first) = emulator
+            .post_in(
+                case.first,
+                "/createNotificationRule",
+                &untargeted_create_body("cross-region-rule", case.first),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: the rule in {} must be created, got {status} with {created_first}",
+            case.first
+        );
+        let arn_first = string(&created_first, "Arn");
+        let (status, created_other) = emulator
+            .post_in(
+                case.other,
+                "/createNotificationRule",
+                &untargeted_create_body("other-region-rule", case.other),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: the rule in {} must be created, got {status} with {created_other}",
+            case.other
+        );
+        let arn_other = string(&created_other, "Arn");
+
+        let subscribe = json!({
+            "Arn": arn_first,
+            "Target": { "TargetType": case.target_type, "TargetAddress": address },
+            "ClientRequestToken": case.token,
+        });
+        let (status, subscribed) = emulator.post_in(case.first, "/subscribe", &subscribe).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: the first subscribe must succeed, got {status} with {subscribed}"
+        );
+        assert_eq!(
+            string(&subscribed, "Arn"),
+            arn_first,
+            "case {label:?}: expected the rule it subscribed, got {subscribed}"
+        );
+
+        // The same body at the other endpoint, with the token and without it.
+        let mut tokenless = subscribe.clone();
+        tokenless
+            .as_object_mut()
+            .expect("the request body is an object")
+            .remove("ClientRequestToken");
+        let (replay_status, replayed) = emulator.post_in(case.other, "/subscribe", &subscribe).await;
+        let (plain_status, plain) = emulator.post_in(case.other, "/subscribe", &tokenless).await;
+        assert_eq!(
+            replay_status, 404,
+            "case {label:?}: a rule of {} is absent from {}, got {replay_status} with {replayed}",
+            case.first, case.other
+        );
+        assert_eq!(
+            error_code(&replayed),
+            "ResourceNotFoundException",
+            "case {label:?}: got {replayed}"
+        );
+        assert_eq!(
+            (replay_status, error_code(&replayed), message(&replayed)),
+            (plain_status, error_code(&plain), message(&plain)),
+            "case {label:?}: the token must not change the answer, got {replayed} \
+             against {plain}"
+        );
+
+        // The refused endpoint holds nothing new: no rule, and not the address either.
+        let (status, described_here) = emulator
+            .post_in(
+                case.other,
+                "/describeNotificationRule",
+                &json!({ "Arn": arn_first }),
+            )
+            .await;
+        assert_eq!(
+            status, 404,
+            "case {label:?}: {} must not have gained the rule, got {status} with {described_here}",
+            case.other
+        );
+        let (status, listed_here) = emulator
+            .post_in(case.other, "/listNotificationRules", &json!({}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected 200 from /listNotificationRules, got {status} with {listed_here}"
+        );
+        assert_eq!(
+            listed_arns(&listed_here),
+            vec![arn_other.clone()],
+            "case {label:?}: {} must still hold only its own rule, got {listed_here}",
+            case.other
+        );
+        let (status, targets_here) = emulator
+            .post_in(case.other, "/listTargets", &json!({}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected 200 from /listTargets, got {status} with {targets_here}"
+        );
+        let addresses_here = target_addresses_of(&targets_here);
+        assert!(
+            !addresses_here.contains(&address),
+            "case {label:?}: nothing was attached in {}, got {addresses_here:?}",
+            case.other
+        );
+
+        // And the region that does hold the rule still answers the replay with it, once.
+        let (status, replayed_there) = emulator.post_in(case.first, "/subscribe", &subscribe).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: the replay in {} succeeds, got {status} with {replayed_there}",
+            case.first
+        );
+        assert_eq!(
+            string(&replayed_there, "Arn"),
+            arn_first,
+            "case {label:?}: expected {arn_first:?}, got {replayed_there}"
+        );
+        let (status, described_there) = emulator
+            .post_in(
+                case.first,
+                "/describeNotificationRule",
+                &json!({ "Arn": arn_first }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: the subscribed rule must describe, got {status} with {described_there}"
+        );
+        assert_eq!(
+            target_addresses_of(&described_there),
+            vec![address.clone()],
+            "case {label:?}: the rule carries exactly its one subscription, got {described_there}"
+        );
+    }
+}
+
 /// Every permutation of three positions — the whole order space of a three-entry
 /// collection, used to re-list one in every order a caller could have sent it.
 const PERMUTATIONS_OF_THREE: [[usize; 3]; 6] = [
