@@ -267,7 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.build_config.code_config.s3_object,
         )
         .await;
-        let build_failure = resolved.failure_reason();
+        let build_failure = resolved.failure();
         // The modules the build read, kept with the revision: they are what an endpoint
         // serving it runs, so the package is read once here rather than per request.
         let package = resolved.package();

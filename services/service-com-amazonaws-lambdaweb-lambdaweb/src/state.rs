@@ -239,6 +239,9 @@ pub struct Revision {
     pub service_config: ServiceConfig,
     pub state: RevisionState,
     pub state_reason: String,
+    /// The errors this revision's creation encountered, written when its build SETTLES:
+    /// empty for a build still running and for one that succeeded, and carrying the build's
+    /// own failure for one that failed ([`code_package::BuildFailure::revision_error`]).
     pub errors: Vec<RevisionError>,
     pub created_at: SystemTime,
     /// The instant the clock owes this revision the end of its BUILD, or `None` once
@@ -248,8 +251,9 @@ pub struct Revision {
     /// package ([`code_package`]) when the create was served, or `None` for a build
     /// that succeeds. It is what decides whether the revision settles `Active` or
     /// `Failed`, so a revision whose code is not an archive the build can read is never
-    /// reported as having built.
-    pub build_failure: Option<String>,
+    /// reported as having built, and it carries BOTH the `stateReason` and the `errors`
+    /// entry that revision settles with.
+    pub build_failure: Option<code_package::BuildFailure>,
     /// The modules the build read out of this revision's deployment package
     /// ([`code_package::DeploymentPackage`]), or `None` when the build established no
     /// package at all. It is what an endpoint serving this revision RUNS
@@ -292,7 +296,9 @@ impl Revision {
 
     /// Settle this revision's build if the clock has already made its end due: `Active`
     /// for a build that succeeded, `Failed` carrying the build's own reason for one that
-    /// did not ([`Self::build_failure`]). Owed at [`Self::activates_at`] whether or not
+    /// did not ([`Self::build_failure`]) — and, for that one, the same failure as the entry
+    /// of its `errors` list, because an error encountered during the revision's creation is
+    /// what settled it `Failed`. Owed at [`Self::activates_at`] whether or not
     /// anybody called, so materialising it on a read reports what was already true.
     fn materialise_due(&mut self, now: SystemTime) {
         if self.state != RevisionState::Pending || !self.activates_at.is_some_and(|due| now >= due)
@@ -300,9 +306,10 @@ impl Revision {
             return;
         }
         match &self.build_failure {
-            Some(reason) => {
+            Some(failure) => {
                 self.state = RevisionState::Failed;
-                self.state_reason = reason.clone();
+                self.state_reason = failure.message.clone();
+                self.errors = vec![failure.revision_error()];
             }
             None => {
                 self.state = RevisionState::Active;
@@ -493,9 +500,9 @@ pub struct NewRevision {
     pub build_config: BuildConfig,
     pub service_config: ServiceConfig,
     /// Why the build of this revision fails, as the read of its deployment package
-    /// established it ([`code_package::CodePackage::failure_reason`]), or `None` for a
+    /// established it ([`code_package::CodePackage::failure`]), or `None` for a
     /// build that succeeds.
-    pub build_failure: Option<String>,
+    pub build_failure: Option<code_package::BuildFailure>,
     /// The modules the build read out of the deployment package, as
     /// [`code_package::CodePackage::package`] answered for it.
     pub package: Option<Arc<code_package::DeploymentPackage>>,
@@ -618,6 +625,9 @@ impl ComAmazonawsLambdawebLambdawebState {
             service_config: adopt_service_config(new.service_config, function_name),
             state: RevisionState::Pending,
             state_reason: REVISION_PENDING_REASON.to_string(),
+            // A build that is still running has encountered nothing yet: its outcome, and
+            // with it the error of a build that fails, is written where the clock settles
+            // it ([`Revision::materialise_due`]).
             errors: Vec::new(),
             created_at: now,
             activates_at: Some(now + PROVISIONING_DELAY),

@@ -348,7 +348,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let build_failure = resolved
             .as_ref()
-            .and_then(crate::state::code_package::CodePackage::failure_reason);
+            .and_then(crate::state::code_package::CodePackage::failure);
         // The modules the build read, kept with the revision: they are what an endpoint
         // serving it runs, so the package is read once here rather than per request.
         let package = resolved

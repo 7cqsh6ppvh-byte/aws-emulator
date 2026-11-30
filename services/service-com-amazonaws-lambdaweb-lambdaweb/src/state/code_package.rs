@@ -42,7 +42,7 @@ use ::std::sync::Arc;
 
 use ::aws_sdk_s3::error::ProvideErrorMetadata as _;
 
-use crate::ops::types::S3Object;
+use crate::ops::types::{RevisionError, S3Object};
 
 /// The `stateReason` a build settles with when the object it fetched is not a zip archive.
 ///
@@ -50,6 +50,31 @@ use crate::ops::types::S3Object;
 /// it is the same sentence whatever the object held and whatever reader read it, so the
 /// words are a constant here rather than the Rust reader's own diagnosis.
 pub const NOT_A_ZIP_ARCHIVE_REASON: &str = "Failed to read zip file: zip: not a valid zip file";
+
+/// The revision attribute every failure of a build is ABOUT: the deployment package's
+/// location, which is the one input a build reads.
+///
+/// `RevisionError$attribute` is "The name of the revision attribute that the error applies
+/// to", so it is the member path of the attribute as the request states it —
+/// `BuildConfig$codeConfig` -> `CodeConfig$s3Object`, "The Amazon S3 location of the
+/// deployment artifact".
+pub const CODE_OBJECT_ATTRIBUTE: &str = "buildConfig.codeConfig.s3Object";
+
+/// The `errorCode` a build that was served bytes which are no readable archive fails under.
+///
+/// Lambda's own published classification of a deployment package no zip reader can open:
+/// `InvalidZipFileException`, one of the reason codes Lambda states for a function whose
+/// code artifact could not be read (`StateReasonCode` on the Lambda API surface this
+/// service's ARNs share).
+pub const NOT_A_ZIP_ARCHIVE_CODE: &str = "InvalidZipFileException";
+
+/// The `errorCode` a build whose code object Amazon S3 would not hand over fails under.
+///
+/// Lambda classifies a deployment package it was refused by Amazon S3 as a bad value for
+/// the parameter that named it — `InvalidParameterValueException`, which is how the sibling
+/// Lambda surface answers exactly this read, carrying exactly the sentence
+/// [`refusal_reason`] words.
+pub const CODE_OBJECT_REFUSED_CODE: &str = "InvalidParameterValueException";
 
 /// How many bytes of a deployment package this emulator holds in memory to judge it.
 ///
@@ -102,30 +127,84 @@ impl DeploymentPackage {
     }
 }
 
+/// Why a build FAILED, as the one fact it established about the deployment package.
+///
+/// One failure, reported in every place a reader of the revision reports it: the sentence
+/// is the revision's `stateReason` ("Failed – The revision build failed"), and the same
+/// failure is the entry the revision's `errors` list carries — the attribute the error
+/// applies to, the code it is classified under and that same human-readable sentence, which
+/// are the three members `RevisionError` requires. Both come from here, so a revision never
+/// reports a state reason without the error behind it or an error that disagrees with its
+/// state reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildFailure {
+    /// The revision attribute the failure applies to: the input the build read
+    /// ([`CODE_OBJECT_ATTRIBUTE`]).
+    pub attribute: &'static str,
+    /// The short, machine-readable code this failure class is classified under.
+    pub error_code: &'static str,
+    /// The human-readable sentence the failure is worded with, which is also the revision's
+    /// `stateReason` once its build has settled.
+    pub message: String,
+}
+
+impl BuildFailure {
+    /// The failure of a build that was served bytes which are no archive it can open.
+    #[must_use]
+    pub fn not_a_zip_archive() -> Self {
+        Self {
+            attribute: CODE_OBJECT_ATTRIBUTE,
+            error_code: NOT_A_ZIP_ARCHIVE_CODE,
+            message: NOT_A_ZIP_ARCHIVE_REASON.to_string(),
+        }
+    }
+
+    /// The failure of a build Amazon S3 refused the code object to, worded around the two
+    /// parts Amazon S3 itself answered ([`refusal_reason`]).
+    #[must_use]
+    pub fn refused(code: &str, message: &str) -> Self {
+        Self {
+            attribute: CODE_OBJECT_ATTRIBUTE,
+            error_code: CODE_OBJECT_REFUSED_CODE,
+            message: refusal_reason(code, message),
+        }
+    }
+
+    /// This failure as the modelled `RevisionError` a revision reader reports it as.
+    #[must_use]
+    pub fn revision_error(&self) -> RevisionError {
+        RevisionError {
+            attribute: self.attribute.to_string(),
+            error_code: self.error_code.to_string(),
+            error_message: self.message.clone(),
+        }
+    }
+}
+
 /// What following a revision's `s3Object` established about its deployment package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodePackage {
     /// The object store served the object and it is an archive the build could open,
     /// carrying the modules read out of it.
     Built(Arc<DeploymentPackage>),
-    /// The build cannot read a deployment package there, and this is the reason it fails
+    /// The build cannot read a deployment package there, and this is the failure it fails
     /// with: either Amazon S3's own answer about the object, or that the bytes it served
     /// are no zip archive.
-    Unbuildable(String),
+    Unbuildable(BuildFailure),
     /// Nothing established whether there is a package there at all: no object store
     /// answered, or its answer could not be read.
     Unestablished,
 }
 
 impl CodePackage {
-    /// The `stateReason` the revision this verdict was taken for settles `Failed` with,
-    /// and `None` for a revision whose build settles successfully.
+    /// The failure the revision this verdict was taken for settles `Failed` with, and
+    /// `None` for a revision whose build settles successfully.
     ///
     /// An [`Self::Unestablished`] resolution reports no failure: see the module header.
     #[must_use]
-    pub fn failure_reason(&self) -> Option<String> {
+    pub fn failure(&self) -> Option<BuildFailure> {
         match self {
-            Self::Unbuildable(reason) => Some(reason.clone()),
+            Self::Unbuildable(failure) => Some(failure.clone()),
             Self::Built(_) | Self::Unestablished => None,
         }
     }
@@ -195,7 +274,7 @@ pub async fn resolve(
                 );
                 return CodePackage::Unestablished;
             };
-            return CodePackage::Unbuildable(refusal_reason(&code, &message));
+            return CodePackage::Unbuildable(BuildFailure::refused(&code, &message));
         }
     };
     // The object's length as AMAZON S3 reported it, judged BEFORE a byte of it is held:
@@ -267,7 +346,7 @@ pub fn judge_package(bytes: &[u8]) -> CodePackage {
 /// package's are.
 fn judge_package_within(bytes: &[u8], entries: usize, budget: usize) -> CodePackage {
     let Ok(mut archive) = ::zip::ZipArchive::new(::std::io::Cursor::new(bytes)) else {
-        return CodePackage::Unbuildable(NOT_A_ZIP_ARCHIVE_REASON.to_string());
+        return CodePackage::Unbuildable(BuildFailure::not_a_zip_archive());
     };
     let mut package = DeploymentPackage::default();
     let mut left = budget;
@@ -362,11 +441,24 @@ mod tests {
         ];
         for (case, bytes, expected) in rows {
             let judged = judge_package(&bytes);
-            let reason = judged.failure_reason();
+            let failure = judged.failure();
+            let reason = failure.as_ref().map(|failure| failure.message.clone());
             assert_eq!(
                 reason.as_deref(),
                 expected,
                 "case {case:?}: expected the failure reason {expected:?}, got {reason:?}"
+            );
+            // The failure a build settles with is ONE fact: a build that failed names the
+            // attribute it read and the code the class is classified under beside that
+            // sentence, which is what the revision's `errors` entry is made of.
+            let classified = failure
+                .as_ref()
+                .map(|failure| (failure.attribute, failure.error_code));
+            assert_eq!(
+                classified,
+                expected.map(|_| (CODE_OBJECT_ATTRIBUTE, NOT_A_ZIP_ARCHIVE_CODE)),
+                "case {case:?}: expected the failure classified on the code object, got \
+                 {failure:?}"
             );
             assert_eq!(
                 judged.package().is_some(),
@@ -594,7 +686,7 @@ mod tests {
         let rows: [(&str, CodePackage, Option<&str>); 4] = [
             (
                 "a key the bucket holds nothing under",
-                CodePackage::Unbuildable(refusal_reason(
+                CodePackage::Unbuildable(BuildFailure::refused(
                     "NoSuchKey",
                     "The specified key does not exist.",
                 )),
@@ -605,7 +697,7 @@ mod tests {
             ),
             (
                 "a read the bucket will not serve",
-                CodePackage::Unbuildable(refusal_reason("AccessDenied", "Access Denied")),
+                CodePackage::Unbuildable(BuildFailure::refused("AccessDenied", "Access Denied")),
                 Some(
                     "Error occurred while GetObject. S3 Error Code: AccessDenied. S3 Error \
                      Message: Access Denied",
@@ -615,11 +707,23 @@ mod tests {
             ("nothing answered the read", CodePackage::Unestablished, None),
         ];
         for (case, package, expected) in rows {
-            let reason = package.failure_reason();
+            let failure = package.failure();
+            let reason = failure.as_ref().map(|failure| failure.message.clone());
             assert_eq!(
                 reason.as_deref(),
                 expected,
                 "case {case:?}: expected {expected:?}, got {reason:?}"
+            );
+            // A refused read is classified under the code the parameter that named the
+            // object is refused with, on that same attribute.
+            let classified = failure
+                .as_ref()
+                .map(|failure| (failure.attribute, failure.error_code));
+            assert_eq!(
+                classified,
+                expected.map(|_| (CODE_OBJECT_ATTRIBUTE, CODE_OBJECT_REFUSED_CODE)),
+                "case {case:?}: expected the refusal classified on the code object, got \
+                 {failure:?}"
             );
         }
     }
