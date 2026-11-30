@@ -943,9 +943,10 @@ where
 /// The service software release label every domain this harness creates runs.
 ///
 /// A release of the service software is built FOR one engine version, so the label an
-/// OpenSearch domain reports names that version before the release it is a build of; the
-/// bodies above create every domain on `OpenSearch_2.11`.
-pub(crate) const BASELINE_SERVICE_SOFTWARE: &str = "OpenSearch_2_11_R20250101";
+/// OpenSearch domain reports names that version before the build it is of; the bodies above
+/// create every domain on `OpenSearch_2.11`, whose build the service publishes in
+/// `crate::state::SERVICE_SOFTWARE_RELEASES`.
+pub(crate) const BASELINE_SERVICE_SOFTWARE: &str = "OpenSearch_2_11_R20260127";
 
 /// `CreateDomain` with [`baseline_create`], asserting it was accepted.
 pub(crate) async fn create_baseline(emulator: &Emulator, name: &str) -> Value {

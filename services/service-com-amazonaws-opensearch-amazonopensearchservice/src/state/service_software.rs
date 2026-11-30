@@ -11,6 +11,109 @@
 
 use super::*;
 
+/// The service-software release the service currently provisions for each engine version
+/// it publishes: one row per [`SUPPORTED_ENGINE_VERSIONS`] entry, holding that release's
+/// `R<YYYYMMDD>` build label.
+///
+/// A release of the service software is BUILT FOR one engine version — which is why the
+/// label a domain reports names the version before the build
+/// (`OpenSearch_<major>_<minor>_R<date>`) — so WHICH build is current is a property of the
+/// engine version rather than one figure for the whole service: a domain on a current
+/// release and one on an older release are provisioned with different builds, and a domain
+/// upgraded from the second to the first comes up on the first's.
+///
+/// AWS publishes these labels in its release notes rather than through the API — the model
+/// types `ServiceSoftwareOptions$CurrentVersion` as a plain `String` and declares no form
+/// for it — so the dates below are the emulator's OWN statement of published content, like
+/// [`SUPPORTED_ENGINE_VERSIONS`] itself and the figures in the price and limit catalogs.
+/// What they guarantee is the RELATION, which is what a client reads the label for: every
+/// published release has a current build of its own, each label is `R` followed by the
+/// eight digits of a calendar date, and the build of a later release is never older than
+/// the build of an earlier one ([`upgrade_rank`]'s order), so a drift report comparing two
+/// domains orders them the way their engine versions are ordered.
+pub const SERVICE_SOFTWARE_RELEASES: [(&str, &str); 36] = [
+    ("Elasticsearch_1.5", "R20210727"),
+    ("Elasticsearch_2.3", "R20210928"),
+    ("Elasticsearch_5.1", "R20211123"),
+    ("Elasticsearch_5.3", "R20220125"),
+    ("Elasticsearch_5.5", "R20220329"),
+    ("Elasticsearch_5.6", "R20220524"),
+    ("Elasticsearch_6.0", "R20220726"),
+    ("Elasticsearch_6.2", "R20220927"),
+    ("Elasticsearch_6.3", "R20221122"),
+    ("Elasticsearch_6.4", "R20230124"),
+    ("Elasticsearch_6.5", "R20230328"),
+    ("Elasticsearch_6.7", "R20230523"),
+    ("Elasticsearch_6.8", "R20230725"),
+    ("Elasticsearch_7.1", "R20230926"),
+    ("Elasticsearch_7.4", "R20231121"),
+    ("Elasticsearch_7.7", "R20240123"),
+    ("Elasticsearch_7.8", "R20240326"),
+    ("Elasticsearch_7.9", "R20240521"),
+    ("Elasticsearch_7.10", "R20240723"),
+    ("OpenSearch_1.0", "R20240924"),
+    ("OpenSearch_1.1", "R20241126"),
+    ("OpenSearch_1.2", "R20250128"),
+    ("OpenSearch_1.3", "R20250325"),
+    ("OpenSearch_2.3", "R20250520"),
+    ("OpenSearch_2.5", "R20250722"),
+    ("OpenSearch_2.7", "R20250923"),
+    ("OpenSearch_2.9", "R20251125"),
+    ("OpenSearch_2.11", "R20260127"),
+    ("OpenSearch_2.13", "R20260324"),
+    ("OpenSearch_2.15", "R20260526"),
+    ("OpenSearch_2.17", "R20260728"),
+    ("OpenSearch_2.19", "R20260929"),
+    ("OpenSearch_3.1", "R20261124"),
+    ("OpenSearch_3.3", "R20270126"),
+    ("OpenSearch_3.5", "R20270323"),
+    ("OpenSearch_3.7", "R20270525"),
+];
+
+/// The `R<YYYYMMDD>` build label of the service software the service currently provisions
+/// for `engine_version` ([`SERVICE_SOFTWARE_RELEASES`]).
+///
+/// A version the published catalog does not carry is answered with the build of the newest
+/// published release AT OR BELOW it, and with the oldest row for a version older than every
+/// published release: a domain runs the build the service has for the line it is on, so
+/// there is one build for every readable version rather than a hole in the table. Ordered
+/// by [`upgrade_rank`], the one reading of "later than" for an engine version, so this
+/// resolution and the upgrade path cannot disagree about which release is newer.
+pub fn current_service_software_build(engine_version: &str) -> &'static str {
+    let asked = upgrade_rank(engine_version);
+    let at_or_below = SERVICE_SOFTWARE_RELEASES
+        .iter()
+        .filter(|(version, _)| asked.is_some_and(|rank| upgrade_rank(version) <= Some(rank)))
+        .max_by_key(|(version, _)| upgrade_rank(version));
+    let oldest = SERVICE_SOFTWARE_RELEASES
+        .iter()
+        .min_by_key(|(version, _)| upgrade_rank(version));
+    let (_, build) = at_or_below
+        .or(oldest)
+        .unwrap_or(&SERVICE_SOFTWARE_RELEASES[0]);
+    build
+}
+
+/// The service software release label a domain running `engine_version` is on —
+/// "the current service software version present on the domain".
+///
+/// A release of the service software is built FOR one engine version, so the label an
+/// OpenSearch domain reports names that version before the release it is a build of:
+/// the version's own spelling with the separator an underscore
+/// (`OpenSearch_<major>_<minor>_R<release>`). A legacy Elasticsearch domain's label is
+/// the release alone, which is the only form that engine's releases are published
+/// under. The build itself is the one the service currently provisions for that version
+/// ([`current_service_software_build`]) rather than one figure for the whole service, so
+/// two domains on different releases never report one build and an upgraded domain comes
+/// up on the build of the release it was upgraded onto.
+pub fn service_software_release(engine_version: &str) -> String {
+    let build = current_service_software_build(engine_version);
+    if engine_version.starts_with(ENGINE_TYPE_OPENSEARCH) {
+        return format!("{}_{build}", engine_version.replace('.', "_"));
+    }
+    build.to_string()
+}
+
 /// A service software deployment in flight on a domain: the release it is moving the
 /// domain onto, and when the clock owes it completion.
 ///

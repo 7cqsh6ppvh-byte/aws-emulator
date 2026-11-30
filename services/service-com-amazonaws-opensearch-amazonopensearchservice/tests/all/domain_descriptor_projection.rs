@@ -376,8 +376,10 @@ async fn a_change_names_the_leaf_properties_it_applies_and_the_kind_of_each_valu
 /// being torn down — publishes neither.
 ///
 /// The rows differ along the engine the domain runs, which is what the service-software
-/// release is named for: two OpenSearch releases and a legacy Elasticsearch one, whose
-/// releases are published under the bare release label.
+/// build is named for: two OpenSearch releases and a legacy Elasticsearch one, whose
+/// releases are published under the bare build label. Each row's build is that release's
+/// own row of `crate::state::SERVICE_SOFTWARE_RELEASES`, so no two of them report one
+/// build.
 #[tokio::test]
 async fn a_domain_publishes_its_endpoint_host_and_the_software_its_engine_runs() {
     let emulator = Emulator::new();
@@ -386,17 +388,17 @@ async fn a_domain_publishes_its_endpoint_host_and_the_software_its_engine_runs()
         (
             "an OpenSearch engine",
             "OpenSearch_2.11",
-            "OpenSearch_2_11_R20250101",
+            "OpenSearch_2_11_R20260127",
         ),
         (
             "another OpenSearch release",
             "OpenSearch_1.3",
-            "OpenSearch_1_3_R20250101",
+            "OpenSearch_1_3_R20250325",
         ),
         (
             "a legacy Elasticsearch engine",
             "Elasticsearch_7.10",
-            "R20250101",
+            "R20240723",
         ),
     ];
 

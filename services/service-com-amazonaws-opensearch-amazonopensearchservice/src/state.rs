@@ -951,36 +951,6 @@ pub const PACKAGE_ASSOCIATION_CHANGE: Duration = Duration::from_millis(750);
 /// the same reasoning [`DOMAIN_WORK`] states for work on a domain. AWS takes minutes.
 pub const VPC_ENDPOINT_CHANGE: Duration = Duration::from_secs(3);
 
-/// The service software release a domain runs when it is created.
-///
-/// A service software release is labelled `R<date>`, optionally with a patch suffix
-/// (`ServiceUrl`-style opaque values aside, that is the only form the service
-/// publishes). A newly created domain runs the current release, so this is the
-/// emulator's single statement of what that is — `ListVersions`, which publishes the
-/// supported set, is still a stub.
-pub const DEFAULT_SERVICE_SOFTWARE_VERSION: &str = "R20250101";
-
-/// The service software release label a domain running `engine_version` is on —
-/// "the current service software version present on the domain".
-///
-/// A release of the service software is built FOR one engine version, so the label an
-/// OpenSearch domain reports names that version before the release it is a build of:
-/// the version's own spelling with the separator an underscore
-/// (`OpenSearch_<major>_<minor>_R<release>`). A legacy Elasticsearch domain's label is
-/// the release alone, which is the only form that engine's releases are published
-/// under. Derived here rather than stored as one constant, so a domain reports the
-/// software of the engine it actually runs and two domains on different engines never
-/// report one label.
-pub fn service_software_release(engine_version: &str) -> String {
-    if engine_version.starts_with(ENGINE_TYPE_OPENSEARCH) {
-        return format!(
-            "{}_{DEFAULT_SERVICE_SOFTWARE_VERSION}",
-            engine_version.replace('.', "_")
-        );
-    }
-    DEFAULT_SERVICE_SOFTWARE_VERSION.to_string()
-}
-
 /// How long after a service software deployment lands the domain can still be rolled
 /// back onto the release it came off.
 ///
