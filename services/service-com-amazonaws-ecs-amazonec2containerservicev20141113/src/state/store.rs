@@ -480,6 +480,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // ([`super::container_instance_events`]). Queueing only; the publication stays the
         // pump's.
         self.record_container_instance_state_changes(now);
+        // And the records of tasks that have STOPPED which this store no longer owes anybody:
+        // the hour `DescribeTasks` reports a stopped task for has elapsed on them, or the
+        // ceiling this emulator holds the task map to has been reached and they are the oldest
+        // stops it falls on ([`super::stopped_task_retention`]). LAST of the pass, so every
+        // transition it materialised has been recorded and queued for publication before the
+        // record it belongs to goes — and never a live task, so what a caller asked to run is
+        // never dropped to make room.
+        self.reclaim_stopped_tasks(now);
     }
 
     /// Materialise the SERVICE-level transitions the clock owes, as of `now`: the steady

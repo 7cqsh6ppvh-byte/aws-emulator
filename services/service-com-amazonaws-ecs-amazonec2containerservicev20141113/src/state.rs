@@ -662,6 +662,11 @@ pub use task_placement_policy::*;
 mod container_instance_tasks;
 pub use container_instance_tasks::*;
 
+/// How long the record of a STOPPED task is reported for, and which records the task map's
+/// ceiling falls on when it is reached.
+mod stopped_task_retention;
+pub use stopped_task_retention::*;
+
 /// The RESOLUTION every instant this service reports is reported at: the one conversion
 /// from a clock reading to a stored timestamp.
 mod reported_timestamps;
