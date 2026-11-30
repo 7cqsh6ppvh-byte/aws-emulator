@@ -86,6 +86,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// Which JSON type a document carries is the crate's ONE answer, in `crate::state`, so a
+// refusal that has to say what arrived instead of a usable value names that type with the
+// same noun here as in the attribute writes (`UpdateUser`, `UpdateGroup`).
+use crate::state::attribute_value_kind as kind;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -243,7 +248,7 @@ impl UserSelector {
                     return Err(Self::validation(format!(
                         "AlternateIdentifier.UniqueAttribute.AttributeValue must be a string for \
                          AttributePath {path}, got {}",
-                        document_kind(&attribute.attribute_value)
+                        kind(&attribute.attribute_value)
                     )));
                 };
                 Ok(if path.eq_ignore_ascii_case("userName") {
@@ -324,15 +329,3 @@ fn earliest_user<'store>(
     })
 }
 
-/// The kind of a document, for the message of a refusal that must not quote the value
-/// itself.
-fn document_kind(document: &::aws_smithy_types::Document) -> &'static str {
-    match document {
-        ::aws_smithy_types::Document::Object(_) => "an object",
-        ::aws_smithy_types::Document::Array(_) => "a list",
-        ::aws_smithy_types::Document::Number(_) => "a number",
-        ::aws_smithy_types::Document::String(_) => "a string",
-        ::aws_smithy_types::Document::Bool(_) => "a boolean",
-        ::aws_smithy_types::Document::Null => "null",
-    }
-}

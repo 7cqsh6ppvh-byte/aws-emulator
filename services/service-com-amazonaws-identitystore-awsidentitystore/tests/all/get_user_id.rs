@@ -18,10 +18,14 @@
 //! is spelled, the value's length and character class, the `AttributeValue`'s document
 //! type, and which identity store is named.
 
+use aws_smithy_types::{Document, Number};
 use serde_json::{json, Value};
+use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{emulator, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
+use crate::harness::{
+    emulator, error_message, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE,
+};
 use crate::identity_store_lifecycle::{assert_resource_arn, assert_uuid};
 
 /// Which stored attribute a row resolves its user by.
@@ -496,4 +500,122 @@ async fn resolving_a_user_id_persists_nothing() {
         case,
     )
     .await;
+}
+
+/// A document of the JSON TYPE a row sends, for asking the service what it CALLS that
+/// type. The crate's kind renderer matches on the type alone, so a representative value
+/// of each one is what it is asked about — and the expected noun is therefore never
+/// written out in this suite.
+fn document_type_of(value: &Value) -> Document {
+    match value {
+        Value::Null => Document::Null,
+        Value::Bool(flag) => Document::Bool(*flag),
+        Value::Number(_) => Document::Number(Number::PosInt(0)),
+        Value::String(text) => Document::String(text.clone()),
+        Value::Array(_) => Document::Array(Vec::new()),
+        Value::Object(_) => Document::Object(Default::default()),
+    }
+}
+
+/// The `AttributeValue` values that are NOT the string a unique attribute holds: every
+/// JSON type other than a string, in two or more forms each, so what a refusal reports
+/// turns on the value's TYPE and not on its size, nesting, sign or truth.
+fn non_string_value_rows() -> Vec<(&'static str, Value)> {
+    vec![
+        ("an empty array", json!([])),
+        ("an array of one string", json!(["value"])),
+        ("an array of objects", json!([{ "Value": "value" }])),
+        ("an empty object", json!({})),
+        ("an object carrying the value", json!({ "Value": "value" })),
+        ("a nested object", json!({ "Value": { "Inner": "value" } })),
+        ("a whole number", json!(17)),
+        ("a negative fraction", json!(-0.5)),
+        ("true", json!(true)),
+        ("false", json!(false)),
+        ("null", Value::Null),
+    ]
+}
+
+/// The noun a refusal uses for the JSON type that arrived: the text after the clause's
+/// `got `, which is how a message that has to say what arrived ends.
+fn reported_kind(message: &str, case: &str) -> String {
+    let (_, kind) = message.rsplit_once(", got ").unwrap_or_else(|| {
+        panic!("case {case:?}: expected a message naming what arrived, got {message:?}")
+    });
+    kind.to_string()
+}
+
+/// The `AttributePath` spellings a refusal is driven with, each with the canonical
+/// spelling of the attribute it names — the catalog entry, because SCIM attribute names
+/// are case-insensitive (RFC 7643 §2.1) while the message reports the attribute the
+/// service resolved, not the casing the request sent.
+const REFUSAL_PATH_ROWS: &[(&str, &str)] = &[
+    ("userName", "userName"),
+    ("USERNAME", "userName"),
+    ("emails.value", "emails.value"),
+    ("Emails.Value", "emails.value"),
+];
+
+#[tokio::test]
+async fn a_non_string_attribute_value_is_refused_in_the_service_s_one_noun_for_that_json_type() {
+    let router = emulator();
+    let setup = "setup";
+    let (user_id, _) = create_user(&router, STORE, "kinds", Some("kinds@example.test"), setup).await;
+
+    for (value_case, value) in non_string_value_rows() {
+        // What this service calls the JSON type that arrived, asked of the crate's one
+        // renderer rather than spelled out here, so a refusal cannot answer a second
+        // noun for a type.
+        let expected_kind =
+            identitystore::state::attribute_value_kind(&document_type_of(&value));
+
+        for (sent_path, resolved_path) in REFUSAL_PATH_ROWS {
+            let case = format!("{value_case} sent as {sent_path}");
+            let refusal = refused(
+                &router,
+                "GetUserId",
+                get_user_id(STORE, unique_attribute(sent_path, value.clone())),
+                400,
+                "ValidationException",
+                &case,
+            )
+            .await;
+            let message = error_message(&refusal);
+            let expected = format!(
+                "AlternateIdentifier.UniqueAttribute.AttributeValue must be a string for \
+                 AttributePath {resolved_path}, got {expected_kind}"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the refusal to read {expected:?}, got {message:?}"
+            );
+        }
+
+        // One JSON type, one noun, whichever operation refused: the sibling WRITE path
+        // reports the same type with the same word. An explicit JSON `null` is how an
+        // update REMOVES an attribute, so that row has no refusal to compare against.
+        if value.is_null() {
+            continue;
+        }
+        let case = format!("{value_case} written by UpdateUser");
+        let refusal = refused(
+            &router,
+            "UpdateUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserId": user_id.clone(),
+                "Operations": [{ "AttributePath": "displayName", "AttributeValue": value }],
+            }),
+            400,
+            "ValidationException",
+            &case,
+        )
+        .await;
+        let written_kind = reported_kind(&error_message(&refusal), &case);
+        assert_eq!(
+            written_kind, expected_kind,
+            "case {case:?}: expected both operations to call that JSON type \
+             {expected_kind:?}, got {written_kind:?} from the write path"
+        );
+    }
 }
