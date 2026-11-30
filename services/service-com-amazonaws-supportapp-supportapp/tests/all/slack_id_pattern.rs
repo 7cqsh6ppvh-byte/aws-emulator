@@ -17,8 +17,12 @@
 //!
 //! Why a handler has to be a layer that says so: the request boundary's constraint walk
 //! compiles a `@pattern` with an engine whose `\s` is the Unicode `White_Space` property,
-//! which holds every one of those characters except U+FEFF, so a value carrying U+FEFF would
-//! be admitted there whatever the modelled expression says — and the SAME shapes, with the
+//! which differs from the modelled class in both directions — it does not hold U+FEFF, which
+//! the modelled class does, and it holds the next-line character U+0085, which the modelled
+//! class does not — so that walk can neither refuse every value the expression excludes nor
+//! serve every value it admits, whatever the modelled expression says. The members are
+//! therefore off that boundary and the whole of what they declare is applied by the handlers
+//! — and the SAME shapes, with the
 //! same `@pattern`, are OUTPUT members: `SlackChannelConfiguration$teamId` and `$channelId`
 //! are `@required` members of what `ListSlackChannelConfigurations` reports,
 //! `SlackWorkspaceConfiguration$teamId` of what `ListSlackWorkspaceConfigurations` reports,
@@ -31,16 +35,19 @@
 //! product of every character the expression's `\S` excludes with every place one can sit in
 //! an otherwise well-formed id, driven through every operation that carries one of the
 //! members, so the refusal cannot come from one layer's reading of the expression: the rows
-//! for the characters Unicode also calls `White_Space` are what the boundary's own engine
-//! already catches, and every row is required to be answered the same way byte for byte. The
-//! admitted rows are the boundary of the rule: ids carrying the zero-width characters a
-//! reader might take for spaces but ECMA-262 does not call WhiteSpace (U+200B, U+2060), a
+//! for the characters Unicode also calls `White_Space` are the ones the boundary's own engine
+//! would have caught too, and every row is required to be answered the same way byte for
+//! byte. The admitted rows are the boundary of the rule: ids carrying the zero-width
+//! characters a reader might take for spaces but ECMA-262 does not call WhiteSpace (U+200B,
+//! U+2060), a
 //! non-ASCII id, and ids at both published `@length` bounds, each served and reported back
-//! verbatim.
+//! verbatim. The characters the boundary's engine calls whitespace and ECMA-262 does not are
+//! [`crate::slack_id_pattern_admitted_characters`]'s rows.
 //!
-//! The REST of the members' rule stays where it already was — the request boundary applies
-//! the `+`'s at-least-one and each member's declared `@length` 1..256 — which the last tests
-//! pin from the other side, on each published bound and one past it.
+//! The REST of the members' rule — the `+`'s at-least-one and each member's declared
+//! `@length` 1..256 — came off the request boundary with the members and is applied by the
+//! same handlers, which the last tests pin from the other side, on each published bound and
+//! one past it.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_supportapp_supportapp::state::SLACK_ID_PATTERN;
@@ -296,9 +303,9 @@ async fn a_create_whose_team_id_the_pattern_rejects_records_nothing() {
 #[tokio::test]
 async fn every_operation_carrying_the_members_refuses_one_value_the_same_way() {
     // One value, one answer: the rows for the characters Unicode also calls `White_Space` are
-    // the ones the request boundary's own engine catches, and the U+FEFF row is caught by the
-    // rule the handlers apply, so a layer that worded its refusal its own way could not agree
-    // with the other.
+    // the ones the request boundary's own engine would have caught too, and the U+FEFF row is
+    // one only the modelled reading of the class catches, so a layer that worded its refusal
+    // its own way could not agree with the other.
     for (case, submitted) in one_id_per_excluded_character(CHANNEL_ID) {
         let emulator = with_fixture_configuration(&case).await;
 
@@ -378,8 +385,9 @@ async fn every_operation_carrying_the_members_refuses_one_value_the_same_way() {
 async fn a_create_whose_whole_pair_is_outside_the_pattern_states_both_clauses() {
     // Two members of one request, each outside its own declared expression: one counted
     // envelope naming both clauses, in the order the model declares the members — the same
-    // answer whichever layer read the expression, so the boundary's own engine (the space
-    // row) and the rule the handler applies (the U+FEFF row) agree on the shape of it.
+    // answer whichever reading of the expression caught the value, so the class the
+    // boundary's own engine shares (the space row) and the part only the modelled reading
+    // excludes (the U+FEFF row) agree on the shape of it.
     for (case, character) in [
         ("a space in both ids", '\u{0020}'),
         ("the zero width no-break space U+FEFF in both ids", '\u{FEFF}'),
@@ -471,19 +479,20 @@ async fn ids_the_pattern_admits_round_trip_through_every_path() {
 }
 
 #[tokio::test]
-async fn the_rest_of_the_members_rule_stays_at_the_request_boundary() {
-    // The members' declared `@length` is the request boundary's, on both bounds and past the
-    // upper one: an id of 256 characters is served (above), one of 257 is refused with the
-    // length clause alone, and an empty id is short AND outside the expression, so both
-    // clauses are reported in one counted envelope.
+async fn the_rest_of_the_members_rule_is_applied_with_the_expression() {
+    // The members' declared `@length` came off the request boundary with the members
+    // themselves, and is applied on both bounds and past the upper one: an id of 256
+    // characters is served (above), one of 257 is refused with the length clause alone, and an
+    // empty id is short AND outside the expression, so both clauses are reported in one
+    // counted envelope.
     let stated = without_the_anchor_pair(SLACK_ID_DECLARED_PATTERN);
     let past_the_maximum = "C".repeat(SLACK_ID_MAX_LEN + 1);
     let emulator = Emulator::new();
 
-    // One past the upper bound: the boundary's own length clause, and no clause about the
-    // expression — the value is made only of characters `\S` matches. The clause quotes the
-    // submitted value under the boundary's own echo ceiling, so the row asserts the clause
-    // the bound draws rather than how long an echo that layer keeps.
+    // One past the upper bound: the length clause the declared bound draws, and no clause
+    // about the expression — the value is made only of characters `\S` matches. The clause
+    // quotes the submitted value under the shared echo ceiling, so the row asserts the clause
+    // the bound draws rather than how long an echo it keeps.
     let case = "a channelId one character past the published maximum";
     let reply = emulator.create(create_body(TEAM_ID, &past_the_maximum)).await;
     let message = refusal(case, &reply, 400, "ValidationException");
@@ -520,8 +529,9 @@ async fn the_rest_of_the_members_rule_stays_at_the_request_boundary() {
 async fn a_listing_token_the_pattern_rejects_is_refused_as_the_declared_constraint() {
     // `paginationToken` declares the same expression, so the same rule holds for the member
     // both listings carry it as: a token outside it is the declared-constraint refusal,
-    // whichever layer read the expression, and a token the expression ADMITS is refused by
-    // this service's own pagination rule instead, which quotes no expression at all.
+    // whichever reading of the class it is outside, and a token the expression ADMITS is
+    // refused by this service's own pagination rule instead, which quotes no expression at
+    // all.
     let emulator = Emulator::new();
     for (case, token) in one_id_per_excluded_character("Zm9yZ2Vk") {
         let channel_listing = emulator.list(Some(&token)).await;

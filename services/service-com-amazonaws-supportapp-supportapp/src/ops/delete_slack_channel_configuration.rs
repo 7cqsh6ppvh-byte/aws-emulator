@@ -172,12 +172,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // `teamId` and `channelId` declare a `\S`-based `@pattern`, and the request
-        // boundary's walk reads a `\S` more widely than the modelled expression does, so the
-        // part of that expression the walk admits is applied here, before the store is
+        // `teamId` and `channelId` declare a `\S`-based `@pattern`, and the engine the
+        // request boundary's walk compiles a `@pattern` with reads that class differently
+        // from the modelled expression in both directions, so both members came off that
+        // boundary and the whole of what they declare is applied here, before the store is
         // reached: a pair outside the members' own expression names no configuration this
         // account could hold, so it is refused as the declared constraint it breaks rather
-        // than looked up. See [`crate::state::channel_pair_refusal`].
+        // than looked up, while a pair the expression admits is looked up rather than
+        // refused. See [`crate::state::channel_pair_refusal`].
         if let Some(message) =
             crate::state::channel_pair_refusal(&input.team_id, &input.channel_id)
         {

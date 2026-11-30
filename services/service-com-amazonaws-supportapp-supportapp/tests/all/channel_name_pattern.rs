@@ -27,16 +27,17 @@
 //! sit in an otherwise well-formed name — at its start, inside it, at its end, as the whole
 //! of it, twice over, and inside a name at the member's published `@length` maximum — and
 //! are driven on BOTH writes, so the refusal cannot come from one layer's reading of the
-//! expression: the line-feed rows are what the boundary's own engine already catches, and
+//! expression: the line-feed rows are the ones the boundary's own engine would have caught
+//! too, and
 //! every row is required to be answered the same way byte for byte. The admitted rows are
 //! the boundary of the rule: names carrying the characters that are whitespace or control to
 //! a reader but are NOT line terminators (tab, vertical tab, form feed, the next-line
 //! character U+0085, a plain space), a non-ASCII name, and names at both published `@length`
 //! bounds, each served and reported back verbatim.
 //!
-//! The REST of the member's rule stays where it already was — the request boundary applies
-//! the `+`'s at-least-one and the member's declared `@length` 1..256 — which the last test
-//! pins from the other side.
+//! The REST of the member's rule — the `+`'s at-least-one and the member's declared `@length`
+//! 1..256 — came off the request boundary with the member and is applied by the same
+//! handlers, which the last test pins from the other side.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_supportapp_supportapp::state::CHANNEL_NAME_PATTERN;
@@ -305,8 +306,9 @@ async fn an_update_onto_a_channel_name_the_pattern_rejects_is_refused() {
 #[tokio::test]
 async fn both_writes_refuse_one_channel_name_the_same_way() {
     // One value, one answer: the line-feed rows are the ones the request boundary's own
-    // engine catches and the other three are caught by the rule the handlers apply, so a
-    // layer that worded its refusal its own way could not agree with the other.
+    // engine would have caught too and the other three are outside the modelled reading of
+    // the class alone, so a layer that worded its refusal its own way could not agree with
+    // the other.
     for (case, submitted) in names_outside_the_members_pattern() {
         let emulator = Emulator::new();
         let created = emulator
@@ -384,10 +386,10 @@ async fn a_channel_name_the_pattern_admits_round_trips_on_both_writes() {
 }
 
 #[tokio::test]
-async fn the_rest_of_the_members_rule_stays_at_the_request_boundary() {
-    // The `+` the expression quantifies, and the member's declared `@length` minimum, are
-    // the request boundary's: an empty name is short AND outside the expression, so both
-    // clauses are reported in one counted envelope — on both writes.
+async fn the_rest_of_the_members_rule_is_applied_with_the_expression() {
+    // The `+` the expression quantifies, and the member's declared `@length` minimum, came
+    // off the request boundary with the member: an empty name is short AND outside the
+    // expression, so both clauses are reported in one counted envelope — on both writes.
     let empty = String::new();
     let expected = format!(
         "2 validation errors detected: Value '' at 'channelName' failed to satisfy constraint: \

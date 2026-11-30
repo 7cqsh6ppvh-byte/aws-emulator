@@ -13,10 +13,13 @@
 //! a role of the calling account is the modelled `AccessDeniedException` (403), whatever
 //! form it has.
 //!
-//! The `teamId` and `channelId` this request carries declare a `\S`-based `@pattern`, and
-//! the `channelName` a `.`-based one, which the request boundary's constraint walk cannot
-//! apply in full either. All of those rules, the `channelRoleArn`'s declared `@length`
-//! maximum among them, reach [`crate::state::channel_write_refusal`], which owns which
+//! The `teamId`, `channelId` and `channelName` this request carries declare `@pattern`s the
+//! request boundary's constraint walk cannot apply either — the engine it compiles one with
+//! reads neither the `\S` class nor the `.` class as the modelled ECMA-262 expression does,
+//! and for `\S` it differs in both directions — so those members come off that boundary with
+//! the whole of what they declare. All of those rules, the `@length` bounds beside each
+//! expression and the `channelRoleArn`'s declared `@length` maximum among them, reach
+//! [`crate::state::channel_write_refusal`], which owns which
 //! clauses a request draws, the one counted validation envelope (400) they travel in and the
 //! order the pass-role attempt is judged in: a value a modelled expression does not admit is
 //! the modelled `ValidationException` (400) rather than something stored, and a request
@@ -212,10 +215,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Every rule of this request's own members the request boundary's constraint walk
-        // cannot apply in full is applied HERE, in one pass: `teamId` and `channelId` declare
-        // a `\S`-based `@pattern` and `channelName` a `.`-based one, both of which that walk
-        // reads more widely than the modelled expressions do, and `channelRoleArn` came off
-        // the boundary with the whole member, declared `@length` maximum included. WHICH
+        // cannot apply is applied HERE, in one pass: `teamId`, `channelId` and `channelName`
+        // came off that boundary with the whole of what they declare — their `\S`-based and
+        // `.`-based `@pattern` and the `@length` bounds beside them — because the engine that
+        // walk compiles a `@pattern` with reads neither class as the modelled ECMA-262
+        // expression does, and `channelRoleArn` came off it with the whole member for the
+        // pass-role step, declared `@length` maximum included. WHICH
         // clauses a request draws, the ONE counted envelope they travel in, and the
         // pass-role attempt only a request this API can carry whole reaches, are
         // [`crate::state::channel_write_refusal`]'s rule — this handler only lifts the

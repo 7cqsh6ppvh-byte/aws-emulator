@@ -10,23 +10,25 @@
 //! first. The count and the clause order are therefore a property of the REQUEST, not of
 //! which reading of a constraint caught which member.
 //!
-//! Why both layers have to be driven: this service applies part of several declared
-//! constraints by hand, because the request boundary's centralized constraint walk cannot
-//! apply them in full — `teamId` and `channelId` declare `^\S+$` and the walk's `\s` misses
-//! U+FEFF, `channelName` declares `^.+$` and the walk's `.` excludes a line feed alone, and
-//! `channelRoleArn` came off that boundary whole for the pass-role step, declared `@length`
-//! maximum included. A request can therefore be refused by the boundary's own engine or by
-//! the rule a handler applies, and the rule above says the two answer the same shape: the
-//! same clause count, for the same members, in the same order.
+//! Why both readings have to be driven: this service applies several declared constraints by
+//! hand, because the request boundary's centralized constraint walk cannot apply them —
+//! `teamId` and `channelId` declare `^\S+$` and the walk's `\s` is a class that both misses
+//! U+FEFF and holds the next-line character U+0085, `channelName` declares `^.+$` and the
+//! walk's `.` excludes a line feed alone, and `channelRoleArn` came off that boundary whole
+//! for the pass-role step, declared `@length` maximum included. A request can therefore carry
+//! a value the walk's own engine would have refused too or one only the modelled reading
+//! refuses, and the rule above says the two answer the same shape: the same clause count, for
+//! the same members, in the same order.
 //!
 //! The table is that rule rather than one recorded request: its rows are the subsets of the
 //! members this service judges by hand — each member alone, the pair, each id with the name,
 //! the pair with the name, the name with the role ARN, and all four at once — crossed with
-//! the layer that reads the constraint, and every row is driven on BOTH writes
+//! the reading of the constraint the values are outside of, and every row is driven on BOTH
+//! writes
 //! (`CreateSlackChannelConfiguration` and `UpdateSlackChannelConfiguration`), which are
-//! required to answer it identically. A subset naming `channelRoleArn` is driven on the
-//! handler layer only: that member has no boundary rule left to break, so such a request
-//! would mix the two layers, and the boundary answers before any handler runs.
+//! required to answer it identically. A subset naming `channelRoleArn` is driven on one
+//! reading only: the pass-role step judges that member's form instead of an expression, so
+//! there is no second reading of it to spoil.
 //!
 //! Nothing is recorded or rewritten for any row: a refused create stores no configuration
 //! and a refused update leaves the stored one exactly as it stands.
@@ -99,24 +101,24 @@ impl Member {
     }
 }
 
-/// Which reading of a declared constraint a row's values are caught by.
+/// Which reading of a declared constraint a row's values are outside of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layer {
-    /// Characters the request boundary's own constraint walk already rejects: a space is
-    /// outside `\S` and a line feed is outside `.` for that walk's engine too.
+    /// Values the engine the request boundary compiles a `@pattern` with would refuse too: a
+    /// space is outside that engine's `\S` and a line feed outside its `.`, so these rows are
+    /// the part of each class the two readings share.
     Boundary,
-    /// Values only the rule this service applies by hand rejects: U+FEFF, which that
-    /// walk's `\s` does not hold, the line separator U+2028, which its `.` admits, and a
-    /// `channelRoleArn` past the declared maximum, the whole member having come off the
-    /// boundary.
+    /// Values only the modelled reading refuses: U+FEFF, which that engine's `\s` does not
+    /// hold, the line separator U+2028, which its `.` admits, and a `channelRoleArn` past the
+    /// declared maximum, the whole member having come off the boundary.
     Handler,
 }
 
 impl Layer {
     fn label(self) -> &'static str {
         match self {
-            Layer::Boundary => "caught by the request boundary",
-            Layer::Handler => "caught by the rule the handler applies",
+            Layer::Boundary => "outside the class both readings share",
+            Layer::Handler => "outside the modelled reading alone",
         }
     }
 }
@@ -133,9 +135,9 @@ fn role_arn_one_past_the_maximum() -> String {
     format!("{prefix}{}", "R".repeat(padding))
 }
 
-/// The value a row submits for `member` to put it outside its declared constraint at
-/// `layer`, and the clause that value draws — or `None` when that layer has no rule of that
-/// member left to break.
+/// The value a row submits for `member` to put it outside its declared constraint under
+/// `layer`, and the clause that value draws — or `None` when that reading has no rule of that
+/// member to be outside of.
 fn outside_its_constraint(member: Member, layer: Layer) -> Option<(String, String)> {
     let value = match (member, layer) {
         (Member::TeamId, Layer::Boundary) => "T012 ABCDEFG".to_string(),
@@ -144,8 +146,8 @@ fn outside_its_constraint(member: Member, layer: Layer) -> Option<(String, Strin
         (Member::ChannelId, Layer::Handler) => "C0123\u{FEFF}45".to_string(),
         (Member::ChannelName, Layer::Boundary) => "aws\nsupport".to_string(),
         (Member::ChannelName, Layer::Handler) => "aws\u{2028}support".to_string(),
-        // `channelRoleArn` is off the request boundary altogether, so the boundary has no
-        // rule of this member to catch anything with.
+        // `channelRoleArn`'s form is judged by the pass-role step rather than by an
+        // expression, so there is no second reading of this member to spoil.
         (Member::ChannelRoleArn, Layer::Boundary) => return None,
         (Member::ChannelRoleArn, Layer::Handler) => role_arn_one_past_the_maximum(),
     };
@@ -196,7 +198,7 @@ impl Case {
     fn submitted(&self, member: Member) -> String {
         if self.spoiled.contains(&member) {
             outside_its_constraint(member, self.layer)
-                .expect("a row only spoils a member its layer can catch")
+                .expect("a row only spoils a member its reading can put outside its constraint")
                 .0
         } else {
             member.admitted_value()
@@ -211,7 +213,7 @@ impl Case {
             .filter(|member| self.spoiled.contains(member))
             .map(|member| {
                 outside_its_constraint(*member, self.layer)
-                    .expect("a row only spoils a member its layer can catch")
+                    .expect("a row only spoils a member its reading can put outside its constraint")
                     .1
             })
             .collect();
@@ -267,7 +269,7 @@ fn spoiled_subsets() -> Vec<(&'static str, Vec<Member>)> {
     ]
 }
 
-/// The whole table: every subset at every layer that can catch all of its members.
+/// The whole table: every subset under every reading that spoils all of its members.
 fn cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for layer in [Layer::Boundary, Layer::Handler] {
@@ -394,8 +396,8 @@ async fn an_update_answers_a_create_identically_and_rewrites_nothing() {
 
 #[tokio::test]
 async fn both_layers_answer_one_subset_of_members_the_same_shape() {
-    // The same members outside the same declared constraints, read by the two different
-    // layers: the clause count and the members each clause names, in order, are the same on
+    // The same members outside the same declared constraints, under the two different
+    // readings: the clause count and the members each clause names, in order, are the same on
     // the wire — only the values the clauses quote differ, because that is all the rows
     // differ in.
     for (label, spoiled) in spoiled_subsets() {

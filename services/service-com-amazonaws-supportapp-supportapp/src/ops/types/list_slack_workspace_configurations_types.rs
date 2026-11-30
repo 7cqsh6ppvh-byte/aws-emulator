@@ -11,7 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-supportapp-supportapp.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.supportapp#ListSlackWorkspaceConfigurationsRequest")]
+// `skip_validation = ["nextToken"]`: the same member, the same expression and the same reason
+// as `ListSlackChannelConfigurationsRequest` — the whole of what the member declares is
+// applied by `crate::state::pagination_token_refusal` in the handler.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.supportapp#ListSlackWorkspaceConfigurationsRequest",
+    skip_validation = ["nextToken"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListSlackWorkspaceConfigurationsInput {
     pub next_token: Option<String>,

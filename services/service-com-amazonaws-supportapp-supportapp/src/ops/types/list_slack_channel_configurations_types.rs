@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-supportapp-supportapp.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.supportapp#ListSlackChannelConfigurationsRequest")]
+// `skip_validation = ["nextToken"]`: the member targets `paginationToken`, which declares the
+// same ECMA-262 `@pattern` `^\S+$` the Slack ids do, and the request boundary's centralized
+// constraint walk cannot apply it — it compiles a `@pattern` with an engine whose `\s` is the
+// Unicode `White_Space` property, a class that differs from the modelled one in BOTH
+// directions, so that walk refuses values the expression admits. The whole of the member's
+// declared constraint set, its `@length` bounds included, is applied by
+// `crate::state::pagination_token_refusal` in the handler, which also states this service's
+// own rule about a token no listing minted.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.supportapp#ListSlackChannelConfigurationsRequest",
+    skip_validation = ["nextToken"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListSlackChannelConfigurationsInput {
     pub next_token: Option<String>,

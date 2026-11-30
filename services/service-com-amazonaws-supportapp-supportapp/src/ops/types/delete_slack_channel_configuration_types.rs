@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-supportapp-supportapp.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.supportapp#DeleteSlackChannelConfigurationRequest")]
+// `skip_validation = ["teamId", "channelId"]`: both members declare the ECMA-262 `@pattern`
+// `^\S+$`, which the request boundary's centralized constraint walk cannot apply — it
+// compiles a `@pattern` with an engine whose `\s` is the Unicode `White_Space` property, a
+// class that differs from the modelled one in BOTH directions, so that walk refuses values
+// the expression admits. The whole of each member's declared constraint set, its `@length`
+// bounds included, is applied by `crate::state::channel_pair_refusal` in the handler, which
+// states both members' clauses in one envelope. The members stay `@required`, which the
+// deserializer enforces whatever this list says.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.supportapp#DeleteSlackChannelConfigurationRequest",
+    skip_validation = ["teamId", "channelId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteSlackChannelConfigurationInput {
     pub team_id: String,

@@ -11,12 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-supportapp-supportapp.json");
 
-// `skip_validation = ["channelRoleArn"]`: the same member, the same reason as
+// `skip_validation`: the same members, the same reasons as
 // `CreateSlackChannelConfigurationRequest` — a role the service is asked to USE is judged by
-// the pass-role step, not by the request boundary, so its form reaches the handler.
+// the pass-role step, not by the request boundary, so its form reaches the handler, and the
+// members whose modelled ECMA-262 `@pattern` that boundary's engine does not read as the
+// model spells it (`teamId`, `channelId` and `channelName`) have their whole declared
+// constraint set applied by `crate::state::channel_write_refusal` instead.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.supportapp#UpdateSlackChannelConfigurationRequest",
-    skip_validation = ["channelRoleArn"]
+    skip_validation = ["teamId", "channelId", "channelName", "channelRoleArn"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateSlackChannelConfigurationInput {

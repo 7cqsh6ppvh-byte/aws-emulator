@@ -14,7 +14,8 @@
 //!
 //! Several declared constraints of this service have to be applied by a handler — the
 //! request boundary's centralized constraint walk cannot apply a `.`-based, `\S`-based or
-//! `\w`-based expression in full, and `channelRoleArn` came off that boundary whole for the
+//! `\w`-based expression as the model spells it, and the members declaring the first two came
+//! off that boundary with the whole of what they declare, as `channelRoleArn` did for the
 //! pass-role step, its declared `@length` maximum included — so the clauses those rules word
 //! are the ones this rule is about.
 //!
@@ -25,7 +26,8 @@
 //! `PutAccountAlias`) and the character or the size that put the value outside its
 //! constraint. [`a_clause_quotes_a_value_under_the_shared_echo_ceiling`] then drives the one
 //! member whose handler-worded clause can carry a value past that ceiling —
-//! `channelRoleArn`, the only one with no `@length` maximum left on the boundary — at two
+//! `channelRoleArn`, the only one whose declared `@length` maximum does not answer first — at
+//! two
 //! sizes far past it, where a clause that echoed the raw value would grow with the request
 //! and the shared echo does not.
 //!
@@ -307,8 +309,8 @@ async fn every_handler_worded_clause_is_composed_one_way() {
 #[tokio::test]
 async fn a_clause_quotes_a_value_under_the_shared_echo_ceiling() {
     // `channelRoleArn` is the one member whose handler-worded clause can carry a value past
-    // the ceiling one clause may quote: every other member this service judges by hand keeps
-    // a declared `@length` maximum on the request boundary, which answers first.
+    // the ceiling one clause may quote: every other member this service judges by hand
+    // declares an `@length` maximum of 256, whose clause answers first.
     //
     // Two sizes far past that ceiling, differing only in how much was submitted and both
     // written with the same byte count width: the shared echo quotes the same prefix for

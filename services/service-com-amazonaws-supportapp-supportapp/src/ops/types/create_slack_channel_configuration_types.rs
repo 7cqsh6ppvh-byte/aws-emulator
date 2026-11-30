@@ -19,9 +19,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-supportapp-supportapp.j
 // `ValidationException` a caller-input mistake gets. The member's form is therefore judged in
 // the handler, which is the only place that answer can be given; the member stays `@required`,
 // which the deserializer enforces whatever this list says.
+//
+// `teamId`, `channelId` and `channelName` are named for a different reason: each declares an
+// ECMA-262 `@pattern` the boundary's centralized constraint walk cannot apply, because it
+// compiles a `@pattern` with an engine whose `\s` is the Unicode `White_Space` property and
+// whose `.` excludes a line feed alone, and neither reading is the modelled expression's —
+// the `\S` readings differ in BOTH directions, so that walk refuses values `^\S+$` admits.
+// The whole of each member's declared constraint set, its `@length` bounds included, is
+// therefore applied by `crate::state::channel_write_refusal`, which judges every member of a
+// channel write in one pass so the clauses of one request still travel in one envelope.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.supportapp#CreateSlackChannelConfigurationRequest",
-    skip_validation = ["channelRoleArn"]
+    skip_validation = ["teamId", "channelId", "channelName", "channelRoleArn"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct CreateSlackChannelConfigurationInput {

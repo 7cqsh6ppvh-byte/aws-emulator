@@ -16,9 +16,11 @@
 //! `crate::state::notification_rule_violation`.
 //!
 //! The members this request carries that declare a constraint the request boundary's
-//! constraint walk cannot apply in full — `teamId` and `channelId`'s `\S`-based `@pattern`,
-//! `channelName`'s `.`-based one and `channelRoleArn`'s declared `@length` maximum, the
-//! whole member having come off that boundary for the pass-role step — reach
+//! constraint walk cannot apply — `teamId`, `channelId` and `channelName`, which came off
+//! that boundary with the whole of what they declare because the engine it compiles a
+//! `@pattern` with reads neither their `\S` class nor their `.` class as the modelled
+//! ECMA-262 expression does, and `channelRoleArn`'s declared `@length` maximum, the whole
+//! member having come off the same boundary for the pass-role step — reach
 //! [`crate::state::channel_write_refusal`], which owns which clauses a request draws, the
 //! one counted validation envelope (400) they travel in and the order the pass-role attempt
 //! (403) is judged in. A value a modelled expression does not admit is refused and the
@@ -231,10 +233,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Every rule of this request's own members the request boundary's constraint walk
-        // cannot apply in full is applied HERE, in one pass and to the values this request
-        // CARRIES: `teamId` and `channelId`'s `\S`-based `@pattern`, `channelName`'s
-        // `.`-based one and `channelRoleArn`'s declared `@length` maximum, the whole member
-        // having come off that boundary for the pass-role step. An update that names no
+        // cannot apply is applied HERE, in one pass and to the values this request
+        // CARRIES: the whole of what `teamId`, `channelId` and `channelName` declare —
+        // their `\S`-based and `.`-based `@pattern` and the `@length` bounds beside them,
+        // the members having come off that boundary because its engine reads neither class
+        // as the model spells it — and `channelRoleArn`'s declared `@length` maximum, that
+        // member having come off the same boundary for the pass-role step. An update that names no
         // channel name or no role leaves the stored value alone, so there is nothing of that
         // member to judge. WHICH clauses a request draws, the ONE counted envelope they
         // travel in, and the order the pass-role attempt is judged in, are

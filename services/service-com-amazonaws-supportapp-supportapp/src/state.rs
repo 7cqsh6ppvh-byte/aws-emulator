@@ -8,9 +8,10 @@
 //! a caller-supplied `channelRoleArn` must name together with which refusal the members of
 //! a channel write draw, in which order those rules are judged, the one counted envelope
 //! every clause of a single request travels in and the one composition each of those clauses
-//! is worded by, the parts of a modelled `@pattern` the
+//! is worded by, the modelled `@pattern`s the
 //! request boundary's walk cannot apply (`channelName`'s `.`, `accountAlias`'s `\w` and the
-//! `\S` the Slack ids and the pagination token share among them),
+//! `\S` the Slack ids and the pagination token share among them) together with the declared
+//! `@length` bounds the members taken off that boundary for them carry,
 //! which stored Slack channel configuration a `(teamId, channelId)` pair names and how a
 //! pair the account holds none for is refused,
 //! whether a Slack workspace is registered
@@ -512,12 +513,13 @@ pub fn workspace_not_registered_message(team_id: &str) -> String {
 /// operation's `errors` list names it — worded by
 /// [`invalid_pagination_token_message`]; `operation` is the caller's `Operation::NAME`.
 ///
-/// The member's own declared `@pattern` is judged FIRST, because a value outside it is not a
-/// token this service could have minted in any state: the member is `paginationToken`, which
-/// declares the same `^\S+$` the Slack ids do, and the part of that expression the request
-/// boundary's walk cannot apply is applied through [`slack_id_refusal`] — so a malformed
-/// member is refused as the declared constraint it breaks, before this service's own rule
-/// about a token no listing returned is stated.
+/// The member's own declared constraints are judged FIRST, because a value outside them is not
+/// a token this service could have minted in any state: the member is `paginationToken`, which
+/// declares the same `^\S+$` the Slack ids do, and the request boundary's walk cannot apply
+/// that class at all, so the member came off that boundary and the whole of what it declares is
+/// applied through [`slack_id_refusal`] — a malformed member is refused as the declared
+/// constraint it breaks, before this service's own rule about a token no listing returned is
+/// stated.
 pub fn pagination_token_refusal(operation: &str, next_token: Option<&str>) -> Option<String> {
     let next_token = next_token?;
     slack_id_refusal(&[(NEXT_TOKEN_PATH, next_token)])
@@ -643,7 +645,7 @@ fn channel_role_account_refusal(role_arn: &str) -> Option<String> {
 /// of such an expression, however many characters it has.
 ///
 /// Stated here because such an expression has to be applied by hand (see
-/// [`channel_role_account_refusal`] and [`channel_name_refusal`]), and because the engine
+/// [`channel_role_account_refusal`] and [`channel_name_violations`]), and because the engine
 /// the framework's centralized constraint walk compiles a `@pattern` with reads `.` as
 /// every character except a line FEED alone, so the other three would be admitted there
 /// whatever the modelled expression says.
@@ -678,40 +680,55 @@ pub const CHANNEL_NAME_PATTERN: &str = "^.+$";
 /// validation envelope states a member with.
 const CHANNEL_NAME_PATH: &str = "channelName";
 
-/// Why the `channelName` a write carried is outside that member's declared `@pattern`
-/// ([`CHANNEL_NAME_PATTERN`]), as the clause the refusal names it in, or `None` when the
-/// value is one the expression admits.
+/// `channelName`'s declared `@length` bounds, as the model states them (`channelName`,
+/// `@length min 1 max 256`, `smithy_query(query="shape",shape="channelName")`).
+const CHANNEL_NAME_LENGTH: DeclaredLength = DeclaredLength { min: 1, max: 256 };
+
+/// Whether `channel_name` is a value the member's declared `@pattern`
+/// ([`CHANNEL_NAME_PATTERN`]) admits: the WHOLE of `^.+$` — at least one character, and
+/// every one of them a character that expression's `.` matches, so none of the
+/// [`PATTERN_DOT_EXCLUDED_CHARS`].
+fn satisfies_channel_name_pattern(channel_name: &str) -> bool {
+    !channel_name.is_empty() && !carries_pattern_dot_excluded_char(channel_name)
+}
+
+/// Every clause the `channelName` a write carried draws from the constraints that member
+/// declares — its `@length` bounds and its `@pattern` — in the order the request boundary's
+/// own walk draws them, or no clause at all when the value is one the member admits.
 ///
 /// The member's expression is `.`-based, and the framework's centralized constraint walk
 /// cannot apply such an expression in full: it compiles a `@pattern` with an engine whose
 /// `.` excludes a line FEED alone, where the modelled ECMA-262 expression's `.` excludes
-/// every one of the [`PATTERN_DOT_EXCLUDED_CHARS`]. So the part of the expression that walk
-/// admits but the model does not is applied HERE, by both operations that write the member
+/// every one of the [`PATTERN_DOT_EXCLUDED_CHARS`]. The member is therefore taken OFF that
+/// boundary (`skip_validation` on both inputs that carry it, in `src/ops/types/`) and every
+/// constraint it declares is applied HERE, by both operations that write it
 /// (`CreateSlackChannelConfiguration` and `UpdateSlackChannelConfiguration`), before the
 /// store is reached: the same shape with the same `@pattern` is an OUTPUT member —
 /// `UpdateSlackChannelConfiguration` answers with `channelName` and
 /// `ListSlackChannelConfigurations` reports it inside every `SlackChannelConfiguration` —
 /// so a value the expression does not admit could not be reported back through the shape it
-/// was stored in. The rest of the expression (its `+`, and the member's `@length` 1..256)
-/// is the walk's, which applies it to every request that carries the member.
+/// was stored in. Taking the member off the boundary WHOLE is what keeps the clauses of one
+/// request together: a member the boundary still judged would be refused there, before any
+/// handler ran, so a request also carrying a member only this module judges would be
+/// answered with one of its two clauses instead of both.
 ///
-/// The refusal is the one a declared constraint draws, because this IS the member's
-/// declared `@pattern`, and the clause is built by [`declared_pattern_violation`] — the one
-/// every `@pattern` this module applies by hand goes through, so one request is refused one
-/// way whichever reading of the expression caught it. What this rule yields is the CLAUSE
-/// and not a whole refusal, because the other clauses the same request draws travel in the
-/// envelope with it: [`channel_write_refusal`] is what renders them.
-fn channel_name_violation(
+/// The refusal is the one a declared constraint draws, because these ARE the member's
+/// declared constraints, and the clauses are built by [`declared_string_violations`] — the
+/// one composition every declared string constraint this module applies by hand goes
+/// through, so one request is refused one way whichever reading of the expression caught it.
+/// What this rule yields are CLAUSES and not a whole refusal, because the other clauses the
+/// same request draws travel in the envelope with them: [`channel_write_refusal`] is what
+/// renders them.
+fn channel_name_violations(
     channel_name: &str,
-) -> Option<::aws_smithy_schema_server::constraints::Violation> {
-    if !carries_pattern_dot_excluded_char(channel_name) {
-        return None;
-    }
-    Some(declared_pattern_violation(
+) -> Vec<::aws_smithy_schema_server::constraints::Violation> {
+    declared_string_violations(
         CHANNEL_NAME_PATH,
-        CHANNEL_NAME_PATTERN,
         channel_name,
-    ))
+        CHANNEL_NAME_LENGTH,
+        CHANNEL_NAME_PATTERN,
+        satisfies_channel_name_pattern,
+    )
 }
 
 /// The message a value outside its member's own declared `@pattern` is refused with.
@@ -791,10 +808,89 @@ fn declared_constraint_violation(
     }
 }
 
+/// A member's declared `@length` bounds, in characters, as the model states them.
+///
+/// Held as a pair so a member whose whole declared constraint set this module applies by
+/// hand states its bounds once, beside the expression it declares, instead of each rule
+/// spelling a comparison of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DeclaredLength {
+    /// The inclusive minimum the model declares.
+    min: usize,
+    /// The inclusive maximum the model declares.
+    max: usize,
+}
+
+impl DeclaredLength {
+    /// The clause `value` draws from these bounds, or `None` when its length is within them.
+    ///
+    /// Composed exactly as the framework's own constraint walk composes it, so a bound this
+    /// module applies by hand is reported as one the walk applied: the length under test is
+    /// the CHARACTER count, one clause is drawn and not two, and the minimum is the bound
+    /// reported when a value breaks it — a value shorter than the minimum cannot also be
+    /// longer than the maximum, so the order only states which is tested first.
+    fn violation(
+        self,
+        path: &str,
+        value: &str,
+    ) -> Option<::aws_smithy_schema_server::constraints::Violation> {
+        let length = value.chars().count();
+        let kind = if length < self.min {
+            ::aws_smithy_schema_server::constraints::ViolationKind::MinLength(as_bound(self.min))
+        } else if length > self.max {
+            ::aws_smithy_schema_server::constraints::ViolationKind::MaxLength(as_bound(self.max))
+        } else {
+            return None;
+        };
+        Some(declared_constraint_violation(path, kind, value))
+    }
+}
+
+/// A declared `@length` bound as the framework's clause carries it. Saturating, because a
+/// bound a model declares is a small number and a clause must still be worded if one ever
+/// exceeded the width the clause holds it in.
+fn as_bound(bound: usize) -> i64 {
+    i64::try_from(bound).unwrap_or(i64::MAX)
+}
+
+/// Every clause `value` draws from the constraints its member declares — the `@length`
+/// bounds it states and the `@pattern` it states, whose whole modelled expression `admits`
+/// applies — in the order the request boundary's own constraint walk draws them, or no
+/// clause at all when the value is one the member admits.
+///
+/// This is the one composition every declared string constraint this module applies by hand
+/// goes through, so a member taken off the request boundary is answered exactly as the walk
+/// answers a member it still judges: the `@length` clause comes first and the `@pattern`
+/// clause after it, which is how a value that is both outside the bounds and outside the
+/// expression — an empty value, say, which is too short AND matches no `+` — names both
+/// clauses, in that order, in the one envelope its request is refused with.
+///
+/// `path` is the member the clauses name, in the lowerCamel spelling the validation envelope
+/// states a member with, and `declared` is the expression as the MODEL spells it, anchors and
+/// all.
+fn declared_string_violations(
+    path: &str,
+    value: &str,
+    length: DeclaredLength,
+    declared: &str,
+    admits: impl Fn(&str) -> bool,
+) -> Vec<::aws_smithy_schema_server::constraints::Violation> {
+    let mut violations: Vec<::aws_smithy_schema_server::constraints::Violation> =
+        length.violation(path, value).into_iter().collect();
+    if !admits(value) {
+        violations.push(declared_pattern_violation(path, declared, value));
+    }
+    violations
+}
+
 /// The declared `@pattern` `teamId`, `channelId` and `paginationToken` share, as the model
 /// spells it — ANCHORED, which is the text a clause reporting it is rendered from
 /// (`smithy_query(query="shape",shape="teamId,channelId,paginationToken")`).
 pub const SLACK_ID_PATTERN: &str = r"^\S+$";
+
+/// The declared `@length` bounds those three members share (`@length min 1 max 256`, from
+/// the same shapes).
+const SLACK_ID_LENGTH: DeclaredLength = DeclaredLength { min: 1, max: 256 };
 
 /// The member path a clause about `teamId` names, in the lowerCamel spelling the validation
 /// envelope states a member with.
@@ -806,8 +902,8 @@ const CHANNEL_ID_PATH: &str = "channelId";
 /// The same, for the member every listing of this service carries `paginationToken` as.
 const NEXT_TOKEN_PATH: &str = "nextToken";
 
-/// The characters a modelled `@pattern`'s `\S` does NOT match that the engine the
-/// framework's centralized constraint walk compiles a `@pattern` with lets through.
+/// The characters a modelled `@pattern`'s `\s` matches that the Unicode `White_Space`
+/// property does NOT hold.
 ///
 /// A Smithy `@pattern` is an ECMA-262 regular expression, and there `\s` matches every
 /// WhiteSpace and every LineTerminator: the tab, the vertical tab, the form feed, the space,
@@ -815,42 +911,74 @@ const NEXT_TOKEN_PATH: &str = "nextToken";
 /// WIDTH NO-BREAK SPACE U+FEFF, and the four [`PATTERN_DOT_EXCLUDED_CHARS`]. `\S` is that
 /// class complemented, so it matches none of them.
 ///
-/// Stated here because such a class has to be applied by hand (see [`slack_id_refusal`]),
-/// and because the engine that walk compiles with reads `\s` as the Unicode `White_Space`
-/// property, which holds every one of those characters EXCEPT U+FEFF — so U+FEFF is the
-/// whole of what its `\S` admits and the modelled expression's `\S` does not.
+/// Stated here because such a class has to be applied by hand (see [`slack_id_refusal`]) over
+/// the Unicode `White_Space` property, which holds every one of those characters EXCEPT
+/// U+FEFF.
 const PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE: [char; 1] = ['\u{FEFF}'];
 
-/// Whether `value` carries a character a modelled `@pattern`'s `\S` does not match (one of
-/// the [`PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE`]) — the one test every `\S`-based
-/// expression this module applies by hand shares, so no member's rule spells it out again.
-fn carries_pattern_space_char(value: &str) -> bool {
-    value
-        .chars()
-        .any(|character| PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE.contains(&character))
+/// The characters the Unicode `White_Space` property holds that a modelled `@pattern`'s `\s`
+/// does NOT match: the NEXT LINE character U+0085, which is in none of the ECMA-262
+/// WhiteSpace productions (it is neither one of their named characters nor a member of the
+/// `Space_Separator` category) and is not one of the four LineTerminators either.
+///
+/// The other half of what [`PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE`] states, and the reason
+/// the whole class is applied by hand rather than only its U+FEFF end: a modelled `\S`
+/// MATCHES these characters, so a value carrying one is a value the member admits and the
+/// service has to serve.
+const WHITE_SPACE_CHARS_BEYOND_PATTERN_SPACE: [char; 1] = ['\u{0085}'];
+
+/// Whether `character` is one a modelled `@pattern`'s `\s` matches, and so one its `\S` does
+/// not.
+///
+/// The class is read off the Unicode `White_Space` property — which is what
+/// [`char::is_whitespace`] answers — with the two ends the two classes differ in applied:
+/// the [`PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE`] are in the modelled class and not in the
+/// property, and the [`WHITE_SPACE_CHARS_BEYOND_PATTERN_SPACE`] are in the property and not
+/// in the modelled class.
+fn is_pattern_space_char(character: char) -> bool {
+    if WHITE_SPACE_CHARS_BEYOND_PATTERN_SPACE.contains(&character) {
+        return false;
+    }
+    character.is_whitespace() || PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE.contains(&character)
 }
 
-/// Why the `\S`-patterned members a request carried are outside their declared `@pattern`
-/// ([`SLACK_ID_PATTERN`]), as the message the refusal carries, or `None` when every value is
-/// one the expression admits.
+/// Whether `value` carries a character a modelled `@pattern`'s `\S` does not match (one
+/// [`is_pattern_space_char`] holds) — the one test every `\S`-based expression this module
+/// applies by hand shares, so no member's rule spells it out again.
+fn carries_pattern_space_char(value: &str) -> bool {
+    value.chars().any(is_pattern_space_char)
+}
+
+/// Whether `value` is one the `\S`-based expression those members declare
+/// ([`SLACK_ID_PATTERN`]) admits: the WHOLE of `^\S+$` — at least one character, and every
+/// one of them a character that expression's `\S` matches.
+fn satisfies_slack_id_pattern(value: &str) -> bool {
+    !value.is_empty() && !carries_pattern_space_char(value)
+}
+
+/// Why the `\S`-patterned members a request carried are outside the constraints they declare
+/// ([`SLACK_ID_PATTERN`] and [`SLACK_ID_LENGTH`]), as the message the refusal carries, or
+/// `None` when every value is one those members admit.
 ///
 /// The expression is `\S`-based, and the framework's centralized constraint walk cannot apply
-/// such an expression in full: it compiles a `@pattern` with an engine whose `\s` is the
-/// Unicode `White_Space` property, where the modelled ECMA-262 expression's `\s` also matches
-/// the [`PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE`]. So the part of the expression that walk
-/// admits but the model does not is applied HERE, by every operation that CARRIES one of
-/// these members, before the store is reached: the same shapes with the same `@pattern` are
-/// OUTPUT members — `SlackChannelConfiguration$teamId` and `$channelId` are `@required`
-/// members of what `ListSlackChannelConfigurations` reports,
-/// `SlackWorkspaceConfiguration$teamId` of what `ListSlackWorkspaceConfigurations` reports,
-/// and `UpdateSlackChannelConfiguration` answers with both — so a value the expression does
-/// not admit could not be reported back through the shape it was stored under. The rest of
-/// the expression (its `+`, and each member's declared `@length` 1..256) is the walk's, which
-/// applies it to every request that carries the member.
+/// such an expression at all: it compiles a `@pattern` with an engine whose `\s` is the
+/// Unicode `White_Space` property, and the two classes differ at BOTH ends — that engine's
+/// `\S` admits the [`PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE`], which the modelled expression
+/// refuses, and refuses the [`WHITE_SPACE_CHARS_BEYOND_PATTERN_SPACE`], which the modelled
+/// expression ADMITS and this service therefore has to serve. So these members are taken OFF
+/// that boundary (`skip_validation` on every input that carries one, in `src/ops/types/`) and
+/// every constraint they declare is applied HERE, by every operation that CARRIES one of
+/// them, before the store is reached: the same shapes with the same `@pattern` are OUTPUT
+/// members — `SlackChannelConfiguration$teamId` and `$channelId` are `@required` members of
+/// what `ListSlackChannelConfigurations` reports, `SlackWorkspaceConfiguration$teamId` of
+/// what `ListSlackWorkspaceConfigurations` reports, and `UpdateSlackChannelConfiguration`
+/// answers with both — so a value the expression does not admit could not be reported back
+/// through the shape it was stored under, and a value it does admit has to be stored rather
+/// than refused for a class the model does not state.
 ///
 /// `members` are the members the request carries, each as its path and its value, in the
-/// order the model declares them: a request whose members are each outside the expression is
-/// refused in ONE counted envelope naming every clause, as the walk refuses a request whose
+/// order the model declares them: a request whose members are each outside what they declare
+/// is refused in ONE counted envelope naming every clause, as the walk refuses a request whose
 /// members it caught itself.
 fn slack_id_refusal(members: &[(&str, &str)]) -> Option<String> {
     ::aws_smithy_schema_server::constraints::envelope(&slack_id_violations(members))
@@ -860,29 +988,39 @@ fn slack_id_refusal(members: &[(&str, &str)]) -> Option<String> {
 /// `members` were handed over — what [`slack_id_refusal`] renders, kept apart from the
 /// rendering so the clauses a request's OTHER members draw from a rule this module applies
 /// by hand travel in the same envelope ([`channel_write_refusal`]).
+///
+/// Each member's clauses are composed by [`declared_string_violations`], the one composition
+/// every declared string constraint this module applies by hand goes through.
 fn slack_id_violations(
     members: &[(&str, &str)],
 ) -> Vec<::aws_smithy_schema_server::constraints::Violation> {
     members
         .iter()
-        .filter(|(_, value)| carries_pattern_space_char(value))
-        .map(|(path, value)| declared_pattern_violation(path, SLACK_ID_PATTERN, value))
+        .flat_map(|(path, value)| {
+            declared_string_violations(
+                path,
+                value,
+                SLACK_ID_LENGTH,
+                SLACK_ID_PATTERN,
+                satisfies_slack_id_pattern,
+            )
+        })
         .collect()
 }
 
-/// Why the `teamId` a request carried is outside that member's declared `@pattern`, or
-/// `None` when the value is one the expression admits — the entry point the operations that
+/// Why the `teamId` a request carried is outside the constraints that member declares, or
+/// `None` when the value is one it admits — the entry point the operations that
 /// carry the member ALONE (`RegisterSlackWorkspaceForOrganization` and
 /// `DeleteSlackWorkspaceConfiguration`) go through. See [`slack_id_refusal`] for the rule.
 pub fn team_id_refusal(team_id: &str) -> Option<String> {
     slack_id_refusal(&[(TEAM_ID_PATH, team_id)])
 }
 
-/// Why the `(teamId, channelId)` pair a request carried is outside those members' declared
-/// `@pattern`, or `None` when both values are ones the expression admits — the entry point
+/// Why the `(teamId, channelId)` pair a request carried is outside the constraints those
+/// members declare, or `None` when both values are ones they admit — the entry point
 /// the operations that name a channel configuration by its pair
 /// (`CreateSlackChannelConfiguration`, `UpdateSlackChannelConfiguration` and
-/// `DeleteSlackChannelConfiguration`) go through. Both clauses travel in one envelope, in
+/// `DeleteSlackChannelConfiguration`) go through. Every clause travels in one envelope, in
 /// the order the model declares the members. See [`slack_id_refusal`] for the rule.
 pub fn channel_pair_refusal(team_id: &str, channel_id: &str) -> Option<String> {
     slack_id_refusal(&[(TEAM_ID_PATH, team_id), (CHANNEL_ID_PATH, channel_id)])
@@ -1073,7 +1211,7 @@ pub struct ChannelWriteMembers<'a> {
 
 /// Every clause the members a write carries draw from a declared constraint this service
 /// applies by hand, in the order the model declares those members: `teamId` and `channelId`
-/// ([`slack_id_violations`]), `channelName` ([`channel_name_violation`]) and
+/// ([`slack_id_violations`]), `channelName` ([`channel_name_violations`]) and
 /// `channelRoleArn`'s declared `@length` maximum ([`channel_role_arn_length_violation`]).
 ///
 /// Collected rather than returned one at a time because the clauses of ONE request belong in
@@ -1089,7 +1227,9 @@ fn channel_write_violations(
     .flatten()
     .collect();
     let mut violations = slack_id_violations(&patterned_ids);
-    violations.extend(members.channel_name.and_then(channel_name_violation));
+    if let Some(channel_name) = members.channel_name {
+        violations.extend(channel_name_violations(channel_name));
+    }
     violations.extend(
         members
             .channel_role_arn

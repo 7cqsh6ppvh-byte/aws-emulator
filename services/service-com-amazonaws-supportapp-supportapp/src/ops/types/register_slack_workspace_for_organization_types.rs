@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-supportapp-supportapp.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.supportapp#RegisterSlackWorkspaceForOrganizationRequest")]
+// `skip_validation = ["teamId"]`: the same member, the same expression and the same reason as
+// `DeleteSlackWorkspaceConfigurationRequest` — the whole of what the member declares is
+// applied by `crate::state::team_id_refusal` in the handler, because the request boundary's
+// engine does not read the modelled `\S` class as the model spells it.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.supportapp#RegisterSlackWorkspaceForOrganizationRequest",
+    skip_validation = ["teamId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct RegisterSlackWorkspaceForOrganizationInput {
     pub team_id: String,
