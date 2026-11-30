@@ -66,7 +66,13 @@
 //!   The refusal therefore names the approval team the reference belongs to, whose
 //!   deletion — which takes its sessions with it
 //!   ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::remove_team`]) — is the
-//!   remedy it asks for. The rule is the STORE's rather than this request's, so the clock
+//!   remedy it asks for. Its sentence quotes both ARNs back, so it is held to the bound
+//!   its own `Message` member declares, like every other refusal this service builds by
+//!   interpolating a value ([`crate::state::bounded_message`]): the member this request
+//!   carried is `@length(max: 1000)`, the WHOLE length the message may have, and an
+//!   `ApprovalTeamArn` is `@length(20..2048)`.
+//!
+//!   The rule is the STORE's rather than this request's, so the clock
 //!   pass that carries the scheduled removal out reads the same resolver again when the
 //!   removal comes due: a reference recorded after this call was accepted keeps the source
 //!   `DELETING` with its removal still owed, so a later delete of it earns the same 409 and
@@ -282,11 +288,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // removed without leaving a record this store still reports pointing at a source
         // it no longer holds.
         if let Some(team_arn) = state.team_arn_using_identity_source(&input.identity_source_arn) {
-            let message = format!(
+            // Both ARNs are quoted back, so the sentence is held to the bound its own
+            // `Message` member declares, as the module header lays out.
+            let message = crate::state::bounded_message(format!(
                 "Identity source '{}' is used by approval team '{team_arn}', so it cannot be \
                  deleted. Delete the approval teams that use it, and try again.",
                 input.identity_source_arn
-            );
+            ));
             return Err(
                 DeleteIdentitySourceErrorModeled::ConflictException(ConflictException { message })
                     .into(),

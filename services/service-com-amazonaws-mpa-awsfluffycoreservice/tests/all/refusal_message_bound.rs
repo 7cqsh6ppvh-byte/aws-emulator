@@ -15,11 +15,14 @@
 //! pass it.
 //!
 //! The table spans the class the rule generalises over: which operation answers
-//! (`CreateApprovalTeam`, `UpdateApprovalTeam`, `ListSessions`), which member is quoted
-//! back, and — the thing the bound keys on — how long that value is: an ordinary short
-//! value (the message names it in full and is NOT cut), a value at its member's published
-//! maximum, and a value just short of and just past the length that makes the message
-//! overflow.
+//! (`CreateApprovalTeam`, `UpdateApprovalTeam`, `ListSessions`, `DeleteIdentitySource`),
+//! which error shape carries the message (`ValidationException` 400, `ConflictException`
+//! 409), whether the quoted value comes out of the request alone or out of the request AND
+//! the store (the in-use conflict quotes the `IdentitySourceArn` asked for and the
+//! `ApprovalTeamArn` of the team holding the reference), which member is quoted back, and —
+//! the thing the bound keys on — how long that value is: an ordinary short value (the
+//! message names it in full and is NOT cut), a value at its member's published maximum, and
+//! a value just short of and just past the length that makes the message overflow.
 //!
 //! `GetPolicyVersion` rows (`ResourceNotFoundException` 404, beside the
 //! `ValidationException` 400 the other rows carry) are the CONTROL: a refusal this service
@@ -36,6 +39,7 @@ use service_com_amazonaws_mpa_awsfluffycoreservice::ops::types::shared_types as 
 use service_com_amazonaws_mpa_awsfluffycoreservice::state;
 
 use crate::approval_team_lifecycle::{encode_label, error_code, expected_arn, text, Harness, REGION};
+use crate::identity_source_deletion::{create_source, delete_source};
 
 /// The policy a fresh store seeds (`state::seeded_policy_catalog`): category and name.
 const SEEDED_POLICY: (&str, &str) = ("IdentityCenter", "MPAApprovalTeamPolicy");
@@ -99,6 +103,50 @@ fn identity_source_arn(total: usize) -> String {
     format!("{base}{}", "0".repeat(total - base.len()))
 }
 
+/// An identity-source ARN `total` characters long that ADDRESSES an identity source of
+/// this service, which is what `DeleteIdentitySource` screens its `IdentitySourceArn` for
+/// (`state::screen_identity_source_arn`): the identity-source ARN grammar, with a resource
+/// id in this service's own form — the `state::IDENTITY_SOURCE_ID_PREFIX` prefix and then
+/// alphanumerics (`state::is_identity_source_id`), which is what a longer minted id looks
+/// like.
+fn addressable_identity_source_arn(total: usize) -> String {
+    let base = format!(
+        "arn:aws:mpa:{REGION}:{}:identity-source/{}",
+        engine::emulator_account_id(),
+        state::IDENTITY_SOURCE_ID_PREFIX
+    );
+    assert!(
+        total > base.len(),
+        "an addressable identity source ARN cannot be {total} characters long"
+    );
+    format!("{base}{}", "0".repeat(total - base.len()))
+}
+
+/// Re-key the stored identity source `from` names to `to`, so the store holds a record
+/// under the key a row drives the refusal with.
+///
+/// An identity-source id is MINTED by this service and therefore short, while the member
+/// the refusal quotes back is `@length(max: 1000)`: the length of a store KEY is not
+/// something a request can choose, so a row that needs a long one writes the record
+/// directly — the way the suites around this one arrange a due instant — and the refusal
+/// itself stays the service's own.
+fn rekey_identity_source(harness: &Harness, from: &str, to: &str) {
+    let store = state::service_state(&*harness.engine).expect("the service store");
+    let mut guard = store.lock();
+    let mut record = guard
+        .identity_source(from)
+        .expect("the identity source just created")
+        .clone();
+    guard.remove_identity_source(from);
+    record.arn = to.to_string();
+    guard.insert_identity_source(record);
+    assert!(
+        guard.identity_source(to).is_some(),
+        "the store holds no identity source under {to:?}, so the in-use refusal is not \
+         reachable for it"
+    );
+}
+
 /// An identity id `total` characters long. `IdentityId` is `@length(1..100)` with no
 /// pattern.
 fn identity_id(total: usize) -> String {
@@ -140,6 +188,10 @@ enum Probe {
     AbsentPolicyVersion(String),
     /// `ListSessions` filtering `SessionStatus` on a value the enum does not declare.
     UnknownStatusFilter(String),
+    /// `DeleteIdentitySource` for an identity source a stored team's approvers
+    /// authenticate through: the `ConflictException` (409) quotes the `IdentitySourceArn`
+    /// the request carried AND the `ApprovalTeamArn` the reference belongs to.
+    IdentitySourceInUse(String),
 }
 
 impl Probe {
@@ -163,6 +215,11 @@ impl Probe {
                  SessionStatus filter accepts {}.",
                 model::SESSION_STATUS_VALUES.join(" | ")
             ),
+            Self::IdentitySourceInUse(source) => format!(
+                "Identity source '{source}' is used by approval team '{}', so it cannot be \
+                 deleted. Delete the approval teams that use it, and try again.",
+                expected_arn(TEAM_NAME)
+            ),
         }
     }
 
@@ -170,6 +227,7 @@ impl Probe {
     fn expected_error(&self) -> (u16, &'static str) {
         match self {
             Self::AbsentPolicyVersion(_) => (404, "ResourceNotFoundException"),
+            Self::IdentitySourceInUse(_) => (409, "ConflictException"),
             _ => (400, "ValidationException"),
         }
     }
@@ -230,6 +288,28 @@ impl Probe {
                     )
                     .await
             }
+            Self::IdentitySourceInUse(source) => {
+                // The refusal is reached only for an ARN the store really holds a source
+                // under, so one is created and then held under the key this row drives.
+                let minted = create_source(harness, 1, 0).await;
+                rekey_identity_source(harness, &minted, source);
+                // The reference that makes it in use: an approver of a stored team
+                // authenticating through it. `PrimaryIdentitySourceArn` is screened for
+                // the identity-source ARN grammar only, so it carries the key as it
+                // stands.
+                let (status, created) = harness
+                    .create(&create_body(
+                        TEAM_NAME,
+                        &[(identity_id(13), source.clone())],
+                        &[attachable_policy()],
+                    ))
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "the team naming the identity source was not created: {created:?}"
+                );
+                delete_source(harness, source).await
+            }
             Self::UnknownStatusFilter(value) => {
                 harness
                     .call(
@@ -261,6 +341,12 @@ fn cases() -> Vec<(String, Probe)> {
     // bound cannot drift from the wording.
     let around_the_bound = state::MAX_EXCEPTION_MESSAGE
         - Probe::UnattachablePolicy(String::new())
+            .unbounded_message()
+            .len();
+    // The same derivation for the in-use conflict, whose sentence also carries the ARN of
+    // the team the reference belongs to.
+    let in_use_around_the_bound = state::MAX_EXCEPTION_MESSAGE
+        - Probe::IdentitySourceInUse(String::new())
             .unbounded_message()
             .len();
 
@@ -338,6 +424,29 @@ fn cases() -> Vec<(String, Probe)> {
             // `Filter$Value` is `@length(max: 1000)`.
             "a session status filter value at Filter$Value's maximum".to_string(),
             Probe::UnknownStatusFilter("v".repeat(1000)),
+        ),
+        (
+            "an in-use identity source ARN of ordinary length".to_string(),
+            Probe::IdentitySourceInUse(addressable_identity_source_arn(70)),
+        ),
+        (
+            "an in-use identity source ARN whose message lands on the bound".to_string(),
+            Probe::IdentitySourceInUse(addressable_identity_source_arn(
+                in_use_around_the_bound,
+            )),
+        ),
+        (
+            "an in-use identity source ARN one character past the bound".to_string(),
+            Probe::IdentitySourceInUse(addressable_identity_source_arn(
+                in_use_around_the_bound + 1,
+            )),
+        ),
+        (
+            // `DeleteIdentitySourceRequest$IdentitySourceArn` is `@length(max: 1000)` —
+            // the longest value a conforming request can address a source with at all,
+            // and the whole bound of the message it goes into.
+            "an in-use identity source ARN at IdentitySourceArn's maximum".to_string(),
+            Probe::IdentitySourceInUse(addressable_identity_source_arn(1000)),
         ),
     ]
 }
