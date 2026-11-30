@@ -65,7 +65,9 @@
 //!   c4.4xlarge.elasticsearch | c4.8xlarge.elasticsearch | c4.large.elasticsearch |
 //!   c4.xlarge.elasticsearch | c5.18xlarge.elasticsearch | c5.2xlarge.elasticsearch |
 //!   c5.4xlarge.elasticsearch | c5.9xlarge.elasticsearch …) **required** — The instance type
-//!   for an Elasticsearch cluster for which Elasticsearch Limits are needed.
+//!   for an Elasticsearch cluster for which Elasticsearch Limits are needed. The set this
+//!   member admits is this crate's own, wider than the clipped list above: see
+//!   `smithy-model/LOCAL-ADDITIONS.md`.
 //!
 //! ## Output
 //!

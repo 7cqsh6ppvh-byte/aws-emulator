@@ -131,7 +131,14 @@ pub struct ServiceSoftwareOptions {
     pub optional_deployment: Option<bool>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticsearchservice#ElasticsearchClusterConfig")]
+// Declared from this crate's overlay model rather than from the snapshot: the wire
+// admits instance types the snapshot's `ESPartitionInstanceType` and
+// `ESWarmPartitionInstanceType` do not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticsearchservice#ElasticsearchClusterConfig",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ElasticsearchClusterConfig {
     pub instance_type: Option<String>,
@@ -770,11 +777,19 @@ pub const DOMAIN_USE_CASE_VALUES: &[&str] = &["MIXED", "OBSERVABILITY", "SEARCH"
 
 
 /// The values `ESPartitionInstanceType` accepts on the wire.
-pub const E_S_PARTITION_INSTANCE_TYPE_VALUES: &[&str] = &["c4.2xlarge.elasticsearch", "c4.4xlarge.elasticsearch", "c4.8xlarge.elasticsearch", "c4.large.elasticsearch", "c4.xlarge.elasticsearch", "c5.18xlarge.elasticsearch", "c5.2xlarge.elasticsearch", "c5.4xlarge.elasticsearch", "c5.9xlarge.elasticsearch", "c5.large.elasticsearch", "c5.xlarge.elasticsearch", "d2.2xlarge.elasticsearch", "d2.4xlarge.elasticsearch", "d2.8xlarge.elasticsearch", "d2.xlarge.elasticsearch", "i2.2xlarge.elasticsearch", "i2.xlarge.elasticsearch", "i3.16xlarge.elasticsearch", "i3.2xlarge.elasticsearch", "i3.4xlarge.elasticsearch", "i3.8xlarge.elasticsearch", "i3.large.elasticsearch", "i3.xlarge.elasticsearch", "m3.2xlarge.elasticsearch", "m3.large.elasticsearch", "m3.medium.elasticsearch", "m3.xlarge.elasticsearch", "m4.10xlarge.elasticsearch", "m4.2xlarge.elasticsearch", "m4.4xlarge.elasticsearch", "m4.large.elasticsearch", "m4.xlarge.elasticsearch", "m5.12xlarge.elasticsearch", "m5.2xlarge.elasticsearch", "m5.4xlarge.elasticsearch", "m5.large.elasticsearch", "m5.xlarge.elasticsearch", "r3.2xlarge.elasticsearch", "r3.4xlarge.elasticsearch", "r3.8xlarge.elasticsearch", "r3.large.elasticsearch", "r3.xlarge.elasticsearch", "r4.16xlarge.elasticsearch", "r4.2xlarge.elasticsearch", "r4.4xlarge.elasticsearch", "r4.8xlarge.elasticsearch", "r4.large.elasticsearch", "r4.xlarge.elasticsearch", "r5.12xlarge.elasticsearch", "r5.2xlarge.elasticsearch", "r5.4xlarge.elasticsearch", "r5.large.elasticsearch", "r5.xlarge.elasticsearch", "t2.medium.elasticsearch", "t2.micro.elasticsearch", "t2.small.elasticsearch", "ultrawarm1.large.elasticsearch", "ultrawarm1.medium.elasticsearch"];
+///
+/// From this crate's overlay model (`smithy-model/local-additions.json`, see
+/// `smithy-model/LOCAL-ADDITIONS.md`): the service offers instance types the published
+/// snapshot does not declare, so the set is the overlay's, listed here as the generated
+/// constants are — alphabetically, which is not the order a refusal states them in.
+pub const E_S_PARTITION_INSTANCE_TYPE_VALUES: &[&str] = &["c4.2xlarge.elasticsearch", "c4.4xlarge.elasticsearch", "c4.8xlarge.elasticsearch", "c4.large.elasticsearch", "c4.xlarge.elasticsearch", "c5.18xlarge.elasticsearch", "c5.2xlarge.elasticsearch", "c5.4xlarge.elasticsearch", "c5.9xlarge.elasticsearch", "c5.large.elasticsearch", "c5.xlarge.elasticsearch", "c6g.12xlarge.elasticsearch", "c6g.2xlarge.elasticsearch", "c6g.4xlarge.elasticsearch", "c6g.8xlarge.elasticsearch", "c6g.large.elasticsearch", "c6g.xlarge.elasticsearch", "d2.2xlarge.elasticsearch", "d2.4xlarge.elasticsearch", "d2.8xlarge.elasticsearch", "d2.xlarge.elasticsearch", "i2.2xlarge.elasticsearch", "i2.xlarge.elasticsearch", "i3.16xlarge.elasticsearch", "i3.2xlarge.elasticsearch", "i3.4xlarge.elasticsearch", "i3.8xlarge.elasticsearch", "i3.large.elasticsearch", "i3.xlarge.elasticsearch", "m3.2xlarge.elasticsearch", "m3.large.elasticsearch", "m3.medium.elasticsearch", "m3.xlarge.elasticsearch", "m4.10xlarge.elasticsearch", "m4.2xlarge.elasticsearch", "m4.4xlarge.elasticsearch", "m4.large.elasticsearch", "m4.xlarge.elasticsearch", "m5.12xlarge.elasticsearch", "m5.24xlarge.elasticsearch", "m5.2xlarge.elasticsearch", "m5.4xlarge.elasticsearch", "m5.large.elasticsearch", "m5.xlarge.elasticsearch", "m6g.12xlarge.elasticsearch", "m6g.2xlarge.elasticsearch", "m6g.4xlarge.elasticsearch", "m6g.8xlarge.elasticsearch", "m6g.large.elasticsearch", "m6g.xlarge.elasticsearch", "r3.2xlarge.elasticsearch", "r3.4xlarge.elasticsearch", "r3.8xlarge.elasticsearch", "r3.large.elasticsearch", "r3.xlarge.elasticsearch", "r4.16xlarge.elasticsearch", "r4.2xlarge.elasticsearch", "r4.4xlarge.elasticsearch", "r4.8xlarge.elasticsearch", "r4.large.elasticsearch", "r4.xlarge.elasticsearch", "r5.12xlarge.elasticsearch", "r5.24xlarge.elasticsearch", "r5.2xlarge.elasticsearch", "r5.4xlarge.elasticsearch", "r5.large.elasticsearch", "r5.xlarge.elasticsearch", "r6g.12xlarge.elasticsearch", "r6g.2xlarge.elasticsearch", "r6g.4xlarge.elasticsearch", "r6g.8xlarge.elasticsearch", "r6g.large.elasticsearch", "r6g.xlarge.elasticsearch", "r6gd.12xlarge.elasticsearch", "r6gd.16xlarge.elasticsearch", "r6gd.2xlarge.elasticsearch", "r6gd.4xlarge.elasticsearch", "r6gd.8xlarge.elasticsearch", "r6gd.large.elasticsearch", "r6gd.xlarge.elasticsearch", "t2.medium.elasticsearch", "t2.micro.elasticsearch", "t2.small.elasticsearch", "t3.2xlarge.elasticsearch", "t3.large.elasticsearch", "t3.medium.elasticsearch", "t3.micro.elasticsearch", "t3.nano.elasticsearch", "t3.small.elasticsearch", "t3.xlarge.elasticsearch", "t4g.medium.elasticsearch", "t4g.small.elasticsearch", "ultrawarm1.large.elasticsearch", "ultrawarm1.medium.elasticsearch", "ultrawarm1.xlarge.elasticsearch"];
 
 
 /// The values `ESWarmPartitionInstanceType` accepts on the wire.
-pub const E_S_WARM_PARTITION_INSTANCE_TYPE_VALUES: &[&str] = &["ultrawarm1.large.elasticsearch", "ultrawarm1.medium.elasticsearch"];
+///
+/// From this crate's overlay model (`smithy-model/local-additions.json`, see
+/// `smithy-model/LOCAL-ADDITIONS.md`), for the same reason as the catalog above.
+pub const E_S_WARM_PARTITION_INSTANCE_TYPE_VALUES: &[&str] = &["ultrawarm1.large.elasticsearch", "ultrawarm1.medium.elasticsearch", "ultrawarm1.xlarge.elasticsearch"];
 
 
 /// The values `EngineType` accepts on the wire.

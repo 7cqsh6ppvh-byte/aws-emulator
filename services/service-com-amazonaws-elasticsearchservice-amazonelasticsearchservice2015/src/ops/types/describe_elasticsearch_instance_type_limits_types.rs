@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-elasticsearchservice-amazonelasticsearchservice2015.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticsearchservice#DescribeElasticsearchInstanceTypeLimitsRequest")]
+// The instance type this request names on its path is one of the service's whole
+// published catalog, which is wider than the snapshot's `ESPartitionInstanceType`
+// declares — so this input is declared from this crate's overlay model instead (see
+// `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticsearchservice#DescribeElasticsearchInstanceTypeLimitsRequest",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeElasticsearchInstanceTypeLimitsInput {
     pub domain_name: Option<String>,
