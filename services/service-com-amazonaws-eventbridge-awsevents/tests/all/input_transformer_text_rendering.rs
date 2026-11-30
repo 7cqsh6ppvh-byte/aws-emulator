@@ -13,17 +13,20 @@
 //! * A STRUCTURED template — one opening a JSON object or array — carries its
 //!   placeholders "in quotes or out" (`InputTransformer$InputTemplate`): one
 //!   standing where a JSON value does contributes the selected value's JSON TEXT,
-//!   and one standing inside the template's own string literal contributes that
-//!   value's reading as text, written as the literal carries those characters, so
-//!   a quote, a newline, a tab, a backslash or a non-ASCII character in a selected
+//!   and one standing inside the template's own string literal contributes a
+//!   selected STRING's own characters, written as the literal carries them, so a
+//!   quote, a newline, a tab, a backslash or a non-ASCII character in a selected
 //!   string reaches the target as the character it is and the body parses back to
-//!   the value the event carried.
+//!   the value the event carried — while a value that is no string there (an
+//!   object, an array) is spliced as the JSON TEXT it is, verbatim, between that
+//!   literal's own quotes.
 //! * A PLAIN-TEXT template — a sentence, and the quoted string a sentence is
 //!   written as — is text: every placeholder contributes that same reading as text
 //!   and NOTHING is escaped for the text around it, so a value carrying a quote or
 //!   a control character renders exactly those characters.
 //!
-//! A value's reading AS TEXT is its own characters for a string, its literal for a
+//! A value's reading AS TEXT, which is what a PLAIN-TEXT template splices, is its
+//! own characters for a string, its literal for a
 //! scalar, and, for a container, its elements' and members' readings inside its own
 //! brackets with JSON's quoting dropped and a member written `name:value` — an
 //! array of two ids reads `[o1,o2]` and a list of objects `[{id:o1,v:1},{id:o2}]`.
@@ -175,8 +178,9 @@ async fn a_structured_template_renders_array_paths_as_the_values_they_select() {
     // (case, the rendered member, what it must hold)
     let rows = [
         ("a whole array as a value", "whole", json!([10, 20, 30])),
-        // Inside the template's own string the same array reads as text, which for
-        // an array of numbers is the same characters.
+        // Inside the template's own string the same array is spliced as the JSON
+        // text it is, which for an array of numbers carries no quote of its own
+        // and so leaves the body the JSON document it was written as.
         ("a whole array in a string", "wholeText", json!("[10,20,30]")),
         ("an element", "second", json!(20)),
         // A path naming no place fills the placeholder with the empty string,

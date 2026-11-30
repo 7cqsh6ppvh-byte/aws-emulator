@@ -207,22 +207,27 @@ pub fn by_input_path(path: &str, event: &Value) -> Result<String, String> {
 ///   "in quotes or out" (`InputTransformer$InputTemplate`), so a placeholder
 ///   standing as a JSON value carries the selected value's JSON text —
 ///   `{"n": <n>}` renders a number — and one standing inside one of the
-///   template's own string literals carries that value's reading as TEXT
-///   ([`text`]), written as that literal carries those characters
-///   ([`escaped_for_a_string`]): a quote, a newline or a backslash in a selected
-///   string reaches the target as the character it is and the template stays the
-///   JSON it was written as;
+///   template's own string literals carries a selected STRING's own characters,
+///   written as that literal carries them ([`escaped_for_a_string`]): a quote, a
+///   newline or a backslash in a selected string reaches the target as the
+///   character it is and the template stays the JSON it was written as. A value
+///   that has no reading as a JSON string there — an object, an array — is
+///   spliced as the JSON TEXT it is, VERBATIM, because a substitution re-reads
+///   nothing and re-quotes nothing: `{"o": "<order>"}` renders the selected
+///   object's compact JSON between the template's own quote characters, so the
+///   rendering is no JSON document at all;
 /// * a PLAIN-TEXT one — a sentence, and the quoted string a sentence is written
 ///   as (`"<instance> is in state <status>"`) — is text, so every placeholder in
 ///   it carries that same reading as TEXT and NOTHING is escaped for the text
 ///   around it.
 ///
-/// So a plain-text template splicing a value that carries a quote or a newline
-/// renders exactly those characters, which leaves a rendering that is not a JSON
-/// document: nothing re-quotes a value to keep a template's text parseable,
-/// because what the target would then receive is not what the template says. Such
-/// an input is never handed to a target: the invocation fails and the event is
-/// dead-lettered ([`crate::ops::put_events`] decides that).
+/// So a template splicing a value that carries a quote or a newline into its own
+/// text, and one splicing a whole document into one of its own strings, render
+/// exactly the characters the value contributes, which leaves a rendering that is
+/// not a JSON document: nothing re-quotes a value to keep a template's text
+/// parseable, because what the target would then receive is not what the template
+/// says. Such an input is never handed to a target: the invocation fails and the
+/// event is dead-lettered ([`crate::ops::put_events`] decides that).
 ///
 /// A placeholder standing for an EVENT carries that event's JSON document
 /// ([`Fill::Document`]) wherever it stands, for the reason [`reserved`] gives.
@@ -278,10 +283,19 @@ pub fn render(
                     Fill::Selected(Value::String(characters)) if scan.in_string() => {
                         rendered.push_str(&escaped_for_a_string(&characters));
                     }
-                    // Everywhere else — a plain-text template, and a container
-                    // inside a structured template's own string, which no quoting
-                    // of a JSON string would make a value of — the placeholder
-                    // carries the value's reading as TEXT, as it reads ([`text`]).
+                    // Any OTHER value standing inside one of those string literals
+                    // is spliced as the JSON TEXT it is, VERBATIM: a substitution
+                    // re-reads nothing and re-quotes nothing, so a selected object
+                    // or array lands between the template's own quote characters as
+                    // the document it is, which is what leaves such a rendering no
+                    // JSON document at all (see this function's own statement of
+                    // the rule).
+                    Fill::Selected(value) if scan.in_string() => {
+                        rendered.push_str(&value.to_string());
+                    }
+                    // Everywhere else — a PLAIN-TEXT template, whose own characters
+                    // are delivered as written — the placeholder carries the
+                    // value's reading as TEXT, as it reads ([`text`]).
                     Fill::Selected(value) => rendered.push_str(&text(&value)),
                 }
                 if rendered.len() > MAX_RENDERED_BYTES {
@@ -508,11 +522,11 @@ pub fn states_a_json_document(template: &str) -> bool {
 }
 
 /// The characters a selected value contributes where a placeholder stands for it
-/// AS TEXT: inside one of a structured template's own string literals, or
-/// anywhere in a plain-text template.
+/// AS TEXT: anywhere in a plain-text template, whose own characters are
+/// delivered as written.
 ///
 /// A STRING contributes its own characters, with none of JSON's quoting of a
-/// string: `{"o": "<order>"}` renders the order id and not a second pair of
+/// string: `"order <order>"` renders the order id and not a second pair of
 /// quotes around it. A scalar contributes its literal — a number its digits,
 /// `null` the four characters `null`.
 ///
@@ -522,8 +536,9 @@ pub fn states_a_json_document(template: &str) -> bool {
 /// reads `[o1,o2]` and a list of objects `[{id:o1,v:1},{id:o2}]`. The reading is
 /// the value as TEXT at every depth, which is what a template splicing a
 /// container into a sentence delivers — JSON's own punctuation belongs to the
-/// JSON TEXT of the value, which is what a placeholder standing where a JSON
-/// value does carries instead ([`render`]).
+/// JSON TEXT of the value, which is what a placeholder of a STRUCTURED template
+/// carries instead, standing where a JSON value does and inside one of that
+/// template's own string literals alike ([`render`]).
 ///
 /// The walk is as deep as the SELECTED value nests, which is as deep as the
 /// event it was selected out of parsed ([`crate::state::parse_delivered_event`]
@@ -581,6 +596,7 @@ mod tests {
                 "order": "A-1",
                 "amount": 7,
                 "items": ["a", "b", "c"],
+                "counts": [1, 2],
                 "lines": [{ "sku": "s1" }, { "sku": "s2" }],
                 "nul": null,
                 "quoted": "he said \"hi\"",
@@ -658,6 +674,7 @@ mod tests {
             ("order", "$.detail.order"),
             ("amount", "$.detail.amount"),
             ("items", "$.detail.items[0:2]"),
+            ("counts", "$.detail.counts"),
             ("lines", "$.detail.lines"),
             ("absent", "$.detail.nope"),
             ("beyond", "$.detail.items[9]"),
@@ -726,12 +743,26 @@ mod tests {
                 "\"A-1\"",
             ),
             (
-                // A selected list has no reading as a JSON value inside one of
-                // the template's own strings, so it reads as TEXT there: its
-                // elements' own readings, inside its brackets, unquoted.
+                // A selected list has no reading as a JSON string, so what lands
+                // inside the template's own string is the JSON TEXT it is, spliced
+                // verbatim between that string's own quotes.
                 "a list inside the template's own string",
                 "{\"i\": \"<items>\"}",
-                "{\"i\": \"[a,b]\"}",
+                "{\"i\": \"[\"a\",\"b\"]\"}",
+            ),
+            (
+                // The same for a list of objects, which is what leaves such a
+                // rendering no JSON document at all.
+                "a list of objects inside the template's own string",
+                "{\"l\": \"<lines>\"}",
+                "{\"l\": \"[{\"sku\":\"s1\"},{\"sku\":\"s2\"}]\"}",
+            ),
+            (
+                // A container of scalars carries no quote of its own, so the same
+                // verbatim splice leaves a rendering that IS a JSON document.
+                "a list of numbers inside the template's own string",
+                "{\"c\": \"<counts>\"}",
+                "{\"c\": \"[1,2]\"}",
             ),
             (
                 "a list in a sentence",
