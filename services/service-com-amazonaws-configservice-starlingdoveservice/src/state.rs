@@ -638,7 +638,11 @@ pub const CONFORMANCE_PACK_SERVICE_PRINCIPAL: &str = "config-conforms.amazonaws.
 ///
 /// A rule's own name is a `ConfigRuleName` (1..128), but the compliance read paths take
 /// the rule name as `StringWithCharLimit64` (1..64) — `GetComplianceDetailsByConfigRule`
-/// and `DeleteEvaluationResults` both do — so 64 is the TIGHTEST published bound on a
+/// and `DeleteEvaluationResults` both do, and so does every member that names a rule a
+/// CONFORMANCE PACK deployed (`ConformancePackConfigRuleNames`, the list
+/// `ConformancePackComplianceFilters$ConfigRuleNames` and
+/// `ConformancePackEvaluationFilters$ConfigRuleNames` are, has
+/// `StringWithCharLimit64` members) — so 64 is the TIGHTEST published bound on a
 /// member that names a Config rule. A name Config generates has to satisfy it: an
 /// identifier the service mints and then refuses to accept back names a rule no caller
 /// can read the evaluations of.
@@ -649,15 +653,91 @@ pub const GENERATED_CONFIG_RULE_NAME_MAX_LENGTH: usize = 64;
 /// packs declaring the same rule name from deploying one rule over the other and keeps
 /// a redeploy of the SAME pack landing on the same rule.
 ///
-/// The result stays within [`GENERATED_CONFIG_RULE_NAME_MAX_LENGTH`]: the suffix is
-/// what identifies the pack, so it is the DECLARED half that gives way when the two
-/// together would not fit — the rule is still readable through every path that takes a
-/// rule name, which is what a generated name has to be.
+/// The name is the whole of both halves: Config neither shortens the name an author
+/// declared nor the id it assigned the pack, so the rule a pack deployed carries the name
+/// its template declared and is identifiable as that pack's. A declared name that leaves
+/// no room for the suffix under [`GENERATED_CONFIG_RULE_NAME_MAX_LENGTH`] therefore names
+/// a rule the deployment cannot create at all, which is what
+/// [`unnameable_conformance_pack_rule`] is asked before anything is deployed.
 pub fn conformance_pack_rule_name(declared: &str, pack_id: &str) -> String {
-    let suffix = format!("-{pack_id}");
-    let room = GENERATED_CONFIG_RULE_NAME_MAX_LENGTH.saturating_sub(suffix.chars().count());
-    let kept: String = declared.chars().take(room).collect();
-    format!("{kept}{suffix}")
+    format!("{declared}-{pack_id}")
+}
+
+/// Why the Config rule a pack's template declares as `declared` is not one the pack
+/// `pack_id` can deploy, or `None` for one it can.
+///
+/// A pack's rule is created under the name Config gives it
+/// ([`conformance_pack_rule_name`]), and a Config rule's name has to be one the API that
+/// generated it accepts back ([`GENERATED_CONFIG_RULE_NAME_MAX_LENGTH`]) — the pack's own
+/// compliance reads take a pack rule's name as a `StringWithCharLimit64`. A declared name
+/// long enough that the pack's suffix no longer fits beside it is therefore a rule the
+/// deployment cannot create, exactly as [`unusable_config_rule`] is a rule the account
+/// could not create directly; nothing is renamed to fit, because a rule deployed under a
+/// name its template never declared is a rule its author cannot find.
+///
+/// RECORDED behaviour is what puts the failure at this bound rather than at the 128 a
+/// `ConfigRuleName` of the caller's own may carry:
+///
+/// * a pack-deployed rule is named `<declared>-conformance-pack-<short random>` and the
+///   name Config generated stays INSIDE this bound, which holds only if a declared name
+///   that would take it past the bound is not deployed (it is how the suffix width
+///   [`CONFORMANCE_PACK_ID_CHARS`] was settled);
+/// * a recorded pack whose declared rule name, beside the id Config assigned that pack,
+///   is past the bound settles `CREATE_FAILED` with a reason and NO stack, while recorded
+///   packs whose declared names leave room for the suffix reach `CREATE_COMPLETE` and
+///   carry one.
+///
+/// The room a declared name has is therefore the service's own: the suffix is the id
+/// Config assigns a pack, in the form the recorded ids carry.
+///
+/// The answer is a REASON for a deployment that could not be performed, naming the rule
+/// the template declared, the name it would have been deployed under and the bound that
+/// name is past.
+pub fn unnameable_conformance_pack_rule(declared: &str, pack_id: &str) -> Option<String> {
+    let generated = conformance_pack_rule_name(declared, pack_id);
+    let length = generated.chars().count();
+    (length > GENERATED_CONFIG_RULE_NAME_MAX_LENGTH).then(|| {
+        format!(
+            "the Config rule {declared} would be deployed as {generated}, which is {length} \
+             characters long, and a Config rule a conformance pack deploys is named by at most \
+             {GENERATED_CONFIG_RULE_NAME_MAX_LENGTH}"
+        )
+    })
+}
+
+/// The most characters the reason a conformance pack reports its deployment failed for may
+/// carry: `ConformancePackStatusDetail$ConformancePackStatusReason` is `@length(0, 2000)`,
+/// so a reason built from what the pack's template declared stays within the member that
+/// reports it.
+pub const CONFORMANCE_PACK_STATUS_REASON_MAX_CHARS: usize = 2_000;
+
+/// How Config words the `ConformancePackStatusReason` of a deployment that could not be
+/// performed: the fixed sentence that a deployment did not happen, and `detail` — what
+/// about the pack's template the deployment could not create
+/// ([`unnameable_conformance_pack_rule`], [`unusable_config_rule`],
+/// [`unusable_remediation`]).
+///
+/// ONE statement of that sentence, so every reading that stops a deployment reports it the
+/// same way, and ONE place where the member's own bound
+/// ([`CONFORMANCE_PACK_STATUS_REASON_MAX_CHARS`]) is kept: the detail names what the
+/// TEMPLATE declared, which is as long as the template's author wrote it. It is the DETAIL
+/// that gives way when the two together would not fit — elided, and marked as elided — so
+/// the sentence a client reads is whole however long the declaration it is about was.
+pub fn conformance_pack_deployment_failed_reason(detail: &str) -> String {
+    /// What is said of every deployment that could not be performed, whatever stopped it.
+    const OPENING: &str = "The conformance pack could not be deployed: ";
+    /// What marks a detail the bound cut short.
+    const ELISION: &str = "…";
+    let room = CONFORMANCE_PACK_STATUS_REASON_MAX_CHARS
+        .saturating_sub(OPENING.chars().count() + ".".len());
+    if detail.chars().count() <= room {
+        return format!("{OPENING}{detail}.");
+    }
+    let kept: String = detail
+        .chars()
+        .take(room.saturating_sub(ELISION.chars().count()))
+        .collect();
+    format!("{OPENING}{kept}{ELISION}.")
 }
 
 /// How long after the call that requested it a conformance pack's deployment is due to
@@ -670,6 +750,10 @@ pub fn conformance_pack_rule_name(declared: &str, pack_id: &str) -> String {
 /// the span is CHOSEN: it sits inside the 250–750 ms window this project uses for such
 /// a transition (see [`RECORDER_STATUS_SETTLE_AFTER`]), which keeps the in-progress
 /// state observable to a caller that describes the pack straight after creating it.
+///
+/// A deployment that could NOT be performed owes no such move: nothing was created for
+/// it, so the pack is `CREATE_FAILED` from the call that requested it
+/// ([`ConformancePackEntry::state_at`]).
 pub const CONFORMANCE_PACK_DEPLOY_SETTLE_AFTER: Duration = Duration::from_millis(500);
 
 /// How many conformance pack status records one `DescribeConformancePackStatus` page
@@ -2827,10 +2911,12 @@ pub fn mint_conformance_pack_id() -> String {
 ///
 /// EIGHT, rather than the sixteen this service's other ids carry, because this id is
 /// also the suffix of the name Config gives every Config rule the pack deploys
-/// ([`conformance_pack_rule_name`]): the id's length is what decides how much of a
-/// declared rule name fits inside [`GENERATED_CONFIG_RULE_NAME_MAX_LENGTH`]. Recorded
-/// behaviour: a pack-deployed rule is named `<declared>-conformance-pack-<short
-/// random>` and the whole name stays inside that ceiling.
+/// ([`conformance_pack_rule_name`]): the id's length is what decides HOW LONG a declared
+/// rule name may be for the pack to deploy it at all
+/// ([`unnameable_conformance_pack_rule`]), since the name is the declared name and this
+/// suffix together and neither gives way. Recorded behaviour: a pack-deployed rule is
+/// named `<declared>-conformance-pack-<short random>` and the whole name stays inside
+/// [`GENERATED_CONFIG_RULE_NAME_MAX_LENGTH`], so the suffix Config appends is this short.
 const CONFORMANCE_PACK_ID_CHARS: usize = 8;
 
 /// The `configSnapshotId` of a configuration-snapshot delivery scheduled in this

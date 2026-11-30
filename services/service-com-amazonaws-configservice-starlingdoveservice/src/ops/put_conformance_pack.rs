@@ -48,9 +48,16 @@
 //!   ([`crate::state::CONFORMANCE_PACKS_QUOTA`]), else
 //!   `MaxNumberOfConformancePacksExceededException`;
 //! * the deployment is not finished when this call answers: the pack is
-//!   `CREATE_IN_PROGRESS` until the clock makes `CREATE_COMPLETE` due
+//!   `CREATE_IN_PROGRESS` until the clock makes its outcome due
 //!   ([`crate::state::CONFORMANCE_PACK_DEPLOY_SETTLE_AFTER`]), which is what
-//!   `DescribeConformancePackStatus` reports.
+//!   `DescribeConformancePackStatus` reports;
+//! * a deployment that could not be PERFORMED settles the pack in the modelled
+//!   `CREATE_FAILED` state carrying the reason, with no CloudFormation stack and none of
+//!   the template's resources created: a declared resource the account could not create
+//!   ([`crate::state::unusable_config_rule`], [`crate::state::unusable_remediation`]), a
+//!   declared rule whose name leaves no room for the suffix Config gives a pack's rule
+//!   ([`crate::state::unnameable_conformance_pack_rule`]), or more Config rules than this
+//!   Region's quota has room for.
 //!
 //! A template Config has to FETCH to read — `TemplateS3Uri`, whose body is an Amazon S3
 //! object, and `TemplateSSMDocumentDetails`, whose body is a Systems Manager document —
@@ -1388,7 +1395,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::unusable_config_rule(&rule.declared_name, rule.scope.as_ref())
             {
                 deployment_failure =
-                    Some(format!("The conformance pack could not be deployed: {detail}."));
+                    Some(crate::state::conformance_pack_deployment_failed_reason(&detail));
                 break;
             }
         }
@@ -1410,7 +1417,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::unusable_remediation(ctx.callback(), &region, &declared_for).await
             {
                 deployment_failure =
-                    Some(format!("The conformance pack could not be deployed: {detail}."));
+                    Some(crate::state::conformance_pack_deployment_failed_reason(&detail));
                 break;
             }
         }
@@ -1531,15 +1538,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let held_by_others = store.config_rules.len().saturating_sub(held_by_this_pack);
         let mut deployed_rule_names = Vec::new();
         let mut failure_reason = deployment_failure;
+        // The deployment creates each declared rule under the name CONFIG gives a pack's
+        // rule, which is the declared name suffixed with the pack's own id
+        // ([`crate::state::conformance_pack_rule_name`]); a declared name that leaves no
+        // room for that suffix names a rule the deployment cannot create
+        // ([`crate::state::unnameable_conformance_pack_rule`]), so the pack settles in the
+        // modelled `CREATE_FAILED` carrying that reason rather than deploying the rule
+        // under a name its template never declared. Asked here rather than beside the
+        // other per-resource readings above because the name depends on the pack's id,
+        // and reported for the FIRST rule it holds of, as every other resource that
+        // cannot be created is.
+        if failure_reason.is_none() {
+            if let Some(detail) = rules.iter().find_map(|rule| {
+                crate::state::unnameable_conformance_pack_rule(&rule.declared_name, &id)
+            }) {
+                failure_reason =
+                    Some(crate::state::conformance_pack_deployment_failed_reason(&detail));
+            }
+        }
         if failure_reason.is_none()
             && held_by_others + rules.len() > crate::state::CONFIG_RULES_QUOTA
         {
-            failure_reason = Some(format!(
-                "The conformance pack could not be deployed: creating the {} Config rule(s) it \
-                 declares would take this account past the limit of {} Config rules in this \
-                 Region.",
-                rules.len(),
-                crate::state::CONFIG_RULES_QUOTA,
+            failure_reason = Some(crate::state::conformance_pack_deployment_failed_reason(
+                &format!(
+                    "creating the {} Config rule(s) it declares would take this account past the \
+                     limit of {} Config rules in this Region",
+                    rules.len(),
+                    crate::state::CONFIG_RULES_QUOTA,
+                ),
             ));
         }
         if failure_reason.is_some() {
