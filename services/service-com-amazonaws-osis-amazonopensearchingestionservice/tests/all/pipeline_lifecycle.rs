@@ -229,7 +229,10 @@ async fn created_pipelines_read_back_exactly_as_created() {
                 "PipelineName": "abc",
                 "MinUnits": 1,
                 "MaxUnits": 1,
-                "PipelineConfigurationBody": "x",
+                // The smallest body that READS as a Data Prepper pipeline set: a submitted
+                // configuration is judged on its structure, so a body that is not one
+                // (a bare scalar) is refused rather than stored.
+                "PipelineConfigurationBody": "p:\n  source:\n    http:\n",
             }),
         ),
         (

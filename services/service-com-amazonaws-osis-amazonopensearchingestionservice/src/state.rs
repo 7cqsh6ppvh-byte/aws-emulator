@@ -13,6 +13,7 @@ mod blueprint_format;
 mod change_progress;
 mod configuration_plugins;
 mod configuration_roles;
+mod configuration_structure;
 mod ec2_subnets;
 mod ingest_delivery;
 mod ingest_endpoint;
@@ -34,6 +35,7 @@ pub use configuration_roles::{
     configuration_body_invalid, configuration_role_arns, configuration_validation_messages,
     unable_to_assume_role, unassumable_configuration_roles, INGESTION_SERVICE_PRINCIPAL,
 };
+pub use configuration_structure::structural_messages;
 pub use ec2_subnets::{subnets_cannot_be_described, undescribable_subnets};
 pub use ingest_delivery::{
     delivered, object_bytes, object_key, DeliveredObject, UndeliveredRecords,

@@ -258,13 +258,13 @@ async fn a_document_of_several_sub_pipelines_reports_exactly_the_unsupported_one
         reported.body
     );
 
-    // A stanza that names NO plugin names no unsupported one either, and a body that is no
-    // configuration document at all names nothing: both are the gap the handler's header
-    // records, and neither is reported here.
+    // A stanza that names NO plugin names no unsupported one either: a document the reader
+    // binds whose source stanza is empty raises nothing in THIS judgement. (A body that is no
+    // configuration document at all is reported by the structural judgement beside this one,
+    // in `validate_pipeline_structure`.)
     for (case, body) in [
         ("a source naming no plugin", "version: \"2\"\np:\n  source:\n"),
         ("a sub-pipeline with no source", "version: \"2\"\np:\n  sink:\n    - s3:\n"),
-        ("a body that is no configuration document", "not: [a, pipeline\n"),
     ] {
         let reported = validate_pipeline(&router, body).await;
         assert_eq!(

@@ -6,13 +6,14 @@
 //!
 //! The RULE asserted below: a Data Prepper configuration reaches other Amazon Web Services
 //! resources under the role its `sts_role_arn` options name, so an operation that submits a
-//! `PipelineConfigurationBody` completes only where this service can take those roles on —
-//! the account's IAM holds a role under that name and the trust policy it carries admits the
-//! ingestion service principal. Where it does not, the call is refused 400
-//! `ValidationException`, nothing is persisted, and the message states the member that did
+//! `PipelineConfigurationBody` is refused where the account's IAM HOLDS such a role and the
+//! trust policy that stored role carries does not admit the ingestion service principal —
+//! 400 `ValidationException`, nothing persisted, and a message stating the member that did
 //! not validate and one `ValidationMessage` per role, naming the role the request submitted.
-//! A value naming no role of THIS account establishes nothing about the role, so it is not
-//! refused.
+//! Every other answer about a role establishes nothing about the submitted document and is
+//! NOT refused: a value naming no role of THIS account, and a role this account's IAM holds
+//! nothing under — a role record exists in this emulator only where a client created it here,
+//! while a pipeline's role is routinely provisioned out of band.
 //!
 //! The rows differ along what the rule generalises over: whether the account holds the role,
 //! what its trust document says, which account the value names, where in the document the
@@ -282,15 +283,30 @@ pub(crate) fn unable_to_assume(role_arn: &str) -> String {
     )
 }
 
-/// The refusal a configuration naming the unassumable roles `role_arns` is answered with: the
-/// member that did not validate, then one `ValidationMessage` per role.
-pub(crate) fn expected_message(role_arns: &[&str]) -> String {
-    let listed = role_arns
+/// The envelope a SUBMIT refuses a configuration body with: the member that did not validate,
+/// then one `ValidationMessage` per message the judgement raised.
+///
+/// Spelled out here rather than taken from the crate, so the wording itself is under test. It
+/// is the one envelope every submitted body is refused in, whatever the judgement found, which
+/// is why the role suites and [`crate::validate_pipeline_structure`] all read it from here.
+pub(crate) fn invalid_configuration_body(messages: &[String]) -> String {
+    let listed = messages
         .iter()
-        .map(|role_arn| format!("ValidationMessage(message={})", unable_to_assume(role_arn)))
+        .map(|message| format!("ValidationMessage(message={message})"))
         .collect::<Vec<_>>()
         .join(", ");
     format!("pipelineConfigurationBody is invalid with the following errors: [{listed}]")
+}
+
+/// The refusal a configuration naming the unassumable roles `role_arns` is answered with: the
+/// member that did not validate, then one `ValidationMessage` per role.
+pub(crate) fn expected_message(role_arns: &[&str]) -> String {
+    invalid_configuration_body(
+        &role_arns
+            .iter()
+            .map(|role_arn| unable_to_assume(role_arn))
+            .collect::<Vec<_>>(),
+    )
 }
 
 pub(crate) async fn create_pipeline(
@@ -363,19 +379,21 @@ struct Row {
     refused: bool,
 }
 
-/// A create is refused exactly where the roles its configuration names are ones this service
-/// cannot take on, and a refused create persists nothing.
+/// A create is refused exactly where IAM answered that a role its configuration names is one
+/// it HOLDS whose trust policy withholds this service, and a refused create persists nothing.
 #[tokio::test]
 async fn a_create_is_refused_where_its_configuration_names_a_role_this_service_cannot_assume() {
     let rows = [
         Row {
+            // IAM holding nothing under the name is a fact about this emulator's store, not
+            // about the submitted configuration, so the create completes.
             case: "a role this account does not hold",
             pipeline: "absent-role-pipeline",
             role: "osis-absent-role",
             account: ACCOUNT,
             held: Held::Nothing,
             body: sink_role_body,
-            refused: true,
+            refused: false,
         },
         Row {
             case: "a role whose trust policy admits the ingestion service principal",
@@ -495,7 +513,7 @@ async fn a_create_is_refused_where_its_configuration_names_a_role_this_service_c
 /// the refusal lists exactly those.
 #[tokio::test]
 async fn a_configuration_naming_several_roles_is_refused_for_the_ones_it_cannot_assume() {
-    let case = "a source role IAM holds and a sink role it does not";
+    let case = "a source role the account trusts and a sink role whose trust withholds it";
     let router = new_router();
     let source_arn = given_role(
         &router,
@@ -504,7 +522,13 @@ async fn a_configuration_naming_several_roles_is_refused_for_the_ones_it_cannot_
         &trust("Allow", INGESTION_PRINCIPAL),
     )
     .await;
-    let sink_arn = role_arn(ACCOUNT, "osis-missing-sink-role");
+    let sink_arn = given_role(
+        &router,
+        case,
+        "osis-withheld-sink-role",
+        &trust("Allow", "lambda.amazonaws.com"),
+    )
+    .await;
 
     let refused = create_pipeline(
         &router,
@@ -524,12 +548,25 @@ async fn a_configuration_naming_several_roles_is_refused_for_the_ones_it_cannot_
         refused.message()
     );
 
-    // Both roles unassumable: both are listed, in the order the document names them.
-    let case = "two roles the account holds nothing under";
-    let first = role_arn(ACCOUNT, "osis-missing-first-role");
-    let second = role_arn(ACCOUNT, "osis-missing-second-role");
+    // Both stored trust documents withhold the service: both are listed, in the order the
+    // document names them.
+    let case = "two held roles whose trust documents both withhold the service";
+    let first = given_role(
+        &router,
+        case,
+        "osis-withheld-first-role",
+        &trust("Deny", INGESTION_PRINCIPAL),
+    )
+    .await;
+    let second = given_role(
+        &router,
+        case,
+        "osis-withheld-second-role",
+        &trust("Allow", "lambda.amazonaws.com"),
+    )
+    .await;
     let refused =
-        create_pipeline(&router, "both-missing-pipeline", &two_role_body(&first, &second)).await;
+        create_pipeline(&router, "both-withheld-pipeline", &two_role_body(&first, &second)).await;
     assert_eq!(
         refused.status, 400,
         "case {case:?}: expected 400, got {} / {:?}",
@@ -540,6 +577,23 @@ async fn a_configuration_naming_several_roles_is_refused_for_the_ones_it_cannot_
         expected_message(&[&first, &second]),
         "case {case:?}: both roles are listed in document order, got {:?}",
         refused.message()
+    );
+
+    // Two roles the account holds NOTHING under: IAM answered nothing about either, so the
+    // create completes rather than being refused over this emulator's own store.
+    let case = "two roles the account holds nothing under";
+    let absent_first = role_arn(ACCOUNT, "osis-missing-first-role");
+    let absent_second = role_arn(ACCOUNT, "osis-missing-second-role");
+    let created = create_pipeline(
+        &router,
+        "both-missing-pipeline",
+        &two_role_body(&absent_first, &absent_second),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "case {case:?}: expected 200, got {} / {:?}",
+        created.status, created.body
     );
 
     // A configuration naming no role at all submits nothing to resolve, so it is accepted.
@@ -555,11 +609,11 @@ async fn a_configuration_naming_several_roles_is_refused_for_the_ones_it_cannot_
 }
 
 /// The same rule holds for an UPDATE, which submits the same member: a body naming a role
-/// this service cannot assume is refused and leaves the pipeline's stored configuration
-/// alone.
+/// whose stored trust policy withholds this service is refused and leaves the pipeline's
+/// stored configuration alone.
 #[tokio::test]
 async fn an_update_is_refused_where_its_configuration_names_a_role_it_cannot_assume() {
-    let case = "an update to a body naming an absent role";
+    let case = "an update to a body naming a held role whose trust withholds the service";
     let router = new_router();
     let good_arn = given_role(
         &router,
@@ -576,12 +630,18 @@ async fn an_update_is_refused_where_its_configuration_names_a_role_it_cannot_ass
         created.status, created.body
     );
 
-    let absent_arn = role_arn(ACCOUNT, "osis-absent-update-role");
+    let withheld_arn = given_role(
+        &router,
+        case,
+        "osis-withheld-update-role",
+        &trust("Allow", "lambda.amazonaws.com"),
+    )
+    .await;
     let refused = call(
         &router,
         "PUT",
         "/2022-01-01/osis/updatePipeline/update-role-pipeline",
-        Some(json!({ "PipelineConfigurationBody": sink_role_body(&absent_arn) })),
+        Some(json!({ "PipelineConfigurationBody": sink_role_body(&withheld_arn) })),
     )
     .await;
     assert_eq!(
@@ -596,7 +656,7 @@ async fn an_update_is_refused_where_its_configuration_names_a_role_it_cannot_ass
     );
     assert_eq!(
         refused.message(),
-        expected_message(&[&absent_arn]),
+        expected_message(&[&withheld_arn]),
         "case {case:?}: expected the configuration-body refusal, got {:?}",
         refused.message()
     );
@@ -615,7 +675,7 @@ async fn an_update_is_refused_where_its_configuration_names_a_role_it_cannot_ass
         &router,
         "PUT",
         "/2022-01-01/osis/updatePipeline/no-such-pipeline",
-        Some(json!({ "PipelineConfigurationBody": sink_role_body(&absent_arn) })),
+        Some(json!({ "PipelineConfigurationBody": sink_role_body(&withheld_arn) })),
     )
     .await;
     assert_eq!(

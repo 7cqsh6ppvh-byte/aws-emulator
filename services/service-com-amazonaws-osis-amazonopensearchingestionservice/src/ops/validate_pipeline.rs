@@ -10,16 +10,19 @@
 //! caller that validates a body and then creates a pipeline with it gets one verdict twice.
 //!
 //! Nothing is persisted and nothing of this service's own store is read: the question is
-//! about the submitted document and the account's IAM records, not about a pipeline.
+//! about the submitted document, not about a pipeline.
 //!
-//! WHAT IS JUDGED, and what is not: the judgement is what the document SAYS — the source
-//! PLUGINS its sub-pipelines name, which OpenSearch Ingestion runs a bounded set of, and the
-//! ROLES it names, which the service has to be able to take on. Both are the judgement a
-//! create applies too. What is still NOT judged is a body whose SYNTAX does not parse as a
-//! Data Prepper document at all: the service's own wording for that is in neither the model
-//! nor its documentation, so such a body names no plugin and no role and is reported the way
-//! a document naming neither is, rather than being refused with an invented message. Closing
-//! that last gap needs AWS's wording for it and is its own change.
+//! WHAT IS JUDGED: the document itself. First whether the body READS as a Data Prepper
+//! pipeline set at all — a mapping of named sub-pipelines — because a body stating something
+//! else is not a configuration and leaves nothing further to read; then what a document that
+//! does read SAYS: the source PLUGINS its sub-pipelines name, which OpenSearch Ingestion runs
+//! a bounded set of, and the ROLES it names, whose own stored trust policies have to admit
+//! this service. All three are the judgement a create applies too.
+//!
+//! What is NOT judged is this emulator's own stores: a role this account's IAM holds nothing
+//! under is a fact about the store and not about the submitted body, so it is not reported —
+//! a configuration naming a role provisioned out of band is a configuration the service
+//! validates.
 //!
 //! ## Shape of an operation
 //!
