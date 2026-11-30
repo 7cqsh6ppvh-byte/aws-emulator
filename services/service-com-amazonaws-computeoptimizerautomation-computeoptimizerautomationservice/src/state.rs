@@ -43,6 +43,13 @@ use crate::ops::types::{
 mod organization_enrollment;
 pub use organization_enrollment::*;
 
+// The selection over the automation-event store both event operations report
+// over, and the refusal that guards it: one concern, so one file — and one home,
+// so the two operations cannot drift apart over it. Re-exported, so a handler
+// reaches it under `crate::state::…` exactly like everything else here.
+mod event_selection;
+pub use event_selection::*;
+
 /// The ARN namespace this service stamps on a rule ARN, from the model's
 /// `aws.api#service` trait (`arnNamespace: compute-optimizer`). The `RuleArn`
 /// pattern (`^arn:aws:compute-optimizer::[0-9]{12}:automation-rule/[a-zA-Z0-9_-]+$`)

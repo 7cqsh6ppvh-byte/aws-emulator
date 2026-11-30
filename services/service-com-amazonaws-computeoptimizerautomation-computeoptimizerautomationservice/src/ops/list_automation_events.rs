@@ -176,53 +176,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::event_matches_filters` selects on.
         let filters = input.filters.unwrap_or_default();
 
-        // A filter carrying no value selects nothing, and the boundary admits
-        // one: `crate::state::filters_violation` is where this service judges
-        // that, for every operation that filters, and why.
-        if let Some(report) = crate::state::filters_violation(&filters) {
-            return Err(invalid_parameter(report));
-        }
-
-        // `endTimeExclusive` is exclusive, so a range whose end does not come
-        // after its start can hold no event at all: refuse it rather than report
-        // an empty page for a window the caller cannot have meant. The wording
-        // is the service's own constant message for this rule (it names neither
-        // bound's value, so it is the same for every refused range).
-        if !crate::state::time_range_is_valid(input.start_time_inclusive, input.end_time_exclusive)
-        {
-            return Err(invalid_parameter(
-                crate::state::INVALID_TIME_RANGE_MESSAGE.to_string(),
-            ));
-        }
-
-        // The OUs and organization roots the request restricts the listing to,
-        // read by MEMBERSHIP — an event survives when its account sits in one of
-        // them or in a child OU of one — so two spellings of one restriction
-        // continue ONE page walk (`crate::state::canonical_membership`). A
-        // request naming none restricts nothing.
-        let organizational_unit_ids = input
-            .organizational_unit_ids
-            .as_deref()
-            .map(crate::state::canonical_membership);
+        // The selection this request names — its filters, its OU restriction
+        // and the bounds of its window — read through the ONE home both
+        // operations that report over the event store read it through
+        // (`crate::state::EventSelection`, beside the `retrievable_events` it
+        // selects out of), so this listing and `ListAutomationEventSummaries`
+        // cannot drift apart over which events they report, which requests they
+        // refuse or how they word the refusal. A selection neither can
+        // evaluate — a filter carrying no value to select on, or a window whose
+        // exclusive end does not come after its start — is refused there, with
+        // the only client-input error this operation declares, rather than
+        // answered with an empty page the caller cannot have meant. Both bounds
+        // are modelled as `timestamp`, so the generated request walk has already
+        // read them into the instants they name.
+        let selection = crate::state::EventSelection::resolve(
+            &filters,
+            input.organizational_unit_ids.as_deref(),
+            crate::state::WindowBound::Instant(input.start_time_inclusive),
+            crate::state::WindowBound::Instant(input.end_time_exclusive),
+        )
+        .map_err(invalid_parameter)?;
 
         // The page token carries this operation's name and a fingerprint of the
         // whole query — the filters, the OU restriction AND the time window —
-        // because all of them define
-        // the sequence a page is a window onto, so resuming with a different
-        // query, or with a token another operation issued, is refused instead of
-        // answered with a page of a different result set. The filters are
-        // digested as the SELECTION they perform, so another spelling of one
-        // selection continues one walk: `crate::state::canonical_filters` and
-        // `crate::state::page_fingerprint`.
-        let query_fingerprint = crate::state::page_fingerprint(
-            Self::NAME,
-            &(
-                crate::state::canonical_filters(&filters),
-                organizational_unit_ids.clone(),
-                input.start_time_inclusive.map(crate::state::instant_key),
-                input.end_time_exclusive.map(crate::state::instant_key),
-            ),
-        );
+        // because all of them define the sequence a page is a window onto, so
+        // resuming with a different query, or with a token another operation
+        // issued, is refused instead of answered with a page of a different
+        // result set. Two spellings of one selection digest alike and continue
+        // one walk: `crate::state::EventSelection::page_fingerprint`.
+        let query_fingerprint = selection.page_fingerprint(Self::NAME);
         // Where this call resumes, by the one rule every paginated operation of
         // this service enters its walk under: `crate::state::page_entry_cursor`.
         // Only the WORDING of each refusal is this operation's own, because it
@@ -257,11 +239,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // retrieval window it selects on and the transitions it materialises are
         // the same clock read, not two reads taken either side of the lock.
         let now = ::std::time::SystemTime::now();
-        // Only events created inside the retrieval window are reachable, so the
-        // window this call reports over starts at the later of the caller's
-        // `startTimeInclusive` and that floor.
-        let window_start =
-            crate::state::effective_window_start(input.start_time_inclusive, now);
         // The service-wide enrollment gate, AHEAD of filter evaluation: an
         // account that is not opted in is refused the whole call rather than
         // handed an (empty) listing that reads as a healthy, idle account. See
@@ -269,17 +246,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = guard.opt_in_required() {
             return Err(ListAutomationEventsErrorModeled::OptInRequiredException(refusal).into());
         }
-        // Before reporting, materialise the status transitions the clock has
-        // already made due, so this reader and `GetAutomationEvent` agree on
-        // every event's status and a status filter selects on the current one.
-        guard.events.settle_due(now);
-        // The events inside the window that match the filters are what gets
-        // paged, out of the events this caller may RETRIEVE — its own account's,
-        // and each currently reachable member account's, judged per call:
-        // `crate::state::…::retrievable_events_positioned`. The page walk is the
-        // one every paginated listing of this service performs, entered the way a
-        // cursor over a sequence a store holds in CREATION order enters it:
-        // `crate::state::resume_positioned_page`.
+        // The selected events are what gets paged — the ones inside the
+        // retrieval window that match the filters and sit in an account both the
+        // caller's standing and the OU restriction reach, with the status
+        // transitions the clock has already made due materialised first, all of
+        // it the shared selection's own rule
+        // (`crate::state::EventSelection::events_positioned`). The page walk is
+        // the one every paginated listing of this service performs, entered the
+        // way a cursor over a sequence a store holds in CREATION order enters
+        // it: `crate::state::resume_positioned_page`.
         //
         // The sequence is paged at the POSITIONS the store gives its events: an
         // event that leaves it between two pages of one walk — evicted, out of
@@ -288,27 +263,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names them, so none of them is skipped.
         let served: Option<(Vec<AutomationEvent>, Option<String>)> =
             crate::state::resume_positioned_page(
-                guard
-                    .retrievable_events_positioned(&hierarchy)
-                    .filter(|(_, event)| {
-                        crate::state::within_window(
-                            event.created_timestamp,
-                            Some(window_start),
-                            input.end_time_exclusive,
-                        )
-                    })
-                    .filter(|(_, event)| crate::state::event_matches_filters(event, &filters))
-                    .filter(|(_, event)| {
-                        // "The response includes events for accounts in the
-                        // specified OUs and their child OUs": the restriction is
-                        // resolved through the organization, the one place this
-                        // service resolves an OU to the accounts beneath it.
-                        crate::state::row_is_in_organizational_units(
-                            &hierarchy,
-                            Some(event.account_id.as_str()),
-                            organizational_unit_ids.as_deref(),
-                        )
-                    })
+                selection
+                    .events_positioned(&mut guard, &hierarchy, now)
                     .map(|(position, event)| (position, event.to_automation_event())),
                 cursor.as_ref(),
                 page_size,

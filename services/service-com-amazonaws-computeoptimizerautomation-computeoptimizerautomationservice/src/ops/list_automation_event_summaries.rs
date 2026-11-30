@@ -200,81 +200,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // filter list, since both operations narrow the same events with it.
         let filters = input.filters.unwrap_or_default();
 
-        // A filter carrying no value selects nothing, and the boundary admits
-        // one: `crate::state::filters_violation` is where this service judges
-        // that, for every operation that filters, and why.
-        if let Some(report) = crate::state::filters_violation(&filters) {
-            return Err(invalid_parameter(report));
-        }
-
-        // The window bounds are modelled as plain STRINGS, so the framework
-        // hands them over unparsed: each is read into the instant it names, and
-        // text that names none is refused rather than ignored, which would
-        // summarise a window the caller did not ask for.
-        let start_date = match input.start_date_inclusive.as_deref() {
-            None => None,
-            Some(value) => match crate::state::parse_date_member(value) {
-                Some(at) => Some(at),
-                None => {
-                    return Err(invalid_parameter(crate::state::constraint_report(
-                        "startDateInclusive",
-                        crate::state::DATE_MEMBER_REQUIREMENT,
-                    )))
-                }
+        // The selection this request names — its filters, its OU restriction
+        // and the bounds of its window — read through the ONE home both
+        // operations that report over the event store read it through
+        // (`crate::state::EventSelection`, beside the `retrievable_events` it
+        // selects out of), so this summary and `ListAutomationEvents` cannot
+        // drift apart over which events they report, which requests they refuse
+        // or how they word the refusal. A selection neither can evaluate — a
+        // filter carrying no value to select on, a window bound naming no
+        // instant, or a window whose exclusive end does not come after its
+        // start — is refused there rather than summarised as a window the caller
+        // did not ask for.
+        //
+        // This operation's bounds are modelled as plain STRINGS, so the
+        // framework hands them over unparsed and the shared home reads each into
+        // the instant it names, naming the member it arrived in when it names
+        // none.
+        let selection = crate::state::EventSelection::resolve(
+            &filters,
+            input.organizational_unit_ids.as_deref(),
+            crate::state::WindowBound::Text {
+                member: "startDateInclusive",
+                value: input.start_date_inclusive.as_deref(),
             },
-        };
-        let end_date = match input.end_date_exclusive.as_deref() {
-            None => None,
-            Some(value) => match crate::state::parse_date_member(value) {
-                Some(at) => Some(at),
-                None => {
-                    return Err(invalid_parameter(crate::state::constraint_report(
-                        "endDateExclusive",
-                        crate::state::DATE_MEMBER_REQUIREMENT,
-                    )))
-                }
+            crate::state::WindowBound::Text {
+                member: "endDateExclusive",
+                value: input.end_date_exclusive.as_deref(),
             },
-        };
-
-        // `endDateExclusive` is exclusive, so a range whose end does not come
-        // after its start can hold no event at all: refuse it rather than
-        // summarise an empty window the caller cannot have meant. The wording is
-        // the service's own constant message for this rule.
-        if !crate::state::time_range_is_valid(start_date, end_date) {
-            return Err(invalid_parameter(
-                crate::state::INVALID_TIME_RANGE_MESSAGE.to_string(),
-            ));
-        }
-
-        // The OUs and organization roots the request restricts the summary to,
-        // read by MEMBERSHIP — an event survives when its account sits in one of
-        // them or in a child OU of one — so two spellings of one restriction
-        // continue ONE page walk (`crate::state::canonical_membership`). A
-        // request naming none restricts nothing.
-        let organizational_unit_ids = input
-            .organizational_unit_ids
-            .as_deref()
-            .map(crate::state::canonical_membership);
+        )
+        .map_err(invalid_parameter)?;
 
         // The page token carries this operation's name and the whole query — the
-        // filters, the OU restriction AND the window — because all of them define the sequence of groups a
-        // page is a window onto, so resuming with a different query, or with a
-        // token another operation issued, is refused instead of answered with a
-        // page of a different result set. The filters are digested as the
-        // SELECTION they perform, so another spelling of one selection continues
-        // one walk (`crate::state::canonical_filters`).
-        // `ListAutomationEvents` digests the same filters and window over the
-        // same events, so the operation name is what keeps the two walks apart:
-        // `crate::state::page_fingerprint`.
-        let query_fingerprint = crate::state::page_fingerprint(
-            Self::NAME,
-            &(
-                crate::state::canonical_filters(&filters),
-                organizational_unit_ids.clone(),
-                start_date.map(crate::state::instant_key),
-                end_date.map(crate::state::instant_key),
-            ),
-        );
+        // filters, the OU restriction AND the window — because all of them
+        // define the sequence of groups a page is a window onto, so resuming
+        // with a different query, or with a token another operation issued, is
+        // refused instead of answered with a page of a different result set.
+        // `ListAutomationEvents` digests the same selection over the same
+        // events, so the operation name is what keeps the two walks apart:
+        // `crate::state::EventSelection::page_fingerprint`.
+        let query_fingerprint = selection.page_fingerprint(Self::NAME);
         // Where this call resumes, by the one rule every paginated operation of
         // this service enters its walk under: `crate::state::page_entry_offset`.
         // Only the WORDING of each refusal is this operation's own, because it
@@ -314,8 +278,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         // Only events created inside the retrieval window are reachable, so the
         // window this call summarises over starts at the later of the caller's
-        // `startDateInclusive` and that floor.
-        let window_start = crate::state::effective_window_start(start_date, now);
+        // `startDateInclusive` and that floor — the same floor the selection
+        // below applies, from this same clock read.
+        let window_start = selection.window_start(now);
         // The service-wide enrollment gate, AHEAD of filter evaluation: an
         // account that is not opted in is refused the whole call rather than
         // handed an (empty) summary that reads as a healthy, idle account. See
@@ -325,42 +290,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ListAutomationEventSummariesErrorModeled::OptInRequiredException(refusal).into(),
             );
         }
-        // Before summarising, materialise the status transitions the clock has
-        // already made due, so this reader and `GetAutomationEvent` agree on
-        // every event's status — which is the dimension the rows are grouped by.
-        guard.events.settle_due(now);
-
-        // The matching events, grouped by `eventStatus`: out of the events this
-        // caller may RETRIEVE — its own account's, and each currently reachable
-        // member account's, judged per call
-        // (`crate::state::…::retrievable_events`), the same selection
-        // `ListAutomationEvents` reports. The matched events are
-        // what gets grouped, so a status nothing matched is no group, and the
-        // groups come back in the order the store first holds an event in each
-        // status — the same order `ListAutomationEvents` walks.
-        let grouped = crate::state::group_events_by_event_status(
-            guard
-                .retrievable_events(&hierarchy)
-                .filter(|event| {
-                    crate::state::within_window(
-                        event.created_timestamp,
-                        Some(window_start),
-                        end_date,
-                    )
-                })
-                .filter(|event| crate::state::event_matches_filters(event, &filters))
-                .filter(|event| {
-                    // "The response includes events for accounts in the
-                    // specified OUs and their child OUs", resolved through the
-                    // organization exactly as `ListAutomationEvents` resolves
-                    // it, so the summary covers the events that listing reports.
-                    crate::state::row_is_in_organizational_units(
-                        &hierarchy,
-                        Some(event.account_id.as_str()),
-                        organizational_unit_ids.as_deref(),
-                    )
-                }),
-        );
+        // The matching events, grouped by `eventStatus`: the selection
+        // `ListAutomationEvents` reports, performed by the one home both
+        // operations read it through (`crate::state::EventSelection::events`,
+        // which materialises the status transitions the clock has already made
+        // due before grouping by status). The matched events are what gets
+        // grouped, so a status nothing matched is no group, and the groups come
+        // back in the order the store first holds an event in each status — the
+        // same order `ListAutomationEvents` walks.
+        let grouped = crate::state::group_events_by_event_status(selection.events(
+            &mut guard,
+            &hierarchy,
+            now,
+        ));
 
         // Every row covers the same window: the one this call summarised over,
         // which starts at `window_start` and ends at the caller's exclusive
@@ -368,7 +310,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // was computed, the open end of the window.
         let time_period = TimePeriod {
             start_time_inclusive: Some(window_start),
-            end_time_exclusive: Some(end_date.unwrap_or_else(|| {
+            end_time_exclusive: Some(selection.end().unwrap_or_else(|| {
                 ::aws_smithy_types::DateTime::from(now)
             })),
         };
