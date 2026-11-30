@@ -255,8 +255,18 @@ async fn a_backtrack_restores_the_contents_the_cluster_held_at_the_time_asked_fo
         );
         assert_eq!(
             text(&backtracked, "Status"),
-            "completed",
+            "COMPLETED",
             "case {:?}: the backtrack must report what it applied, got {backtracked}",
+            row.case
+        );
+        // "The timestamp of the time to which the DB cluster was backtracked": the instant
+        // the call asked for. The cluster's data did not change between the consistent point
+        // it was rewound to and that instant — a point is kept per change — so the rows it
+        // holds now are the rows it held then, which is the time it was taken back to.
+        assert_eq!(
+            text(&backtracked, "BacktrackTo"),
+            target,
+            "case {:?}: the backtrack must report the time asked for, got {backtracked}",
             row.case
         );
 

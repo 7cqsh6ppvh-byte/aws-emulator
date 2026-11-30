@@ -1616,7 +1616,14 @@ pub const BACKTRACK_ENGINE: &str = "aurora-mysql";
 /// The status a backtrack reports once it "has successfully been applied to … the DB
 /// cluster", from the value list `BacktrackDBCluster`'s own `Status` member publishes
 /// (`applying | completed | failed | pending`).
-pub const BACKTRACK_STATUS_COMPLETED: &str = "completed";
+///
+/// Amazon RDS reports a backtrack's status in UPPER CASE on the wire — the value list the
+/// member documents names the states, not the spelling the field carries — so a client that
+/// waits for the terminal status by comparing it sees the value it is waiting for. The
+/// `db-cluster-backtrack-status` filter still accepts the documented lower-case spellings,
+/// because that comparison disregards case
+/// ([`crate::ops::describe_db_cluster_backtracks`]).
+pub const BACKTRACK_STATUS_COMPLETED: &str = "COMPLETED";
 
 /// How long an Aurora Serverless v2 DB instance may be idle before Aurora pauses it
 /// (`ServerlessV2ScalingConfiguration$SecondsUntilAutoPause`: "Specify a value between 300

@@ -3798,7 +3798,7 @@ pub fn wire_timestamp_at(due_at: Instant, now: Instant) -> ::aws_smithy_types::D
 }
 
 /// `instant` as the modelled timestamp shapes carry it.
-fn wire_timestamp_of(instant: SystemTime) -> ::aws_smithy_types::DateTime {
+pub fn wire_timestamp_of(instant: SystemTime) -> ::aws_smithy_types::DateTime {
     let seconds = instant
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()

@@ -268,7 +268,7 @@ async fn a_cluster_that_keeps_a_window_is_backtracked_rather_than_refused() {
     );
     assert_eq!(
         text(&backtracked, "Status"),
-        "completed",
-        "a backtrack this service has applied reports completed, got {backtracked}"
+        "COMPLETED",
+        "a backtrack this service has applied reports the completed status, got {backtracked}"
     );
 }

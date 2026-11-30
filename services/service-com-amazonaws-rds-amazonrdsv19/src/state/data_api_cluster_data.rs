@@ -85,9 +85,59 @@ pub async fn capture_data_api_cluster_data<Eng: Send + Sync + 'static>(
     }
 }
 
-/// Make the databases the Data API serves for the DB cluster `cluster_arn` names be exactly
-/// what `captured` holds — a fresh copy of each, and no other.
+/// One instant the DB cluster `cluster_arn` HELD the data of, as the service behind its Data
+/// API endpoint kept it: when a statement of that endpoint changed the cluster's data, and
+/// the data it held then.
 ///
+/// The copy inside it is opaque here, exactly as [`DataApiClusterData`] is — it is made by
+/// the service that owns those databases and read through that service's own reader
+/// ([`super::data_api_rows::carry_data_api_tables`]).
+pub type DataApiConsistentPoint =
+    ::service_com_amazonaws_rdsdata_rdsdataservice::state::ConsistentPoint;
+
+/// TAKE every instant the DB cluster `cluster_arn` held the data of that the service behind
+/// its Data API endpoint has kept, oldest first, leaving it with none.
+///
+/// A DB cluster is one storage behind several doors, and a cluster that keeps a backtrack
+/// window can be rewound to a time it held the data of — so every instant the cluster's data
+/// CHANGED is an instant it can be rewound to, whichever door wrote it. The data of such an
+/// instant can only be kept AT that instant, so the door that wrote it is what keeps it: this
+/// is the hand-over of the ones that endpoint kept, for this service to keep as the cluster's
+/// own consistent points ([`super::data_plane::cluster_backtrack`]).
+///
+/// Empty for an emulator assembled without that service, for a cluster nobody ran a Data API
+/// statement against, and for one that keeps no backtrack window — none of which the cluster
+/// holds a Data-API-written point of.
+///
+/// Awaited on a blocking task and called with this service's store UNLOCKED, exactly as the
+/// capture above is: it takes the Data API's store.
+pub async fn take_data_api_consistent_points<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    cluster_arn: &str,
+) -> Vec<DataApiConsistentPoint> {
+    let Some(store) = ::service_com_amazonaws_rdsdata_rdsdataservice::state::service_state(engine)
+    else {
+        return Vec::new();
+    };
+    let cluster_arn = cluster_arn.to_string();
+    ::tokio::task::spawn_blocking(move || store.lock().take_consistent_points(&cluster_arn))
+        .await
+        .unwrap_or_else(|error| {
+            // The points are a hand-over, not an answer: a join that failed leaves this
+            // cluster with the points it already had rather than failing the call that was
+            // taking them over.
+            ::tracing::info!(
+                operation = "DataApiConsistentPoints",
+                outcome = "not-taken",
+                reason = %error,
+                "the instants the Data API kept could not be taken over"
+            );
+            Vec::new()
+        })
+}
+
+/// Make the databases the Data API serves for the DB cluster `cluster_arn` names be exactly
+/// what `captured` holds — a fresh copy of each, and no other.///
 /// This is the restore half: a cluster restored from a snapshot serves the snapshot's
 /// databases, and one restored from a snapshot that carries none serves none. `captured` is
 /// left intact, so the same snapshot restores again. Call it with this service's store

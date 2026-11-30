@@ -153,6 +153,12 @@ pub mod preconditions;
 pub mod cluster_copies;
 pub use cluster_copies::{CapturedClusterData, ClusterPlacement};
 
+/// The CONSISTENT POINTS of a cluster this front door has committed to: the data it held at
+/// each instant a statement here changed it, which is what the control plane that owns the
+/// cluster rewinds it to.
+pub mod consistent_points;
+pub use consistent_points::ConsistentPoint;
+
 use postgres::{PgType, Plan, TypeClass};
 
 /// A handle on this service's store, as a handler gets it from [`service_state`].
@@ -716,6 +722,16 @@ pub struct Cluster {
     /// quote holds it ([`preconditions::Admitted`]): the identity the engine reports for the
     /// session a statement runs in.
     login: Option<String>,
+    /// Whether the cluster KEEPS a backtrack window, as the control plane that owns it
+    /// answered ([`preconditions::Admitted`]): a cluster that can be rewound to a time it
+    /// held the data of, so the instants a statement here changes its data at are instants
+    /// it can be rewound to and the data of each has to be kept
+    /// ([`consistent_points`]).
+    keeps_consistent_points: bool,
+    /// The data this cluster held at each instant a statement of this front door changed it,
+    /// oldest first — what the control plane that owns the cluster rewinds it to
+    /// ([`consistent_points`]). Empty for a cluster that keeps no backtrack window.
+    points: Vec<consistent_points::ConsistentPoint>,
 }
 
 /// Which database engine a DB cluster runs, as far as this data plane is concerned.
@@ -814,6 +830,7 @@ impl Cluster {
             admitted.default_database.clone(),
         );
         self.serves_login(admitted.login.clone());
+        self.keeps_backtrack_window(admitted.backtrack_window);
     }
 
     /// Record the database USER the calls on this cluster authenticate as, which is the
@@ -1058,10 +1075,15 @@ impl Cluster {
     pub fn install_committed(&mut self, name: &str, pending: Database) -> Result<(), SqlError> {
         if let Some(committed) = self.databases.get_mut(name) {
             if committed.is_backed() {
-                return committed.absorb(&pending);
+                committed.absorb(&pending)?;
+                // The data the cluster holds NOW is what the transaction's writes left in it,
+                // which is a consistent point of the cluster ([`consistent_points`]).
+                self.note_consistent_point();
+                return Ok(());
             }
         }
         self.databases.insert(name.to_string(), pending);
+        self.note_consistent_point();
         Ok(())
     }
 
@@ -1452,7 +1474,52 @@ impl Cluster {
                 }
             }
         }
+        // The cluster's databases are what this statement changed, so the data it holds now
+        // is a consistent point of it ([`consistent_points`]).
+        self.note_consistent_point();
         Ok(StatementOutcome::nothing())
+    }
+
+    /// Run `sql` on the COMMITTED database `name` of this cluster — the path of a statement
+    /// that is part of no transaction, which "auto-commits" — and report what the engine
+    /// did.
+    ///
+    /// The one place such a statement reaches a database of the cluster, so it is where the
+    /// data the cluster holds after it is kept as a consistent point of the cluster when the
+    /// statement CHANGED it ([`consistent_points`]): a statement that only reads leaves the
+    /// cluster at the point it was already at.
+    pub fn run_committed(
+        &mut self,
+        name: &str,
+        budget: &mut RequestBudget,
+        sql: &str,
+        parameters: &[SqlParameter],
+    ) -> Result<StatementOutcome, SqlError> {
+        let outcome = self.database_mut(name)?.run_within(budget, sql, parameters)?;
+        if outcome.changed_it() {
+            self.note_consistent_point();
+        }
+        Ok(outcome)
+    }
+
+    /// The same for one statement run with SEVERAL parameter sets
+    /// (`BatchExecuteStatement`), which is one unit of work on the committed database: the
+    /// data the cluster holds after it is one consistent point, for the reason
+    /// [`Self::run_committed`] gives.
+    pub fn run_batch_committed(
+        &mut self,
+        name: &str,
+        budget: &mut RequestBudget,
+        sql: &str,
+        parameter_sets: &[Vec<SqlParameter>],
+    ) -> Result<Vec<StatementOutcome>, SqlError> {
+        let outcomes = self
+            .database_mut(name)?
+            .run_batch_within(budget, sql, parameter_sets)?;
+        if outcomes.iter().any(StatementOutcome::changed_it) {
+            self.note_consistent_point();
+        }
+        Ok(outcomes)
     }
 }
 

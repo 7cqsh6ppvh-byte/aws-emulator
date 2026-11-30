@@ -191,6 +191,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
         let key = (region.clone(), identifier.clone());
+        // The instants the cluster held the data of that its OTHER door kept: a statement of
+        // the cluster's Data API HTTP endpoint changes the same storage a session on its
+        // engine endpoints does, so the instants it committed at are instants this cluster
+        // can be rewound to — and the service behind that endpoint is what holds the data of
+        // each until a call on the cluster takes it over
+        // ([`crate::state::data_plane::cluster_backtrack::absorb_data_api_points`]). Taken
+        // BEFORE this backtrack picks the time it rewinds to, so a caller that wrote through
+        // that door is rewound to the time it names rather than to the last instant a native
+        // session committed, and with the store UNLOCKED, because carrying a point into a
+        // copy of the cluster's data is engine work. They are facts about what the cluster
+        // HELD, so taking them over is not part of this backtrack: a backtrack the checks
+        // below refuse leaves the cluster's data exactly as it was.
+        let addressed = {
+            let store = state.lock();
+            store
+                .db_clusters
+                .get(&key)
+                .map(|cluster| (cluster.resource_id.clone(), cluster.database_name.clone()))
+        };
+        if let Some((resource_id, database_name)) = addressed {
+            crate::state::data_plane::cluster_backtrack::absorb_data_api_points(
+                &*self.engine,
+                &state,
+                &region,
+                &resource_id,
+                &crate::state::db_cluster_arn(&region, &identifier),
+                database_name.as_deref(),
+            )
+            .await;
+        }
         // What this backtrack is REFUSED for, and the consistent point it rewinds to,
         // decided under one guard — which is then released, because the rewind itself is
         // engine work and cannot be done while the guard is held. NOTHING is written in this
@@ -273,14 +303,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `UseEarliestTimeOnPointInTimeUnavailable` decides the answer to: "backtrack
             // the DB cluster to the earliest possible backtrack time" when it is enabled,
             // and "an error occurs" when it is not.
-            let chosen = cluster.backtrack_point_at(input.backtrack_to).or_else(|| {
+            //
+            // WHICH INSTANT the cluster is then rewound TO — what `BacktrackTo` reports — is
+            // the time the request asked for: the cluster's data did not change between the
+            // consistent point and that time (a point is kept per change), so the rows it
+            // holds now are the rows it held at the instant the caller named, which is the
+            // instant the backtrack took it back to. A request whose time is before every
+            // point the cluster kept is rewound "to the earliest possible backtrack time"
+            // instead, which is that point's own instant.
+            let asked_for = cluster
+                .backtrack_point_at(input.backtrack_to)
+                .map(|point| (point, input.backtrack_to));
+            let chosen = asked_for.or_else(|| {
                 input
                     .use_earliest_time_on_point_in_time_unavailable
                     .unwrap_or(false)
                     .then(|| cluster.backtrack_points.first())
                     .flatten()
+                    .map(|point| (point, point.at))
             });
-            let Some(point) = chosen else {
+            let Some((point, backtracked_to)) = chosen else {
                 let earliest = cluster
                     .earliest_backtrack_time()
                     .map(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime))
@@ -291,7 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                      time before its earliest backtrack time ({earliest})"
                 )));
             };
-            (point.storage.clone(), point.at)
+            (point.storage.clone(), backtracked_to)
         };
 
         // The rewind itself: the cluster's live storage is REPLACED with the data of the
@@ -342,15 +384,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The backtrack is KEPT on the cluster it was performed on, which is what
         // `DescribeDBClusterBacktracks` reports from: the identifier this answer carries
         // resolves to that record for as long as the cluster holds it, rather than to
-        // nothing.
+        // nothing. The record keeps the target instant to the second, which is the
+        // resolution the report states it at ([`crate::state::backtrack_target_kept`]).
         let performed = crate::state::BacktrackRecord {
             identifier: crate::state::mint_uuid_token("backtrack", mint),
             requested_at: now,
             backtracked_from: now,
-            backtrack_to: backtracked_to,
+            backtrack_to: crate::state::backtrack_target_kept(backtracked_to),
             status: crate::state::BACKTRACK_STATUS_COMPLETED.to_string(),
         };
-        record.record_backtrack(performed.clone());
-        Ok(performed.to_wire(&cluster_identifier))
+        // THIS call answers the consistent instant it resolved, sub-second part and all: it
+        // is the instant the cluster was rewound to, and a caller that wants the second the
+        // report will state reads it off this value.
+        let answered = BacktrackDBClusterOutput {
+            backtrack_to: Some(backtracked_to),
+            ..performed.to_wire(&cluster_identifier)
+        };
+        record.record_backtrack(performed);
+        Ok(answered)
     }
 }

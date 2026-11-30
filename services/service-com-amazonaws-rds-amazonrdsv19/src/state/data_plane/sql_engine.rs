@@ -1512,6 +1512,18 @@ impl InstanceDatabase {
         // the other needs both give up instead of deadlocking.
         let source = source.lock_until(deadline).ok_or_else(|| busy("source"))?;
         let mut destination = self.lock_until(deadline).ok_or_else(|| busy("destination"))?;
+        // A database the SOURCE does not hold is EMPTIED, not merely let go of. A database of
+        // a DB CLUSTER lives in a backing every SURFACE of that cluster opens its own
+        // connection onto ([`::service_common::cluster_sql_volumes`]), so letting go of this
+        // engine's connection leaves the storage exactly as it was for as long as another
+        // surface holds it: a restore that only dropped the connection would leave the rows
+        // another door wrote where they were, and this instance would open that same storage
+        // again under its name.
+        for (name, held) in &destination.open {
+            if resolve(&source.open, name).is_none() {
+                clear_database(held, deadline)?;
+            }
+        }
         destination.open.clear();
         // The databases the INSTANCE comes with are the ones the source had: a restored
         // instance that has already been handed a database must not seed another over it.
@@ -1523,6 +1535,11 @@ impl InstanceDatabase {
                 name,
                 self.backing(name).as_deref(),
             )?;
+            // Emptied first, for the same reason: the page copy below replaces every page the
+            // source HAS, and a source database that holds nothing at all has no page to
+            // replace with — so what another surface left in that storage is cleared here
+            // rather than surviving the restore.
+            clear_database(&copy, deadline)?;
             let _pages = copy_database(held, &mut copy, deadline)?;
             destination.open.insert(name.clone(), copy);
         }
@@ -1959,8 +1976,69 @@ fn changes_mark(conn: &Connection) -> i64 {
     i64::try_from(conn.total_changes()).unwrap_or_default()
 }
 
-/// Copy `source` over `destination` with the engine's own page-level copy.
+/// Empty `database`: drop every object a client created in it, so the storage holds no schema
+/// and no rows.
 ///
+/// What a RESTORE needs beside the page copy below ([`InstanceDatabase::load_from`]). A
+/// database of a DB CLUSTER is held in a backing every SURFACE of that cluster opens its own
+/// connection onto ([`::service_common::cluster_sql_volumes`]), so that storage lives for as
+/// long as ANY of them holds it: letting go of this engine's connection does not take the data
+/// with it, and a page copy replaces only the pages the source HAS — a source database holding
+/// nothing at all has none. Both cases are a restore that must leave the storage empty, which
+/// is what this does.
+///
+/// The objects are the ones the engine's own catalog lists, dropped youngest-first (a trigger
+/// and a view before the table they are defined over), and each name is quoted as the engine
+/// quotes an identifier, so a table whose name carries a quote is dropped rather than read as
+/// syntax. The engine's own objects — the ones under its reserved prefix — are left alone.
+///
+/// `deadline` is the one the restore runs under: how many objects there are to drop is decided
+/// by what a client created, so the walk is checked against it between drops, exactly as the
+/// page copy below is.
+fn clear_database(database: &Connection, deadline: Instant) -> Result<(), EngineError> {
+    // Read the whole catalog first: the list is walked while objects are being dropped, which
+    // changes it.
+    let mut objects: Vec<(String, String)> = Vec::new();
+    {
+        let mut listed = database
+            .prepare(
+                "SELECT type, name FROM sqlite_master \
+                 WHERE name NOT LIKE 'sqlite_%' AND type IN ('trigger', 'view', 'index', 'table')",
+            )
+            .map_err(unavailable)?;
+        let rows = listed
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(unavailable)?;
+        for row in rows {
+            objects.push(row.map_err(unavailable)?);
+        }
+    }
+    for kind in ["trigger", "view", "index", "table"] {
+        for (_, name) in objects.iter().filter(|(object, _)| object == kind) {
+            if Instant::now() >= deadline {
+                return Err(EngineError::new(
+                    EngineErrorKind::Cancelled,
+                    format!(
+                        "emptying a database took longer than {} seconds",
+                        COPY_DEADLINE.as_secs()
+                    ),
+                ));
+            }
+            let quoted = name.replace('"', "\"\"");
+            // `IF EXISTS`: dropping a table takes the indexes and triggers defined over it
+            // with it, so an object listed above may already be gone by the time its own kind
+            // comes round.
+            database
+                .execute_batch(&format!("DROP {kind} IF EXISTS \"{quoted}\""))
+                .map_err(unavailable)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy `source` over `destination` with the engine's own page-level copy.///
 /// `sqlite3_backup_*` between two OPEN connections, so no path is named and no file is
 /// opened — unlike `VACUUM INTO`, which the authorizer denies. It also runs beneath SQL,
 /// so it copies every table, index, view and trigger of the source exactly, with no

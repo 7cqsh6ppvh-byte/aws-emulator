@@ -8,7 +8,10 @@
 //! * A backtrack is KEPT by the cluster it was performed on, so the identifier the backtrack
 //!   answered with resolves to a record that carries the same instants and status a later
 //!   read reports — a report of a cluster nothing was backtracked on is empty rather than
-//!   invented, and one cluster's backtracks are never reported under another's.
+//!   invented, and one cluster's backtracks are never reported under another's. The one
+//!   member the record keeps at its own resolution is `BacktrackTo`: the report states the
+//!   instant the backtrack rewound to as the second it falls in, whatever instant the call
+//!   resolved.
 //! * The report is narrowed by what the model says narrows it: `BacktrackIdentifier` selects
 //!   the one backtrack it names and is the modelled 404 when it names none, each published
 //!   filter selects on the member it names, a filter name the report does not publish is
@@ -20,9 +23,9 @@
 //!   clusters".
 //!
 //! The tables span what those rules generalise over: a report with none, one and several
-//! backtracks, both published filter names with a value that matches and one that does not,
-//! the three refusals the narrowing members have, and a page boundary with and without a
-//! marker.
+//! backtracks, the ways a backtrack's target instant is resolved, both published filter
+//! names with a value that matches and one that does not, the three refusals the narrowing
+//! members have, and a page boundary with and without a marker.
 //!
 //! Every call goes over the wire through `db_instances::emulator`, as a real awsQuery form
 //! POST, and every wait is the one poll loop this test target shares
@@ -43,8 +46,10 @@ macro_rules! params {
 /// The status a DB cluster reports once the clock has settled its create.
 const AVAILABLE: &str = "available";
 
-/// The status a backtrack this service has applied reports.
-const COMPLETED: &str = "completed";
+/// The status a backtrack this service has applied reports, in the spelling Amazon RDS
+/// reports a backtrack's status in — the vocabulary a client waiting for the rewind to
+/// settle compares against (`backtrack_status_vocabulary` pins it).
+const COMPLETED: &str = "COMPLETED";
 
 /// A `BacktrackWindow` that turns backtracking on, well inside the published range.
 const WINDOW: i64 = 3600;
@@ -144,6 +149,107 @@ fn identifier_of(entry: &str) -> String {
     text(entry, "BacktrackIdentifier")
 }
 
+/// An instant in the form the wire gives it, cut to the SECOND it falls in: the fractional
+/// part dropped, which is the resolution a performed backtrack's target is reported at.
+fn to_the_second(instant: &str) -> String {
+    match instant.split_once('.') {
+        Some((seconds, _fraction)) => format!("{seconds}Z"),
+        None => instant.to_string(),
+    }
+}
+
+/// One row of the target-resolution table: how the backtrack names the time it wants, which
+/// is what decides the consistent instant the service resolves and then reports.
+struct TargetCase {
+    case: &'static str,
+    /// The `BacktrackTo` the call carries, or `None` for the row that reads the cluster's
+    /// own `EarliestBacktrackTime` and asks to be rewound to exactly that instant.
+    target: Option<&'static str>,
+    /// Whether the call carries `UseEarliestTimeOnPointInTimeUnavailable`.
+    use_earliest: bool,
+}
+
+/// The ways a backtrack can name its target here, each resolving a different instant: a time
+/// before every point the cluster kept with the member that falls back to the earliest one, a
+/// WHOLE-SECOND time of the same kind, and the cluster's own earliest backtrack time — which
+/// carries the sub-second part of the instant the cluster recorded that point at.
+const TARGETS: [TargetCase; 3] = [
+    TargetCase {
+        case: "a time before every point the cluster kept",
+        target: Some("1970-01-01T00:00:00Z"),
+        use_earliest: true,
+    },
+    TargetCase {
+        case: "another whole-second time before every point",
+        target: Some("2001-09-09T01:46:40Z"),
+        use_earliest: true,
+    },
+    TargetCase {
+        case: "the earliest backtrack time the cluster reports",
+        target: None,
+        use_earliest: false,
+    },
+];
+
+#[tokio::test]
+async fn the_report_states_the_accepted_target_instant_to_the_second() {
+    let router = emulator();
+    let settled = a_backtrackable_cluster(&router, "emu-btr-target").await;
+    let earliest = text(&settled, "EarliestBacktrackTime");
+
+    for row in &TARGETS {
+        let TargetCase {
+            case,
+            target,
+            use_earliest,
+        } = row;
+        let mut settings: Vec<(&str, String)> = vec![
+            ("DBClusterIdentifier", "emu-btr-target".to_string()),
+            (
+                "BacktrackTo",
+                target.map_or_else(|| earliest.clone(), str::to_string),
+            ),
+        ];
+        if *use_earliest {
+            settings.push(("UseEarliestTimeOnPointInTimeUnavailable", "true".to_string()));
+        }
+        let answered = expect_ok(
+            case,
+            call(&router, "BacktrackDBCluster", &settings).await,
+        );
+        let accepted = text(&answered, "BacktrackTo");
+        let wanted = identifier_of(&answered);
+
+        let listed = expect_ok(
+            case,
+            report(
+                &router,
+                "emu-btr-target",
+                &params!["BacktrackIdentifier" => &wanted],
+            )
+            .await,
+        );
+        let found = entries(&listed);
+        assert_eq!(
+            found.len(),
+            1,
+            "case {case:?}: naming a backtrack reports that one alone, got {listed}"
+        );
+        let stated = text(&found[0], "BacktrackTo");
+        assert_eq!(
+            stated,
+            to_the_second(&accepted),
+            "case {case:?}: the report must state the accepted {accepted:?} to the second, got \
+             {stated:?} in {listed}"
+        );
+        assert!(
+            !stated.contains('.'),
+            "case {case:?}: a stated target carries no sub-second part, got {stated:?} in \
+             {listed}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_performed_backtrack_reads_back_through_the_report_of_its_cluster() {
     let router = emulator();
@@ -185,7 +291,6 @@ async fn a_performed_backtrack_reads_back_through_the_report_of_its_cluster() {
         for member in [
             "BacktrackIdentifier",
             "DBClusterIdentifier",
-            "BacktrackTo",
             "BacktrackedFrom",
             "BacktrackRequestCreationTime",
             "Status",
@@ -198,10 +303,21 @@ async fn a_performed_backtrack_reads_back_through_the_report_of_its_cluster() {
                  got {kept:?} in {entry}"
             );
         }
+        // `BacktrackTo` is the one member the record keeps at its own resolution: the report
+        // states the instant the backtrack rewound to as the SECOND it falls in. Its
+        // resolution is pinned by `the_report_states_the_accepted_target_instant_to_the_second`.
+        let target = text(entry, "BacktrackTo");
+        assert_eq!(
+            target,
+            to_the_second(&text(answered, "BacktrackTo")),
+            "case {case:?}: the report must state the accepted BacktrackTo to the second, got \
+             {target:?} in {entry}"
+        );
         assert_eq!(
             text(entry, "Status"),
             COMPLETED,
-            "case {case:?}: a backtrack this service applied reports completed, got {entry}"
+            "case {case:?}: a backtrack this service applied reports the completed status, \
+             got {entry}"
         );
         assert_eq!(
             text(entry, "DBClusterIdentifier"),

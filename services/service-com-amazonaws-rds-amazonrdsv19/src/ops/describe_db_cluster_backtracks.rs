@@ -295,9 +295,11 @@ fn check_filter_names(filters: &[Filter]) -> Result<(), String> {
 /// Whether `backtrack` satisfies `filter`: one of its `Values` equals the member that filter
 /// names.
 ///
-/// The status values the filter publishes are written in lower case, as the `Status` member
-/// reports them, and the comparison disregards case rather than holding a caller to one
-/// spelling — the same way every other report of this front door compares a filter value.
+/// The comparison disregards case rather than holding a caller to one spelling — the same way
+/// every other report of this front door compares a filter value — so the status values the
+/// filter publishes (`applying completed failed pending`) select a backtrack whatever case
+/// the caller writes them in and whatever case the `Status` member reports them in
+/// ([`crate::state::BACKTRACK_STATUS_COMPLETED`]).
 fn matches(filter: &Filter, backtrack: &BacktrackDBClusterOutput) -> bool {
     let member = match filter.name.as_str() {
         "db-cluster-backtrack-id" => backtrack.backtrack_identifier.as_deref(),

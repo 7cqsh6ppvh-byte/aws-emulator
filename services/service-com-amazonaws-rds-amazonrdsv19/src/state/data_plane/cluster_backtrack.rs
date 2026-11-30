@@ -23,6 +23,14 @@
 //!
 //! A cluster with backtracking off keeps none — "to disable backtracking, set this value to
 //! 0" leaves no time it can be rewound to — which the record's own writer enforces.
+//!
+//! A DB cluster is ONE storage behind several doors, so the points do not all arise here: a
+//! statement of the cluster's Data API HTTP endpoint commits to that same storage, and the
+//! handler of such a statement cannot reach this service's store. The service behind that
+//! endpoint therefore keeps the data of each instant it committed at, and a call on the
+//! cluster takes those instants over as points of the cluster
+//! ([`absorb_data_api_points`]) — which is what makes a rewind to a time written through
+//! that door put back the data of THAT time.
 
 use std::sync::Arc;
 
@@ -82,5 +90,84 @@ pub async fn record_committed_state(
     let mut store = state.lock();
     if let Some(record) = store.cluster_by_resource_id_mut(region, resource_id) {
         record.record_backtrack_point_at(at, copy);
+    }
+}
+
+/// Take over the instants the cluster `region`/`resource_id` held the data of that the
+/// service behind its Data API endpoint kept, and keep each as a consistent point of the
+/// cluster.
+///
+/// A statement of that endpoint changes the cluster's one storage, so the instant it
+/// committed at is an instant the cluster can be rewound to — but the handler of that
+/// statement cannot reach this service's store, so the door that wrote it keeps the data of
+/// that instant until a call on the cluster collects it
+/// ([`crate::state::take_data_api_consistent_points`]). This is where those points become
+/// the cluster's own, which is what makes a rewind to a time a Data API statement wrote at
+/// put back the data of THAT time rather than the data of the last instant a session on the
+/// cluster's engine endpoints committed.
+///
+/// `cluster_arn` is how that service holds the cluster (a call addresses it by ARN) and
+/// `default_database` the cluster's own `DatabaseName`, which is the database the rows of a
+/// statement that named none belong to on the cluster
+/// ([`crate::state::data_api_rows::carry_data_api_tables`]).
+///
+/// Each point is turned into a copy of the cluster's data at that instant, which is engine
+/// work: call it with the store UNLOCKED, as the capture above is. A point the engine could
+/// not carry is reported in this service's own tracing and left out, so a rewind puts back a
+/// time whose data this service really holds.
+pub async fn absorb_data_api_points<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    state: &::engine::ServiceState<ComAmazonawsRdsAmazonrdsv19State>,
+    region: &str,
+    resource_id: &str,
+    cluster_arn: &str,
+    default_database: Option<&str>,
+) {
+    let taken = crate::state::take_data_api_consistent_points(engine, cluster_arn).await;
+    if taken.is_empty() {
+        return;
+    }
+    let keeps_points = state
+        .lock()
+        .cluster_by_resource_id(region, resource_id)
+        .is_some_and(DbClusterRecord::backtracking_enabled);
+    if !keeps_points {
+        return;
+    }
+    let default_database = default_database.map(ToString::to_string);
+    for point in taken {
+        let at = crate::state::wire_timestamp_of(point.at);
+        let data = Arc::clone(&point.data);
+        let into = default_database.clone();
+        let carried = ::tokio::task::spawn_blocking(move || {
+            let copy = InstanceDatabase::open().map_err(|error| error.message)?;
+            crate::state::data_api_rows::carry_data_api_tables(&data, into.as_deref(), &copy)?;            Ok::<_, String>(Arc::new(copy))
+        })
+        .await;
+        let copy = match carried {
+            Ok(Ok(copy)) => copy,
+            Ok(Err(reason)) => {
+                ::tracing::info!(
+                    operation = "DbClusterBacktrackPoint",
+                    outcome = "not-recorded",
+                    reason = %reason,
+                    "an instant the Data API kept could not be carried into a consistent point"
+                );
+                continue;
+            }
+            Err(error) => {
+                ::tracing::info!(
+                    operation = "DbClusterBacktrackPoint",
+                    outcome = "not-recorded",
+                    reason = %error,
+                    "an instant the Data API kept could not be carried into a consistent point"
+                );
+                continue;
+            }
+        };
+        let mut store = state.lock();
+        if let Some(record) = store.cluster_by_resource_id_mut(region, resource_id) {
+            record.record_backtrack_point_at(at, copy);
+        }
     }
 }

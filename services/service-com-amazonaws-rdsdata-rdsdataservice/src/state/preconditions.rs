@@ -222,6 +222,13 @@ pub async fn admit<Eng: Send + Sync + 'static>(
         // session. `None` where no secret answered, which leaves what a previous call
         // resolved alone.
         login: credentials.and_then(|credentials| credentials.username),
+        // WHETHER the cluster can be rewound to a time it held the data of, which is what
+        // decides whether the data a statement of this call commits is kept as a consistent
+        // point of the cluster (`super::consistent_points`). `None` where no control plane
+        // answered, which says nothing about the window.
+        backtrack_window: cluster
+            .as_ref()
+            .and_then(|cluster| cluster.backtrack_window),
     })
 }
 
@@ -246,6 +253,11 @@ pub struct Admitted {
     /// the login was admitted against. It is what the engine reports as the session's own
     /// identity (`current_user`), and `None` where no secret answered.
     pub login: Option<String>,
+    /// `BacktrackWindow`: the window the cluster keeps, which is what says whether it can be
+    /// rewound to a time it held the data of — and so whether the data a statement commits
+    /// is kept as a consistent point of the cluster ([`super::consistent_points`]). `None`
+    /// where no control plane answered.
+    pub backtrack_window: Option<i64>,
 }
 
 /// Refuse a `transactionId` that cannot be a transaction id of the resource the call
@@ -379,6 +391,11 @@ struct ClusterFacts {
     /// named by — "Region-unique [and] immutable", so it follows the cluster through a
     /// rename. `None` for a cluster whose record names none.
     resource_id: Option<String>,
+    /// `BacktrackWindow`: "the target backtrack window, in seconds" the cluster keeps, which
+    /// is what says whether it can be rewound to a time it held the data of at all ("to
+    /// disable backtracking, set this value to 0"). `None` for a cluster whose record names
+    /// none, which decides nothing.
+    backtrack_window: Option<i64>,
 }
 
 impl ClusterFacts {
@@ -391,6 +408,7 @@ impl ClusterFacts {
             database_name: None,
             engine: None,
             resource_id: None,
+            backtrack_window: None,
         }
     }
 
@@ -503,6 +521,7 @@ async fn describe_cluster(
         database_name: record.database_name().map(str::to_string),
         engine: record.engine().map(str::to_string),
         resource_id: record.db_cluster_resource_id().map(str::to_string),
+        backtrack_window: record.backtrack_window(),
     })
 }
 
@@ -917,6 +936,7 @@ mod tests {
             database_name: Some("demo".to_string()),
             engine: Some("aurora-postgresql".to_string()),
             resource_id: Some("cluster-DEMO".to_string()),
+            backtrack_window: None,
         };
         // (case, the secret's user, whether it carries a password, the refusal expected)
         let rows: &[(&str, Option<&str>, bool, Option<&str>)] = &[
@@ -1007,6 +1027,7 @@ mod tests {
             database_name: Some("created_with".to_string()),
             engine: Some("aurora-postgresql".to_string()),
             resource_id: Some("cluster-CREATED".to_string()),
+            backtrack_window: None,
         };
         let held: BTreeSet<String> = ["already_held"].into_iter().map(str::to_string).collect();
         // (case, the database the call names, the refusal expected)

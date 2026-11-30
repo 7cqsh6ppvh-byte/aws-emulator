@@ -410,9 +410,12 @@ fn execute(
                 }
                 ran?
             }
-            None => cluster
-                .database_mut(&crate::state::database_key(input.database.as_ref()))?
-                .run_within(&mut budget, &input.sql, &parameters)?,
+            None => cluster.run_committed(
+                &crate::state::database_key(input.database.as_ref()),
+                &mut budget,
+                &input.sql,
+                &parameters,
+            )?,
         },
     };
 

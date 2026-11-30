@@ -329,17 +329,34 @@ pub struct BacktrackRecord {
     pub requested_at: ::aws_smithy_types::DateTime,
     /// `BacktrackedFrom`: the time the cluster was rewound FROM.
     pub backtracked_from: ::aws_smithy_types::DateTime,
-    /// `BacktrackTo`: the consistent time the cluster was rewound TO.
+    /// `BacktrackTo`: the consistent time the cluster was rewound TO, to the second
+    /// ([`backtrack_target_kept`]).
     pub backtrack_to: ::aws_smithy_types::DateTime,
-    /// `Status`: one of the values that member publishes (`applying`, `completed`, `failed`,
-    /// `pending`).
+    /// `Status`: one of the states that member publishes (`applying`, `completed`, `failed`,
+    /// `pending`), in the spelling Amazon RDS reports them in
+    /// ([`BACKTRACK_STATUS_COMPLETED`]).
     pub status: String,
+}
+
+/// A performed backtrack's target instant as the cluster KEEPS it: the second it falls in.
+///
+/// Amazon RDS states a performed backtrack's `BacktrackTo` to the second in the report of the
+/// backtracks a cluster has performed — the resolution that member's own instants are
+/// published in ("Example: 2017-07-08T18:00Z") — while the call that performs the backtrack
+/// answers the consistent instant it resolved, sub-second part and all. So a client that
+/// reads the report after the call sees that instant's second, and the record keeps what the
+/// report states rather than each surface rounding for itself.
+pub fn backtrack_target_kept(at: ::aws_smithy_types::DateTime) -> ::aws_smithy_types::DateTime {
+    ::aws_smithy_types::DateTime::from_secs(at.secs())
 }
 
 impl BacktrackRecord {
     /// This backtrack as the modelled `DBClusterBacktrack`, under the identifier the cluster
     /// it was performed on is reported by — which a rename moves, so the report always names
     /// the cluster as it stands now.
+    ///
+    /// `BacktrackTo` is the instant the record keeps, which is the one the report states
+    /// ([`backtrack_target_kept`]).
     pub fn to_wire(&self, cluster_identifier: &str) -> BacktrackDBClusterOutput {
         BacktrackDBClusterOutput {
             db_cluster_identifier: Some(cluster_identifier.to_string()),

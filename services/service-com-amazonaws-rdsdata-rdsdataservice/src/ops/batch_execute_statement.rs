@@ -386,9 +386,12 @@ fn execute_batch(
                 }
                 ran?
             }
-            None => cluster
-                .database_mut(&crate::state::database_key(input.database.as_ref()))?
-                .run_batch_within(&mut budget, &input.sql, &runs)?,
+            None => cluster.run_batch_committed(
+                &crate::state::database_key(input.database.as_ref()),
+                &mut budget,
+                &input.sql,
+                &runs,
+            )?,
         },
     };
     let update_results = outcomes

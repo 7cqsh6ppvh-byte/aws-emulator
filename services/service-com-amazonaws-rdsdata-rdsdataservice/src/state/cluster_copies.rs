@@ -101,6 +101,27 @@ pub struct ClusterPlacement {
     pub default_database: Option<String>,
 }
 
+impl Cluster {
+    /// A private copy of every database this cluster holds right now, or `None` when it
+    /// holds none at all.
+    ///
+    /// The one capture of a cluster's databases, read by both holders of such a copy: the
+    /// snapshot the control plane that owns the cluster takes of it
+    /// ([`ComAmazonawsRdsdataRdsdataserviceState::capture_cluster_data`]) and the consistent
+    /// points this door keeps of the data it committed
+    /// ([`super::consistent_points`]). A READ: the cluster is left exactly as it was.
+    pub(super) fn capture_data(&self) -> Result<Option<CapturedClusterData>, SqlError> {
+        let mut databases = Vec::new();
+        for (name, database) in &self.databases {
+            databases.push((name.clone(), Mutex::new(copy_of(database)?)));
+        }
+        if databases.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(CapturedClusterData { databases }))
+    }
+}
+
 impl ComAmazonawsRdsdataRdsdataserviceState {
     /// A private copy of every database this service holds for `resource_arn`, or `None`
     /// when it holds none at all.
@@ -117,14 +138,7 @@ impl ComAmazonawsRdsdataRdsdataserviceState {
         let Some(cluster) = self.clusters.get(resource_arn) else {
             return Ok(None);
         };
-        let mut databases = Vec::new();
-        for (name, database) in &cluster.databases {
-            databases.push((name.clone(), Mutex::new(copy_of(database)?)));
-        }
-        if databases.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(CapturedClusterData { databases }))
+        cluster.capture_data()
     }
 
     /// Make the databases `resource_arn` holds be exactly what `captured` carries: each one
