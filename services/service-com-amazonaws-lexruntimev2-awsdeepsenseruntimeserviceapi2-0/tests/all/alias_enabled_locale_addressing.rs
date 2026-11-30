@@ -6,15 +6,16 @@
 //! The rule, one level above the reported case (a `GetSession` that answered the
 //! absent session for every address it could not resolve):
 //!
-//! > Every call addressed by the four session `@httpLabel` values resolves the
-//! > address the first three name — the `botId`/`botAliasId` pair against the
-//! > aliases of that bot, then the addressed locale against that alias: a locale
-//! > the alias holds a setting for that disables it, and a locale the version
-//! > behind the alias holds no built model for, are HTTP 404
-//! > `ResourceNotFoundException` with the BotId/BotLocale sentence, while a pair
-//! > that is no alias of that bot is the sentence naming the two ids — each
-//! > answered before the session store is touched, so the sentence that states an
-//! > absent session is reachable only at an address that resolves whole.
+//! > Every call that needs the bot's runtime MODEL — `PutSession`, `RecognizeText`
+//! > and `RecognizeUtterance` — resolves the address the first three labels name:
+//! > the `botId`/`botAliasId` pair against the aliases of that bot, then the
+//! > addressed locale against that alias. A locale the alias holds a setting for
+//! > that disables it, and a locale the version behind the alias holds no built
+//! > model for, are HTTP 404 `ResourceNotFoundException` with the BotId/BotLocale
+//! > sentence, while a pair that is no alias of that bot is the sentence naming the
+//! > two ids. `GetSession` and `DeleteSession` resolve the SESSION their four
+//! > labels key instead, so at EVERY one of those addresses they answer the
+//! > absent-session sentence and touch nothing.
 //!
 //! The alias half of the address is the model's own:
 //! `smithy_query(query="shape",shape="BotAliasLocaleSettings")` (Lex Models V2)
@@ -33,7 +34,8 @@
 //!   addressed and not the presence of settings;
 //! * the locale addressed, over two the bot built, so neither answer can come
 //!   from a locale id the runtime singles out;
-//! * every operation the four labels address, since they share one resolution;
+//! * every operation the four labels address, since what each resolves — the
+//!   address, or the session the four labels key — is what it answers;
 //! * and, against the same alias, the whole round trip through the locale it
 //!   enables: seeded, reported, removed and then reported absent.
 
@@ -190,10 +192,11 @@ fn session_path(bot_id: &str, alias_id: &str, locale_id: &str, session_id: &str)
 }
 
 /// RULE: the alias's own setting for the addressed locale decides whether the
-/// address resolves at all, for every call the four labels address — a disabling
-/// setting is the BotId/BotLocale sentence before the store is touched, while an
-/// enabling setting, a settings map that does not name the locale, and an alias
-/// with no settings all resolve, leaving the SESSION as what is answered.
+/// address resolves at all for the three calls that need the bot's model — a
+/// disabling setting is the BotId/BotLocale sentence, while an enabling setting, a
+/// settings map that does not name the locale, and an alias with no settings all
+/// resolve — and the read and the delete answer the SESSION their labels key
+/// whichever of the two it is.
 #[tokio::test]
 async fn the_aliass_setting_for_the_addressed_locale_decides_whether_the_address_resolves() {
     let emulator = Emulator::new();
@@ -269,6 +272,24 @@ async fn the_aliass_setting_for_the_addressed_locale_decides_whether_the_address
             let case = format!("{case:?} in {locale_id} on {}", call.name());
 
             match resolution {
+                // The read and the delete key the session by the four labels, so an
+                // address the alias leaves unavailable holds no session for them
+                // either: the absent-session sentence, whatever the alias says.
+                Resolution::LocaleNotServable if call.answers_from_a_stored_session() => {
+                    assert_eq!(
+                        reply.status,
+                        404,
+                        "case {case}: expected HTTP 404, got {} {:?}",
+                        reply.status,
+                        String::from_utf8_lossy(&reply.body)
+                    );
+                    let message = reply.error_message();
+                    let expected = session_absent(&session_id);
+                    assert_eq!(
+                        message, expected,
+                        "case {case}: expected {expected:?}, got {message:?}"
+                    );
+                }
                 Resolution::LocaleNotServable => {
                     assert_eq!(
                         reply.status,
@@ -339,10 +360,11 @@ async fn the_aliass_setting_for_the_addressed_locale_decides_whether_the_address
 
 /// RULE's other side: the locale an alias ENABLES withholds nothing — a session
 /// seeded through it is reported, removed and then reported absent — while the
-/// locale the same alias disables answers the address's own sentence for the very
-/// same session id, which is what tells the two conditions apart.
+/// locale the same alias disables is refused as the address by the calls that need
+/// the bot's model, and answers the absent session to the read and the delete, for
+/// the very same session id.
 #[tokio::test]
-async fn an_enabled_locale_round_trips_while_the_disabled_one_is_refused_as_the_address() {
+async fn an_enabled_locale_round_trips_while_the_disabled_one_serves_no_session() {
     let emulator = Emulator::new();
     let bot = emulator.built_bot("AliasRoundTripBot", &LOCALES).await;
     let alias = alias_with_settings(
@@ -398,8 +420,8 @@ async fn an_enabled_locale_round_trips_while_the_disabled_one_is_refused_as_the_
     );
 
     // The SAME session id, through the SAME alias, in the locale it disables: the
-    // address is what is refused, so neither the stored session nor an absent one
-    // is reported.
+    // read and the delete answer the session their labels key — nothing is stored
+    // under those four — and neither reports the session the enabled locale holds.
     for (operation, method) in [("GetSession", "GET"), ("DeleteSession", "DELETE")] {
         let refused = emulator.send(method, &disabled, None).await;
         let case = format!("the disabled locale on {operation}");
@@ -411,11 +433,32 @@ async fn an_enabled_locale_round_trips_while_the_disabled_one_is_refused_as_the_
             String::from_utf8_lossy(&refused.body)
         );
         let message = refused.error_message();
+        let expected = session_absent(session_id);
         assert_eq!(
-            message, LOCALE_NOT_VALID,
-            "case {case}: expected {LOCALE_NOT_VALID:?}, got {message:?}"
+            message, expected,
+            "case {case}: expected {expected:?}, got {message:?}"
         );
     }
+
+    // And a call that needs the bot's model IS refused as the address there, which
+    // is what tells the two conditions apart.
+    let seeded_disabled = emulator
+        .send(
+            "POST",
+            &disabled,
+            Some(json!({"sessionState": {"dialogAction": {"type": "Delegate"}}})),
+        )
+        .await;
+    assert_eq!(
+        (
+            seeded_disabled.status,
+            seeded_disabled.error_message().as_str()
+        ),
+        (404, LOCALE_NOT_VALID),
+        "case the disabled locale on PutSession: expected the address refused, got {} {:?}",
+        seeded_disabled.status,
+        String::from_utf8_lossy(&seeded_disabled.body)
+    );
 
     let removed = emulator.send("DELETE", &enabled, None).await;
     assert_eq!(
@@ -435,8 +478,8 @@ async fn an_enabled_locale_round_trips_while_the_disabled_one_is_refused_as_the_
     );
 }
 
-/// One of the three conditions resolving a session address can hit, and the
-/// sentence Amazon Lex V2 states it in.
+/// One of the conditions resolving a session address can hit, and the sentence
+/// the calls that need the bot's model state it in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Condition {
     /// The `botId`/`botAliasId` pair is no alias of that bot.
@@ -444,40 +487,37 @@ enum Condition {
     /// The pair resolves, but the locale is not one the runtime can serve: the
     /// bot holds no such locale, or the addressed alias disables it.
     LocaleNotValid,
-    /// The whole address resolves, and the session it names is not stored.
-    AbsentSession,
+    /// The whole address resolves, so a call that needs the model is served.
+    Resolves,
 }
 
 impl Condition {
-    /// Every condition, so a row's answer can be held against the ones it is
-    /// not.
-    const ALL: [Self; 3] = [Self::UnknownAlias, Self::LocaleNotValid, Self::AbsentSession];
-
     fn label(self) -> &'static str {
         match self {
             Self::UnknownAlias => "a pair that is no alias of that bot",
             Self::LocaleNotValid => "a locale the runtime cannot serve",
-            Self::AbsentSession => "a session nothing stored",
+            Self::Resolves => "an address that resolves whole",
         }
     }
 
-    /// The whole sentence this condition owes, for the address and session id a
-    /// request carried.
-    fn sentence(self, bot_id: &str, bot_alias_id: &str, session_id: &str) -> String {
+    /// The sentence a call that needs the bot's model states this condition in,
+    /// and `None` where that call is served instead.
+    fn sentence(self, bot_id: &str, bot_alias_id: &str) -> Option<String> {
         match self {
-            Self::UnknownAlias => alias_not_valid(bot_id, bot_alias_id),
-            Self::LocaleNotValid => LOCALE_NOT_VALID.to_string(),
-            Self::AbsentSession => session_absent(session_id),
+            Self::UnknownAlias => Some(alias_not_valid(bot_id, bot_alias_id)),
+            Self::LocaleNotValid => Some(LOCALE_NOT_VALID.to_string()),
+            Self::Resolves => None,
         }
     }
 }
 
-/// RULE's consequence for a caller: the three conditions a session address can
-/// hit are three DIFFERENT sentences, so a read can be told apart from "no such
-/// bot or alias" and from "no such locale" — which is what an address resolved
-/// before the store buys.
+/// RULE's consequence for a caller: a session READ answers ONE sentence — the
+/// session its four labels key — whichever condition the address would have hit,
+/// while a call that needs the bot's model states each address condition in its
+/// own words. So a client probing whether a conversation exists reads "no such
+/// session" and learns a misconfigured address from the calls that need the model.
 #[tokio::test]
-async fn the_conditions_a_session_read_can_hit_are_each_a_sentence_of_its_own() {
+async fn a_session_read_answers_the_session_while_the_model_calls_name_the_address() {
     let emulator = Emulator::new();
     let bot = emulator.built_bot("DistinctRefusalBot", &LOCALES).await;
     let alias = alias_with_settings(
@@ -526,13 +566,14 @@ async fn the_conditions_a_session_read_can_hit_are_each_a_sentence_of_its_own() 
             bot.bot_id.clone(),
             TEST_ALIAS.to_string(),
             LOCALES[0],
-            Condition::AbsentSession,
+            Condition::Resolves,
         ),
     ];
 
     for (case, bot_id, alias_id, locale_id, condition) in rows.iter() {
-        let expected = &condition.sentence(bot_id, alias_id, session_id);
         let path = session_path(bot_id, alias_id, locale_id, session_id);
+        // The read and the delete: the session their labels key, every row.
+        let absent = session_absent(session_id);
         for (operation, method) in [("GetSession", "GET"), ("DeleteSession", "DELETE")] {
             let reply = emulator.send(method, &path, None).await;
             let case = format!("{case:?} on {operation}");
@@ -550,26 +591,46 @@ async fn the_conditions_a_session_read_can_hit_are_each_a_sentence_of_its_own() 
             );
             let message = reply.error_message();
             assert_eq!(
-                message, *expected,
-                "case {case}: expected {expected:?}, got {message:?}"
+                message, absent,
+                "case {case}: expected {absent:?}, got {message:?}"
             );
         }
-        // And the sentence the row earned is NOT what either other condition
-        // would have said about this very request: that is what a caller reads
-        // the three apart by.
-        for other in Condition::ALL {
-            if other == *condition {
-                continue;
+
+        // The call that needs the bot's model: the address condition in its own
+        // words, which is neither the other condition's nor the session's.
+        let seeded = emulator
+            .send(
+                "POST",
+                &path,
+                Some(json!({"sessionState": {"dialogAction": {"type": "Delegate"}}})),
+            )
+            .await;
+        let case = format!("{case:?} on PutSession");
+        match condition.sentence(bot_id, alias_id) {
+            Some(expected) => {
+                assert_eq!(
+                    (seeded.status, seeded.error_message()),
+                    (404, expected.clone()),
+                    "case {case}: expected {} stated as {expected:?}, got {} {:?}",
+                    condition.label(),
+                    seeded.status,
+                    String::from_utf8_lossy(&seeded.body)
+                );
+                assert_ne!(
+                    expected, absent,
+                    "case {case}: the address sentence must differ from the session's, got \
+                     {expected:?} for both"
+                );
             }
-            let other_sentence = other.sentence(bot_id, alias_id, session_id);
-            assert_ne!(
-                *expected,
-                other_sentence,
-                "case {case:?}: the sentence for {} must differ from the one for {}, got \
-                 {expected:?} for both",
-                condition.label(),
-                other.label()
-            );
+            None => {
+                assert_eq!(
+                    seeded.status,
+                    200,
+                    "case {case}: a resolving address is served, got {} {:?}",
+                    seeded.status,
+                    String::from_utf8_lossy(&seeded.body)
+                );
+            }
         }
     }
 }

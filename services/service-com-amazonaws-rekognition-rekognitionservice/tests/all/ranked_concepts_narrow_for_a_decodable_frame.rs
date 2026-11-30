@@ -16,11 +16,11 @@
 //! answer, never add one and never re-score one.
 //!
 //! Every frame below is DRAWN by the test, and the table spans what the rule generalises over:
-//! the composition drawn (one flat colour, a fine repeat, a frame one boundary divides), the
-//! colour drawn (chromatic, achromatic, a hue two families share), the size of the frame, the
-//! encoded format, and whether the bytes were submitted inline or read from an S3 object. A
-//! closing sweep draws flat frames from a stated seed, so a failing case is redrawn from the seed
-//! its assertion names.
+//! the composition drawn (a surface graded within one colour family, a fine repeat, a graded
+//! surface one boundary divides), the colour drawn (chromatic, achromatic), the size of the frame,
+//! the encoded format, and whether the bytes were submitted inline or read from an S3 object. A
+//! closing sweep draws graded frames from a stated seed, so a failing case is redrawn from the
+//! seed its assertion names.
 
 use image::{ImageFormat, Rgb, RgbImage};
 use serde_json::{json, Value};
@@ -28,7 +28,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::face_collections::{bytes_image, call, harness, Reply};
 use crate::face_detection::{harness_with_object_store, s3, BUCKET};
-use crate::measured_labels_cover_every_frame::{encoded, flat, striped, Draw};
+use crate::measured_labels_cover_every_frame::{encoded, striped, Draw};
 
 /// `MinConfidence` is `Percent`, `range 0..100`, and `MaxLabels` is `UInteger`, `range 0..` with a
 /// published ceiling of "1000 labels"
@@ -207,10 +207,32 @@ struct Frame {
     bytes: Vec<u8>,
 }
 
-/// A frame drawn in one colour but for its leftmost column, which one boundary divides from the
-/// rest: a composition in between a flat frame and a divided one.
-fn flat_but_for_a_column(width: u32, height: u32, column: [u8; 3], rest: [u8; 3]) -> RgbImage {
-    RgbImage::from_fn(width, height, |x, _| Rgb(if x == 0 { column } else { rest }))
+/// A frame graded across its width WITHIN one colour family: every step in it is the gentle
+/// detail of one surface rather than a boundary, and the one family its tones belong to covers
+/// every pixel of it — two readings established to different degrees.
+///
+/// The tones stay between the lightness bounds the achromatic and chromatic families are told
+/// apart by, so the whole ramp falls in one family.
+fn narrowly_graded(width: u32, height: u32, from: [u8; 3], to: [u8; 3]) -> RgbImage {
+    RgbImage::from_fn(width, height, |x, _| {
+        let across = f64::from(x) / f64::from(width.max(1));
+        Rgb([0, 1, 2].map(|channel| {
+            let (start, end) = (f64::from(from[channel]), f64::from(to[channel]));
+            (start + (end - start) * across) as u8
+        }))
+    })
+}
+
+/// The same graded surface with one block painted over it in a contrasting tone: the grade's own
+/// detail, plus the boundaries the block's edges are.
+fn graded_with_a_block(width: u32, height: u32, from: [u8; 3], to: [u8; 3]) -> RgbImage {
+    let mut frame = narrowly_graded(width, height, from, to);
+    for y in (height / 3)..(height / 3 + height / 6).min(height) {
+        for x in (width / 3)..(width / 3 + width / 6).min(width) {
+            frame.put_pixel(x, y, Rgb([250, 250, 250]));
+        }
+    }
+    frame
 }
 
 /// The rows, one per thing the rule generalises over: the composition drawn, the colour drawn,
@@ -218,24 +240,28 @@ fn flat_but_for_a_column(width: u32, height: u32, column: [u8; 3], rest: [u8; 3]
 fn frames() -> Vec<Frame> {
     vec![
         Frame {
-            case: "a frame drawn flat in one chromatic colour, as a decodable JPEG",
-            key: "flat-chromatic.jpg",
-            bytes: encoded(&flat(64, 64, [200, 30, 30]), ImageFormat::Jpeg),
+            case: "a frame graded within one achromatic family, as a decodable JPEG",
+            key: "graded-achromatic.jpg",
+            bytes: encoded(
+                &narrowly_graded(64, 64, [90, 90, 90], [160, 160, 160]),
+                ImageFormat::Jpeg,
+            ),
         },
         Frame {
             case: "the same frame in the other format the service reads",
-            key: "flat-chromatic.png",
-            bytes: encoded(&flat(64, 64, [200, 30, 30]), ImageFormat::Png),
+            key: "graded-achromatic.png",
+            bytes: encoded(
+                &narrowly_graded(64, 64, [90, 90, 90], [160, 160, 160]),
+                ImageFormat::Png,
+            ),
         },
         Frame {
-            case: "a larger frame drawn flat in an achromatic colour",
-            key: "flat-achromatic.png",
-            bytes: encoded(&flat(96, 96, [255, 255, 255]), ImageFormat::Png),
-        },
-        Frame {
-            case: "a smaller frame drawn flat in a colour two families share a hue with",
-            key: "flat-shared-hue.png",
-            bytes: encoded(&flat(32, 48, [120, 70, 20]), ImageFormat::Png),
+            case: "a larger frame graded within one chromatic family",
+            key: "graded-chromatic.png",
+            bytes: encoded(
+                &narrowly_graded(120, 96, [150, 40, 40], [205, 70, 70]),
+                ImageFormat::Png,
+            ),
         },
         Frame {
             case: "a finely repeated frame of two tones of one colour family",
@@ -243,10 +269,10 @@ fn frames() -> Vec<Frame> {
             bytes: encoded(&striped(120, 120, 2, 110, 150), ImageFormat::Png),
         },
         Frame {
-            case: "a frame one boundary divides, drawn in one colour otherwise",
-            key: "nearly-flat.png",
+            case: "a graded surface one block's edges divide",
+            key: "graded-block.png",
             bytes: encoded(
-                &flat_but_for_a_column(400, 50, [20, 20, 20], [40, 180, 60]),
+                &graded_with_a_block(120, 96, [90, 90, 90], [160, 160, 160]),
                 ImageFormat::Png,
             ),
         },
@@ -309,24 +335,32 @@ async fn a_decodable_frame_is_answered_with_a_ranked_answer_both_sources_narrow_
     );
 }
 
-/// The same relations, swept over GENERATED flat frames: whatever colour and size a frame drawn
-/// in one colour comes out at, its readings establish more than one concept of it, at confidences
-/// that differ, and the cap and the floor narrow that ranked answer. The seed of a failing case is
-/// named by its assertion, so the frame that failed is drawn again from it.
+/// The same relations, swept over GENERATED graded frames: whatever tone and size a frame graded
+/// within one colour family comes out at, its readings establish more than one concept of it, at
+/// confidences that differ, and the cap and the floor narrow that ranked answer. The seed of a
+/// failing case is named by its assertion, so the frame that failed is drawn again from it.
 #[tokio::test]
-async fn a_swept_flat_frame_is_answered_with_a_ranked_answer_the_narrowing_works_on() {
+async fn a_swept_graded_frame_is_answered_with_a_ranked_answer_the_narrowing_works_on() {
     let router = harness();
     for case in 0..8_u64 {
         let seed = 0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(case + 1);
         let mut draw = Draw::from(seed);
-        let colour = [draw.next_byte(), draw.next_byte(), draw.next_byte()];
-        // Wide enough that a step can be measured over most of the frame, which is what the
-        // unbroken surface is established over.
+        // A tone and a span that keep the whole ramp inside the one achromatic family, so the
+        // colour reading covers all of the frame while its surface carries detail everywhere:
+        // the span is wide enough that every column of the frame is a tone of its own, which is
+        // what a step is measured between.
+        let base = 60 + draw.next_byte() % 11;
+        let span = 110_u8;
+        let (from, to) = ([base, base, base], [base + span, base + span, base + span]);
+        // Narrow enough that the ramp changes tone at every column, and wide enough that a step
+        // can be measured over most of the frame, which is what the textured surface is
+        // established over.
         let width = 24 + u32::from(draw.next_byte() % 73);
         let height = 24 + u32::from(draw.next_byte() % 41);
-        let drawn =
-            format!("a frame of {width}x{height} drawn flat in {colour:?} from seed {seed}");
-        let bytes = encoded(&flat(width, height, colour), ImageFormat::Jpeg);
+        let drawn = format!(
+            "a frame of {width}x{height} graded from {from:?} to {to:?} from seed {seed}"
+        );
+        let bytes = encoded(&narrowly_graded(width, height, from, to), ImageFormat::Png);
         assert_narrowing_relations(&router, &drawn, &bytes_image(&bytes)).await;
     }
 }

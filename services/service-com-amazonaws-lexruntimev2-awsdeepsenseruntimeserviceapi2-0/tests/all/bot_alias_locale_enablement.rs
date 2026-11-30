@@ -7,17 +7,20 @@
 //! the session map without resolving the bot, the alias and the locale it is
 //! addressed to):
 //!
-//! > Every call addressed by the four session `@httpLabel` values resolves its
-//! > address before it touches the session store, and the alias is what the
-//! > runtime is addressed by: "the version of the bot that this alias points to"
+//! > Every call that needs the bot's runtime MODEL — `PutSession`,
+//! > `RecognizeText` and `RecognizeUtterance` — resolves its address before it
+//! > touches the session store, and the alias is what the runtime is addressed by:
+//! > "the version of the bot that this alias points to"
 //! > (`smithy_query(query="shape",shape="BotAlias")` on the Lex Models V2 model)
 //! > is the version the locale is then looked for in, so a locale that version
 //! > does not hold — however well another version of the same bot holds it — and
 //! > a locale that version holds but the alias disables ("determines whether the
 //! > locale is enabled for the bot. If the value is `false`, the locale isn't
 //! > available for use", `BotAliasLocaleSettings$enabled`) are both HTTP 404
-//! > `ResourceNotFoundException` with the BotId/BotLocale sentence. Only an
-//! > address that resolves whole is answered as the session it names.
+//! > `ResourceNotFoundException` with the BotId/BotLocale sentence. `GetSession`
+//! > and `DeleteSession` resolve the SESSION their four labels key, so such an
+//! > address holds no session for them either and both answer the absent session.
+//! > An address that resolves whole is answered as the session it names.
 //!
 //! The rows span what the rule generalises over: a locale the alias's version
 //! holds and one only the working copy holds; the same locale addressed through
@@ -340,6 +343,24 @@ async fn a_session_address_resolves_its_locale_in_the_version_its_alias_points_a
             let reply = call.send(&emulator, &path).await;
             let case = format!("{case:?} in {locale_id} on {}", call.name());
             match resolution {
+                // The read and the delete key the session by the four labels, so an
+                // address whose version or alias cannot serve the locale holds no
+                // session for them either: the absent-session sentence.
+                Resolution::LocaleNotServable if call.answers_from_a_stored_session() => {
+                    assert_eq!(
+                        reply.status,
+                        404,
+                        "case {case}: expected HTTP 404, got {} {:?}",
+                        reply.status,
+                        String::from_utf8_lossy(&reply.body)
+                    );
+                    let expected = session_absent(&session_id);
+                    let message = reply.error_message();
+                    assert_eq!(
+                        message, expected,
+                        "case {case}: expected {expected:?}, got {message:?}"
+                    );
+                }
                 Resolution::LocaleNotServable => {
                     assert_eq!(
                         reply.status,
@@ -353,9 +374,8 @@ async fn a_session_address_resolves_its_locale_in_the_version_its_alias_points_a
                         "case {case}: expected ResourceNotFoundException, got {:?}",
                         reply.error_type()
                     );
-                    // The ADDRESS is what was refused, so the sentence is the
-                    // locale's own — never the absent-session one, which states
-                    // a condition this request never reached.
+                    // A call that needs the bot's model is refused AS the address,
+                    // so the sentence is the locale's own.
                     let message = reply.error_message();
                     assert_eq!(
                         message, LOCALE_NOT_VALID,

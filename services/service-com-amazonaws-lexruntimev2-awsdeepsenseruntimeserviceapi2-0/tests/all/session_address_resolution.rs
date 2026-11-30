@@ -4,14 +4,16 @@
 //! end over HTTP.
 //!
 //! The rule under test: a session call names a bot, an alias of that bot, a
-//! locale of the version the alias points at and a session id, and EVERY one of
-//! the five resolves that address against the control plane before it touches the
-//! session store — an alias id that is no alias of that bot, or a locale that
-//! version cannot serve, is the modelled 404 in Amazon Lex V2's own words for the
-//! condition it hit, whether the call interprets an utterance, seeds a dialog
-//! state, reports the session or removes it. Only once the address resolves is
-//! the session itself the subject: one nothing stored there is reported as the
-//! session that is not there.
+//! locale of the version the alias points at and a session id, and the three
+//! calls that need the bot's runtime MODEL — the two that interpret an utterance
+//! and the one that seeds a dialog state — resolve that address against the
+//! control plane before they touch the session store: an alias id that is no
+//! alias of that bot, or a locale that version cannot serve, is the modelled 404
+//! in Amazon Lex V2's own words for the condition it hit. The two that only
+//! report or remove the stored session resolve the SESSION instead, whose key is
+//! the four labels themselves, so at every one of those addresses they answer the
+//! session that is not there. Where the address resolves, the session is the
+//! subject of all five.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -125,11 +127,11 @@ fn session_calls() -> [Call; 5] {
 }
 
 /// RULE: an address that resolves to no alias of the bot, or to a locale the
-/// alias's version cannot serve, is refused as the ADDRESS by every call the four
-/// labels address — the read and the delete included, since a conversation the
-/// runtime cannot serve has no session to report or remove.
+/// alias's version cannot serve, is refused as the ADDRESS by the three calls that
+/// need the bot's runtime model, and answered as the absent SESSION by the read
+/// and the delete, whose key is the four labels themselves.
 #[tokio::test]
-async fn every_session_call_refuses_an_address_that_resolves_to_nothing() {
+async fn a_session_call_answers_an_unresolvable_address_by_what_it_resolves() {
     let emulator = Emulator::new();
     let bot = emulator.built_bot("AddressResolutionBot", &[LOCALE]).await;
     let other = emulator
@@ -226,21 +228,22 @@ async fn every_session_call_refuses_an_address_that_resolves_to_nothing() {
                 "case {case}: expected ResourceNotFoundException, got {:?}",
                 reply.error_type()
             );
-            // Every one of the five resolves the address, so each carries the
-            // sentence for the condition the ADDRESS hit — never the
-            // absent-session sentence, which states a condition this request
-            // never reached.
-            let expected = expected.as_str();
+            // The three calls that need the bot's model carry the sentence for the
+            // condition the ADDRESS hit; the read and the delete carry the one for
+            // the session their four labels key, which no address can resolve away.
+            let expected = if call.answers_from_a_stored_session() {
+                session_absent(&session_id)
+            } else {
+                expected.clone()
+            };
             let message = reply.error_message();
             assert_eq!(
                 message, expected,
                 "case {case}: expected {expected:?}, got {message:?}"
             );
 
-            // The refusal had no effect: the same session id on the bot's own
-            // resolving address is still absent — and there the absent-session
-            // sentence is what answers, which is what tells the two refusals
-            // apart.
+            // The call had no effect: the same session id on the bot's own
+            // resolving address is still absent.
             let read = emulator
                 .send("GET", &bot.session_path(&session_id), None)
                 .await;

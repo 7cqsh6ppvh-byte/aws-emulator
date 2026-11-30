@@ -37,9 +37,9 @@
 //!
 //! * the person-description chain a face located by [`super::face_detection`]'s geometric
 //!   detector is reported through, and
-//! * the concepts that describe the COMPOSITION of a frame — whether it is one unbroken
-//!   surface, whether its content repeats across it, whether one colour family covers it —
-//!   which the frame's own gradient and colour statistics establish
+//! * the concepts that describe the COMPOSITION of a frame — whether its surface carries the
+//!   detail of a texture, whether its content repeats across it, whether one colour family
+//!   covers it — which the frame's own gradient and colour statistics establish
 //!   ([`super::label_detection`]).
 //!
 //! The composition concepts are entities of the published taxonomy in their own right and are
@@ -72,7 +72,8 @@ pub const PERSON: &str = "Person";
 pub const COLORS_AND_COMPOSITION_CATEGORY: &str = "Colors and Visual Composition";
 
 /// The composition concepts this service can measure, each the top of its own branch of that
-/// category: a frame carrying no boundary is one unbroken surface, a frame whose parts carry
+/// category: a frame whose surface carries detail gentler than a boundary is textured, a frame
+/// whose parts carry
 /// the same content over again is a repeat, and a frame one colour family covers is drawn in
 /// that one colour.
 pub const TEXTURE: &str = "Texture";

@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::harness::{bot_alias_not_valid, Emulator, LOCALE_NOT_VALID};
+use crate::harness::{bot_alias_not_valid, session_absent, Emulator, LOCALE_NOT_VALID};
 
 /// An IAM role ARN satisfying the modelled `RoleArn` shape
 /// (len 32..2048, pattern `^arn:aws:iam::[0-9]{12}:role/.*$`).
@@ -962,20 +962,20 @@ async fn a_turn_addressed_to_a_locale_with_no_built_model_is_refused() {
             refused.json()
         );
 
-        // The read resolves the same address, and this one names no model the
-        // runtime can serve, so it is refused exactly as the turn was — the
-        // absent session is a condition no caller reached here.
+        // The read resolves the SESSION the four labels key rather than the bot's
+        // model, so a refused turn is observable there straight away: nothing was
+        // stored under those labels, which is the absent session.
         let read = emulator.send("GET", path, None).await;
         assert_eq!(
             read.status, 404,
-            "case {case:?}: the read of an address with no model is refused too, got {} {:?}",
+            "case {case:?}: the read of an address that holds no session is 404, got {} {:?}",
             read.status,
             String::from_utf8_lossy(&read.body)
         );
         assert_eq!(
             at(&read.json(), "/message").as_deref(),
-            Some(expected_message.as_str()),
-            "case {case:?}: expected the read refused with {expected_message:?}, got {:?}",
+            Some(session_absent("unbuilt").as_str()),
+            "case {case:?}: expected the read to report the absent session, got {:?}",
             read.json()
         );
     }

@@ -6,16 +6,16 @@
 //! as the last `PutSession` or `RecognizeText` left it. A read: it never changes
 //! what a later caller sees.
 //!
-//! The ADDRESS comes first: "if the bot, alias, or session identifier doesn't
-//! exist", and "if the locale doesn't exist or is not enabled for the alias", are
-//! failure conditions of this operation, so the bot/alias pair and the locale
-//! behind them are resolved against the control plane
-//! ([`crate::state::bot_model::servable_address`]) before the session store is
-//! read, and an address this runtime cannot serve is refused AS the address in
-//! Amazon Lex V2's own words for the condition hit. Only once the address
-//! resolves is the session itself the subject: one that is not stored there is
-//! the sentence Amazon Lex V2 states an absent session in
-//! ([`crate::state::session_not_found_message`]).
+//! The SESSION is what this operation resolves, and the only thing it resolves:
+//! Amazon Lex V2 keys a conversation by the four labels and reports the lookup
+//! miss without first proving the bot address exists, so a `botId`/`botAliasId`
+//! pair that names no alias of that bot and a locale with no built model are
+//! answered exactly like a session id nothing was stored under — the sentence
+//! Amazon Lex V2 states an absent session in
+//! ([`crate::state::session_not_found_message`]). Refusing the ADDRESS belongs to
+//! the calls that need the bot's runtime MODEL to interpret an utterance or seed
+//! a dialog state (`RecognizeText`, `RecognizeUtterance`, `PutSession`); a read
+//! of the session store needs no model behind the address it is keyed by.
 //!
 //! ## Shape of an operation
 //!
@@ -96,32 +96,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::bot_model::{servable_address, AddressRefused, LocaleUnavailable};
 use crate::state::SessionKey;
 use std::time::SystemTime;
-
-/// The bot alias and locale this session is addressed to hold nothing this
-/// runtime can serve, so there is no conversation at that address to report —
-/// the same two refusals every sibling addressed by the same four labels gives,
-/// worded as Amazon Lex V2 words each: an alias id that is not an alias of that
-/// bot resolves to nothing, while a locale that was never built (or that the
-/// control plane has since dropped) has no runtime model.
-fn locale_unavailable(
-    error: LocaleUnavailable,
-    bot_id: &str,
-    bot_alias_id: &str,
-) -> GetSessionError {
-    match error.refusal(bot_id, bot_alias_id) {
-        AddressRefused::NotFound(message) => {
-            GetSessionErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message })
-                .into()
-        }
-        AddressRefused::Internal(message) => {
-            GetSessionErrorModeled::InternalServerException(InternalServerException { message })
-                .into()
-        }
-    }
-}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -205,18 +181,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = SystemTime::now();
 
-        // A session is a conversation with ONE bot alias in one locale, so the
-        // address is resolved before the store is read: a bot, alias or locale
-        // that does not exist is this operation's own failure condition, and a
-        // read addressed that way reports no conversation.
-        servable_address(
-            &*self.engine,
-            &input.bot_id,
-            &input.bot_alias_id,
-            &input.locale_id,
-        )
-        .map_err(|error| locale_unavailable(error, &input.bot_id, &input.bot_alias_id))?;
-
         let key = SessionKey::new(
             &input.bot_id,
             &input.bot_alias_id,
@@ -225,9 +189,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         // A read: the store is only looked up (and swept of the sessions the
-        // clock has already expired). The address resolves here, so what is left
-        // to resolve is the session: an unknown or idle one is the modelled 404,
-        // never an empty 200 — a caller has to be able to tell "no such
+        // clock has already expired). The four labels ARE the key, so what this
+        // operation resolves is the session alone: an unknown or idle one — and
+        // one addressed through a bot, alias or locale that resolves to nothing,
+        // which can hold no conversation either — is the modelled 404 naming the
+        // session, never an empty 200: a caller has to be able to tell "no such
         // conversation" from "a conversation with nothing in it".
         let mut store = state.lock();
         let session = store.session(&key, now).ok_or_else(|| {

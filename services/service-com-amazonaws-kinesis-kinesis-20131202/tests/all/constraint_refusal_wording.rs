@@ -548,17 +548,19 @@ async fn a_request_breaking_two_constraints_states_both_clauses() {
     }
 }
 
-/// A clause about a COLLECTION the request carried NO element in QUOTES that collection: a
-/// collection with no element in it is determined by its kind alone, so the value half states
-/// the empty rendering of that kind — `[]` for a list, `{}` for a map.
+/// A clause about a COLLECTION the request carried no element in QUOTES that collection — the
+/// empty rendering `[]` for a list, `{}` for a map — because which half a clause states follows
+/// the MEMBER, and the only members of this service whose clause withholds a value are the
+/// channel's name, the channel's ARN and a channel listing's stream filter, whatever the
+/// constraint class or the kind of shape.
 ///
 /// The rows differ along what the rule generalises over: whether the collection is a list or a
 /// map, what its elements are (structures, strings, enumerated values), which member carries
-/// it, which operation carried it, and where the member sits in the request. The contrast at
-/// the end is a collection WITH elements breaking the same `@length` class, which is quoted
-/// from the elements it holds.
+/// it, which operation carried it, where the member sits in the request, and whether that
+/// member is one of the withheld ones. The contrast at the end is a collection WITH elements
+/// breaking the same `@length` class, which is quoted from the elements it holds.
 #[tokio::test]
-async fn an_empty_collection_is_quoted_as_the_empty_collection_it_is() {
+async fn an_empty_collection_is_quoted_unless_its_member_withholds_its_value() {
     let emulator = Emulator::new();
     let resource = stream_arn(REGION, "empty-collection");
 
@@ -568,80 +570,80 @@ async fn an_empty_collection_is_quoted_as_the_empty_collection_it_is() {
     // MetricsNameList and TagMap).
     const MINIMUM: &str = "Member must have length greater than or equal to 1";
 
-    // (case, operation, body, the member path the clause names, the collection as the clause
-    // quotes it).
+    // (case, operation, body, the member path the clause names, the value half it states).
     let rows: Vec<(&str, &str, Value, &str, &str)> = vec![
         (
+            // `streamFilter` is one of the members this front door withholds the value of, so
+            // its clause names the member and the requirement alone.
             "an empty channel-listing stream filter",
             "ListChannels",
             json!({ "StreamFilter": [] }),
             "streamFilter",
-            "[]",
+            "Value at",
         ),
         (
             "an empty queue-listing stream filter",
             "ListQueues",
             json!({ "StreamFilter": [] }),
             "streamFilter",
-            "[]",
+            "Value at",
         ),
         (
             "an empty tag-key list",
             "RemoveTagsFromStream",
             json!({ "StreamName": "empty-collection", "TagKeys": [] }),
             "tagKeys",
-            "[]",
+            "Value '[]' at",
         ),
         (
             "an empty tag-key list on the resource family",
             "UntagResource",
             json!({ "ResourceARN": resource.clone(), "TagKeys": [] }),
             "tagKeys",
-            "[]",
+            "Value '[]' at",
         ),
         (
             "an empty batch of records",
             "PutRecords",
             json!({ "StreamName": "empty-collection", "Records": [] }),
             "records",
-            "[]",
+            "Value '[]' at",
         ),
         (
             "an empty metric list",
             "EnableEnhancedMonitoring",
             json!({ "StreamName": "empty-collection", "ShardLevelMetrics": [] }),
             "shardLevelMetrics",
-            "[]",
+            "Value '[]' at",
         ),
         (
             "an empty metric list on the drop",
             "DisableEnhancedMonitoring",
             json!({ "StreamName": "empty-collection", "ShardLevelMetrics": [] }),
             "shardLevelMetrics",
-            "[]",
+            "Value '[]' at",
         ),
         (
             // A MAP rather than a list: the same rule over the other kind of collection,
-            // whose empty rendering is its own.
+            // whose empty rendering is `{}`.
             "an empty tag map",
             "AddTagsToStream",
             json!({ "StreamName": "empty-collection", "Tags": {} }),
             "tags",
-            "{}",
+            "Value '{}' at",
         ),
         (
             "an empty tag map on the resource family",
             "TagResource",
             json!({ "ResourceARN": resource.clone(), "Tags": {} }),
             "tags",
-            "{}",
+            "Value '{}' at",
         ),
     ];
 
-    for (case, operation, body, path, quoted) in rows {
+    for (case, operation, body, path, value) in rows {
         let message = refusal(&emulator, case, operation, &body).await;
-        let clause =
-            format!("Value '{quoted}' at '{path}' failed to satisfy constraint: {MINIMUM}");
+        let clause = format!("{value} '{path}' failed to satisfy constraint: {MINIMUM}");
         assert_eq!(
             message,
             envelope(&[clause.as_str()]),

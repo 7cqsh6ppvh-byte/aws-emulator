@@ -351,12 +351,12 @@ async fn a_name_that_resolves_to_nothing_answers_that_resources_not_found_fault(
             "DBClusterNotFoundFault",
         ),
         // `ApplyPendingMaintenanceAction` is NOT in this table: its `ResourceIdentifier` is an
-        // ARN rather than a bare identifier, so the sibling suites
+        // ARN rather than a bare identifier, and it is judged as a parameter VALUE rather than
+        // resolved as a resource, so the sibling suites
         // `all/maintenance_action_resource_guard.rs` and
-        // `all/maintenance_action_absent_resource.rs` assert its answers over the shapes such
-        // an identifier can take — the modelled `ResourceNotFoundFault` for an ARN of a
-        // maintained resource kind that names nothing, and a 400 for a value that names no such
-        // resource in any account.
+        // `all/maintenance_action_absent_resource.rs` assert its one answer over the shapes such
+        // an identifier can take — a 400 echoing the value for every value that names no
+        // resource of the account.
         (
             "DescribeGlobalClusters for a global cluster that was never created",
             "DescribeGlobalClusters",
@@ -483,10 +483,9 @@ async fn a_resource_is_addressable_only_in_the_region_it_was_created_in() {
     }
 
     // And the instance's own ARN resolves to no resource in the other region either: the
-    // maintenance-action front door resolves an ARN of a maintained resource kind as a
-    // RESOURCE (see `all/maintenance_action_resource_guard.rs` for the rule), so the answer
-    // there is the modelled not-found fault — still a statement about the REGION and not about
-    // the name.
+    // maintenance-action front door judges its `ResourceIdentifier` as a parameter VALUE (see
+    // `all/maintenance_action_resource_guard.rs` for the rule), so the answer there is the
+    // parameter refusal — still a statement about the REGION and not about the name.
     expect_error(
         "ApplyPendingMaintenanceAction from another region",
         call_in(
@@ -503,8 +502,8 @@ async fn a_resource_is_addressable_only_in_the_region_it_was_created_in() {
             ],
         )
         .await,
-        404,
-        "ResourceNotFoundFault",
+        400,
+        "InvalidParameterValue",
     );
 
     // In its own region the same name resolves, which is what makes the rows above a

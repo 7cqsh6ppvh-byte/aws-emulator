@@ -346,7 +346,6 @@ fn stated_refusal<O: Operation>(
 ) -> Option<(Vec<Violation>, Refused)> {
     use ::service_common::validation_message::{
         quoting_the_submitted_collection, quoting_the_whole_submitted_value,
-        submitted_collection, SubmittedCollection,
     };
     let violations: Vec<Violation> =
         ::service_common::validation::refusing_violations_with_declared_echoes_rendering_up_to::<O>(
@@ -358,19 +357,11 @@ fn stated_refusal<O: Operation>(
         .into_iter()
         .map(|(violation, echo)| {
             let violation = quoting_the_whole_submitted_value(violation, &echo);
-            // A collection the request carried NO element in is left as the framework
-            // wrote it HERE: there is no element to render, and its clause is quoted from
-            // the summary alone by [`validation`]. Which collection a clause is about, and
-            // how much of it the request carried, is the tree's shared reading of the
-            // walk's own summary (`validation_message::submitted_collection`).
-            if matches!(
-                submitted_collection(&violation),
-                Some(SubmittedCollection::List(0) | SubmittedCollection::Map(0))
-            ) {
-                violation
-            } else {
-                quoting_the_submitted_collection(violation, echo)
-            }
+            // A collection the request carried elements in is quoted from those elements; one
+            // it carried NONE in has no element to render, so this restoration leaves it as
+            // the framework wrote it and its clause is quoted from the walk's own summary
+            // alone by [`validation`], where every clause rule lives.
+            quoting_the_submitted_collection(violation, echo)
         })
         .collect();
     let stated = validation::refusal(&violations, || {

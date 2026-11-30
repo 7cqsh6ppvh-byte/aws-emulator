@@ -10,8 +10,9 @@
 //! `Confidence` measured for it, its `Categories`, its `Parents`, its `Aliases` and its
 //! `Instances`) beside the `LabelModelVersion` of the detection that ran. How a frame is
 //! composed is read off the frame's own statistics, and each concept of it is reported at the
-//! share of the frame ITS OWN reading establishes it over: the unbroken surface is the share of
-//! the frame measured to carry no boundary, the repeat is its parts' agreement bounded by how much
+//! share of the frame ITS OWN reading establishes it over: the textured surface is the share of
+//! the frame carrying a step gentler than a boundary and steeper than nothing, the repeat is its
+//! parts' agreement bounded by how much
 //! of it carries a boundary for content to recur in, and the single colour is the share one colour
 //! family covers. What a reading established is reported
 //! at the share or agreement measured for it and NONE of it is silenced by a floor of the
@@ -70,7 +71,7 @@ pub(crate) const DEFAULT_MIN_CONFIDENCE: f64 = 55.0;
 
 /// How steep a step from one pixel to its neighbour has to be, on the 0..255 scale, before it
 /// is a boundary between two things rather than the drift within one surface: the same step the
-/// service measures its unbroken share against.
+/// service measures its textured share against.
 const BOUNDARY_GRADIENT: f64 = 8.0;
 
 /// How many parts across and down a frame is divided into to measure how closely its parts hold
@@ -147,6 +148,22 @@ fn scene(width: u32, height: u32) -> RgbImage {
     })
 }
 
+/// A smooth scene with one block painted over it in a contrasting tone: the scene's own tones
+/// drift, so most of the frame carries the gentle detail of a surface, while the block's edges
+/// are steps steep enough to divide it — a frame whose pixels establish all three concepts of
+/// its composition.
+fn scene_with_a_block(width: u32, height: u32) -> RgbImage {
+    let mut frame = scene(width, height);
+    let (x0, y0) = (width / 4, height / 4);
+    let (x1, y1) = ((width / 4 + width / 5).min(width), (height / 4 + height / 5).min(height));
+    for y in y0..y1 {
+        for x in x0..x1 {
+            frame.put_pixel(x, y, Rgb([250, 250, 250]));
+        }
+    }
+    frame
+}
+
 /// The frame as the bytes a client submits, in one of the two formats the service reads: "the
 /// image must be either a PNG or JPEG formatted file".
 pub(crate) fn encoded(image: &RgbImage, format: ImageFormat) -> Vec<u8> {
@@ -184,11 +201,15 @@ impl Draw {
 // ---------------------------------------------------------------------------
 
 /// How the steps across a frame DIVIDE it, each as a share of the frame's OWN pixels: how much of
-/// it carries a step gentler, in every colour channel, than [`BOUNDARY_GRADIENT`] — the
-/// confidence `Texture` is reported at — and how much of it carries a steeper one, which is the
-/// content a repeat is read in. A central difference needs a pixel on either side, so no step is
-/// taken at the frame's outermost ring and those pixels fall in neither share.
-fn steps(frame: &RgbImage) -> (f64, f64) {
+/// it carries a step gentler, in every colour channel, than [`BOUNDARY_GRADIENT`] and steeper than
+/// nothing — the detail of one textured surface, which is the confidence `Texture` is reported at
+/// — and how much of it carries a steeper one, which is the content a repeat is read in. A pixel
+/// whose neighbours are identical carries no detail, so it falls in neither share; nor does a
+/// pixel at the frame's outermost ring, where a central difference has no pixel on one side.
+///
+/// `pub(crate)` so a sibling suite reading the same two shares off a frame it drew measures them
+/// the one way rather than growing a second copy of the arithmetic.
+pub(crate) fn steps(frame: &RgbImage) -> (f64, f64) {
     let (width, height) = (frame.width() as i64, frame.height() as i64);
     let mut steep = 0_u64;
     let mut gentle = 0_u64;
@@ -212,10 +233,10 @@ fn steps(frame: &RgbImage) -> (f64, f64) {
                     (horizontal * horizontal + vertical * vertical).sqrt()
                 })
                 .fold(0.0_f64, f64::max);
-            if steepest <= BOUNDARY_GRADIENT {
-                gentle += 1;
-            } else {
+            if steepest > BOUNDARY_GRADIENT {
                 steep += 1;
+            } else if steepest > 0.0 {
+                gentle += 1;
             }
         }
     }
@@ -482,9 +503,15 @@ fn drawn_frames() -> Vec<Frame> {
             labelled_at_the_default_floor: true,
         },
         Frame {
-            case: "a coarsely banded frame",
+            // Bands thirty rows deep: each band is flat inside, so the only steps in the
+            // frame are the boundaries between the bands — no share of it carries the detail
+            // of a texture — and the two tones split it evenly, so the single colour family
+            // covers only half. Every reading of it therefore comes out below the default
+            // floor, and the documented answer is the labels that floor leaves, which are
+            // none.
+            case: "a coarsely banded frame, measured weakly on every reading",
             bytes: encoded(&striped(120, 120, 30, 40, 215), ImageFormat::Png),
-            labelled_at_the_default_floor: true,
+            labelled_at_the_default_floor: false,
         },
         Frame {
             case: "a frame split between two colours",
@@ -685,32 +712,36 @@ async fn a_swept_frame_is_never_answered_as_carrying_nothing() {
 
 /// Each composition concept is reported at the share or agreement ITS OWN reading measures over
 /// the frame: the test takes the same statistics off the same pixels, and the confidences reported
-/// are what it measured — the share of the frame measured to carry no boundary for the surface,
-/// the parts' agreement bounded by the share a boundary does divide for the repeat, and the share
-/// one colour family covers for the single colour. A concept a reading establishes NONE of is not
-/// reported at all: a frame drawn in one colour carries no boundary for a repeat to be read in, so
-/// the repeat is not reported for it, while the one colour family covering all of it is reported
-/// at the whole of the scale and its unbroken surface at the share of it a step was measured over.
+/// are what it measured — the share of the frame carrying the detail of one textured surface, the
+/// parts' agreement bounded by the share a boundary does divide for the repeat, and the share one
+/// colour family covers for the single colour. A concept a reading establishes NONE of is not
+/// reported at all: a frame drawn in one colour carries no boundary for a repeat to be read in and
+/// no detail for a texture to be read in, so neither is reported for it, while the one colour
+/// family covering all of it is reported at the whole of the scale.
 /// The frames are PNG, so the pixels the service decodes are the pixels the test drew.
 #[tokio::test]
 async fn each_concept_is_reported_at_the_share_measured_for_it() {
     let router = harness();
-    // (the case, the frame, whether it is drawn in one single colour)
-    let cases: Vec<(&str, RgbImage, bool)> = vec![
-        ("a frame drawn flat in one colour", flat(64, 64, [200, 30, 30]), true),
-        ("a larger flat frame of another colour", flat(200, 120, [120, 70, 20]), true),
-        ("a frame graded from dark to light", graded(120, 60), false),
-        ("a finely repeated frame", striped(120, 120, 2, 40, 215), false),
-        ("a coarsely banded frame", striped(120, 120, 30, 40, 215), false),
+    // (the case, the frame, whether it is drawn in one single colour, whether anything it
+    // measures clears the default floor)
+    let cases: Vec<(&str, RgbImage, bool, bool)> = vec![
+        ("a frame drawn flat in one colour", flat(64, 64, [200, 30, 30]), true, true),
+        ("a larger flat frame of another colour", flat(200, 120, [120, 70, 20]), true, true),
+        ("a frame graded from dark to light", graded(120, 60), false, true),
+        ("a finely repeated frame", striped(120, 120, 2, 40, 215), false, true),
+        // Bands thirty rows deep are flat inside and split the frame evenly between two
+        // tones, so every reading of this one lands below the default floor.
+        ("a coarsely banded frame", striped(120, 120, 30, 40, 215), false, false),
         (
             "a frame split between two colours",
             split(100, 50, 40, [30, 60, 220], [220, 30, 30]),
             false,
+            true,
         ),
-        ("a frame of fine detail", detailed(96, 96, 0x1234_5678), false),
-        ("a smooth scene of drifting tones", scene(160, 120), false),
+        ("a frame of fine detail", detailed(96, 96, 0x1234_5678), false, true),
+        ("a smooth scene of drifting tones", scene(160, 120), false, true),
     ];
-    for (case, frame, one_colour) in cases {
+    for (case, frame, one_colour, labelled_at_the_default_floor) in cases {
         let bytes = encoded(&frame, ImageFormat::Png);
         // The floor of the scale narrows nothing away, so the whole measurement is visible.
         let wide = assert_shaped(
@@ -723,11 +754,11 @@ async fn each_concept_is_reported_at_the_share_measured_for_it() {
             0.0,
         );
         // The same statistics, off the same pixels: the surface is the share of the frame
-        // measured to carry no boundary, and the repeat is the parts' agreement bounded by the
-        // share a boundary does divide, because a repeat is content recurring.
-        let (unbroken, divided) = steps(&frame);
+        // carrying detail gentler than a boundary, and the repeat is the parts' agreement
+        // bounded by the share a boundary does divide, because a repeat is content recurring.
+        let (textured, divided) = steps(&frame);
         for (concept, expected) in [
-            (TEXTURE, unbroken),
+            (TEXTURE, textured),
             (PATTERN, part_agreement(&frame).min(divided)),
         ] {
             let reported = measured(&wide, concept);
@@ -793,10 +824,11 @@ async fn each_concept_is_reported_at_the_share_measured_for_it() {
              the default answer is what the measurement holds above {DEFAULT_MIN_CONFIDENCE}, \
              got {defaulted:?} of {wide:?}"
         );
-        assert!(
+        assert_eq!(
             !defaulted.is_empty(),
-            "case {case:?}: each of these frames establishes a concept of its composition \
-             clearly, so the default answer still reports what was measured in it, got {wide:?}"
+            labelled_at_the_default_floor,
+            "case {case:?}: expected the labels the default floor leaves of what this frame \
+             establishes, got {defaulted:?} of {wide:?}"
         );
     }
 }
@@ -810,9 +842,13 @@ async fn each_concept_is_reported_at_the_share_measured_for_it() {
 #[tokio::test]
 async fn the_floor_and_the_cap_only_narrow_what_was_measured() {
     let router = harness();
-    let frame = split(100, 50, 40, [30, 60, 220], [220, 30, 30]);
+    // A smooth scene with one contrasting block painted over it: its tones drift, so most of
+    // it carries the gentle detail of a surface, the block's edges are steps steep enough to
+    // divide it, and one colour family covers part of it — all three concepts established,
+    // spread across the scale.
+    let frame = scene_with_a_block(160, 120);
     let bytes = encoded(&frame, ImageFormat::Png);
-    let case = "a frame split between two colours";
+    let case = "a smooth scene with one contrasting block";
     let wide = assert_shaped(
         case,
         &detect(

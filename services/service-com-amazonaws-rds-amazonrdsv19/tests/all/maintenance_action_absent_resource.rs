@@ -3,28 +3,25 @@
 //! What `ApplyPendingMaintenanceAction` answers a `ResourceIdentifier` that names no
 //! resource of the account.
 //!
-//! RULE: which answer such a value earns follows the resource KIND it names. An ARN of a kind
-//! that CARRIES pending maintenance actions — a DB instance (`db`) or a DB cluster (`cluster`) —
-//! naming none the request's region holds is REPORTED absent, with the operation's modelled
-//! not-found fault (`smithy_query(query="operation",
-//! operation="ApplyPendingMaintenanceAction")` lists `ResourceNotFoundFault` at 404, "The
-//! specified resource ID was not found") and the fixed text `Resource not found: ` followed by
-//! the resource identifier the ARN carries — the resource is resolved as a resource, so the
-//! report names the resource rather than the parameter. That half of the rule is the second test
-//! below.
+//! RULE: Amazon RDS judges that member as a PARAMETER VALUE rather than resolving it as a
+//! resource, so every value that names no resource of the account earns ONE answer: the Query
+//! API's `InvalidParameterValue` at HTTP 400 and the fixed text `Unknown resource: ` followed by
+//! the value the member carried, WHOLE — the ARN itself, never the resource identifier parsed out
+//! of it. The operation's modelled `ResourceNotFoundFault`
+//! (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists it at 404,
+//! "The specified resource ID was not found") answers no such value: an unresolvable
+//! `ResourceIdentifier` is a value the caller has to correct, not a resource that was looked up
+//! and missed.
 //!
-//! Every OTHER value names no such resource in any account, and is judged as a PARAMETER VALUE:
-//! the Query API's `InvalidParameterValue` at HTTP 400 and the fixed text `Unknown resource: `
-//! followed by the value the member carried, WHOLE — the ARN itself, never the resource
-//! identifier parsed out of it.
-//!
-//! The rows of the first test span what the parameter half generalises over: the resource type
-//! the ARN names (a snapshot, a reserved-instance id, a cluster snapshot, an event
-//! subscription), the partition and the account the ARN names, the length and the case of the
-//! identifier inside it, another vendor's ARN, and values that are no ARN at all (a bare name,
-//! a near-miss of a stored identifier, a word of no identifier shape, a value carrying the
-//! error envelope's own metacharacters). Each row asserts both halves of the sentence: that it
-//! echoes the value whole, and that it is not the bare identifier an ARN carries.
+//! The rows of the first test span what the rule generalises over for a value that is not an ARN
+//! of a maintained resource: the resource type the ARN names (a snapshot, a reserved-instance id,
+//! a cluster snapshot, an event subscription), the partition and the account the ARN names, the
+//! length and the case of the identifier inside it, another vendor's ARN, and values that are no
+//! ARN at all (a bare name, a near-miss of a stored identifier, a word of no identifier shape, a
+//! value carrying the error envelope's own metacharacters); the SECOND test spans the DB instance
+//! and DB cluster ARNs that name none the region holds. Each row asserts both halves of the
+//! sentence: that it echoes the value whole, and that it is not the bare identifier an ARN
+//! carries.
 //!
 //! The refusal is also a REFUSAL: nothing it names comes into existence, so the store still
 //! reports exactly the one instance this suite created. A resolving identifier is the
@@ -243,27 +240,21 @@ async fn every_identifier_that_names_no_resource_is_refused_as_a_parameter_value
     );
 }
 
-/// The code and the fixed text an ARN naming no MAINTAINED resource is REPORTED absent with,
-/// written out here rather than read off the crate under test.
-pub(crate) const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
-pub(crate) const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
-
 /// The DB cluster this half of the suite stands up, so each row below is answered about the
 /// cluster it names rather than because the account holds no cluster at all.
 const STORED_CLUSTER: &str = "emu-maint-absent-live-cluster";
 
-/// RULE, the other half: an ARN of a kind that CARRIES pending maintenance actions — a DB
-/// instance (`db`) or a DB cluster (`cluster`) — that names none the request's region holds is
-/// REPORTED absent: the modelled `ResourceNotFoundFault` at HTTP 404, naming the resource
-/// IDENTIFIER the ARN carries rather than the whole value.
+/// RULE, over the two kinds that CARRY pending maintenance actions: a DB instance (`db`) or DB
+/// cluster (`cluster`) ARN that names none the request's region holds is refused exactly like
+/// every other unresolvable value — the Query API's `InvalidParameterValue` at HTTP 400, echoing
+/// the WHOLE value the member carried rather than the resource identifier inside it.
 ///
 /// The rows span what that half generalises over: the resource KIND the ARN names, the
 /// identifier's length and case, the partition, account and region the ARN names, a near-miss of
 /// a stored resource, and each stored resource's identifier spelled under the OTHER kind's
-/// resource type — the kind the ARN names is what decides which store the lookup goes to, not
-/// what the account happens to hold.
+/// resource type — none of which moves the answer, because the member is judged as a value.
 #[tokio::test]
-async fn an_arn_that_names_no_maintained_resource_is_reported_absent() {
+async fn an_arn_that_names_no_maintained_resource_is_refused_as_the_value_it_carried() {
     let router = emulator();
     expect_ok(
         "the one cluster the account holds",
@@ -293,7 +284,7 @@ async fn an_arn_that_names_no_maintained_resource_is_reported_absent() {
     wait_for_settle();
 
     let long = longest_identifier();
-    // (case, the value the request carries, the cluster identifier the report must name)
+    // (case, the value the request carries, the resource identifier inside it)
     let rows: Vec<(&str, String, String)> = vec![
         (
             "a cluster ARN for a cluster never created",
@@ -387,22 +378,21 @@ async fn an_arn_that_names_no_maintained_resource_is_reported_absent() {
         let body = expect_error(
             case,
             apply(&router, resource).await,
-            404,
-            RESOURCE_NOT_FOUND_FAULT,
+            400,
+            INVALID_PARAMETER_VALUE,
         );
         let message = text(&body, "Message");
         assert_eq!(
             message,
-            format!("{RESOURCE_NOT_FOUND}{identifier}"),
-            "case {case:?}: expected the report to name the resource {identifier:?}, got \
-             {message:?}"
+            format!("{UNKNOWN_RESOURCE}{resource}"),
+            "case {case:?}: expected the refusal to echo {resource:?} whole, got {message:?}"
         );
-        // The report names the resource, so the whole value the member carried has no place
-        // in it.
+        // The member is judged as a value, so the sentence must not shrink to the resource
+        // identifier the ARN carries.
         assert_ne!(
             message,
-            format!("{RESOURCE_NOT_FOUND}{resource}"),
-            "case {case:?}: expected the resource identifier and not the whole value, got \
+            format!("{UNKNOWN_RESOURCE}{identifier}"),
+            "case {case:?}: expected the whole value and not the identifier {identifier:?}, got \
              {message:?}"
         );
         let fault_type = text(&body, "Type");
@@ -413,7 +403,7 @@ async fn an_arn_that_names_no_maintained_resource_is_reported_absent() {
     }
 
     // The control: each stored resource's own ARN resolves, and is answered with its
-    // pending-action report rather than reported absent — so the rows above are about the
+    // pending-action report rather than refused — so the rows above are about the
     // identifier and not about the call.
     for (case, resource) in [
         (

@@ -9,13 +9,15 @@
 //! returns one or more labels" — so a frame no object was located in is reported by the concepts
 //! its measured COMPOSITION establishes, and by nothing else. Each concept is reported at the
 //! share of the frame ITS OWN reading establishes it over, and never at a reading belonging to
-//! another concept: the unbroken surface is the share of the frame a step was measured over and
-//! found gentler than a boundary; the repeat is how closely its parts hold the same tone over
+//! another concept: a texture is the DETAIL within a surface, so it is the share of the frame
+//! carrying a step gentler than a boundary and steeper than nothing at all; the repeat is how
+//! closely its parts hold the same tone over
 //! again, bounded by how much of it carries a boundary at all, because a repeat is content
 //! RECURRING; and the single colour is the share the colour family most of the frame carries
 //! covers. A frame carrying none of what a concept is read off therefore establishes none of it
 //! and is not reported by it — a frame drawn in one flat colour carries no boundary for content
-//! to recur across, so no repeat is reported for it — while a frame that is a complete instance
+//! to recur across and no detail for a texture to be read in, so only its colour is reported for
+//! it — while a frame that is a complete instance
 //! of a concept is reported by it at the whole of the scale, and a frame establishing several
 //! concepts is reported by each of them at its own measurement. What a reading did establish is
 //! reported at the share or agreement
@@ -306,11 +308,10 @@ struct Composed {
 /// measured all the same and left out of the answer by that floor, and a concept the frame
 /// establishes none of is not measured for it at all.
 fn composed_frames() -> Vec<Composed> {
-    // A frame drawn FLAT is covered by one colour family entirely, and every step measured in it
-    // is gentler than a boundary, so it is the unbroken surface it is over the share of it a step
-    // reached — and that same absence of a boundary leaves no content for anything to recur in,
-    // so it establishes no repeat.
-    let flat_composition = vec![MONOCHROME, TEXTURE];
+    // A frame drawn FLAT is covered by one colour family entirely, and no step is measured in it
+    // anywhere — neither a boundary that would give content for anything to recur in, nor the
+    // detail within a surface a texture is read off — so the single colour is all it establishes.
+    let flat_composition = vec![MONOCHROME];
     vec![
         Composed {
             case: "a frame drawn flat in one chromatic colour",
@@ -335,18 +336,20 @@ fn composed_frames() -> Vec<Composed> {
         Composed {
             case: "a frame graded from dark to light, whose colours are mixed",
             bytes: grey_bytes(&graded(120, 60), ImageFormat::Png),
-            // Every step of a grade is a drift rather than a boundary, so all of it is one
-            // unbroken surface and none of it is a boundary a repeat could be read across; the
-            // grey middle of it covers more of the frame than its dark and light ends.
+            // Every step of a grade is a drift rather than a boundary, so all of it carries the
+            // detail of one textured surface and none of it is a boundary a repeat could be read
+            // across; the grey middle of it covers more of the frame than its dark and light
+            // ends.
             expected: vec![TEXTURE, MONOCHROME],
         },
         Composed {
             case: "a frame drawn flat but for a speck too small to break its surface",
             bytes: colour_bytes(&split(400, 50, 1, [20, 20, 20], [40, 180, 60]), ImageFormat::Png),
             // The speck leaves a hundredth of a part of the frame divided, which is next to no
-            // content for a repeat, while the colour family it interrupts still covers all but
-            // one of the frame's columns.
-            expected: vec![TEXTURE, MONOCHROME],
+            // content for a repeat, and the two flat fields on either side of it carry no detail
+            // for a texture; the colour family it interrupts still covers all but one of the
+            // frame's columns.
+            expected: vec![MONOCHROME],
         },
         Composed {
             case: "a finely repeated frame, whose parts hold the same tone over again",
@@ -360,32 +363,34 @@ fn composed_frames() -> Vec<Composed> {
             case: "a finely repeated frame of one colour family, repeated and narrowly toned",
             bytes: grey_bytes(&striped(120, 120, 2, 110, 150), ImageFormat::Png),
             // Its two tones are both of the one colour family, which therefore covers all of it,
-            // and its bands leave no pixel unbroken for a surface.
+            // and its bands leave no pixel of it carrying anything gentler than a boundary.
             expected: vec![PATTERN, MONOCHROME],
         },
         Composed {
             case: "a coarsely banded frame, whose parts each hold a tone of their own",
             bytes: grey_bytes(&striped(120, 120, 30, 40, 215), ImageFormat::Png),
-            // The bands leave most of the frame unbroken, so their few edges are all the
-            // content a repeat could be read in, and the two tones split it evenly between two
-            // colour families: neither the repeat nor the single colour clears the floor.
-            expected: vec![TEXTURE],
+            // The bands are flat inside, so no part of the frame carries the detail of a
+            // texture, their few edges are all the content a repeat could be read in, and the
+            // two tones split it evenly between two colour families: no reading of it clears the
+            // floor.
+            expected: vec![],
         },
         Composed {
             case: "a frame split between two colours",
             bytes: colour_bytes(&split(100, 50, 40, [30, 60, 220], [220, 30, 30]), ImageFormat::Png),
-            // Only the one column where the colours meet is a boundary, which is next to no
-            // content for a repeat, and the larger of the two colours covers three fifths of
-            // the frame.
-            expected: vec![TEXTURE, MONOCHROME],
+            // Only the one column where the colours meet carries a step at all, and it is a
+            // boundary rather than detail — next to no content for a repeat, and no texture —
+            // while the larger of the two colours covers three fifths of the frame.
+            expected: vec![MONOCHROME],
         },
     ]
 }
 
 /// A frame no object was located in is reported by the concepts its own composition
-/// establishes, each at the share or agreement measured for it, and never by nothing: a frame
-/// is composed somehow whatever it holds, so at least one of the three readings taken off it
-/// clears the floor a request naming no `MinConfidence` is narrowed to.
+/// establishes, each at the share or agreement measured for it. A frame every reading of which
+/// lands below the floor a request naming no `MinConfidence` is narrowed to is reported by the
+/// labels that floor leaves of it, which may be none — the floor is the request's, and the
+/// measurement is what it narrows.
 #[tokio::test]
 async fn the_composition_of_a_frame_is_reported_as_the_concepts_it_establishes() {
     let router = harness();
@@ -407,10 +412,11 @@ async fn the_composition_of_a_frame_is_reported_as_the_concepts_it_establishes()
             "case {case:?}: expected the concepts the drawn composition establishes, \
              got {labels:?}"
         );
-        assert!(
-            !labels.is_empty(),
-            "case {case:?}: a frame is composed somehow, so it is reported by the concepts \
-             measured in it and never by nothing, got {labels:?}"
+        assert_eq!(
+            labels.is_empty(),
+            frame.expected.is_empty(),
+            "case {case:?}: expected the labels the default floor leaves of what this frame \
+             establishes, got {labels:?}"
         );
         assert!(
             reply.string("LabelModelVersion").is_some(),
@@ -462,9 +468,9 @@ async fn a_frame_an_object_was_located_in_is_reported_by_that_object() {
 #[tokio::test]
 async fn the_concepts_measured_narrow_by_max_labels_and_min_confidence() {
     let router = harness_with_object_store();
-    // A graded frame establishes two concepts at two different confidences — all of it is one
-    // unbroken surface, and the grey band through the middle of it covers most of it — so both
-    // narrowing relations are observable on it.
+    // A graded frame establishes two concepts at two different confidences — all of it carries
+    // the detail of one textured surface, and the grey band through the middle of it covers most
+    // of it — so both narrowing relations are observable on it.
     let bytes = grey_bytes(&graded(120, 60), ImageFormat::Png);
     assert_eq!(
         s3(&router, &format!("/{BUCKET}"), &[]).await,

@@ -53,13 +53,17 @@
 //! concepts as its pixels establish, each at its own measurement, which is what a cap over "the
 //! specified number of highest confidence labels" and a confidence floor have to narrow:
 //!
-//! * [`label_taxonomy::TEXTURE`] — how much of the frame is one unbroken surface: the share of
-//!   the frame's own pixels at which a step WAS measured and was gentler, in every colour
-//!   channel, than a boundary between two things ([`BOUNDARY_GRADIENT`]). A step is a central
-//!   difference, so none is measured at the frame's outermost ring, and a pixel nothing was
-//!   measured at establishes neither a boundary nor a surface: the reading covers the frame it is
-//!   a reading OF, so a wide frame establishes its surface more completely than a tiny one, and a
-//!   frame too small for a step to be measured anywhere in it carries no such reading at all.
+//! * [`label_taxonomy::TEXTURE`] — how much of the frame carries the DETAIL of one textured
+//!   surface: the share of the frame's own pixels at which a step WAS measured, was gentler, in
+//!   every colour channel, than a boundary between two things ([`BOUNDARY_GRADIENT`]) and was
+//!   steeper than nothing at all. A texture is a surface one SEES the grain of, so a frame whose
+//!   neighbouring pixels are identical — one flat colour, a region of a drawing filled in — is
+//!   not a faint instance of the concept but no instance of it, and is reported by the concepts
+//!   its other readings establish instead. A step is a central difference, so none is measured
+//!   at the frame's outermost ring, and a pixel nothing was measured at establishes neither a
+//!   boundary nor a surface: the reading covers the frame it is a reading OF, so a wide frame
+//!   establishes its surface more completely than a tiny one, and a frame too small for a step
+//!   to be measured anywhere in it carries no such reading at all.
 //! * [`label_taxonomy::PATTERN`] — how closely the parts of the frame hold the same content over
 //!   again: how little each part's own measured colour departs from the whole frame's, bounded
 //!   by how much of the frame carries a boundary ([`Steps::divided`]). A repeat is content
@@ -485,12 +489,14 @@ fn detected_labels(faces: &[FaceDetail], plane: &Plane, colors: Option<usize>) -
 // ---------------------------------------------------------------------------
 
 /// The composition concepts a frame's own statistics ESTABLISH, in the order they are measured:
-/// how much of it is one unbroken surface, how much of it holds the same content over again, and
+/// how much of it carries the detail of one textured surface, how much of it holds the same
+/// content over again, and
 /// how much of it is covered by one colour family.
 ///
 /// Each concept is reported at the share or agreement ITS OWN reading measures over the frame,
 /// and at nothing a reading of another concept measures: the surface is the share of the frame
-/// measured to carry no boundary, the repeat is its parts' agreement over the content its own
+/// measured to carry detail gentler than a boundary, the repeat is its parts' agreement over the
+/// content its own
 /// boundaries divide it into, and the single colour family is the share that family covers. A
 /// reading that establishes NONE of its concept — a frame no step could be measured in at all, a
 /// frame carrying no content for a repeat to be read in — is no evidence of that concept, so
@@ -502,8 +508,8 @@ fn composition_entities(plane: &Plane) -> Vec<Measured> {
     // One pass for the steps across the frame: both the surface and the repeat are read off it.
     let steps = measured_steps(plane);
     let readings = [
-        // How much of the frame was measured to carry no boundary.
-        (label_taxonomy::TEXTURE, steps.map(|steps| steps.unbroken)),
+        // How much of the frame carries the detail of one textured surface.
+        (label_taxonomy::TEXTURE, steps.map(|steps| steps.textured)),
         // How closely its parts hold the same content over again, which is a repeat only of
         // the content its boundaries divide it into.
         (
@@ -535,18 +541,21 @@ fn composition_entities(plane: &Plane) -> Vec<Measured> {
 }
 
 /// How the steps across a frame DIVIDE it: how much of the frame a boundary between two things
-/// runs through, and how much of it was measured to be one unbroken surface.
+/// runs through, and how much of it carries the gentle variation of ONE textured surface.
 ///
 /// Both are shares of the WHOLE frame, because each is a reading of that frame's own composition.
 /// A step is a central difference, so none is measured at the frame's outermost ring, and a pixel
-/// no step was measured at establishes neither a boundary nor a surface: it falls in neither
-/// share, which is why the two do not add up to the whole of the scale.
+/// no step was measured at establishes neither a boundary nor a surface. Neither does a pixel
+/// whose step is NOTHING: a surface is textured by the detail across it, and a frame whose
+/// neighbours are identical carries no detail to read, so the two shares do not add up to the
+/// whole of the scale.
 #[derive(Debug, Clone, Copy)]
 struct Steps {
     /// The share of the frame a boundary runs through, as a percentage.
     divided: f32,
-    /// The share of the frame measured to carry no boundary, as a percentage.
-    unbroken: f32,
+    /// The share of the frame carrying a step gentler than a boundary and steeper than
+    /// nothing — the detail of one textured surface — as a percentage.
+    textured: f32,
 }
 
 /// The steps measured across a frame, or `None` for a frame too small for a step to be measured
@@ -555,16 +564,20 @@ fn measured_steps(plane: &Plane) -> Option<Steps> {
     let region = Region::whole(plane);
     let mut measured = 0_u64;
     let mut steep = 0_u64;
+    let mut gentle = 0_u64;
     for index in region.inner_indices(plane) {
         measured += 1;
-        if steepest_step(plane, index) > BOUNDARY_GRADIENT {
+        let step = steepest_step(plane, index);
+        if step > BOUNDARY_GRADIENT {
             steep += 1;
+        } else if step > 0.0 {
+            gentle += 1;
         }
     }
     let frame = plane.pixels() as f64;
     (measured > 0).then(|| Steps {
         divided: percent_of(steep as f64, frame),
-        unbroken: percent_of((measured - steep) as f64, frame),
+        textured: percent_of(gentle as f64, frame),
     })
 }
 

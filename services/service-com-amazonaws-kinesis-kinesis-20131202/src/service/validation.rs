@@ -32,11 +32,13 @@
 //!    — ascending bucket of each value's string hash, and the later-declared of two values
 //!    that share a bucket first — which is neither the order the model declares its members
 //!    in nor lexicographic;
-//! 5. one member's clause states NO value at all ([`WITHHELD_VALUE_MEMBERS`]);
+//! 5. the clause of a member whose value this front door WITHHOLDS states NO value at all
+//!    ([`WITHHELD_VALUE_MEMBERS`]);
 //! 5a. a clause about a COLLECTION member's own `@length` quotes the collection the request
 //!    carried, including the one it carried no element in, which is quoted as the empty
 //!    rendering of its kind (`[]` for a list, `{}` for a map) — the value half is dropped
-//!    only for a member rule 5 withholds;
+//!    only for a member rule 5 withholds, because which half a clause states follows the
+//!    MEMBER and not the kind of shape or the constraint class;
 //! 6. a constraint broken by an ELEMENT of a list member is stated AT THAT LIST MEMBER — no
 //!    element position and no `member` step in the path — quoting the whole list the request
 //!    carried and nesting the ELEMENT SHAPE'S WHOLE declared constraint set inside
@@ -213,12 +215,14 @@ fn input_schemas() -> Vec<&'static Schema> {
 /// named, and neither the submitted bytes nor the `null` an absent member is stated with
 /// appears.
 ///
-/// A channel's name and a channel's ARN are the two such members of this service: a refusal of
-/// a `ChannelName` or a `ChannelARN` outside its expression — or past its length — names the
-/// member and the requirement alone. Every other member, the `ConsumerARN` of a consumer
-/// operation and the resource ARN a tagging call carries included, is quoted back with the
-/// value that was submitted, so the set is a property of the MEMBER and not of the constraint
-/// class or of the request.
+/// A channel's name, a channel's ARN and a channel listing's stream filter are the three such
+/// members of this service: a refusal of a `ChannelName` or a `ChannelARN` outside its
+/// expression — or past its length — and of a `StreamFilter` outside its length names the member
+/// and the requirement alone. Every other member, the `ConsumerARN` of a consumer operation, the
+/// resource ARN a tagging call carries and the metric list an enhanced-monitoring change carries
+/// included, is quoted back with the value that was submitted — a LIST member with the list
+/// itself, the empty one included — so the set is a property of the MEMBER and not of the
+/// constraint class, of the kind of shape or of the request.
 ///
 /// The usual source for this set is the model, which marks a member whose value is not to be
 /// disclosed `@sensitive` — `service_common::sensitive_members::WithheldMembers::from_model`
@@ -226,7 +230,7 @@ fn input_schemas() -> Vec<&'static Schema> {
 /// cannot answer these rows: this model marks no member `@sensitive`, so the set is this
 /// service's recorded behaviour and lives here. The path rule below is the shared one's, so
 /// the two cannot disagree about which clause a member's name decides.
-const WITHHELD_VALUE_MEMBERS: &[&str] = &["channelARN", "channelName"];
+const WITHHELD_VALUE_MEMBERS: &[&str] = &["channelARN", "channelName", "streamFilter"];
 
 /// Whether the clause for the member at `path` states no value ([`WITHHELD_VALUE_MEMBERS`]).
 ///
@@ -459,7 +463,7 @@ mod tests {
     #[test]
     fn the_value_half_is_quoted_except_for_the_withheld_member() {
         // (case, member path, the value the walk recorded, the clause's subject half)
-        let rows: [(&str, &str, Option<&str>, &str); 8] = [
+        let rows: [(&str, &str, Option<&str>, &str); 10] = [
             ("a stream name", "streamName", Some("bad name"), "Value 'bad name' at 'streamName'"),
             (
                 "a partition key",
@@ -505,6 +509,20 @@ mod tests {
                 Some("not-a-consumer-arn"),
                 "Value 'not-a-consumer-arn' at 'consumerARN'",
             ),
+            (
+                // A LIST member of the withheld set: the kind of shape does not decide the
+                // value half either, so the stream filter of a channel listing states none.
+                "the channel listing's stream filter, quoted",
+                "streamFilter",
+                Some("[one, two]"),
+                "Value at 'streamFilter'",
+            ),
+            (
+                "the channel listing's stream filter, empty",
+                "streamFilter",
+                Some("[]"),
+                "Value at 'streamFilter'",
+            ),
         ];
 
         for (case, path, value, subject) in rows {
@@ -512,6 +530,46 @@ mod tests {
             let expected = format!(
                 "1 validation error detected: {subject} failed to satisfy constraint: Member \
                  must have length less than or equal to 8"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the clause to open with {subject:?}"
+            );
+        }
+    }
+
+    /// A COLLECTION the request carried no element in is quoted as the collection it is — `[]`
+    /// for a list, `{}` for a map — restored from the walk's own size summary, which determines
+    /// it completely; a summary of any other size has no elements here to render and keeps the
+    /// framework's own text, and a withheld member states no value whatever its summary says.
+    #[test]
+    fn an_empty_collections_clause_quotes_the_collection_it_is() {
+        // (case, member path, the summary the walk stored, the clause's subject half)
+        let rows: [(&str, &str, &str, &str); 5] = [
+            ("an empty list", "shardLevelMetrics", "0 items", "Value '[]' at 'shardLevelMetrics'"),
+            ("an empty batch", "records", "0 items", "Value '[]' at 'records'"),
+            ("an empty map", "tags", "0 entries", "Value '{}' at 'tags'"),
+            (
+                // A summary of a collection that DID carry elements: this layer holds no
+                // request to render them from, so the clause keeps the framework's text.
+                "a list that carried elements",
+                "tagKeys",
+                "51 items",
+                "Value at 'tagKeys'",
+            ),
+            (
+                "an empty list on a member whose value is withheld",
+                "streamFilter",
+                "0 items",
+                "Value at 'streamFilter'",
+            ),
+        ];
+
+        for (case, path, stored, subject) in rows {
+            let message = stated(violation(path, ViolationKind::MinLength(1), Some(stored)));
+            let expected = format!(
+                "1 validation error detected: {subject} failed to satisfy constraint: Member \
+                 must have length greater than or equal to 1"
             );
             assert_eq!(
                 message, expected,

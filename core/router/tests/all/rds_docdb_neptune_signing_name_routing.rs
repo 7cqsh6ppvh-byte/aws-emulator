@@ -345,11 +345,14 @@ fn rds_docdb_and_neptune_route_apart_under_one_signing_name() {
                 },
                 Call {
                     // The identifier is an ARN the CALLER composes for the resource the
-                    // action is applied to, and an ARN of a kind that carries pending
-                    // maintenance actions is RESOLVED as a resource: one naming no DB
-                    // instance of the account is the operation's modelled
-                    // `ResourceNotFoundFault` at HTTP 404, naming the identifier the ARN
-                    // carried.
+                    // action is applied to, and RDS judges that member as a parameter
+                    // VALUE rather than resolving it as a resource: one naming no DB
+                    // instance of the account is the Query API's `InvalidParameterValue`
+                    // at HTTP 400, echoing the value the request carried whole. (The
+                    // sibling DocumentDB front door answers its own modelled not-found
+                    // fault for the same shape of call, which is asserted in that
+                    // crate's own suite; what this row pins is that the answer came from
+                    // RDS.)
                     case: "rds ApplyPendingMaintenanceAction on a missing resource ARN",
                     addressed: Addressed::Signed("rds"),
                     action: "ApplyPendingMaintenanceAction",
@@ -361,12 +364,12 @@ fn rds_docdb_and_neptune_route_apart_under_one_signing_name() {
                         ("ApplyAction", "system-update"),
                         ("OptInType", "immediate"),
                     ],
-                    expected_status: Some(404),
-                    expected_code: Some("ResourceNotFoundFault"),
+                    expected_status: Some(400),
+                    expected_code: Some("InvalidParameterValue"),
                     expected_body_contains: &[
                         "<ErrorResponse",
                         "<RequestId>",
-                        "Resource not found: no-such-instance",
+                        "Unknown resource: arn:aws:rds:us-east-1:000000000000:db:no-such-instance",
                     ],
                     expected_body_excludes: &[],
                 },

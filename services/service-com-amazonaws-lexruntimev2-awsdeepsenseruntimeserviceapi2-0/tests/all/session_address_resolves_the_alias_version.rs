@@ -7,14 +7,17 @@
 //! `botAliasId` that is no alias of that bot, and under a locale the bot has no
 //! built model for):
 //!
-//! > Every call addressed by the four session `@httpLabel` values resolves the
-//! > ADDRESS before it touches the session store: the `botId`/`botAliasId` pair
+//! > Every call that needs the bot's runtime MODEL — the two that interpret an
+//! > utterance and the one that seeds a dialog state — resolves the ADDRESS
+//! > before it touches the session store: the `botId`/`botAliasId` pair
 //! > against the aliases of that bot, and then the `localeId` against the locales
 //! > of the bot version THAT ALIAS points at — never against another version of
 //! > the same bot — so a locale the addressed version holds no built model for is
 //! > HTTP 404 `ResourceNotFoundException` with the fixed BotId/BotLocale sentence,
-//! > whatever any other version of that bot holds. Only where the whole address
-//! > resolves is the session the subject: one nothing stored under those four
+//! > whatever any other version of that bot holds. The read and the delete resolve
+//! > the SESSION their four labels key instead, so at such an address they answer
+//! > the absent session and remove nothing. Where the whole address resolves, the
+//! > session is the subject of all five: one nothing stored under those four
 //! > labels is the absent-session sentence, and a delete removes the session held
 //! > under those four labels and nothing else.
 //!
@@ -34,8 +37,9 @@
 //! * both directions of the mismatch — a locale the draft has and the version
 //!   does not, and a locale one version has and another does not — so what is
 //!   answered follows from the addressed version rather than from the locale id;
-//! * every operation the four labels address, since the address is resolved by
-//!   all of them;
+//! * every operation the four labels address, since each of them resolves the
+//!   version it is addressed through — as the address for the three that need the
+//!   model, and as the session's own key for the read and the delete;
 //! * the `sessionId` forms the member admits
 //!   (`smithy_query(query="shape",shape="SessionId")`: `@length 2..100`, pattern
 //!   `^[0-9a-zA-Z._:-]+$`) — at both ends of its length and over each character
@@ -320,6 +324,12 @@ async fn a_session_call_resolves_the_locale_against_the_version_its_alias_points
                 let reply = call.send(&emulator, &path).await;
                 let case = format!("{case:?} with {id_case} on {}", call.name());
                 match resolution {
+                    // The read and the delete key the session by the four labels, so an
+                    // address whose version cannot serve the locale holds no session for
+                    // them either — the same sentence, naming the session.
+                    Resolution::LocaleNotValid if call.answers_from_a_stored_session() => {
+                        assert_refused(&case, &reply, &session_absent(&session_id));
+                    }
                     Resolution::LocaleNotValid => {
                         assert_refused(&case, &reply, LOCALE_NOT_VALID);
                     }
@@ -346,7 +356,7 @@ async fn a_session_call_resolves_the_locale_against_the_version_its_alias_points
 /// delete at one version's address removes the session held there and leaves the
 /// session another alias of the same bot holds under the same locale and session
 /// id exactly as it was — and a delete addressed to a version that cannot serve
-/// the locale removes nothing at all.
+/// the locale finds no session under its own labels, so it removes nothing at all.
 #[tokio::test]
 async fn a_delete_removes_only_the_session_held_at_the_version_it_addresses() {
     let emulator = Emulator::new();
@@ -393,7 +403,7 @@ async fn a_delete_removes_only_the_session_held_at_the_version_it_addresses() {
     }
 
     // A delete addressed to a version that holds no built model for the locale
-    // is refused as the address, so it removes nothing.
+    // finds no session under those four labels, so it removes nothing.
     let refused = emulator
         .send(
             "DELETE",
@@ -404,7 +414,7 @@ async fn a_delete_removes_only_the_session_held_at_the_version_it_addresses() {
     assert_refused(
         "a delete at a version the locale was never published into",
         &refused,
-        LOCALE_NOT_VALID,
+        &session_absent(session_id),
     );
 
     // The delete that IS served removes the session held under its own four
