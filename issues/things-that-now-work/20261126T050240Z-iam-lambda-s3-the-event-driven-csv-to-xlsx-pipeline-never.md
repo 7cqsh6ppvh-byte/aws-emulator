@@ -40,3 +40,48 @@ Actual (emulator): the check produced no response-level verdict at all — the r
 5. Call GetBucketNotificationConfiguration and observe the entry reads back.
 6. PutObject a NEW key raw/<token>.csv and poll ListObjectsV2/GetObject for converted/<token>.xlsx, re-uploading a fresh key every 15 s (the check's propagation prober), for up to 540 s.
 7. Observe that no converted/*.xlsx object ever appears and the converter function is never invoked, so the check consumes its entire budget and is cut off (reported here at 60.0 s) without reaching any assertion. Re-run with a budget >= 540 s to see the propagation loop exhaust its own window.
+
+## Fix status
+
+Cause 1 (the notification being accepted but never delivering an ObjectCreated event to its
+Lambda target): NOT A DEFECT of the emulator's own answers, and not a refusal — every call of
+the reported sequence is served, and the delivery really happens. Driven on one engine that
+mounts Amazon S3, Lambda, IAM and the token service the way `core/router/src/lib.rs` mounts
+them: IAM `CreateRole`/`PutRolePolicy`, lambda `CreateFunction` (`python3.12`, a real .zip)
+polled to `Active`, `AddPermission` for `s3.amazonaws.com` with the bucket as `SourceArn`,
+`PutBucketNotificationConfiguration` with one Lambda configuration on `s3:ObjectCreated:*`
+filtered to prefix `raw/` and suffix `.csv`, then a `PutObject` of `raw/<stem>.csv` — the
+function is invoked with no further API call by the caller and its derived object is readable
+where a client reads it, in under three seconds. The dispatch is
+`crate::state::notifications::{key_matches, pending, publish, deliver}` in
+`services/service-com-amazonaws-s3-amazons3/src/state/notifications.rs`, reached from every
+write operation that produces an object event.
+
+What remained uncovered was the other edge of a configuration's life — the objects a bucket
+already holds when the configuration is recorded — which this change pins with
+`notification_covers_writes_after_it_is_recorded.rs` in the Amazon S3 crate: recording a
+configuration publishes nothing for them (their creations happened while no configuration
+named a destination), while a key written afterwards is converted, and a client reaches the
+earlier objects through its own `Invoke` of the same function with the same event record. The
+already-passing suites that pin the rest are `notification_lambda_handler_run.rs` and
+`notification_pipeline_dismantling.rs` in the same crate, `handler_workbook_pipeline.rs` in
+the Lambda crate (which builds the Office Open XML package stamped
+`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`) and
+`core/router/tests/all/s3_notification_pipeline_lifecycle.rs` (the whole life of the pipeline
+over the assembled router, with every request signed and verified).
+
+What the replay reports is its own wall-clock ceiling rather than an emulator answer. This
+check's replay key has walked forward with each fix — `phase#9` (the backfill invocation, a
+python runtime defect, fixed 2026-11-05), `phase#10` (lambda `GetPolicy`'s not-found wording,
+fixed 2026-11-08) — and now names the frame `_watch_absent` returning `found`: the leg that
+watches a key for a whole window and answers what appeared in it. That window and the check's
+own propagation budget (60 s and 540 s, as this report states) are at or above the 60 s at
+which the harness abandons the run, so the check cannot reach a verdict however fast the
+emulator answers. The only difference left between this emulator and the recording is the
+propagation delay the recording measured (~330 s on that run, the S3 User Guide's "usually
+takes about five minutes"), which is a per-run timing value an emulator must not sleep for:
+here the configuration is in force from the moment it is recorded.
+
+Also repaired here: the workspace `Cargo.lock`, which named one package nine times (cargo
+refused to parse it, so nothing built) and resolved `malachite-base`/`-bigint`/`-nz` 0.15.0,
+whose declared rust-version is above this toolchain's. No dependency was added.
