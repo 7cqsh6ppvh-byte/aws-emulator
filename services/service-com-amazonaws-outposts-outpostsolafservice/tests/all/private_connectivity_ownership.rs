@@ -320,7 +320,7 @@ async fn deleting_the_outpost_takes_its_configuration_with_it() {
         let output = outposts.ok("GET", &route(&second_id), None).await;
         assert_eq!(
             config_of(&output),
-            Value::Null,
+            json!({}),
             "case {case:?}: the replacement Outpost must start unconfigured, got {output:?}"
         );
 

@@ -3,11 +3,11 @@
 //! @op UpdateSiteRackPhysicalProperties
 //! IMPLEMENTED: a partial (PATCH) update of the stored site's `RackPhysicalProperties`,
 //! for the site the `SiteId` names (bare id or full ARN alike). Every rack property the
-//! request carries replaces the stored one — including one the site had no value for,
-//! which the properties structure gains — and a property the request omits keeps the
+//! request carries replaces the stored one, and a property the request omits keeps the
 //! value it had. Every property is optional, so a request may carry none at all: that
-//! one writes nothing, down to the properties structure itself, which a site stored
-//! without one still has none of afterwards. The answer is the site as it now stands,
+//! one writes nothing. The properties structure itself is never in question — a stored
+//! site holds one from the moment it exists (`CreateSite`), unfilled until a property
+//! is set in it. The answer is the site as it now stands,
 //! so it is exactly what `GetSite` and `ListSites` report afterwards.
 //!
 //! The change waits for an order in progress at the site, which this operation's
@@ -267,49 +267,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // Whether this request carries a rack property at all. Every one of them is
-        // optional, so a request that names only the site is valid — and a partial
-        // update writes only what its request carried, so that one writes NOTHING.
-        let carries_property = input.power_draw_kva.is_some()
-            || input.power_phase.is_some()
-            || input.power_connector.is_some()
-            || input.power_feed_drop.is_some()
-            || input.uplink_gbps.is_some()
-            || input.uplink_count.is_some()
-            || input.fiber_optic_cable_type.is_some()
-            || input.optical_standard.is_some()
-            || input.maximum_supported_weight_lbs.is_some();
         let record = store.site_mut(&region, &site_id).ok_or_else(not_found)?;
-        if carries_property {
-            // A site carries its rack-properties structure from the moment it is
-            // created ([`crate::state::rack_physical_properties_member`]), so a
-            // property set here is written into the structure the site already has;
-            // the structure is materialised rather than assumed so this operation
-            // cannot be the one call that drops it. Nothing is written when the
-            // request sets no property: a partial update writes only what its request
-            // carried.
-            let properties = record
-                .site
-                .rack_physical_properties
-                .get_or_insert_with(RackPhysicalProperties::default);
-            // Every rack property `RackPhysicalProperties` declares, each written only
-            // when the request carried it.
-            crate::state::apply(&mut properties.power_draw_kva, input.power_draw_kva);
-            crate::state::apply(&mut properties.power_phase, input.power_phase);
-            crate::state::apply(&mut properties.power_connector, input.power_connector);
-            crate::state::apply(&mut properties.power_feed_drop, input.power_feed_drop);
-            crate::state::apply(&mut properties.uplink_gbps, input.uplink_gbps);
-            crate::state::apply(&mut properties.uplink_count, input.uplink_count);
-            crate::state::apply(
-                &mut properties.fiber_optic_cable_type,
-                input.fiber_optic_cable_type,
-            );
-            crate::state::apply(&mut properties.optical_standard, input.optical_standard);
-            crate::state::apply(
-                &mut properties.maximum_supported_weight_lbs,
-                input.maximum_supported_weight_lbs,
-            );
-        }
+        // A site carries its rack-properties structure from the moment it is created
+        // (`crate::state::rack_physical_properties_member`), so a property set here is
+        // written into the structure the site already has; it is materialised rather
+        // than assumed so this operation cannot be the one call that drops it. Every
+        // property is optional, so a request that names only the site is valid and
+        // writes nothing: each property below is written only when its request carried
+        // it.
+        let properties = record
+            .site
+            .rack_physical_properties
+            .get_or_insert_with(RackPhysicalProperties::default);
+        // Every rack property `RackPhysicalProperties` declares, each written only
+        // when the request carried it.
+        crate::state::apply(&mut properties.power_draw_kva, input.power_draw_kva);
+        crate::state::apply(&mut properties.power_phase, input.power_phase);
+        crate::state::apply(&mut properties.power_connector, input.power_connector);
+        crate::state::apply(&mut properties.power_feed_drop, input.power_feed_drop);
+        crate::state::apply(&mut properties.uplink_gbps, input.uplink_gbps);
+        crate::state::apply(&mut properties.uplink_count, input.uplink_count);
+        crate::state::apply(
+            &mut properties.fiber_optic_cable_type,
+            input.fiber_optic_cable_type,
+        );
+        crate::state::apply(&mut properties.optical_standard, input.optical_standard);
+        crate::state::apply(
+            &mut properties.maximum_supported_weight_lbs,
+            input.maximum_supported_weight_lbs,
+        );
 
         Ok(UpdateSiteRackPhysicalPropertiesOutput {
             site: Some(record.site.clone()),

@@ -23,8 +23,7 @@
 //! 3. The roles are derived from the Outpost they were created for — the member's
 //!    documentation scopes the service-linked role's permissions to the specific
 //!    Outpost and VPC — so two Outposts never report the same role ARN, and an
-//!    Outpost nobody configured reports no configuration (and therefore no role)
-//!    at all.
+//!    Outpost nobody configured reports a configuration with no role in it.
 
 use std::collections::BTreeSet;
 
@@ -260,9 +259,10 @@ async fn a_created_configuration_reports_its_role_arns_and_reads_them_back() {
     }
 }
 
-/// Rule 3's other half: an Outpost nobody configured reports no configuration, so no
-/// role ARN is minted for one that does not exist — and configuring one Outpost does
-/// not give another Outpost's configuration its roles.
+/// Rule 3's other half: an Outpost nobody configured reports a configuration with no
+/// role in it, so no role ARN is minted for a configuration that was never created —
+/// and configuring one Outpost does not give another Outpost's configuration its
+/// roles.
 #[tokio::test]
 async fn an_unconfigured_outpost_reports_no_role_arns() {
     let outposts = Outposts::new();
@@ -287,8 +287,9 @@ async fn an_unconfigured_outpost_reports_no_role_arns() {
         .await;
     assert_eq!(
         config_of(&read),
-        Value::Null,
-        "an Outpost nobody configured must report no PrivateConnectivityConfig at all, got {read:?}"
+        json!({}),
+        "an Outpost nobody configured must report a PrivateConnectivityConfig with no role in \
+         it, got {read:?}"
     );
 
     let configured_read = config_of(&outposts.ok_in(region, "GET", &route(&configured), None).await);

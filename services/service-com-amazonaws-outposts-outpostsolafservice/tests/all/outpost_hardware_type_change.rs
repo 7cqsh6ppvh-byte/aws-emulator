@@ -32,7 +32,8 @@ use serde_json::{json, Value};
 
 use crate::capacity_task_lifecycle::capacity_route;
 use crate::site_and_outpost_lifecycle::{
-    install_hardware, orderable_site, query_value, segment, settle, text, Outposts,
+    created_form_factor, install_hardware, orderable_site, query_value, segment, settle, text,
+    Outposts,
 };
 
 /// Both values the modelled `SupportedHardwareType` enum declares
@@ -44,8 +45,9 @@ const HARDWARE_TYPES: &[&str] = &["RACK", "SERVER"];
 /// kind of unit the model carries `ComputeAttributes` for.
 const ASSET_TYPE_COMPUTE: &str = "COMPUTE";
 
-/// One site and one Outpost on it carrying `form_factor` (or none at all), as that
-/// Outpost's `OutpostId`. An Outpost belongs to a site, so the site comes first.
+/// One site and one Outpost on it carrying `form_factor` (or the rack default when the
+/// request names none), as that Outpost's `OutpostId`. An Outpost belongs to a site, so
+/// the site comes first.
 async fn an_outpost(outposts: &Outposts, name: &str, form_factor: Option<&str>) -> String {
     let site = outposts
         .create_site(&orderable_site(&format!("{name}-site")))
@@ -146,10 +148,19 @@ struct Row {
     before_ordering: bool,
 }
 
+impl Row {
+    /// The form factor the create RECORDED: the one it named, or the rack default the
+    /// harness states once ([`created_form_factor`]).
+    fn created_form_factor(&self) -> &'static str {
+        created_form_factor(self.created)
+    }
+}
+
 /// Rules 1 and 2: over every pair of form factors an Outpost can be created with and
 /// then given, what it holds afterwards.
 ///
-/// The rows differ along the form factor the create recorded (none, each of the two the
+/// The rows differ along the form factor the create recorded (none, so the rack
+/// default, and each of the two the
 /// enum declares), the form factor the update names (each of the two, including the one
 /// the Outpost already carries), and whether the update lands before hardware was
 /// ordered for the Outpost or after the order placed on it was installed.
@@ -157,7 +168,7 @@ struct Row {
 async fn the_hardware_an_outpost_holds_is_the_configuration_its_form_factor_names() {
     let rows = [
         Row {
-            case: "no form factor at create, a rack named afterwards",
+            case: "no form factor at create, the rack default named afterwards",
             created: None,
             updated: "RACK",
             before_ordering: false,
@@ -193,7 +204,7 @@ async fn the_hardware_an_outpost_holds_is_the_configuration_its_form_factor_name
             before_ordering: false,
         },
         Row {
-            case: "no form factor at create, a rack named before anything was ordered",
+            case: "no form factor at create, the rack default named before anything was ordered",
             created: None,
             updated: "RACK",
             before_ordering: true,
@@ -256,7 +267,7 @@ async fn the_hardware_an_outpost_holds_is_the_configuration_its_form_factor_name
         // the update named the form factor it already carried, where nothing is
         // installed again and the hardware it holds is untouched.
         let straight_after = installed(&outposts, outpost_id).await;
-        let unchanged = row.created == Some(row.updated);
+        let unchanged = row.created_form_factor() == row.updated;
         match unchanged {
             true => assert_eq!(
                 Some(&straight_after),
@@ -303,7 +314,7 @@ async fn the_hardware_an_outpost_holds_is_the_configuration_its_form_factor_name
         );
         // A row that replaced one configuration with another holds neither the old
         // units nor none at all.
-        if let (Some(before), false) = (before, row.created == Some(row.updated)) {
+        if let (Some(before), false) = (before, row.created_form_factor() == row.updated) {
             if !before.is_empty() {
                 assert_ne!(
                     configuration(&held),

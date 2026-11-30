@@ -11,8 +11,11 @@
 //!   service's identifier-echo rule;
 //! * an Outpost that holds a configuration answers exactly what
 //!   `CreatePrivateConnectivityConfig` persisted for it, and an Outpost that holds
-//!   none answers 200 with no `PrivateConnectivityConfig` member — there is nothing
-//!   configured to report, and the member is optional for exactly that reason.
+//!   none answers 200 with the `PrivateConnectivityConfig` member PRESENT and
+//!   nothing set in it — an Outpost always has a private connectivity
+//!   configuration to report
+//!   ([`crate::state::OutpostRecord::reported_private_connectivity`]), it is simply
+//!   unconfigured.
 //!
 //! This is a REPORTING operation: it writes nothing.
 //!
@@ -192,10 +195,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetPrivateConnectivityConfigOutput {
             // Whatever `CreatePrivateConnectivityConfig` persisted on this Outpost,
-            // and nothing at all for an Outpost nobody configured private
-            // connectivity for: the Outpost exists, so this is not a not-found, and
-            // there is no configuration to report, so no value is invented for one.
-            private_connectivity_config: record.private_connectivity.clone(),
+            // and the empty configuration for an Outpost nobody has configured one
+            // for: an Outpost always has a private connectivity configuration to
+            // report, so the member is present either way and nothing inside it is
+            // invented for an Outpost that has none set.
+            private_connectivity_config: Some(record.reported_private_connectivity()),
         })
     }
 }

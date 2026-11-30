@@ -198,8 +198,9 @@ async fn orderable_configurations(outposts: &Outposts) -> Vec<Configuration> {
     configurations
 }
 
-/// One site and one Outpost on it carrying `form_factor` (or none at all), as that
-/// Outpost's `OutpostId`. An Outpost belongs to a site, so the site comes first.
+/// One site and one Outpost on it carrying `form_factor` (or the rack default when the
+/// request names none), as that Outpost's `OutpostId`. An Outpost belongs to a site, so
+/// the site comes first.
 async fn an_outpost(outposts: &Outposts, name: &str, form_factor: Option<&str>) -> String {
     let site = outposts
         .create_site(&orderable_site(&format!("{name}-site")))
@@ -383,7 +384,7 @@ async fn an_outpost_reports_the_published_facts_of_the_configuration_installed_o
 ///
 /// The rows differ along why the Outpost holds no published configuration: nobody
 /// ordered anything, the order named a SKU the catalog publishes nothing under, and the
-/// Outpost's form factor names no configuration this service installs at all.
+/// Outpost's form factor names a class none of its orders ordered from.
 #[tokio::test]
 async fn an_outpost_holding_no_published_configuration_reports_neither_fact() {
     let outposts = Outposts::new();
@@ -399,9 +400,11 @@ async fn an_outpost_holding_no_published_configuration_reports_neither_fact() {
     // An order for a configuration this service publishes nothing under.
     let unpublished = an_outpost(&outposts, "facts-unpublished-sku", Some("RACK")).await;
     place_order(&outposts, &unpublished, UNPUBLISHED_SKU).await;
-    // An Outpost that recorded no form factor names no configuration to install.
-    let formless = an_outpost(&outposts, "facts-no-form-factor", None).await;
-    place_order(&outposts, &formless, &racked.catalog_item_id).await;
+    // A SERVER Outpost whose only order is for a RACK configuration: it is installed
+    // with the server hardware its form factor names, and its orders name no published
+    // configuration of that class, so there are no published facts to report.
+    let other_class = an_outpost(&outposts, "facts-other-class", Some("SERVER")).await;
+    place_order(&outposts, &other_class, &racked.catalog_item_id).await;
 
     deliver_orders(&outposts);
 
@@ -419,10 +422,10 @@ async fn an_outpost_holding_no_published_configuration_reports_neither_fact() {
             true,
         ),
         (
-            "an Outpost whose form factor names no configuration",
-            &formless,
+            "an Outpost whose form factor names a class none of its orders ordered",
+            &other_class,
             "ACTIVE",
-            false,
+            true,
         ),
     ];
     for (case, outpost_id, status, holds_hardware) in rows {

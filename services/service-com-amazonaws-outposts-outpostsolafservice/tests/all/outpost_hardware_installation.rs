@@ -13,8 +13,8 @@
 //!    hardware to its site, and the Outpost reaches its settled lifecycle status with
 //!    that hardware in it — so an Outpost nothing has been ordered for holds no
 //!    asset, and one whose order has been installed holds one `AssetInfo` per physical
-//!    unit of its configuration. An Outpost whose form factor names no configuration
-//!    this service holds is installed with nothing.
+//!    unit of its configuration. An Outpost created without a hardware type is a rack,
+//!    so it is installed with the rack configuration.
 //! 2. Each installed asset reports what that unit is and where it is: an `AssetId` of
 //!    the ten digits the modelled `AssetIdInput` takes, its `AssetType` from the
 //!    modelled enum, the `RackId` of the one rack a rack configuration's units share,
@@ -42,7 +42,7 @@ use service_com_amazonaws_outposts_outpostsolafservice::ops::types::ASSET_TYPE_V
 
 use crate::capacity_task_lifecycle::capacity_route;
 use crate::site_and_outpost_lifecycle::{
-    install_hardware, orderable_site, query_value, segment, text, Outposts,
+    created_form_factor, install_hardware, orderable_site, query_value, segment, text, Outposts,
 };
 
 /// The route `ListAssets` binds, for one identifier form and one query string.
@@ -58,9 +58,10 @@ fn supported_route(identifier: &str, query: &str) -> String {
     )
 }
 
-/// The three hardware types an Outpost in this store can carry: both values of the
+/// The three hardware types a `CreateOutpost` request can carry: both values of the
 /// modelled `SupportedHardwareType` enum (`smithy_query(query="shape",
-/// shape="SupportedHardwareType")`) and the member omitted.
+/// shape="SupportedHardwareType")`) and the member omitted, which creates the rack
+/// default ([`created_form_factor`]).
 const HARDWARE_TYPES: &[Option<&str>] = &[Some("RACK"), Some("SERVER"), None];
 
 /// The modelled `ComputeAssetState` installed, usable compute hardware carries.
@@ -191,7 +192,7 @@ async fn an_outpost_settles_holding_the_hardware_of_its_form_factor() {
             "case {case:?}: an Outpost nothing has been ordered for holds no hardware, \
              got {reply}"
         );
-        provisioning.push((case, outpost_id, *form_factor));
+        provisioning.push((case, outpost_id, created_form_factor(*form_factor)));
     }
 
     for (_, outpost_id, _) in &provisioning {
@@ -211,16 +212,6 @@ async fn an_outpost_settles_holding_the_hardware_of_its_form_factor() {
 
         let reply = list(&outposts, outpost_id, "").await;
         let installed = assets(&reply, case);
-        let Some(form_factor) = form_factor else {
-            // An Outpost whose form factor names no configuration is installed with
-            // nothing at all.
-            assert!(
-                installed.is_empty(),
-                "case {case:?}: an Outpost that recorded no form factor names no hardware \
-                 configuration, so none is installed, got {reply}"
-            );
-            continue;
-        };
         assert!(
             !installed.is_empty(),
             "case {case:?}: a settled Outpost holds the hardware of its configuration, got \

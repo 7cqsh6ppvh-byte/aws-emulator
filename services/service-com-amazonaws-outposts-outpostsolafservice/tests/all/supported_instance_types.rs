@@ -60,13 +60,14 @@ use service_com_amazonaws_outposts_outpostsolafservice::state::{
 };
 
 use crate::site_and_outpost_lifecycle::{
-    orderable_site, query_value, refusal, segment, text, Outposts, Refusal, ABSENT_OUTPOST_ID,
-    OUTPOST_ARN_PREFIX,
+    created_form_factor, orderable_site, query_value, refusal, segment, text, Outposts, Refusal,
+    ABSENT_OUTPOST_ID, OUTPOST_ARN_PREFIX,
 };
 
 /// The modelled `SupportedHardwareType` values (`RACK` | `SERVER`), as
 /// `smithy_query(query="shape", shape="SupportedHardwareType")` reports them, plus the
-/// absent case — the three hardware types an Outpost in this store can carry.
+/// absent case — the three hardware types a `CreateOutpost` request can carry. What an
+/// Outpost created with each of them carries is [`created_form_factor`].
 const HARDWARE_TYPES: &[Option<&str>] = &[Some("RACK"), Some("SERVER"), None];
 
 /// The route `GetOutpostSupportedInstanceTypes` binds, for one identifier form and one
@@ -151,8 +152,8 @@ struct ComputeScope<'a> {
 /// narrows the catalog by.
 #[derive(Debug, Clone)]
 struct Scope<'a> {
-    /// The Outpost's `SupportedHardwareType`, or `None` for an Outpost that recorded
-    /// none.
+    /// The Outpost's `SupportedHardwareType`, or `None` for a baseline that narrows by
+    /// no form factor at all.
     form_factor: Option<&'a str>,
     /// The COMPUTE hardware in scope: the one asset a request named, or every compute
     /// unit installed on the Outpost when it named none. EMPTY for a scope that holds
@@ -392,7 +393,10 @@ async fn an_outpost_supports_the_hardware_installed_on_it() {
             )
             .await;
             record(&outposts, &outpost_id, units, &case);
-            let want = expected(&catalog, &Scope::outpost(*hardware_type, scope));
+            let want = expected(
+                &catalog,
+                &Scope::outpost(Some(created_form_factor(*hardware_type)), scope),
+            );
             let answer = supported(&outposts, &outpost_id, "").await;
             assert_eq!(
                 reported(&answer),
@@ -418,13 +422,14 @@ async fn an_outpost_supports_the_hardware_installed_on_it() {
     // nothing, and one holding a compute unit that records no narrowing fact supports
     // everything its form factor offers.
     for hardware_type in HARDWARE_TYPES {
+        let form_factor = Some(created_form_factor(*hardware_type));
         assert!(
-            expected(&catalog, &Scope::not_compute(*hardware_type)).is_empty(),
+            expected(&catalog, &Scope::not_compute(form_factor)).is_empty(),
             "case {hardware_type:?}: hardware that hosts no instance supports no instance type"
         );
         let whole = expected(
             &catalog,
-            &Scope::outpost(*hardware_type, &[ComputeScope::default()]),
+            &Scope::outpost(form_factor, &[ComputeScope::default()]),
         );
         assert!(
             !whole.is_empty(),
@@ -432,8 +437,8 @@ async fn an_outpost_supports_the_hardware_installed_on_it() {
         );
     }
 
-    // The form factors narrow rather than widen: each one is a strict subset of what
-    // an Outpost with no recorded hardware type reports off the same hardware.
+    // The form factors narrow rather than widen: each one is a strict subset of what the
+    // same hardware reports when nothing narrows it by form factor at all.
     let unnarrowed = expected(&catalog, &Scope::outpost(None, &[ComputeScope::default()]));
     for form_factor in ["RACK", "SERVER"] {
         let narrowed = expected(
@@ -555,6 +560,7 @@ async fn an_asset_scope_narrows_to_the_hardware_that_asset_recorded() {
         .collect();
 
     for form_factor in HARDWARE_TYPES.iter().copied() {
+        let scope_factor = Some(created_form_factor(form_factor));
         let (outpost_id, _) = an_outpost(
             &outposts,
             &format!("assets-{}", form_factor.unwrap_or("none")),
@@ -566,10 +572,10 @@ async fn an_asset_scope_narrows_to_the_hardware_that_asset_recorded() {
         for row in &rows {
             let case = format!("{} on {form_factor:?}", row.case);
             let want = match row.hardware.is_none() {
-                true => expected(&catalog, &Scope::not_compute(form_factor)),
+                true => expected(&catalog, &Scope::not_compute(scope_factor)),
                 false => expected(
                     &catalog,
-                    &Scope::asset(form_factor, row.families, row.max_vcpus),
+                    &Scope::asset(scope_factor, row.families, row.max_vcpus),
                 ),
             };
             let answer = supported(
@@ -596,7 +602,7 @@ async fn an_asset_scope_narrows_to_the_hardware_that_asset_recorded() {
                 max_vcpus: row.max_vcpus,
             })
             .collect();
-        let whole = expected(&catalog, &Scope::outpost(form_factor, &units));
+        let whole = expected(&catalog, &Scope::outpost(scope_factor, &units));
         for row in &rows {
             let answer = reported(
                 &supported(

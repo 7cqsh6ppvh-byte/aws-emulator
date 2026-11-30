@@ -183,7 +183,8 @@ struct Row {
 }
 
 /// The rows both rules are exercised over: they differ along the form factor the create
-/// recorded (each modelled value and none at all), the size of the order placed (one
+/// recorded (each modelled value, and none named at all, which creates the rack
+/// default), the size of the order placed (one
 /// line item, a few, the modelled maximum) and the identifier form the order names the
 /// Outpost by.
 fn rows() -> Vec<Row> {
@@ -201,7 +202,7 @@ fn rows() -> Vec<Row> {
             by_arn: true,
         },
         Row {
-            case: "no form factor at all, ordered by ARN",
+            case: "no form factor named, so the rack default, ordered by ARN",
             form_factor: None,
             line_items: 1,
             by_arn: true,
@@ -391,13 +392,12 @@ async fn the_fulfilment_of_an_order_installs_the_outpost_it_was_placed_on() {
             "case {case:?}: every line item of a complete order is installed, got {order}"
         );
         // What was installed is the configuration the Outpost's form factor names, and
-        // a form factor naming none installs nothing.
+        // both form factors — the rack default included — name one.
         let held = installed(&outposts, outpost_id).await;
-        assert_eq!(
-            held.is_empty(),
-            row.form_factor.is_none(),
+        assert!(
+            !held.is_empty(),
             "case {case:?}: an Outpost holds the hardware of the configuration its form \
-             factor names ({:?}), got {held:?}",
+             factor names ({:?}, the rack default when the create named none), got {held:?}",
             row.form_factor
         );
         // And nothing moves again: the install happened once.

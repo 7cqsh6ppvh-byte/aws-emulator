@@ -686,10 +686,12 @@ async fn update_rack_properties_carrying_no_property_changes_nothing() {
         let created = outposts.create_site(&Value::Object(request)).await;
         let site_id = text(&created, "SiteId");
         let site_arn = text(&created, "SiteArn");
+        let expected_properties = at_create.clone().unwrap_or_else(|| json!({}));
         assert_eq!(
             created.get("RackPhysicalProperties"),
-            Some(at_create.clone().unwrap_or_else(|| json!({}))).as_ref(),
-            "case {case:?}: a created site reports exactly the rack properties it was created with, in the structure every site carries, got {created:?}"
+            Some(&expected_properties),
+            "case {case:?}: a created site reports exactly the rack properties it was created \
+             with, in the structure every site carries, got {created:?}"
         );
 
         for attempt in 1..=2 {

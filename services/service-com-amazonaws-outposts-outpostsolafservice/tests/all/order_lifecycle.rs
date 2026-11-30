@@ -702,7 +702,8 @@ async fn an_outstanding_order_is_read_by_the_operations_that_name_one() {
     // The scoping half: an `OrderId` of the Outpost is an order the report knows and
     // is scoped by — these line items name SKUs this service publishes no
     // configuration under, so they record no hardware fact and narrow nothing, which
-    // on an Outpost that recorded no hardware type is the whole published catalog
+    // leaves the catalog narrowed only by the Outpost's own form factor, the rack this
+    // Outpost was created as
     // (what an order of published configurations scopes the report to is
     // [`crate::supported_instance_types_order_scope`]); one of another Outpost, or one
     // nothing holds, names no hardware here.
@@ -734,6 +735,18 @@ async fn an_outstanding_order_is_read_by_the_operations_that_name_one() {
         .await;
     let catalog: Vec<Value> = crate::instance_type_catalogs::specifications()
         .iter()
+        .filter(|entry| {
+            // The Outpost is a rack (the form factor a create naming none records), and
+            // its own form factor narrows the report whatever an order scope adds.
+            entry
+                .get("FormFactorConfigs")
+                .and_then(Value::as_array)
+                .is_some_and(|configs| {
+                    configs
+                        .iter()
+                        .any(|config| text(config, "FormFactor") == "RACK")
+                })
+        })
         .map(|entry| {
             json!({
                 "InstanceType": entry.get("InstanceType"),
@@ -745,7 +758,7 @@ async fn an_outstanding_order_is_read_by_the_operations_that_name_one() {
         scoped["InstanceTypes"],
         json!(catalog),
         "an order whose line items name no published configuration records no hardware \
-         fact, so it narrows the report by nothing"
+         fact, so it narrows the report by nothing beyond the Outpost's form factor"
     );
     for (case, outpost_id, order) in [
         ("an order of another Outpost", &bare, order_id.as_str()),

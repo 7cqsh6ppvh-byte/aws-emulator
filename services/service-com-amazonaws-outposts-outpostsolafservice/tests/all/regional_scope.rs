@@ -643,9 +643,9 @@ async fn a_resource_is_served_only_by_the_region_that_created_it() {
             .await;
         assert_eq!(
             config.get("PrivateConnectivityConfig"),
-            None,
+            Some(&json!({})),
             "case {home}: a foreign CreatePrivateConnectivityConfig must not have \
-             configured the Outpost, got {config:?}"
+             configured the Outpost, so its configuration is still unfilled, got {config:?}"
         );
         let shipping = outposts
             .ok_in(

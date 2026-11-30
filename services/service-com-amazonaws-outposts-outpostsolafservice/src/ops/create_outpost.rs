@@ -271,10 +271,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             availability_zone_id,
             tags: crate::state::tags_member(&input.tags.unwrap_or_default()),
             site_arn: Some(site_arn),
-            // `SupportedHardwareType` is optional and the model documents no
-            // default for it, so an Outpost the caller named none for reports
-            // none rather than a guessed form factor.
-            supported_hardware_type: crate::state::non_empty(input.supported_hardware_type),
+            // `SupportedHardwareType` is the form factor the Outpost is installed
+            // as, and an Outpost is a rack unless the caller asks for the server
+            // form factor: a request naming no hardware type creates — and reports,
+            // on this answer and on every later read — the rack this store's one
+            // statement of that default names
+            // (`crate::state::DEFAULT_SUPPORTED_HARDWARE_TYPE`).
+            supported_hardware_type: Some(
+                crate::state::non_empty(input.supported_hardware_type).unwrap_or_else(|| {
+                    crate::state::DEFAULT_SUPPORTED_HARDWARE_TYPE.to_string()
+                }),
+            ),
             // `Generation` and `RackScalingType` are facts of the hardware installed
             // on an Outpost, and `CreateOutpost` installs none: the hardware arrives
             // with the fulfilment of an order placed on the Outpost, and the install

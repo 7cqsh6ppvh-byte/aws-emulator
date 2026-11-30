@@ -737,9 +737,9 @@ async fn an_identifier_arn_of_another_endpoint_names_no_resource_here() {
             .await;
         assert_eq!(
             connectivity.get("PrivateConnectivityConfig"),
-            None,
-            "case {}: no forged CreatePrivateConnectivityConfig configured the Outpost, \
-             got {connectivity:?}",
+            Some(&json!({})),
+            "case {}: no forged CreatePrivateConnectivityConfig configured the Outpost, so its \
+             configuration is still unfilled, got {connectivity:?}",
             endpoint.region
         );
         assert_eq!(

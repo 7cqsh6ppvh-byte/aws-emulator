@@ -296,9 +296,7 @@ async fn an_order_at_another_site_holds_nothing_at_this_one() {
             "case {case:?}: another site's order must hold nothing up here, got {} {:?}",
             reply.status, reply.body
         );
-        if patch.as_object().is_some_and(|patch| !patch.is_empty()) {
-            expected = overlay(&expected, &patch);
-        }
+        expected = overlay(&expected, &patch);
         let read = stored_properties(&outposts, &quiet_site).await;
         assert_eq!(
             read.as_ref(),

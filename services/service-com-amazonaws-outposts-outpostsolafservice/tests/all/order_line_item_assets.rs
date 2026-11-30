@@ -104,9 +104,8 @@ fn sorted(values: &[String]) -> Vec<String> {
 }
 
 /// One row of rule 1: how the Outpost was created — which decides the configuration its
-/// install delivers, from one single unit to a whole rack of them, and none at all for a
-/// form factor naming no configuration — and how many line items the order placed on it
-/// carries.
+/// install delivers, from one single unit to a whole rack of them — and how many line
+/// items the order placed on it carries.
 #[derive(Debug)]
 struct Row {
     case: &'static str,
@@ -115,7 +114,8 @@ struct Row {
 }
 
 /// The rows rule 1 is exercised over: they differ along the form factor the create
-/// recorded (each modelled value and none at all) and the size of the order placed (one
+/// recorded (each modelled value, and none named at all, which creates the rack default)
+/// and the size of the order placed (one
 /// line item, a few, and the modelled maximum — more items than a rack has units, so the
 /// units run out before the items do).
 fn rows() -> Vec<Row> {
@@ -146,7 +146,7 @@ fn rows() -> Vec<Row> {
             line_items: 3,
         },
         Row {
-            case: "no form factor at all, two line items",
+            case: "no form factor named, so the rack default, two line items",
             form_factor: None,
             line_items: 2,
         },
@@ -197,11 +197,10 @@ async fn an_installed_line_item_reports_the_hardware_its_install_delivered() {
             .iter()
             .map(|asset| text(asset, "AssetId"))
             .collect();
-        assert_eq!(
-            held.is_empty(),
-            row.form_factor.is_none(),
+        assert!(
+            !held.is_empty(),
             "case {case:?}: an Outpost holds the hardware of the configuration its form \
-             factor names ({:?}), got {held:?}",
+             factor names ({:?}, the rack default when the create named none), got {held:?}",
             row.form_factor
         );
         // Every asset the install delivered is reported by the order's line items, and
@@ -216,9 +215,8 @@ async fn an_installed_line_item_reports_the_hardware_its_install_delivered() {
              install delivered ({held:?}), got {reported:?} in {order}"
         );
         // An item no unit of that hardware was delivered for reports nothing at all
-        // rather than an empty list — every item of an order on an Outpost holding no
-        // hardware, and the items past the units where an order carries more items than
-        // the configuration has units.
+        // rather than an empty list — the items past the units, where an order carries
+        // more items than the configuration has units.
         for (index, item) in line_items(&order).iter().enumerate() {
             if reported_asset_ids(item, case).is_empty() {
                 assert!(

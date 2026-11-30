@@ -33,7 +33,9 @@
 use serde_json::{json, Value};
 
 use crate::outpost_assets::{asset, compute, record};
-use crate::site_and_outpost_lifecycle::{orderable_site, query_value, segment, text, Outposts};
+use crate::site_and_outpost_lifecycle::{
+    created_form_factor, orderable_site, query_value, segment, text, Outposts,
+};
 
 /// A `CatalogItemId` of the modelled `SkuCode` form (`^OR-[A-Z0-9]{7}$`) that this
 /// service publishes no hardware configuration under.
@@ -46,7 +48,8 @@ const ORDERABLE_ITEM_STATUS: &str = "AVAILABLE";
 
 /// The modelled `SupportedHardwareType` values (`RACK` | `SERVER`), as
 /// `smithy_query(query="shape", shape="SupportedHardwareType")` reports them, plus the
-/// absent case — the three hardware types an Outpost in this store can carry.
+/// absent case — the three hardware types a `CreateOutpost` request can carry. What an
+/// Outpost created with each of them carries is [`created_form_factor`].
 const HARDWARE_TYPES: &[Option<&str>] = &[Some("RACK"), Some("SERVER"), None];
 
 /// The route `GetOutpostSupportedInstanceTypes` binds, for one identifier form and one
@@ -190,8 +193,8 @@ fn ordered_capacity(catalog: &[Value], configurations: &[&Value]) -> Vec<(String
 /// The hardware facts the scope a request names records: what the rule narrows the
 /// catalog by.
 struct Scope<'a> {
-    /// The Outpost's `SupportedHardwareType`, or `None` for an Outpost that recorded
-    /// none.
+    /// The Outpost's `SupportedHardwareType`, or `None` for a scope that narrows by no
+    /// form factor at all.
     form_factor: Option<&'a str>,
     /// The EC2 capacity the order in scope bought ([`ordered_capacity`]), empty where
     /// the request names no order or the order names no published configuration.
@@ -345,6 +348,7 @@ async fn an_order_scopes_the_report_to_the_capacity_its_configurations_carry() {
     );
 
     for hardware_type in HARDWARE_TYPES.iter().copied() {
+        let form_factor = Some(created_form_factor(hardware_type));
         let outpost_id = an_outpost(
             &outposts,
             &format!("ordered-{}", hardware_type.unwrap_or("none")),
@@ -356,7 +360,7 @@ async fn an_order_scopes_the_report_to_the_capacity_its_configurations_carry() {
         // report is about the hardware installed on it — nothing is, here — so the
         // comparison is against this computed scope and not against that report (see
         // [`crate::supported_instance_types`]).
-        let unscoped = expected(&catalog, &Scope::ordered(hardware_type, Vec::new()));
+        let unscoped = expected(&catalog, &Scope::ordered(form_factor, Vec::new()));
         assert!(
             !unscoped.is_empty(),
             "case {hardware_type:?}: the form factor must offer something to narrow, got \
@@ -370,7 +374,7 @@ async fn an_order_scopes_the_report_to_the_capacity_its_configurations_carry() {
             let order_id = an_order(&outposts, &outpost_id, &[(sku.clone(), 1)]).await;
             let want = expected(
                 &catalog,
-                &Scope::ordered(hardware_type, ordered_capacity(&catalog, &[item])),
+                &Scope::ordered(form_factor, ordered_capacity(&catalog, &[item])),
             );
             let answer = report(&outposts, &outpost_id, &by_order(&order_id)).await;
             assert_eq!(

@@ -16,9 +16,10 @@
 //!    field, for either identifier form, as often as it is asked; the configuration
 //!    belongs to ONE Outpost, so configuring one Outpost is invisible to every
 //!    other.
-//! 3. An Outpost nobody configured private connectivity for answers HTTP 200 with
-//!    no `PrivateConnectivityConfig` member at all — and reading it does not create
-//!    one.
+//! 3. An Outpost always has a private connectivity configuration to report: one
+//!    nobody configured answers HTTP 200 with the `PrivateConnectivityConfig`
+//!    member PRESENT and nothing set in it — and reading it does not create one, so
+//!    a create afterwards is still the first.
 //! 4. This API models no update and no delete of the configuration, so a second
 //!    create against an already configured Outpost is refused with 409
 //!    `ConflictException` naming that Outpost, and the stored configuration is left
@@ -130,7 +131,7 @@ async fn outpost(outposts: &Outposts, name: &str) -> (String, String) {
 }
 
 /// `GetPrivateConnectivityConfig`, returning the whole 200 output so a case can
-/// tell an absent `PrivateConnectivityConfig` member from a present one.
+/// tell an unfilled `PrivateConnectivityConfig` member from a configured one.
 async fn get_config(outposts: &Outposts, identifier: &str) -> Value {
     outposts.ok("GET", &route(identifier), None).await
 }
@@ -279,11 +280,11 @@ async fn create_persists_the_vpc_information_and_both_identifier_forms_read_it_b
     }
 }
 
-/// Rule 3: an Outpost nobody configured answers 200 with no configuration member,
-/// reading it does not create one, and configuring one Outpost leaves the others
-/// exactly as they were.
+/// Rule 3: an Outpost nobody configured answers 200 with a present, unfilled
+/// configuration, reading it does not create one, and configuring one Outpost leaves
+/// the others exactly as they were.
 #[tokio::test]
-async fn an_unconfigured_outpost_reports_no_configuration() {
+async fn an_unconfigured_outpost_reports_an_empty_configuration() {
     let outposts = Outposts::new();
     let cases = [
         "unconfigured, read once",
@@ -297,15 +298,16 @@ async fn an_unconfigured_outpost_reports_no_configuration() {
     }
 
     for (case, outpost_id) in &created {
-        // Twice, because a read that materialised an empty configuration would
-        // still answer "none" the first time.
+        // Twice, because a read that WROTE a configuration would answer the same
+        // the first time: what tells the two apart is that the create below is still
+        // accepted rather than refused as a second one.
         for attempt in 1..=2 {
             let output = get_config(&outposts, outpost_id).await;
             assert_eq!(
                 config_of(&output),
-                Value::Null,
-                "case {case:?}: read {attempt} of an unconfigured Outpost must report no \
-                 PrivateConnectivityConfig, got {output:?}"
+                json!({}),
+                "case {case:?}: read {attempt} of an unconfigured Outpost must report a \
+                 present PrivateConnectivityConfig with nothing set in it, got {output:?}"
             );
         }
     }
@@ -332,7 +334,7 @@ async fn an_unconfigured_outpost_reports_no_configuration() {
         let output = get_config(&outposts, outpost_id).await;
         assert_eq!(
             config_of(&output),
-            Value::Null,
+            json!({}),
             "case {case:?}: configuring another Outpost must leave this one unconfigured, got \
              {output:?}"
         );
@@ -556,8 +558,9 @@ async fn refusals_are_classified_and_persist_nothing() {
     let output = get_config(&outposts, &outpost_id).await;
     assert_eq!(
         config_of(&output),
-        Value::Null,
-        "a refused create must persist nothing, got {output:?}"
+        json!({}),
+        "a refused create must persist nothing, so the Outpost's configuration is still \
+         unfilled, got {output:?}"
     );
 
     // The 404 body is this service's identifier echo: the member the identifier

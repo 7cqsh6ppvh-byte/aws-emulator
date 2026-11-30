@@ -458,8 +458,8 @@ struct Ordered {
     /// What this row is a case of, named in every assertion it makes.
     case: &'static str,
     /// The Outpost's `SupportedHardwareType`, which is the hardware the service
-    /// installs on it — `None` for an Outpost that names no configuration, and so
-    /// settles holding no hardware at all.
+    /// installs on it — `None` for a create that names none, which installs the rack
+    /// the Outpost is by default.
     hardware_type: Option<&'static str>,
     /// The orders to place against it: the `CatalogItemId` of each line item and how
     /// many units of it. An index into the published catalog rather than a SKU spelled
@@ -480,7 +480,7 @@ struct Ordered {
 /// The rows differ along everything the rule generalises over: how many orders (none,
 /// one, two), how many line items an order carries, how many units of a configuration
 /// it buys, a SKU this service publishes nothing under, a cancelled order, an Outpost
-/// of each form factor, and an Outpost that holds no compute hardware at all.
+/// of each form factor, and an Outpost created with no hardware type at all.
 #[tokio::test]
 async fn an_outpost_no_capacity_task_has_touched_is_configured_by_its_orders() {
     let outposts = Outposts::new();
@@ -582,11 +582,11 @@ async fn an_outpost_no_capacity_task_has_touched_is_configured_by_its_orders() {
             expects_nothing: true,
         },
         Ordered {
-            case: "an Outpost that holds no hardware",
+            case: "an Outpost created with no hardware type, so the rack default",
             hardware_type: None,
             orders: &[&[(Some(0), 1)]],
             cancelled: false,
-            expects_nothing: true,
+            expects_nothing: false,
         },
     ];
 
@@ -651,7 +651,7 @@ async fn an_outpost_no_capacity_task_has_touched_is_configured_by_its_orders() {
         // of each family each ordered configuration carries capacity of, in the order
         // the orders name them, each type once.
         let mut want: Vec<String> = Vec::new();
-        if row.hardware_type.is_some() && !row.cancelled {
+        if !row.cancelled {
             for line_items in row.orders {
                 for (published, _) in line_items.iter() {
                     let Some(position) = published else {

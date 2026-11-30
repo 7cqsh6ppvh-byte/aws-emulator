@@ -74,6 +74,20 @@ pub(crate) const ABSENT_OUTPOST_ID: &str = "op-00000000000000000";
 /// Outposts responses carry for a call whose output declares no members at all.
 pub(crate) const TAG_MUTATION_SUCCESS_STATUS: u16 = 204;
 
+/// The `SupportedHardwareType` an Outpost whose create named none carries: the rack
+/// form factor, which is what the recorded Amazon Web Services answer reports for such
+/// an Outpost, and one of the two values the modelled enum declares.
+///
+/// Stated ONCE here, so every suite that creates an Outpost without naming a hardware
+/// type expects the same form factor.
+pub(crate) const DEFAULT_SUPPORTED_HARDWARE_TYPE: &str = "RACK";
+
+/// The form factor an Outpost created with `requested` carries: the one its create
+/// named, or [`DEFAULT_SUPPORTED_HARDWARE_TYPE`] when it named none.
+pub(crate) fn created_form_factor(requested: Option<&str>) -> &str {
+    requested.unwrap_or(DEFAULT_SUPPORTED_HARDWARE_TYPE)
+}
+
 /// One Outposts emulator over one shared engine, reached the way the router reaches it.
 pub(crate) struct Outposts {
     router: MultiServiceRouter,
@@ -900,15 +914,13 @@ async fn create_site_persists_and_both_identifier_forms_read_it_back() {
         // A site's rack properties are part OF the site too, so the structure comes
         // back whether or not the create stated a property in it (see
         // `crate::site_rack_properties_projection`).
+        let rack_properties = request
+            .get("RackPhysicalProperties")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
         assert_eq!(
             site.get("RackPhysicalProperties"),
-            Some(
-                request
-                    .get("RackPhysicalProperties")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}))
-            )
-            .as_ref(),
+            Some(&rack_properties),
             "case {case:?}: RackPhysicalProperties must round-trip, got {site:?}"
         );
         // `Site` projects only the operating address, and only its country, state
@@ -1043,7 +1055,6 @@ async fn create_outpost_persists_against_its_site_and_reads_back() {
             "Description",
             "AvailabilityZone",
             "AvailabilityZoneId",
-            "SupportedHardwareType",
         ] {
             assert_eq!(
                 outpost.get(member),
@@ -1051,6 +1062,18 @@ async fn create_outpost_persists_against_its_site_and_reads_back() {
                 "case {case:?}: {member} must come back as it was stored, got {outpost:?}"
             );
         }
+        // An Outpost is a rack unless the caller asks for the server form factor, so a
+        // request that named no hardware type reports the rack default.
+        let hardware_type = request
+            .get("SupportedHardwareType")
+            .cloned()
+            .unwrap_or_else(|| json!("RACK"));
+        assert_eq!(
+            outpost.get("SupportedHardwareType"),
+            Some(&hardware_type),
+            "case {case:?}: SupportedHardwareType must come back as it was stored, got \
+             {outpost:?}"
+        );
         assert_eq!(
             outpost.get("Tags"),
             Some(request.get("Tags").cloned().unwrap_or_else(|| json!({}))).as_ref(),

@@ -415,8 +415,9 @@ async fn private_connectivity_resolves_the_vpc_against_the_account() {
         // does hold that VPC — so what refused it was the VPC and nothing else.
         assert_eq!(
             config_of(&outposts.ok("GET", &pc_route(&outpost_id), None).await),
-            Value::Null,
-            "case {case:?}: a refused create configures nothing"
+            json!({}),
+            "case {case:?}: a refused create configures nothing, so the Outpost's \
+             configuration is still unfilled"
         );
         register_vpc(&outposts, &unknown);
         let served = outposts

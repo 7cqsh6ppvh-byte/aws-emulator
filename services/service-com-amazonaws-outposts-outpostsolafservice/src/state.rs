@@ -160,6 +160,22 @@ pub const LIFE_CYCLE_STATUS_ACTIVE: &str = "ACTIVE";
 /// is owed at an instant, not on the next read.
 pub const OUTPOST_PROVISIONING: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// The `SupportedHardwareType` an Outpost is created with when the request names
+/// none.
+///
+/// The hardware type is the FORM FACTOR the Outpost is installed as — the modelled
+/// enum declares exactly a rack and a server (see
+/// [`crate::ops::types::shared_types::SUPPORTED_HARDWARE_TYPE_VALUES`]), which is
+/// why this store reads an Outpost's hardware type as the form factor naming the
+/// configuration installed on it ([`hardware_configuration`]) and spells the rack
+/// through the one constant both readings share ([`FORM_FACTOR_RACK`]).
+///
+/// An Outpost IS a rack unless the caller asks for the server form factor, so a
+/// request that names no hardware type creates a rack: that is what the create
+/// reports and what every later read of the Outpost answers, rather than an Outpost
+/// whose form factor a caller branching on it could not act on.
+pub const DEFAULT_SUPPORTED_HARDWARE_TYPE: &str = FORM_FACTOR_RACK;
+
 /// The `PrivateConnectivityStatus` an Outpost's private connectivity carries once
 /// it has been configured.
 ///
@@ -509,7 +525,12 @@ pub struct OutpostRecord {
     /// Private connectivity is an attribute of ONE Outpost — the modelled routes
     /// are `/outposts/{OutpostId}/privateConnectivity` — so it is kept on the
     /// Outpost's own record: the create writes it here, the read answers it from
-    /// here, and deleting the Outpost takes it with the Outpost.
+    /// here, and deleting the Outpost takes its configuration with the Outpost.
+    ///
+    /// `None` is the record that NOTHING has been created, which is what a second
+    /// `CreatePrivateConnectivityConfig` on the same Outpost is refused on. It is
+    /// not what the Outpost reports: every Outpost reports a configuration, read
+    /// through [`Self::reported_private_connectivity`].
     pub private_connectivity: Option<PrivateConnectivityConfig>,
     /// When the install this Outpost is owed falls due — its `PENDING` -> `ACTIVE`
     /// transition — or `None` while it is owed none, which is what a just-created
@@ -688,6 +709,19 @@ impl OutpostRecord {
     /// [`Self::running_instances`].
     pub fn runs_an_instance(&self) -> bool {
         self.running_instances().next().is_some()
+    }
+
+    /// The `PrivateConnectivityConfig` this Outpost REPORTS.
+    ///
+    /// An Outpost always has a private connectivity configuration to report: one
+    /// `CreatePrivateConnectivityConfig` has written answers exactly what it
+    /// persisted ([`Self::private_connectivity`]), and one nobody has configured
+    /// answers the structure with nothing set in it — so a caller reading the status
+    /// or a role off it tells an Outpost whose private connectivity is not
+    /// configured yet from one it could not read at all, and nothing is invented for
+    /// a configuration that does not exist.
+    pub fn reported_private_connectivity(&self) -> PrivateConnectivityConfig {
+        self.private_connectivity.clone().unwrap_or_default()
     }
 
     /// Record `form_factor` as this Outpost's hardware type, and with it the install
