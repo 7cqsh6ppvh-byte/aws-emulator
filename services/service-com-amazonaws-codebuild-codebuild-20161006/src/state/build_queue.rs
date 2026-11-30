@@ -37,16 +37,19 @@
 //! build per such window, and the build behind it waits exactly as long as the record says
 //! the build in front of it took.
 //!
-//! # The one span this emulator compresses
+//! # The one wait this emulator bounds
 //!
 //! A build's run is performed in process the instant the build is admitted, so its outcome
 //! is known at once; what a client has to wait for is only the moment it may be READ. That
-//! wait is compressed ([`BUILD_CLOCK_SCALE`]): until it is over the build reports the phases
-//! it has reached and the one it is in, still `IN_PROGRESS` ([`ExecutingRun`]), which is what
-//! makes the phase a running build sits in observable at all, and at the end of it the record
-//! the run produced is what every reader sees. Nothing else is compressed: not the window the
-//! build reports, not the capacity that window consumes, and not the wait a build is given in
-//! the queue.
+//! wait is the build's OWN window, run on the wall clock: for as long as the build's phases
+//! state they take, the build reports the phases it has reached and the one it is in, still
+//! `IN_PROGRESS` ([`ExecutingRun`]) — a build advances on the clock and not inside the
+//! requests that read it, so a read is a point-in-time answer that drives nothing to its end
+//! and a client polling a running build walks its phases with it. The one bound on that wait
+//! is this emulator's own ceiling ([`MAX_BUILD_EXECUTION_MILLIS`]): past it the record the
+//! run already produced is what every reader sees, so no caller sits out the hours a build's
+//! commands may state. Nothing else is bounded: not the window the build reports, not the
+//! capacity that window consumes, and not the wait a build is given in the queue.
 //!
 //! That wait runs from the instant the build BECAME DUE, not from the instant a reader
 //! happened to look: a build nothing rations was owed its machine, and therefore its run and
@@ -72,13 +75,13 @@
 //! the phase those commands are in, and a stop of a build that has already ended keeps the
 //! outcome that build reached.
 //!
-//! The two views can therefore be read apart: a build whose commands stated minutes reports
-//! itself finished, with the `endTime` those commands stated, while the machine it ran on is
-//! still accounted as taken for the rest of that window — so a build behind it is still
-//! `QUEUED`, and may run out of its own wait, behind a build that already reports as
-//! finished. That is the cost of not making every client wait out a span the emulator has
-//! already computed; what a client reads about any ONE build is the record that build's own
-//! run produced.
+//! The two views can therefore be read apart: a build whose commands stated more than that
+//! ceiling reports itself finished, with the `endTime` those commands stated, while the
+//! machine it ran on is still accounted as taken for the rest of that window — so a build
+//! behind it is still `QUEUED`, and may run out of its own wait, behind a build that already
+//! reports as finished. That is the cost of not making every client wait out a span the
+//! emulator has already computed; what a client reads about any ONE build is the record that
+//! build's own run produced.
 //!
 //! # Why a reporting operation drives it
 //!
@@ -89,33 +92,28 @@
 
 use super::*;
 
-/// How far the wait before a running build's OUTCOME may be read is compressed against the
-/// wall clock: one stated minute per second of real time.
-///
-/// The same factor this crate compresses a sandbox's documented idle wait by
-/// ([`SANDBOX_IDLE_CLOCK_SCALE`]), and for the same reason: a build's commands may state any
-/// time up to the longest execution timeout a build can be given
-/// ([`super::build_shell::MAX_SLEEP_SECONDS`], 36 hours), and a client that reads a build it
-/// started — and every test of one — would wait exactly that long for an outcome this
-/// emulator already knows, because the run is performed in process the instant the build is
-/// admitted.
-///
-/// What this scales is ONLY that wait. The window the build reports is the one its own
-/// commands occupied, the machine it ran on is accounted as taken for that window
-/// ([`occupancy_end_millis`]), and the wait a build is given in the queue is the documented
-/// number of minutes it states.
-pub const BUILD_CLOCK_SCALE: i64 = SANDBOX_IDLE_CLOCK_SCALE;
-
 /// The longest a build's outcome stays unreadable, whatever its own commands state they
 /// took.
 ///
-/// THIS EMULATOR'S OWN CEILING, not an AWS limit, for the reason [`BUILD_CLOCK_SCALE`]
-/// gives: past it the record the run already produced is what every reader sees. It is
-/// deliberately not zero — a caller that polls a build whose own commands state time
-/// observes the phase that build is in — and it is inside the band this project fixes for a
-/// span a caller may have to wait on, so no caller waits long for an outcome that is already
-/// known.
-pub const MAX_BUILD_EXECUTION_MILLIS: i64 = 5_000;
+/// THIS EMULATOR'S OWN CEILING, not an AWS limit: a build's commands may state any time up
+/// to the longest execution timeout a build can be given
+/// ([`super::build_shell::MAX_SLEEP_SECONDS`], 36 hours), and the run that answered them was
+/// performed in process the instant the build was admitted, so past this span the record that
+/// run produced is what every reader sees rather than a wait nothing is computing.
+///
+/// Up to it a build's phases advance on the WALL CLOCK, one to one with the time they state
+/// ([`ExecutingRun::reported_millis`]). Why it is this long, rather than inside the band this
+/// project fixes for a span the emulator CHOOSES (a provisioning span,
+/// [`super::BUILD_SETTLE_MILLIS`]): this span is not chosen for the caller, it CUTS SHORT a
+/// wait the caller's own commands asked for and that AWS would make them sit out in full, so
+/// what it has to clear is the interval between two polls of a running build — seconds, for
+/// every client that watches one — several times over, because a build walks eleven phases
+/// and a client that reads one of them has to be able to act on it: stop the build, wait for
+/// a phase, reconcile it against a build beside it. It is kept as short as that allows: twice
+/// the longest such interval and a few times over the shortest. A build whose commands state
+/// MORE than it reports the window they stated once the span is over, which is the one place
+/// the two views come apart (see this module's header).
+pub const MAX_BUILD_EXECUTION_MILLIS: i64 = 10_000;
 
 /// The shortest wait in the queue a build can be given, from the model: a
 /// `queuedTimeoutInMinutes` member targets `TimeOut`, which is `@range(min: 5, max: 480)`,
@@ -168,10 +166,9 @@ pub const BUILD_STATUS_STOPPED: &str = "STOPPED";
 ///
 /// A build's run is performed in process at the instant the build is admitted onto a
 /// machine, which answers the whole run at once; the build itself takes the time its
-/// commands state they take, on the compressed clock this emulator runs a build's spans on
-/// ([`BUILD_CLOCK_SCALE`]). This is that answer, waiting for the clock to reach the instant
-/// the build gives its machine back — until then the build reports the phases it has reached
-/// ([`reached_phases`]) and is still `IN_PROGRESS`.
+/// commands state they take, on the wall clock. This is that answer, waiting for the clock to
+/// reach the instant the build gives its machine back — until then the build reports the
+/// phases it has reached ([`reached_phases`]) and is still `IN_PROGRESS`.
 #[derive(Debug, Clone)]
 pub struct ExecutingRun {
     /// The record the build reports once it has finished running.
@@ -190,22 +187,20 @@ pub struct ExecutingRun {
 
 impl ExecutingRun {
     /// How far through its own phases this build stands at `now_millis`: the instant on the
-    /// build's OWN clock that the compressed span elapsed so far corresponds to.
+    /// build's OWN clock the elapsed span corresponds to, which is the elapsed span itself.
     ///
-    /// The build's phases partition `started_millis..phases_end_millis` and the emulator
-    /// holds the machine for `started_millis..ends_millis`, so a reader that is a third of
-    /// the way through the hold is a third of the way through the phases — which is what
-    /// makes the phase a build reports it is in move through them in order rather than
-    /// jumping from the first to the record.
+    /// A build's clock is the WALL clock: its phases partition
+    /// `started_millis..phases_end_millis` and a reader a minute into the run is a minute
+    /// into those phases, so a phase whose commands state a minute is the phase the build
+    /// reports for that minute. That is what makes the phase a running build sits in
+    /// observable to a client that polls it, and what makes the instant a `StopBuild` arrives
+    /// at the instant the phase it interrupted closes at. It never runs past the end the
+    /// build's own phases state: there the record the run produced takes over.
     fn reported_millis(&self, now_millis: i64) -> i64 {
-        let held = self.ends_millis.saturating_sub(self.started_millis);
-        let elapsed = now_millis.saturating_sub(self.started_millis).clamp(0, held.max(0));
-        let stated = self.phases_end_millis.saturating_sub(self.started_millis);
-        if held <= 0 {
-            return self.phases_end_millis;
-        }
-        self.started_millis
-            .saturating_add(i64::try_from(i128::from(stated) * i128::from(elapsed) / i128::from(held)).unwrap_or(stated))
+        now_millis.clamp(
+            self.started_millis,
+            self.phases_end_millis.max(self.started_millis),
+        )
     }
 }
 
@@ -721,8 +716,8 @@ impl StoredBuild {
     /// take, so that record becomes the one readers see at the instant this emulator holds
     /// the build's machine until ([`ExecutingRun`]); a build whose commands stated no time at
     /// all has already reached it. `admitted_millis` is the instant the build began
-    /// executing, which that instant is counted from on the compressed clock a build's spans
-    /// run on ([`BUILD_CLOCK_SCALE`]), capped at [`MAX_BUILD_EXECUTION_MILLIS`].
+    /// executing, which the time its commands state is counted from on the wall clock, no
+    /// later than [`MAX_BUILD_EXECUTION_MILLIS`] after it.
     ///
     /// Idempotent: a build that is already complete keeps the outcome it reached, so a run
     /// recorded for a build something else has meanwhile finished — a `StopBuild` that
@@ -741,7 +736,8 @@ impl StoredBuild {
         }
         let phases_end_millis = run.ended_millis.max(admitted_millis);
         let ends_millis = admitted_millis.saturating_add(
-            (phases_end_millis.saturating_sub(admitted_millis) / BUILD_CLOCK_SCALE)
+            phases_end_millis
+                .saturating_sub(admitted_millis)
                 .min(MAX_BUILD_EXECUTION_MILLIS),
         );
         let mut finished = self.build.clone();
@@ -825,8 +821,8 @@ impl StoredBuild {
     /// Epoch millis the wait this build was given in the queue runs out at.
     ///
     /// Its own `queuedTimeoutInMinutes`, counted from the instant it was submitted — the
-    /// documented minutes themselves, which is the one span of a build's life this emulator
-    /// does not compress ([`queue_window_millis`]).
+    /// documented minutes themselves, which no ceiling of this emulator's own cuts short
+    /// ([`queue_window_millis`]).
     fn queue_deadline_millis(&self) -> i64 {
         queue_deadline_millis(self.start_millis, queued_timeout_minutes(&self.build))
     }
@@ -861,12 +857,14 @@ impl StoredBuild {
     /// flight carrying `STOPPED` and the phases it had already finished kept as they were
     /// ([`stopped_phases`]).
     ///
-    /// Where the build stands is read off its own clock: a build that is EXECUTING is as far
-    /// through its phases as the span it has been held for says ([`ExecutingRun`]), and one
-    /// still waiting for a machine stands at `now_millis`. That instant is where the stopped
-    /// phase ends, and it is the instant the build reports as its `endTime` — so the window
-    /// the record reports is the window the build really occupied, which is also the window
-    /// its machine was taken for ([`occupancy_end_millis`]).
+    /// Where the build stands is read off its own clock, which is the wall clock: a build
+    /// that is EXECUTING is as far through its phases as the span since it was admitted says
+    /// ([`ExecutingRun`]), and one still waiting for a machine stands at `now_millis`. That
+    /// instant is where the stopped phase ends — so the phase the stop interrupted reports
+    /// the time it really ran rather than the time its commands would have taken — and it is
+    /// the instant the build reports as its `endTime`, so the window the record reports is
+    /// the window the build really occupied, which is also the window its machine was taken
+    /// for ([`occupancy_end_millis`]).
     ///
     /// The run this build was holding is dropped: the record it would have become is what the
     /// build would have reported had it been left alone. Answers the build this ended, for the

@@ -31,14 +31,16 @@ const COMPLETE_DEADLINE: Duration = Duration::from_secs(60);
 /// How long a wait below leaves before looking again.
 const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(25);
 
-/// A buildspec whose `build` phase states it takes a minute, for the rows whose build has to
-/// still be RUNNING when the delete arrives.
+/// A buildspec whose `build` phase states it takes five seconds, for the rows whose build
+/// has to still be RUNNING when the delete arrives.
 ///
 /// Its commands are performed in process and spend none of the host's clock, so this is the
-/// time the build STATES it took; how soon its outcome may be READ is a shorter, compressed
-/// span, which is what makes a started build observably in progress at all.
+/// time the build STATES it took, and a build runs for exactly that span: long enough that
+/// every call a row makes lands while the build is in flight (they are in-process calls,
+/// milliseconds each), and short enough that the row's later wait for the clock to END the
+/// build — which is what says a withheld build is not withheld forever — is seconds.
 const RUNNING_BUILDSPEC: &str =
-    "version: 0.2\nphases:\n  build:\n    commands:\n      - sleep 60\n";
+    "version: 0.2\nphases:\n  build:\n    commands:\n      - sleep 5\n";
 
 /// Read one build back through `BatchGetBuilds`.
 async fn read_build(router: &MultiServiceRouter, id: &str) -> Value {

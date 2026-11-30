@@ -35,7 +35,9 @@ use service_com_amazonaws_codebuild_codebuild_20161006::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::fleet_lifecycle::{batch_get_fleets, create_fleet};
-use super::project_build_lifecycle::{call, create_project, emulator_on, phase_pairs, start_build};
+use super::project_build_lifecycle::{
+    create_project, emulator_on, phase_pairs, poll_build_until, read_build, start_build,
+};
 
 /// How long a poll below gives the condition it waits for. Generous on purpose: the wait
 /// ends on the condition, and the deadline is only there so a condition that never holds
@@ -57,9 +59,9 @@ const BUILD: &str = "BUILD";
 ///
 /// The commands are performed in process and spend none of the host's clock, so this is the
 /// time the build STATES it took — the window it reports, and so the window its machine is
-/// accounted as taken for. How soon its outcome may be READ is a shorter, compressed span
-/// (`state::BUILD_CLOCK_SCALE`, bounded by `state::MAX_BUILD_EXECUTION_MILLIS`), which is
-/// what makes the phase it is in observable.
+/// accounted as taken for. How soon its outcome may be READ is the time its phases state,
+/// bounded by this emulator's own ceiling (`state::MAX_BUILD_EXECUTION_MILLIS`), which is
+/// what makes the phase it is in observable while it holds the machine.
 const HOLDING_BUILDSPEC: &str = "version: 0.2\nphases:\n  build:\n    commands:\n      - sleep 900\n";
 
 /// A buildspec whose `build` phase states it takes ten seconds, for a holder a row wants to
@@ -148,46 +150,9 @@ async fn started_build_id(router: &MultiServiceRouter, project: &str, extra: Val
     build["id"].as_str().expect("a build id").to_string()
 }
 
-/// Read one build back through `BatchGetBuilds`, asserting it is reported.
-async fn read_build(router: &MultiServiceRouter, id: &str) -> Value {
-    let (status, body) = call(router, "BatchGetBuilds", json!({"ids": [id]})).await;
-    assert_eq!(
-        status, 200,
-        "BatchGetBuilds {id:?}: expected 200, got {status} with {body}"
-    );
-    assert!(
-        body["builds"][0].is_object(),
-        "BatchGetBuilds {id:?}: expected the build back, got {body}"
-    );
-    body["builds"][0].clone()
-}
-
 /// The phase a build reports it is in.
 fn current_phase(build: &Value) -> String {
     build["currentPhase"].as_str().unwrap_or_default().to_string()
-}
-
-/// Read `id` back until `holds` accepts the record, and hand that record back. `case` and
-/// `want` only name the condition in the failure message.
-async fn poll_build_until(
-    router: &MultiServiceRouter,
-    id: &str,
-    case: &str,
-    want: &str,
-    holds: impl Fn(&Value) -> bool,
-) -> Value {
-    let deadline = tokio::time::Instant::now() + CONDITION_DEADLINE;
-    loop {
-        let record = read_build(router, id).await;
-        if holds(&record) {
-            return record;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "case {case:?}: expected {want}, last read {record}"
-        );
-        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
-    }
 }
 
 /// Move `id`'s stored start instant back by `millis`, so the wait it was given in the queue

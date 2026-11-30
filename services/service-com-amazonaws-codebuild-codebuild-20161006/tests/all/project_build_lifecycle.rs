@@ -30,13 +30,14 @@ pub(crate) const REGION: &str = "us-west-2";
 /// calling identity, which is this.
 const ACCESS_KEY_ID: &str = "AKIDCODEBUILDTEST";
 
-/// Long enough for a build whose commands state up to a minute of work to have reached
-/// its outcome.
+/// Long enough for a build whose commands state NO time to have reached its outcome.
 ///
 /// What stands between a started build and its outcome is the span its environment is
 /// provisioned in (`state::BUILD_SETTLE_MILLIS`) and then the time the build's own commands
-/// STATE they take, on the compressed clock this service runs a build's spans on (one stated
-/// minute per second). This is past both, for a build whose commands state up to a minute.
+/// STATE they take, which a build spends on the WALL clock. This is past the first and all
+/// of the second for a buildspec whose commands state nothing — which is what every suite
+/// using it starts. A build whose commands DO state time is still running here: wait for it
+/// on the condition instead ([`read_until_complete`]).
 pub(crate) const PAST_THE_SETTLE_SPAN: Duration = Duration::from_millis(1_100);
 
 /// A buildspec whose `build` phase runs one command stating it takes `seconds` seconds.
@@ -53,6 +54,37 @@ pub(crate) fn buildspec_taking(seconds: u32) -> String {
 /// ([`buildspec_taking`]).
 pub(crate) fn source_taking(seconds: u32) -> Value {
     json!({"type": "NO_SOURCE", "buildspec": buildspec_taking(seconds)})
+}
+
+/// The phases a buildspec declares commands for, as the `BuildPhaseType` each is reported by
+/// paired with the buildspec key that declares it — the buildspec reference's `phases`
+/// sequence, in the order CodeBuild runs them
+/// (`smithy_query(query="shape",shape="BuildPhaseType")` for the reported names).
+///
+/// `pub(crate)` with [`buildspec_stating`]: every suite whose subject is a PHASE of a build
+/// drives it from this one table, so the phases they declare and the phases they expect
+/// cannot drift apart.
+pub(crate) const COMMAND_PHASES: [(&str, &str); 4] = [
+    ("INSTALL", "install"),
+    ("PRE_BUILD", "pre_build"),
+    ("BUILD", "build"),
+    ("POST_BUILD", "post_build"),
+];
+
+/// A buildspec declaring every command phase ([`COMMAND_PHASES`]), where the phase reported
+/// as `holding` states its commands take `seconds` seconds and every other phase runs a
+/// command that states none.
+pub(crate) fn buildspec_stating(holding: &str, seconds: u32) -> String {
+    let mut spec = String::from("version: 0.2\nphases:\n");
+    for (phase_type, key) in COMMAND_PHASES {
+        let command = if phase_type == holding {
+            format!("sleep {seconds}")
+        } else {
+            "echo ran".to_string()
+        };
+        spec.push_str(&format!("  {key}:\n    commands:\n      - {command}\n"));
+    }
+    spec
 }
 
 /// One router carrying only this service, over one shared engine — the same assembly
@@ -180,7 +212,62 @@ pub(crate) async fn start_build(router: &MultiServiceRouter, body: Value) -> Val
 pub(crate) const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long [`read_until_complete`] waits before looking again.
-const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(25);
+///
+/// `pub(crate)`: every suite in this crate that waits for a build looks again this often, so
+/// they share the constant rather than each declaring one.
+pub(crate) const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(25);
+
+/// Read one build back through `BatchGetBuilds`, asserting the service reported it — the
+/// single point-in-time read a suite whose subject is where a build STANDS makes.
+pub(crate) async fn read_build(router: &MultiServiceRouter, id: &str) -> Value {
+    let (status, read) = call(router, "BatchGetBuilds", json!({"ids": [id]})).await;
+    assert_eq!(
+        status, 200,
+        "BatchGetBuilds {id}: expected 200, got {status} with {read}"
+    );
+    assert!(
+        read["builds"][0].is_object(),
+        "BatchGetBuilds {id}: expected the build back, got {read}"
+    );
+    read["builds"][0].clone()
+}
+
+/// How long a wait for something a build has to REPORT is given before a suite calls it
+/// stalled. Generous on purpose: the wait ends on the CONDITION, and the deadline is only
+/// there so a condition that never holds fails the test instead of hanging it.
+pub(crate) const CONDITION_DEADLINE: Duration = Duration::from_secs(90);
+
+/// Read `id` back until `holds` accepts the record, and hand that record back. `case` and
+/// `want` only name the condition in the failure message.
+///
+/// `pub(crate)`: the one wait-for-what-a-build-reports loop the suites of this crate share,
+/// so none of them grows its own.
+pub(crate) async fn poll_build_until(
+    router: &MultiServiceRouter,
+    id: &str,
+    case: &str,
+    want: &str,
+    holds: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = tokio::time::Instant::now() + CONDITION_DEADLINE;
+    loop {
+        let record = read_build(router, id).await;
+        if holds(&record) {
+            return record;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "case {case:?}: expected {want}, last read {record}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
+/// The `durationInSeconds` a phase reports — "how long, in seconds, between the starting and
+/// ending times of the build's phase".
+pub(crate) fn duration_of(phase: &Value) -> Option<i64> {
+    phase["durationInSeconds"].as_i64()
+}
 
 /// Look again at the build `id` until it reports itself complete, and hand back that
 /// record.
@@ -190,12 +277,7 @@ const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(25);
 pub(crate) async fn read_until_complete(router: &MultiServiceRouter, id: &str) -> Value {
     let deadline = tokio::time::Instant::now() + SETTLE_DEADLINE;
     loop {
-        let (status, read) = call(router, "BatchGetBuilds", json!({"ids": [id]})).await;
-        assert_eq!(
-            status, 200,
-            "BatchGetBuilds {id}: expected 200, got {status} with {read}"
-        );
-        let settled = read["builds"][0].clone();
+        let settled = read_build(router, id).await;
         if settled["buildComplete"] == json!(true) {
             return settled;
         }
@@ -1368,8 +1450,8 @@ async fn list_projects_orders_by_each_sort_by_criterion() {
 /// RULE: the transition out of `IN_PROGRESS` is owed by the CLOCK, so it is
 /// materialised from the stored instants when the build is read — once, and identically
 /// on every later read. What a client waits for is the time the build's own commands
-/// state they take, on the compressed clock a build's spans run on, so this project's
-/// one command states a time and the build is still running when it is read straight
+/// state they take, which a build spends on the wall clock, so this project's one command
+/// states a time and the build is still running when it is read straight
 /// after being started. What the build ENDS in is what running its buildspec answered
 /// (the suite that owns that rule is `buildspec_execution`); a `sleep` is a command
 /// nothing can fail.

@@ -24,82 +24,41 @@
 //! it.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_codebuild_codebuild_20161006::state::ComAmazonawsCodebuildCodebuild20161006State as CodeBuildState;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::project_build_lifecycle::{
-    call, create_project, emulator, emulator_on, phase_of, phase_pairs, start_build,
+    buildspec_stating, call, create_project, duration_of, emulator, emulator_on, phase_of,
+    phase_pairs, poll_build_until, read_build, start_build, COMMAND_PHASES,
 };
-
-/// How long a wait below gives the condition it waits for. Generous on purpose: the wait
-/// ends on the condition, and the deadline is only there so a condition that never holds
-/// fails the test instead of hanging it.
-const CONDITION_DEADLINE: Duration = Duration::from_secs(90);
-
-/// How long a wait below leaves before looking again.
-const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(25);
-
-/// The phases a buildspec declares commands for, as the `BuildPhaseType` each is reported by
-/// paired with the buildspec key that declares it — the buildspec reference's `phases`
-/// sequence, in the order CodeBuild runs them.
-const COMMAND_PHASES: [(&str, &str); 4] = [
-    ("INSTALL", "install"),
-    ("PRE_BUILD", "pre_build"),
-    ("BUILD", "build"),
-    ("POST_BUILD", "post_build"),
-];
 
 /// How long the phase the stop interrupts states it takes. Its commands are performed in
 /// process and spend none of the host's clock, so this is the time the phase STATES it took;
-/// how soon the build's outcome may be READ is a shorter, compressed span, which is what
-/// makes the phase a running build sits in observable at all.
+/// the build stays readable as RUNNING for that span, bounded by this emulator's own ceiling
+/// (`state::MAX_BUILD_EXECUTION_MILLIS`), which is what makes the phase a running build sits
+/// in observable at all.
 const SUBJECT_SECONDS: u32 = 300;
 
 /// How long the SAME phase of the control build states it takes — shorter, so the control
 /// runs that phase to completion while the subject is still inside its own.
-const CONTROL_SECONDS: u32 = 60;
+///
+/// A build runs for exactly the span its commands state, so this is also how long the row
+/// waits for the control to finish: short enough to be seconds, and still orders of magnitude
+/// above the span the stop interrupts, which is the few milliseconds between the read that
+/// first reports the phase and the stop.
+const CONTROL_SECONDS: u32 = 10;
 
 /// How far out a row moves the instant a build may first be placed on a machine, to hold it
 /// in the queue: far enough that nothing admits it while the row runs, and well inside the
 /// wait the build is given in the queue, so the build is still waiting rather than ended.
 const QUEUE_HOLD_MILLIS: i64 = 60_000;
 
-/// A buildspec declaring every command phase, `holding`'s own commands stating they take
-/// `seconds` and every other phase echoing.
-fn buildspec(holding: &str, seconds: u32) -> String {
-    let mut spec = String::from("version: 0.2\nphases:\n");
-    for (phase_type, key) in COMMAND_PHASES {
-        let command = if phase_type == holding {
-            format!("sleep {seconds}")
-        } else {
-            "echo ran".to_string()
-        };
-        spec.push_str(&format!("  {key}:\n    commands:\n      - {command}\n"));
-    }
-    spec
-}
-
 /// `CreateProject` members whose source carries `spec` inline, with no input source code of
 /// its own — the form that fixes exactly what a build runs.
 fn source_with(spec: &str) -> Value {
     json!({"source": {"type": "NO_SOURCE", "buildspec": spec}})
-}
-
-/// Read one build back through `BatchGetBuilds`, asserting it is reported.
-async fn read_build(router: &MultiServiceRouter, id: &str) -> Value {
-    let (status, body) = call(router, "BatchGetBuilds", json!({"ids": [id]})).await;
-    assert_eq!(
-        status, 200,
-        "BatchGetBuilds {id:?}: expected 200, got {status} with {body}"
-    );
-    assert!(
-        body["builds"][0].is_object(),
-        "BatchGetBuilds {id:?}: expected the build back, got {body}"
-    );
-    body["builds"][0].clone()
 }
 
 /// Start a build of `project`, with `extra`'s members merged into the request, and hand back
@@ -113,29 +72,6 @@ async fn started_build_id(router: &MultiServiceRouter, project: &str, extra: Val
     build["id"].as_str().expect("a build id").to_string()
 }
 
-/// Read `id` back until `holds` accepts the record, and hand that record back. `case` and
-/// `want` only name the condition in the failure message.
-async fn poll_build_until(
-    router: &MultiServiceRouter,
-    id: &str,
-    case: &str,
-    want: &str,
-    holds: impl Fn(&Value) -> bool,
-) -> Value {
-    let deadline = tokio::time::Instant::now() + CONDITION_DEADLINE;
-    loop {
-        let record = read_build(router, id).await;
-        if holds(&record) {
-            return record;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "case {case:?}: expected {want}, last read {record}"
-        );
-        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
-    }
-}
-
 /// Stop `id`, asserting the call succeeded, and hand back the build it answered with.
 async fn stop_build(router: &MultiServiceRouter, case: &str, id: &str) -> Value {
     let (status, body) = call(router, "StopBuild", json!({"id": id})).await;
@@ -144,11 +80,6 @@ async fn stop_build(router: &MultiServiceRouter, case: &str, id: &str) -> Value 
         "case {case:?}: StopBuild {id}: expected 200, got {status} with {body}"
     );
     body["build"].clone()
-}
-
-/// The `durationInSeconds` a phase reports.
-fn duration_of(phase: &Value) -> Option<i64> {
-    phase["durationInSeconds"].as_i64()
 }
 
 /// RULE: the stop lands on the phase that was IN FLIGHT — that phase, and only that phase,
@@ -167,7 +98,7 @@ async fn a_stopped_build_stops_exactly_the_phase_that_was_in_flight() {
         create_project(
             &router,
             &project,
-            source_with(&buildspec(phase, CONTROL_SECONDS)),
+            source_with(&buildspec_stating(phase, CONTROL_SECONDS)),
         )
         .await;
 
@@ -194,7 +125,7 @@ async fn a_stopped_build_stops_exactly_the_phase_that_was_in_flight() {
         let subject_id = started_build_id(
             &router,
             &project,
-            json!({"buildspecOverride": buildspec(phase, SUBJECT_SECONDS)}),
+            json!({"buildspecOverride": buildspec_stating(phase, SUBJECT_SECONDS)}),
         )
         .await;
         let in_flight = poll_build_until(

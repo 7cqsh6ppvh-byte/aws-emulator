@@ -174,8 +174,8 @@ pub const DEFAULT_BUILD_TIMEOUT_MINUTES: i32 = 60;
 /// are ordered on the clock, one span per level.
 ///
 /// What a client waits for BEYOND it is the time the build's own commands state
-/// they take, on the compressed clock a build's spans run on
-/// ([`build_queue::BUILD_CLOCK_SCALE`]).
+/// they take, which a build spends on the wall clock up to this emulator's own
+/// ceiling for it ([`build_queue::MAX_BUILD_EXECUTION_MILLIS`]).
 pub const BUILD_SETTLE_MILLIS: i64 = 750;
 
 /// How long after `StartSandbox` the clock owes a sandbox's move out of `QUEUED`
