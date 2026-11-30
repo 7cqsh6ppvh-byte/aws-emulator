@@ -59,7 +59,11 @@ struct ViewerRow {
 
 /// A `Restrictions` element of `restriction_type` over `locations`; `Quantity` is the number of
 /// locations it carries, which is what the control plane checks it against.
-fn restrictions(restriction_type: &str, locations: &[&str]) -> String {
+///
+/// `pub(crate)` so the sibling suite that drives the same restriction over REPEATED viewer
+/// requests ([`crate::edge_geo_restriction_repeats`]) states its restriction the same way
+/// rather than through a third copy of this element.
+pub(crate) fn restrictions(restriction_type: &str, locations: &[&str]) -> String {
     let items: String = locations
         .iter()
         .map(|location| format!("<Location>{location}</Location>"))
@@ -83,7 +87,11 @@ fn restrictions(restriction_type: &str, locations: &[&str]) -> String {
 /// than another row's cached answer — which is what makes the invocation count below readable —
 /// and the managed origin request policy that forwards the `CloudFront-*` headers the edge
 /// generates, without which the origin is told no country at all.
-fn config_xml(caller_reference: &str, origin: &str, restrictions: &str) -> String {
+/// That policy forwards every query string too, so a parameter a viewer states reaches the
+/// origin for it to report back.
+///
+/// `pub(crate)` for the reason [`restrictions`] is.
+pub(crate) fn config_xml(caller_reference: &str, origin: &str, restrictions: &str) -> String {
     format!(
         "<DistributionConfig xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\
          <CallerReference>{caller_reference}</CallerReference>\
