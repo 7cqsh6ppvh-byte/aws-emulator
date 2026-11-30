@@ -2,10 +2,13 @@
 
 //! @op CreatePipelineEndpoint
 //!
-//! A WRITE: it creates a VPC endpoint FOR the pipeline the ARN names, so the pipeline has
-//! to resolve first — an ARN no stored pipeline carries names no parent to attach an
-//! endpoint to, and is refused 404 `ResourceNotFoundException` with nothing recorded. For a
-//! pipeline that does exist the endpoint is stored
+//! A WRITE: it creates a VPC endpoint FOR the pipeline the ARN names, in the subnets the
+//! request's `VpcOptions` name. The subnets are resolved FIRST, against the service that owns
+//! subnets ([`crate::state::undescribable_subnets`]): an identifier EC2 reports no subnet for
+//! is invalid input, so the call is refused 400 `ValidationException` before the pipeline is
+//! looked up. Then the pipeline has to resolve — an ARN no stored pipeline carries names no
+//! parent to attach an endpoint to, and is refused 404 `ResourceNotFoundException` with
+//! nothing recorded. For a pipeline that does exist the endpoint is stored
 //! ([`crate::state::StoredPipelineEndpoint`]) and answered from the stored record, so
 //! `ListPipelineEndpoints` reports exactly what this call minted.
 //!
@@ -168,17 +171,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.pipeline_arn,
         )
         .map_err(CreatePipelineEndpointErrorModeled::AccessDeniedException)?;
-        let _ = ctx;
         let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx);
+
+        // `PipelineArn` is `@length(46, 76)` with the pipeline-ARN pattern and the VPC ids
+        // carry their own `@length`/`@pattern`, so a malformed request was already refused
+        // before this handler ran. What the members' own constraints cannot say is whether
+        // the subnets the endpoint's network interfaces would be created in are subnets the
+        // ACCOUNT has: that is the answer of the service which owns subnets
+        // (`crate::state::undescribable_subnets`), and an identifier it reports no subnet for
+        // is invalid INPUT — refused 400 `ValidationException` here, BEFORE the pipeline is
+        // looked up and before anything is recorded, because it says nothing about whether
+        // that pipeline exists. Asked before the store is locked, because resolving a subnet
+        // is a call to EC2.
+        let undescribable = crate::state::undescribable_subnets(
+            ctx,
+            &region,
+            input.vpc_options.subnet_ids.as_deref().unwrap_or_default(),
+        )
+        .await;
+        if !undescribable.is_empty() {
+            return Err(subnets_cannot_be_described(&undescribable));
+        }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
         let mut store = state.lock();
 
-        // `PipelineArn` is `@length(46, 76)` with the pipeline-ARN pattern and the VPC ids
-        // carry their own `@length`/`@pattern`, so a malformed request was already refused
-        // before this handler ran. What is left is the lookup: an endpoint belongs to a
-        // pipeline, so an ARN no stored pipeline carries names no resource to create one
-        // for, and the request is refused before anything is recorded.
+        // What is left is the lookup: an endpoint belongs to a pipeline, so an ARN no stored
+        // pipeline carries names no resource to create one for, and the request is refused
+        // before anything is recorded.
         let pipeline = store
             .pipeline_by_arn(&input.pipeline_arn)
             .ok_or_else(not_found)?;
@@ -239,6 +260,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn not_found() -> CreatePipelineEndpointError {
     CreatePipelineEndpointErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some("The pipeline could not be found".to_string()),
+    })
+    .into()
+}
+
+/// The request named subnets the account has none of — HTTP 400 `ValidationException`, the
+/// modelled error for "missing or invalid input fields", worded the one way this service
+/// states that refusal ([`crate::state::subnets_cannot_be_described`]).
+fn subnets_cannot_be_described(subnet_ids: &[String]) -> CreatePipelineEndpointError {
+    CreatePipelineEndpointErrorModeled::ValidationException(ValidationException {
+        message: Some(crate::state::subnets_cannot_be_described(subnet_ids)),
     })
     .into()
 }

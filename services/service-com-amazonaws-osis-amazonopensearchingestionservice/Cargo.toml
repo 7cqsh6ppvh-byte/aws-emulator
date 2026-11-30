@@ -53,6 +53,10 @@ aws-sdk-s3 = { version = "1", default-features = false }
 # The UTC calendar fields a delivered object's name carries (the second it was written), from
 # the maintained calendar crate rather than by slicing a rendered timestamp.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The Amazon EC2 client the subnets a create's `VpcOptions` name are resolved through
+# (`src/state/ec2_subnets.rs`): EC2 owns subnets, so it is the one answer to which subnets the
+# account has. Only the generated client is needed: the emulator supplies the transport.
+aws-sdk-ec2 = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -73,6 +77,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # calling principal's role, its policies and its session are recorded in the stores the IAM and
 # STS services own. DEV-ONLY.
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# `tests/all/vpc_subnet_resolution.rs` asserts WHICH subnets a create's `VpcOptions` may name,
+# and that question is EC2's answer about the account's network, so every subnet a case names is
+# one EC2 itself minted through its own wire. DEV-ONLY.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [lints]
 workspace = true

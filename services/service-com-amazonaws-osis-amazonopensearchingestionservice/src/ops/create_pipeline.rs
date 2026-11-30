@@ -11,7 +11,9 @@
 //! the record is built, so no pipeline is minted. So is one whose
 //! `PipelineConfigurationBody` names an IAM role this service cannot take on
 //! ([`crate::state::unassumable_configuration_roles`]): the pipeline it describes could
-//! never reach that source or sink.
+//! never reach that source or sink. And so is one whose `VpcOptions` name a subnet the
+//! account does not have ([`crate::state::undescribable_subnets`]): the pipeline's network
+//! interfaces could never be created there.
 //!
 //! ## Shape of an operation
 //!
@@ -255,6 +257,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreatePipelineErrorModeled::ValidationException(
                 ValidationException {
                     message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // A pipeline attached to a VPC has its network interfaces created in the subnets its
+        // `VpcOptions` name, so those have to be subnets the ACCOUNT has: an identifier the
+        // service that owns subnets reports no subnet for is invalid INPUT, refused before any
+        // record is minted, exactly as `CreatePipelineEndpoint` refuses one — the rule and its
+        // wording live in `crate::state::undescribable_subnets`. Asked before the store is
+        // locked, because resolving a subnet is a call to EC2. A create naming no `VpcOptions`
+        // asks for a pipeline with a public endpoint and resolves nothing.
+        let named_subnets = input
+            .vpc_options
+            .as_ref()
+            .map(|options| options.subnet_ids.clone())
+            .unwrap_or_default();
+        let undescribable = crate::state::undescribable_subnets(ctx, &region, &named_subnets).await;
+        if !undescribable.is_empty() {
+            return Err(CreatePipelineErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::subnets_cannot_be_described(&undescribable)),
                 },
             )
             .into());
