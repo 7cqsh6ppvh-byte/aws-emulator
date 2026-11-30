@@ -672,16 +672,31 @@ async fn one_attribute_has_one_reported_name_whichever_case_wrote_it() {
 }
 
 /// One refusal row: the operation a request that names a missing object goes to, the body it
-/// carries, and the class of object the refusal is about.
+/// carries, and the sentence the refusal states for the directory it was asked in.
 struct RefusalRow {
     case: &'static str,
     route: &'static str,
     body: fn() -> Value,
-    object_class: &'static str,
+    expected: fn(&str) -> String,
 }
 
-/// RULE: a `ResourceNotFoundException` of this API states the CLASS of object the request
-/// asked about and the directory it asked in, and no object name.
+/// The sentence an operation that names ONE object states for an object the directory does
+/// not hold: its class, and the directory it was asked about in.
+fn object_absent(object_class: &str, directory: &str) -> String {
+    format!("{object_class} not found in directory {directory}.")
+}
+
+/// The sentence a GROUP MEMBERSHIP operation states instead: a membership is a member AND a
+/// group, so the request names three things that can be missing and the refusal says which
+/// of them it is about rather than which of them is missing.
+fn membership_absent(directory: &str) -> String {
+    format!("Member, group, or membership does not exist in directory {directory}.")
+}
+
+/// RULE: a `ResourceNotFoundException` of this API states the SUBJECT the request asked
+/// about — one object's class for an operation that names one object, the
+/// member/group/membership triple for a group-membership operation — and the directory it
+/// asked in, and no object name.
 #[tokio::test]
 async fn a_not_found_refusal_states_the_object_class_and_the_directory() {
     let rows = rows();
@@ -718,61 +733,61 @@ async fn a_not_found_refusal_states_the_object_class_and_the_directory() {
             case: "a describe of a deleted user",
             route: "/Users/DescribeUser",
             body: || json!({"SAMAccountName": "gone.user"}),
-            object_class: "User",
+            expected: |directory| object_absent("User", directory),
         },
         RefusalRow {
             case: "a describe of a user name nothing created",
             route: "/Users/DescribeUser",
             body: || json!({"SAMAccountName": "never.created"}),
-            object_class: "User",
+            expected: |directory| object_absent("User", directory),
         },
         RefusalRow {
             case: "a delete of a deleted user",
             route: "/Users/DeleteUser",
             body: || json!({"SAMAccountName": "gone.user"}),
-            object_class: "User",
+            expected: |directory| object_absent("User", directory),
         },
         RefusalRow {
             case: "an update of a deleted user",
             route: "/Users/UpdateUser",
             body: || json!({"SAMAccountName": "gone.user", "GivenName": "x"}),
-            object_class: "User",
+            expected: |directory| object_absent("User", directory),
         },
         RefusalRow {
             case: "an update of a user name nothing created",
             route: "/Users/UpdateUser",
             body: || json!({"SAMAccountName": "never.created", "GivenName": "x"}),
-            object_class: "User",
+            expected: |directory| object_absent("User", directory),
         },
         RefusalRow {
             case: "a describe of a group the directory holds none of",
             route: "/Groups/DescribeGroup",
             body: || json!({"SAMAccountName": "never.created"}),
-            object_class: "Group",
+            expected: |directory| object_absent("Group", directory),
         },
         RefusalRow {
             case: "a member listing of a group the directory holds none of",
             route: "/GroupMemberships/ListGroupMembers",
             body: || json!({"SAMAccountName": "never.created"}),
-            object_class: "Group",
+            expected: membership_absent,
         },
         RefusalRow {
             case: "a group listing for a member the directory holds no object for",
             route: "/GroupMemberships/ListGroupsForMember",
             body: || json!({"SAMAccountName": "never.created"}),
-            object_class: "Member",
+            expected: membership_absent,
         },
         RefusalRow {
             case: "an addition of a member the directory holds no object for",
             route: "/GroupMemberships/AddGroupMember",
             body: || json!({"GroupName": "Domain Users", "MemberName": "never.created"}),
-            object_class: "Member",
+            expected: membership_absent,
         },
         RefusalRow {
             case: "a removal of a member a group does not hold",
             route: "/GroupMemberships/RemoveGroupMember",
             body: || json!({"GroupName": "Domain Users", "MemberName": "never.created"}),
-            object_class: "Member",
+            expected: membership_absent,
         },
     ];
 
@@ -790,7 +805,7 @@ async fn a_not_found_refusal_states_the_object_class_and_the_directory() {
             "case {case:?}: expected ResourceNotFoundException, got {:?}",
             refused.body
         );
-        let expected = format!("{} not found in directory {directory}.", row.object_class);
+        let expected = (row.expected)(directory);
         assert_eq!(
             refused.message(),
             Some(expected.as_str()),

@@ -173,18 +173,34 @@ use crate::ops::types::{
 /// fall due 250–750 ms after the call that starts it, so a caller acting immediately
 /// after the create still observes the transient state. 500 ms sits in the middle of
 /// that band.
+///
+/// A directory's create owes a CHAIN rather than one transition, so it splits this one
+/// span into its two legs ([`DIRECTORY_REQUESTED_SPAN`], [`DIRECTORY_BUILD_SPAN`]) rather
+/// than spending a whole one on each: the chain is what a client polling a create waits
+/// out, and it is bounded by the same band as every single transition here.
 pub const TRANSITION_SPAN: Duration = Duration::from_millis(500);
 
-/// The stage a directory is in between `CreateDirectory` and [`TRANSITION_SPAN`].
+/// The stage a directory is in between `CreateDirectory` and
+/// [`DIRECTORY_REQUESTED_SPAN`].
 pub const STAGE_REQUESTED: &str = "Requested";
+
+/// How long a created directory is reported [`STAGE_REQUESTED`] before it reaches
+/// [`STAGE_CREATING`].
+///
+/// The FIRST leg of the chain a create owes, and the shortest: accepting the request is
+/// all it stands for. It is the floor of the band a clock-owed transition falls due in
+/// (see [`TRANSITION_SPAN`]), so the two legs of the chain together take the band's
+/// CEILING rather than more than it — a client that polls a create reaches the stage the
+/// chain ends on within one span of asking, however many legs the chain has.
+pub const DIRECTORY_REQUESTED_SPAN: Duration = Duration::from_millis(250);
 
 /// The stage a directory is in while its servers are being built: the `Creating` value of
 /// the modelled `DirectoryStage` enum
 /// (`smithy_query(query="shape",shape="DirectoryStage")`).
 ///
 /// A create does NOT hand back a directory that is in service: the request is accepted
-/// ([`STAGE_REQUESTED`]) and the directory then sits in THIS stage for as long as the
-/// servers it is made of take to come up, reaching [`STAGE_ACTIVE`] only once they are.
+/// ([`STAGE_REQUESTED`]) and the directory then sits in THIS stage while the servers it is
+/// made of come up, reaching [`STAGE_ACTIVE`] only once they are.
 /// So the stage a create owes is a CHAIN rather than one step, and every stage-gated
 /// operation of a fresh directory is refused from this stage, which is the one a caller
 /// polling a create actually observes (`advance_clock` materialises both steps).
@@ -193,25 +209,31 @@ pub const STAGE_CREATING: &str = "Creating";
 /// How long a created directory is reported [`STAGE_CREATING`] before it reaches
 /// [`STAGE_ACTIVE`].
 ///
-/// Its own span rather than [`TRANSITION_SPAN`]: this is the window the directory's
-/// servers come up in — Directory Service documents the build of a Managed Microsoft AD
-/// directory as taking 20 to 45 minutes — and it is the stage a caller that polls a create
-/// spends that whole build in, so it has to be observable by a client that polls at human
-/// intervals rather than within one request. Compressed to the few seconds the project's
-/// emulator contract allows a clock-owed transition, and the same for every directory
-/// type: all of them answer their create before their servers exist.
-pub const DIRECTORY_BUILD_SPAN: Duration = Duration::from_secs(3);
+/// Its own span rather than [`DIRECTORY_REQUESTED_SPAN`]: this is the window the
+/// directory's servers come up in — Directory Service documents the build of a Managed
+/// Microsoft AD directory as taking 20 to 45 minutes — and it is the stage a caller that
+/// polls a create spends that whole build in, so it is the LONGER leg of the chain.
+///
+/// Compressed, like every clock-owed transition of this service, into the band
+/// [`TRANSITION_SPAN`] names: the build leg plus [`DIRECTORY_REQUESTED_SPAN`] is that
+/// band's ceiling, so the whole chain a create owes has run out one span after the create
+/// and a client that polls the create is never left waiting longer for the stage the chain
+/// ends on than for any other transition this service owes. A create is still answered
+/// before the directory exists and both transient stages are still observable — the chain
+/// is as long as the contract allows, not longer. The same for every directory type: all
+/// of them answer their create before their servers exist.
+pub const DIRECTORY_BUILD_SPAN: Duration = Duration::from_millis(500);
 
 /// The instant a directory whose create ran at `now` reaches [`STAGE_ACTIVE`]: the end of
-/// the chain that create owes, [`TRANSITION_SPAN`] in [`STAGE_REQUESTED`] followed by
-/// [`DIRECTORY_BUILD_SPAN`] in [`STAGE_CREATING`].
+/// the chain that create owes, [`DIRECTORY_REQUESTED_SPAN`] in [`STAGE_REQUESTED`]
+/// followed by [`DIRECTORY_BUILD_SPAN`] in [`STAGE_CREATING`].
 ///
 /// What it is for: the servers a create PLACES are in service when the directory they
 /// belong to is, so a create reads the instant its own directory settles on from here
 /// rather than restating the chain.
 #[must_use]
 pub fn directory_active_at(now: SystemTime) -> SystemTime {
-    now + TRANSITION_SPAN + DIRECTORY_BUILD_SPAN
+    now + DIRECTORY_REQUESTED_SPAN + DIRECTORY_BUILD_SPAN
 }
 
 /// The `IpRouteStatusMsg` an address block carries between `AddIpRoutes` and

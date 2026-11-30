@@ -205,12 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::TokenClaim::Replayed(_) => return Ok(AddGroupMemberOutput {}),
             crate::state::TokenClaim::Conflict => {
                 return Err(AddGroupMemberErrorModeled::ConflictException(
-                    ConflictException {
-                        message: Some(
-                            "ClientToken was already used for a request with different parameters"
-                                .to_string(),
-                        ),
-                    },
+                    crate::state::client_token_reused(),
                 )
                 .into());
             }
@@ -221,14 +216,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // own: a `DirectoryId` nothing has written to holds no group to add to.
         let Some(directory) = store.directories.get_mut(&input.directory_id) else {
             return Err(AddGroupMemberErrorModeled::ResourceNotFoundException(
-                crate::state::group_not_found(&input.directory_id),
+                crate::state::membership_not_found(&input.directory_id),
             )
             .into());
         };
 
         if !directory.groups.contains_key(&group_key) {
             return Err(AddGroupMemberErrorModeled::ResourceNotFoundException(
-                crate::state::group_not_found(&input.directory_id),
+                crate::state::membership_not_found(&input.directory_id),
             )
             .into());
         }
@@ -251,7 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let Some(member_type) = member_type else {
             return Err(AddGroupMemberErrorModeled::ResourceNotFoundException(
-                crate::state::member_not_found(&input.directory_id),
+                crate::state::membership_not_found(&input.directory_id),
             )
             .into());
         };
@@ -260,12 +255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already in."
         if directory.holds_member(&group_key, &member_key) {
             return Err(AddGroupMemberErrorModeled::ConflictException(
-                ConflictException {
-                    message: Some(format!(
-                        "{} is already a member of group {}",
-                        input.member_name, input.group_name
-                    )),
-                },
+                crate::state::member_already_exists(&input.directory_id),
             )
             .into());
         }

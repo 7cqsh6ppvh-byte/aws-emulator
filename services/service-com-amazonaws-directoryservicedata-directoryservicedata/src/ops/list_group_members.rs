@@ -192,9 +192,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to holds no group to report on.
         let store = state.lock();
         let not_found = || {
-            ListGroupMembersErrorModeled::ResourceNotFoundException(crate::state::group_not_found(
-                &input.directory_id,
-            ))
+            ListGroupMembersErrorModeled::ResourceNotFoundException(
+                crate::state::membership_not_found(&input.directory_id),
+            )
         };
         let Some(directory) = store.directories.get(&input.directory_id) else {
             return Err(not_found().into());

@@ -1129,18 +1129,23 @@ pub fn group_not_found(directory_id: &str) -> ResourceNotFoundException {
     object_not_found(OBJECT_CLASS_GROUP, directory_id)
 }
 
-/// The `ResourceNotFoundException` payload for a member no directory holds.
-pub fn member_not_found(directory_id: &str) -> ResourceNotFoundException {
-    object_not_found(OBJECT_CLASS_MEMBER, directory_id)
-}
-
-/// The `ResourceNotFoundException` payload for a membership a group does not hold.
+/// The `ResourceNotFoundException` payload every GROUP MEMBERSHIP operation of this API
+/// states: the membership the request named does not exist, because the member does not,
+/// because the group does not, or because that group does not hold that member.
 ///
-/// The membership is the resource a removal names, and the object of that resource is the
-/// MEMBER a group does not hold — so the refusal states the same class the member's own
-/// absence states, through the one sentence below.
+/// A membership is a member AND a group, so a request that names one names three things
+/// that can be missing — and Directory Service Data answers all three with the ONE sentence
+/// below rather than saying which: the names the request carried are the caller's own and
+/// the answer discloses nothing of what the directory holds. The object operations
+/// (`DescribeUser`, `DescribeGroup`, `UpdateUser`, `DeleteUser`) name one object class
+/// instead, through [`object_not_found`], because one object is all they name.
 pub fn membership_not_found(directory_id: &str) -> ResourceNotFoundException {
-    object_not_found(OBJECT_CLASS_MEMBER, directory_id)
+    ResourceNotFoundException {
+        message: Some(format!(
+            "{OBJECT_CLASS_MEMBER}, group, or membership does not exist in directory \
+             {directory_id}."
+        )),
+    }
 }
 
 /// The object class a not-found refusal names for a user object.
@@ -1184,6 +1189,41 @@ pub fn user_already_exists(directory_id: &str) -> ConflictException {
 /// directory.
 pub fn group_already_exists(directory_id: &str) -> ConflictException {
     object_already_exists(OBJECT_CLASS_GROUP, directory_id)
+}
+
+/// The `ConflictException` payload for a `ClientToken` this service already served a
+/// DIFFERENT call under ([`TokenClaim::Conflict`]).
+///
+/// Every mutating operation of this API takes the same `@idempotencyToken` and states the
+/// same sentence for it — "This error can be caused by a request sent within the 8-hour
+/// idempotency window with the same client token but different input parameters. Client
+/// tokens should not be re-used across different requests." — so the wording lives here
+/// once instead of in each handler. It is fixed text: what the caller has to change is the
+/// token it sent, which it already holds, so no value of the request is quoted.
+pub fn client_token_reused() -> ConflictException {
+    ConflictException {
+        message: Some(
+            "Client token was used in a previous request to this API with different request \
+             data. Please use a different client token value."
+                .to_string(),
+        ),
+    }
+}
+
+/// The `ConflictException` payload for an add whose member the group it names already
+/// holds.
+///
+/// The resource that already exists here is the MEMBERSHIP, not an object of the directory,
+/// so Directory Service Data states the clause that says so — the object class, the
+/// directory, and the GROUP the member is already in — and, like every other refusal of
+/// this API, quotes no name: the group and member names the request carried are the
+/// caller's own and the answer discloses nothing of what the directory holds.
+pub fn member_already_exists(directory_id: &str) -> ConflictException {
+    ConflictException {
+        message: Some(format!(
+            "{OBJECT_CLASS_MEMBER} already exists in directory {directory_id} group."
+        )),
+    }
 }
 
 /// The sentence both creates state: the class of object that already exists, then the

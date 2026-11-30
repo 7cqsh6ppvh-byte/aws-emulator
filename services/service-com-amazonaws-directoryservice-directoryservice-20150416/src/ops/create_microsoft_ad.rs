@@ -38,10 +38,10 @@
 //!
 //! The directory is persisted in the modelled `Requested` stage, and the stage the create
 //! owes is the CHAIN a build goes through: `Creating` once
-//! [`crate::state::TRANSITION_SPAN`] has elapsed, and `Active` only once the directory's
-//! servers are up, one [`crate::state::DIRECTORY_BUILD_SPAN`] later — so a caller that
-//! polls the create observes the stage its domain controllers are coming up in, and every
-//! operation that needs the directory in service is refused until then.
+//! [`crate::state::DIRECTORY_REQUESTED_SPAN`] has elapsed, and `Active` only once the
+//! directory's servers are up, one [`crate::state::DIRECTORY_BUILD_SPAN`] later — so a
+//! caller that polls the create observes the stage its domain controllers are coming up
+//! in, and every operation that needs the directory in service is refused until then.
 //!
 //! ## Shape of an operation
 //!
@@ -393,7 +393,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             directory_type: crate::state::TYPE_MICROSOFT_AD.to_string(),
             stage: crate::state::STAGE_REQUESTED.to_string(),
-            stage_due_at: Some(now + crate::state::TRANSITION_SPAN),
+            stage_due_at: Some(now + crate::state::DIRECTORY_REQUESTED_SPAN),
             launch_time: now,
             stage_last_updated: now,
             // No alias until `CreateAlias` assigns one; the directory id stands in for

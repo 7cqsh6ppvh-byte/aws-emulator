@@ -204,12 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::TokenClaim::Replayed(_) => return Ok(RemoveGroupMemberOutput {}),
             crate::state::TokenClaim::Conflict => {
                 return Err(RemoveGroupMemberErrorModeled::ConflictException(
-                    ConflictException {
-                        message: Some(
-                            "ClientToken was already used for a request with different parameters"
-                                .to_string(),
-                        ),
-                    },
+                    crate::state::client_token_reused(),
                 )
                 .into());
             }
@@ -221,14 +216,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a member from.
         let Some(directory) = store.directories.get_mut(&input.directory_id) else {
             return Err(RemoveGroupMemberErrorModeled::ResourceNotFoundException(
-                crate::state::group_not_found(&input.directory_id),
+                crate::state::membership_not_found(&input.directory_id),
             )
             .into());
         };
 
         if !directory.groups.contains_key(&group_key) {
             return Err(RemoveGroupMemberErrorModeled::ResourceNotFoundException(
-                crate::state::group_not_found(&input.directory_id),
+                crate::state::membership_not_found(&input.directory_id),
             )
             .into());
         }
@@ -240,7 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::realm_matches(input.member_realm.as_deref(), &directory.realm);
         if !member_in_realm || !directory.holds_object(&member_key) {
             return Err(RemoveGroupMemberErrorModeled::ResourceNotFoundException(
-                crate::state::member_not_found(&input.directory_id),
+                crate::state::membership_not_found(&input.directory_id),
             )
             .into());
         }

@@ -186,12 +186,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // did rather than as the 404 a second delete would be.
             crate::state::TokenClaim::Replayed(_) => return Ok(DeleteUserOutput {}),
             crate::state::TokenClaim::Conflict => {
-                return Err(DeleteUserErrorModeled::ConflictException(ConflictException {
-                    message: Some(
-                        "ClientToken was already used for a request with different parameters"
-                            .to_string(),
-                    ),
-                })
+                return Err(DeleteUserErrorModeled::ConflictException(
+                    crate::state::client_token_reused(),
+                )
                 .into());
             }
             crate::state::TokenClaim::Fresh => {}

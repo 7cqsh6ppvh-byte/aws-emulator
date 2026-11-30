@@ -222,12 +222,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
             }
             crate::state::TokenClaim::Conflict => {
-                return Err(CreateGroupErrorModeled::ConflictException(ConflictException {
-                    message: Some(
-                        "ClientToken was already used for a request with different parameters"
-                            .to_string(),
-                    ),
-                })
+                return Err(CreateGroupErrorModeled::ConflictException(
+                    crate::state::client_token_reused(),
+                )
                 .into());
             }
             crate::state::TokenClaim::Fresh => {}

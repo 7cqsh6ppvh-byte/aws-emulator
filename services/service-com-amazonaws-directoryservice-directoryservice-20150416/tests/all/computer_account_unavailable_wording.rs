@@ -28,9 +28,10 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::directory_build_stages::INSIDE_THE_BUILD;
 use crate::directory_lifecycle::{
-    create_directory, describe_one, minimal_create, PAST_ONE_SPAN, PAST_ONE_SPAN_ONLY,
-    STAGE_CREATING, STAGE_REQUESTED,
+    create_directory, describe_one, minimal_create, PAST_ONE_SPAN, STAGE_CREATING,
+    STAGE_REQUESTED,
 };
 use crate::harness::{call_raw, service};
 use crate::microsoft_ad::{create_microsoft_ad, minimal_microsoft_ad};
@@ -58,7 +59,7 @@ struct StageCase {
     /// the other rows use: the refusal is the computer-account family's either way.
     microsoft_ad: bool,
     /// How long to wait after the create before the computer-account write — zero for the
-    /// first stage of the chain the create owes, one transition span for the next.
+    /// first stage of the chain the create owes, past its first leg for the next.
     wait: Duration,
     stage: &'static str,
 }
@@ -118,7 +119,7 @@ async fn a_computer_account_write_on_a_directory_being_built_is_refused_as_no_su
         StageCase {
             case: "a Simple AD directory being created",
             microsoft_ad: false,
-            wait: PAST_ONE_SPAN_ONLY,
+            wait: INSIDE_THE_BUILD,
             stage: STAGE_CREATING,
         },
         StageCase {
@@ -130,7 +131,7 @@ async fn a_computer_account_write_on_a_directory_being_built_is_refused_as_no_su
         StageCase {
             case: "a Managed Microsoft AD directory being created",
             microsoft_ad: true,
-            wait: PAST_ONE_SPAN_ONLY,
+            wait: INSIDE_THE_BUILD,
             stage: STAGE_CREATING,
         },
     ];

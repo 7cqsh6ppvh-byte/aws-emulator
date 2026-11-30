@@ -14,6 +14,9 @@
 //!
 //! * the chain `Requested` -> `Creating` -> `Active` over a table of creates spanning
 //!   every directory type this service creates and both Managed Microsoft AD editions;
+//! * the BOUND on that chain: a client that polls a create reaches the stage the chain ends
+//!   on inside one of this service's transition spans, walking the chain forwards and never
+//!   skipping it, over the same set of creates;
 //! * the stage gate over a table of the operations a directory that is still being built
 //!   refuses, each with the error class and the sentence its own family states, asserted
 //!   from BOTH transient stages so the stage in the message is the one the store holds;
@@ -21,9 +24,10 @@
 //!   policy forbids in upper, lower and mixed case, inside a longer word, and absent,
 //!   against both creates that make an administrator account.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_directoryservice_directoryservice_20150416::state::DIRECTORY_REQUESTED_SPAN;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ad_connector::minimal_connect;
@@ -40,9 +44,19 @@ const REQUEST_ID_SEPARATOR: &str = " : RequestId: ";
 /// Long enough to be past the first transition a create owes and comfortably short of the
 /// build window that follows it, so a read lands inside the stage the build happens in.
 ///
-/// Shared with the sibling suite `certificate_writes_during_a_build`, so both land in that
-/// stage the one way.
-pub(crate) const INSIDE_THE_BUILD: Duration = Duration::from_millis(1200);
+/// DERIVED from the spans the service itself publishes — one margin past the first leg of
+/// the chain, leaving the rest of the build leg for the calls the case makes from that
+/// stage — so a change to either span moves it with them.
+///
+/// Shared with the sibling suites `certificate_writes_during_a_build` and
+/// `computer_account_unavailable_wording`, so they all land in that stage the one way.
+pub(crate) const INSIDE_THE_BUILD: Duration =
+    DIRECTORY_REQUESTED_SPAN.saturating_add(Duration::from_millis(100));
+
+/// How long a poll waits before looking again, for the case that watches the whole chain
+/// run out: short against the spans it walks, so every stage of the chain is looked for
+/// several times inside the window it lasts.
+const LOOK_AGAIN: Duration = Duration::from_millis(25);
 
 /// The `DirectoryUnavailableException` sentence this service states for a directory a call
 /// cannot reach (`state::directory_unavailable`): fixed text around the `DirectoryId` the
@@ -445,6 +459,92 @@ async fn the_build_stages_gate_the_operations_that_need_a_directory_in_service()
         &format!("{case}: EnableLDAPS once the directory is in service"),
     )
     .await;
+}
+
+/// RULE: the whole chain a create owes falls due inside ONE of this service's transition
+/// spans — a client that polls a create observes the stage the chain ends on without waiting
+/// longer than it waits for any other transition the service owes — while the chain is still
+/// WALKED and not skipped: the probe straight after the create reads the stage the chain
+/// opens with, and the stages a poll observes only ever move forwards through it.
+#[tokio::test]
+async fn the_chain_a_create_owes_runs_out_inside_one_transition_span() {
+    let router = service();
+
+    // The rows span every directory type this service creates and both Managed Microsoft AD
+    // editions, so the bound is a rule about the chain rather than about one create.
+    let rows: [(&str, &str, Value); 4] = [
+        (
+            "Simple AD",
+            "CreateDirectory",
+            minimal_create("polled.simple.example.com"),
+        ),
+        (
+            "AD Connector",
+            "ConnectDirectory",
+            minimal_connect("polled.connector.example.com"),
+        ),
+        (
+            "Managed Microsoft AD, default edition",
+            "CreateMicrosoftAD",
+            minimal_microsoft_ad("polled.managed.example.com"),
+        ),
+        ("Managed Microsoft AD, Enterprise", "CreateMicrosoftAD", {
+            let mut body = minimal_microsoft_ad("polled.enterprise.example.com");
+            body["Edition"] = json!("Enterprise");
+            body
+        }),
+    ];
+
+    // The chain in the order its stages come, so a poll's observations can be checked for
+    // moving forwards through it and for naming nothing outside it.
+    let chain = [STAGE_REQUESTED, STAGE_CREATING, STAGE_ACTIVE];
+
+    for (case, operation, body) in rows {
+        let answer = ok(&router, operation, body, case).await;
+        let id = string(&answer, "DirectoryId", case);
+        // The deadline is the LIMIT this case is about: the spans the service publishes for
+        // the chain, with the margin a loaded machine needs.
+        let deadline = Instant::now() + PAST_ONE_SPAN;
+
+        // Straight after the create: a create answers before the directory exists, so the
+        // chain is not already over.
+        let opening = stage(&router, &id, case).await;
+        assert_eq!(
+            opening, STAGE_REQUESTED,
+            "case {case:?}: expected the stage the chain opens with straight after the \
+             create, got {opening}"
+        );
+
+        let mut reached = 0usize;
+        let mut observed = vec![opening];
+        while Instant::now() < deadline {
+            let seen = stage(&router, &id, case).await;
+            let position = chain.iter().position(|stage| *stage == seen);
+            let position = position.unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected a stage of the chain {chain:?}, got {seen:?} \
+                     after {observed:?}"
+                )
+            });
+            assert!(
+                position >= reached,
+                "case {case:?}: expected the chain to move forwards, got {seen:?} after \
+                 {observed:?}"
+            );
+            reached = position;
+            observed.push(seen);
+            if reached + 1 == chain.len() {
+                break;
+            }
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+        assert_eq!(
+            chain.get(reached).copied(),
+            Some(STAGE_ACTIVE),
+            "case {case:?}: expected the chain to have run out within one transition span \
+             ({PAST_ONE_SPAN:?}), got {observed:?}"
+        );
+    }
 }
 
 /// RULE: a create that makes a directory's administrator account refuses a `Password` the

@@ -210,12 +210,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // rather than writing them a second time.
             crate::state::TokenClaim::Replayed(_) => return Ok(UpdateUserOutput {}),
             crate::state::TokenClaim::Conflict => {
-                return Err(UpdateUserErrorModeled::ConflictException(ConflictException {
-                    message: Some(
-                        "ClientToken was already used for a request with different parameters"
-                            .to_string(),
-                    ),
-                })
+                return Err(UpdateUserErrorModeled::ConflictException(
+                    crate::state::client_token_reused(),
+                )
                 .into());
             }
             crate::state::TokenClaim::Fresh => {}

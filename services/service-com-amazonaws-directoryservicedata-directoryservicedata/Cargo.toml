@@ -38,6 +38,11 @@ hex = { workspace = true }
 # map, whose constraints the framework's validating walk does not capture.
 regex = "1.13"
 
+[dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so the single integration-test target
+# picks every suite up without a hand-maintained list.
+automod = { workspace = true }
+
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 

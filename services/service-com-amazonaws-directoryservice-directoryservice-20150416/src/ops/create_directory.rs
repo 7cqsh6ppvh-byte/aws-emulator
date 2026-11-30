@@ -9,11 +9,12 @@
 //!
 //! The directory is persisted in the modelled `Requested` stage, and the stage this create
 //! owes is the CHAIN a build goes through: `Creating` once
-//! [`crate::state::TRANSITION_SPAN`] has elapsed, and `Active` only once the directory's
-//! servers are up, one [`crate::state::DIRECTORY_BUILD_SPAN`] later — so a caller that
-//! polls the create sees the stage the build happens in rather than a directory that is
-//! instantly in service. The administrator `Password` is checked against the directory's
-//! own password policy first ([`crate::state::administrator_password_defect`]).
+//! [`crate::state::DIRECTORY_REQUESTED_SPAN`] has elapsed, and `Active` only once the
+//! directory's servers are up, one [`crate::state::DIRECTORY_BUILD_SPAN`] later — so a
+//! caller that polls the create sees the stage the build happens in rather than a directory
+//! that is instantly in service. The administrator `Password` is checked against the
+//! directory's own password policy first
+//! ([`crate::state::administrator_password_defect`]).
 //!
 //! ## Shape of an operation
 //!
@@ -363,7 +364,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             edition: None,
             directory_type: crate::state::TYPE_SIMPLE_AD.to_string(),
             stage: crate::state::STAGE_REQUESTED.to_string(),
-            stage_due_at: Some(now + crate::state::TRANSITION_SPAN),
+            stage_due_at: Some(now + crate::state::DIRECTORY_REQUESTED_SPAN),
             launch_time: now,
             stage_last_updated: now,
             // No alias until `CreateAlias` assigns one; the directory id stands in for

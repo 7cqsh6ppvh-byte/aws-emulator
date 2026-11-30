@@ -27,7 +27,7 @@
 //!
 //! The connector is persisted in the modelled `Requested` stage, and the stage this create
 //! owes is the same CHAIN every directory build goes through: `Creating` once
-//! [`crate::state::TRANSITION_SPAN`] has elapsed, and `Active` one
+//! [`crate::state::DIRECTORY_REQUESTED_SPAN`] has elapsed, and `Active` one
 //! [`crate::state::DIRECTORY_BUILD_SPAN`] later, so a caller that polls the create sees
 //! the stage the build happens in.
 //!
@@ -348,7 +348,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             edition: None,
             directory_type: crate::state::TYPE_AD_CONNECTOR.to_string(),
             stage: crate::state::STAGE_REQUESTED.to_string(),
-            stage_due_at: Some(now + crate::state::TRANSITION_SPAN),
+            stage_due_at: Some(now + crate::state::DIRECTORY_REQUESTED_SPAN),
             launch_time: now,
             stage_last_updated: now,
             // No alias until `CreateAlias` assigns one; the directory id stands in for it

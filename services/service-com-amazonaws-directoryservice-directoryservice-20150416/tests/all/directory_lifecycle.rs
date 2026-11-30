@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_directoryservice_directoryservice_20150416::state::{
-    DIRECTORY_BUILD_SPAN, TRANSITION_SPAN,
+    DIRECTORY_BUILD_SPAN, DIRECTORY_REQUESTED_SPAN, TRANSITION_SPAN,
 };
 use service_com_amazonaws_directoryservice_directoryservice_20150416::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -72,7 +72,7 @@ pub(crate) const TAG_QUOTA: usize = 50;
 /// thing the last call started has happened", so one bound serves them all, and it is
 /// DERIVED from the spans the service itself publishes rather than restated, so a change
 /// to either span moves every wait in the crate with it.
-pub(crate) const PAST_ONE_SPAN: Duration = TRANSITION_SPAN
+pub(crate) const PAST_ONE_SPAN: Duration = DIRECTORY_REQUESTED_SPAN
     .saturating_add(DIRECTORY_BUILD_SPAN)
     .saturating_add(SLACK);
 
