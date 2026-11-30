@@ -105,7 +105,9 @@ pub(crate) fn record_management_account(
     let state = engine.state::<ComAmazonawsOrganizationsAwsorganizationsv20161128State>();
     let mut store = state.lock();
     let Some(account_id) = account_id else {
-        *store = ComAmazonawsOrganizationsAwsorganizationsv20161128State::default();
+        // The one definition of "this account belongs to no organization", kept by the
+        // crate that owns membership rather than re-spelled here.
+        store.clear_membership();
         return;
     };
     store.create_organization(ORGANIZATIONS_DEFAULT_FEATURE_SET);
@@ -134,6 +136,10 @@ pub(crate) fn record_management_account(
             child.id = account_id.to_string();
         }
     }
+    // The presented account BELONGS to that organization without managing it, which is
+    // the membership `DescribeOrganization` reports for it (Organizations records
+    // membership per account: the organization an account created, or the one it joined).
+    store.member_organization = store.organization.clone();
 }
 
 /// What one TaxSettings call answered: the HTTP status, the restJson1 `__type`

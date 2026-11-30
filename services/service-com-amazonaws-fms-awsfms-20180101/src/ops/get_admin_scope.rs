@@ -24,12 +24,17 @@
 //! An account that is neither is no administrator resource to report, which is
 //! the modelled `ResourceNotFoundException`.
 //!
-//! Both answers come from this operation's OWN lookup of the ONE account the
-//! request names, and nothing is decided ahead of that lookup: an organization
-//! that holds no Firewall Manager administrator at all holds no administrator
-//! record for the named account either, so it is that same modelled
+//! Which accounts administer the organization is the management account's to
+//! read, so a caller that is a member of an organization it does not manage is
+//! refused a read of ANOTHER account's scope with the modelled
+//! `InvalidOperationException` naming it and that management account
+//! ([`crate::state::other_account_scope_refusal`]). Past that one refusal both
+//! answers above come from this operation's OWN lookup of the ONE account the
+//! request names, and nothing else is decided ahead of that lookup: an
+//! organization that holds no Firewall Manager administrator at all holds no
+//! administrator record for the named account either, so it is that same modelled
 //! `ResourceNotFoundException` — not an admission refusal, which would answer a
-//! caller asking about one account with a verdict about the caller.
+//! caller asking about one account with a verdict about the organization.
 //!
 //! A REPORTING operation: the only write it makes is the one the CLOCK already
 //! made due — the `ONBOARDING` → `ONBOARDING_COMPLETE` transition owed at this
@@ -192,6 +197,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whose scope is reported is the payload's, and every answer is the
         // outcome of resolving that account in this service's own store.
         let _ = ctx;
+
+        // Reading ANOTHER account's administrative scope is reserved to the
+        // organization's management account, so a caller that is a member of an
+        // organization it does not manage is refused here — before this
+        // service's store is reached, so the refusal cannot depend on what the
+        // organization holds, and with no store guard held, because this reads
+        // the organization from Organizations' own store.
+        if let Some(refusal) =
+            crate::state::other_account_scope_refusal(&*self.engine, &input.admin_account)
+        {
+            return Err(GetAdminScopeErrorModeled::InvalidOperationException(refusal).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetAdminScopeErrorModeled::InternalErrorException(
                 InternalErrorException {

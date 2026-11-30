@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeOrganization
-//! Reports the persisted organization. This is the ONLY file to touch for this
-//! operation.
+//! Reports the organization the CALLING account belongs to. This is the ONLY file to
+//! touch for this operation.
+//!
+//! The operation is documented "This operation can be called from any account in the
+//! organization", so what it answers from is the caller's MEMBERSHIP, not whether this
+//! control plane holds an organization the caller manages: an account belongs to the
+//! organization it created or to one another account created and it joined
+//! ([`crate::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_organization`]),
+//! and `AWSOrganizationsNotInUseException` ("Your account isn't a member of an
+//! organization") is the answer for an account that belongs to neither.
 //!
 //! HAND-AUTHORED: the scaffold op-stub generator declined to emit a stub for this
 //! operation because its input is `smithy.api#Unit`, which it does not type yet (see
@@ -130,9 +138,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
 
-        // A pure read: it reports the stored organization and writes nothing.
+        // A pure read: it reports the organization the CALLING account belongs to and
+        // writes nothing. Which organization that is — the one this account created, or
+        // the one it joined — is decided in one place, so `AWSOrganizationsNotInUseException`
+        // is answered when, and only when, the calling account belongs to none.
         let store = state.lock();
-        let organization = store.organization.as_ref().ok_or_else(|| {
+        let organization = store.caller_organization().ok_or_else(|| {
             DescribeOrganizationError::from(
                 DescribeOrganizationErrorModeled::AWSOrganizationsNotInUseException(
                     AWSOrganizationsNotInUseException {

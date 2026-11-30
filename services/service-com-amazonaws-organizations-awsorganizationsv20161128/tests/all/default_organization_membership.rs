@@ -1,31 +1,38 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the organization membership the emulated account has BY DEFAULT.
+//! End-to-end tests for the organization membership the emulated account has, and for
+//! what `DescribeOrganization` answers from it.
 //!
-//! The rule: AWS Organizations is opt-in per account. An account belongs to an
-//! organization only once one is created from it — "the account whose user is calling the
-//! `CreateOrganization` operation automatically becomes the management account of the new
-//! organization" — or it joins one, so a freshly mounted control plane holds NO
-//! organization and every organization-scoped read answers the modelled
-//! `AWSOrganizationsNotInUseException` until a request establishes membership. Mounting
-//! this service is not such a request: membership is state a caller writes.
+//! The rule: membership of an organization is per ACCOUNT, and `DescribeOrganization` —
+//! documented "This operation can be called from any account in the organization" —
+//! reports the organization the CALLING account belongs to, whichever way it came to
+//! belong to it: one it created, which makes it that organization's management account
+//! ("the account whose user is calling the `CreateOrganization` operation automatically
+//! becomes the management account of the new organization"), or one another account
+//! created and it joined. `AWSOrganizationsNotInUseException` ("Your account isn't a
+//! member of an organization") is the answer for an account that belongs to NEITHER, and
+//! for that account alone.
 //!
-//! Past that create, the organization is the CALLER's: it reports the calling account as
-//! its management account, so a client that probes its topology (`DescribeOrganization`
-//! 404 -> standalone, else compare the caller's account with `MasterAccountId`) reads the
-//! topology the store actually holds, and a second create is the refusal an account that
-//! is already in one gets.
+//! The two states this suite asserts over:
+//!
+//! * the membership a mounted control plane records — this account belongs to an
+//!   organization ANOTHER account manages, so the management account it reports is an
+//!   account other than the caller. That is the state in which every organization-scoped
+//!   service can be asked what it answers a member account, and in which the account the
+//!   emulator presents is never the management account;
+//! * a GENUINELY STANDALONE account, which belongs to no organization at all: every
+//!   organization-scoped call of the implemented slice is refused, and the account may
+//!   create an organization of its own, which it then manages.
 //!
 //! Asserted over sets rather than over one call: every read of the implemented slice,
 //! each read taken twice (a read must not change what the next caller sees), over several
 //! independent boots of the emulator, and the create driven over the model's whole
 //! `OrganizationFeatureSet` catalogue plus the request that omits it.
 //!
-//! The members of the organization a create does establish are checked against their
-//! modelled patterns (`smithy_query(query="shape", shape="Organization")`): `Id`
-//! `^o-[a-z0-9]{10,32}$`, `Arn`
-//! `^arn:aws:organizations::\d{12}:organization\/o-[a-z0-9]{10,32}$`, `MasterAccountId`
-//! `^\d{12}$`, `MasterAccountArn`
+//! The members of each organization reported are checked against their modelled patterns
+//! (`smithy_query(query="shape", shape="Organization")`): `Id` `^o-[a-z0-9]{10,32}$`,
+//! `Arn` `^arn:aws:organizations::\d{12}:organization\/o-[a-z0-9]{10,32}$`,
+//! `MasterAccountId` `^\d{12}$`, `MasterAccountArn`
 //! `^arn:aws:organizations::\d{12}:account\/o-[a-z0-9]{10,32}\/\d{12}$` and
 //! `MasterAccountEmail` `^[^\s@]+@[^\s@]+\.[^\s@]+$`.
 //!
@@ -41,7 +48,7 @@ use service_com_amazonaws_organizations_awsorganizationsv20161128::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::organization_hierarchy_lifecycle::{
-    account_id, call, matches_id, mounted_router, Answer,
+    account_id, call, matches_id, mounted_router, standalone_router, Answer,
 };
 
 /// How many independent mounts of the control plane each rule is asserted over, so a
@@ -115,29 +122,42 @@ fn assert_not_in_use(case: &str, answer: &Answer) {
     );
 }
 
-/// Assert `organization` is the organization of THIS account, member by member against
-/// the modelled patterns, with `feature_set` the mode it was created in.
-fn assert_organization_of_this_account(case: &str, organization: &Value, feature_set: &str) {
+/// Assert `organization` is a well-formed `Organization` managed by `management_account`,
+/// member by member against the modelled patterns, with `feature_set` the mode it holds.
+fn assert_organization_managed_by(
+    case: &str,
+    organization: &Value,
+    feature_set: &str,
+    management_account: &str,
+) {
     let id = organization["Id"].as_str().unwrap_or_default();
     assert!(
         matches_id(id, "o-", 10, 32),
         "case {case}: expected an Id matching ^o-[a-z0-9]{{10,32}}$, got {organization:?}"
     );
-    let account = account_id();
+    assert!(
+        management_account.len() == 12
+            && management_account.chars().all(|digit| digit.is_ascii_digit()),
+        "case {case}: expected a MasterAccountId matching ^\\d{{12}}$, got {organization:?}"
+    );
     assert_eq!(
         organization["Arn"].as_str(),
-        Some(format!("arn:aws:organizations::{account}:organization/{id}").as_str()),
+        Some(format!("arn:aws:organizations::{management_account}:organization/{id}").as_str()),
         "case {case}: expected the organization's modelled ARN, got {organization:?}"
     );
     assert_eq!(
         organization["MasterAccountId"].as_str(),
-        Some(account),
-        "case {case}: the account the create was made from is the management account, \
-         got {organization:?}"
+        Some(management_account),
+        "case {case}: expected the organization's management account, got {organization:?}"
     );
     assert_eq!(
         organization["MasterAccountArn"].as_str(),
-        Some(format!("arn:aws:organizations::{account}:account/{id}/{account}").as_str()),
+        Some(
+            format!(
+                "arn:aws:organizations::{management_account}:account/{id}/{management_account}"
+            )
+            .as_str()
+        ),
         "case {case}: expected the management account's modelled ARN, got {organization:?}"
     );
     let email = organization["MasterAccountEmail"].as_str().unwrap_or_default();
@@ -154,7 +174,7 @@ fn assert_organization_of_this_account(case: &str, organization: &Value, feature
     assert_eq!(
         organization["FeatureSet"].as_str(),
         Some(feature_set),
-        "case {case}: expected the feature set the create asked for, got {organization:?}"
+        "case {case}: expected the feature set the organization holds, got {organization:?}"
     );
     assert!(
         ORGANIZATION_FEATURE_SET_VALUES
@@ -164,14 +184,46 @@ fn assert_organization_of_this_account(case: &str, organization: &Value, feature
     );
 }
 
-/// Every boot of the emulator presents an account that belongs to NO organization: each
-/// organization-scoped call of the implemented slice is refused as "not in use", and a
-/// second identical call is refused identically — nothing about a read establishes the
-/// membership it needed.
+/// Every boot of the emulator presents an account that belongs to an organization ANOTHER
+/// account manages: the read is served, reports a management account that is a well-formed
+/// account id other than the caller's, and reports it identically twice — nothing about a
+/// read changes the membership it answered from.
 #[tokio::test]
-async fn every_booted_emulator_presents_an_account_in_no_organization() {
+async fn every_booted_emulator_presents_a_member_of_an_organization_it_does_not_manage() {
     for boot in 1..=BOOTS {
         let router = mounted_router();
+        let first = described_organization(&router, &format!("boot {boot}, read 1")).await;
+        let management = first["MasterAccountId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert_ne!(
+            management,
+            account_id(),
+            "case boot {boot}: the account this emulator presents must not be the \
+             management account of the organization it belongs to, got {first:?}"
+        );
+        assert_organization_managed_by(
+            &format!("boot {boot}"),
+            &first,
+            DEFAULT_FEATURE_SET,
+            &management,
+        );
+        let second = described_organization(&router, &format!("boot {boot}, read 2")).await;
+        assert_eq!(
+            first, second,
+            "case boot {boot}: two reads must answer identically, got {first:?} then {second:?}"
+        );
+    }
+}
+
+/// An account that belongs to NO organization is refused every organization-scoped call of
+/// the implemented slice, and a second identical call is refused identically — nothing
+/// about a read establishes the membership it needed.
+#[tokio::test]
+async fn an_account_in_no_organization_is_refused_every_organization_scoped_call() {
+    for boot in 1..=BOOTS {
+        let router = standalone_router();
         for (operation, body) in organization_scoped_calls() {
             for round in 1..=2 {
                 let case = format!("{operation} on boot {boot}, call {round}");
@@ -182,10 +234,10 @@ async fn every_booted_emulator_presents_an_account_in_no_organization() {
     }
 }
 
-/// The create is what establishes membership, and the account it is made from is the
-/// organization's management account — whatever feature set it asks for, and whether or
-/// not it names one. Past it the hierarchy the organization record names is really there,
-/// and a second create is refused.
+/// The create is what establishes the organization this account MANAGES, and the account
+/// it is made from is that organization's management account — whatever feature set it
+/// asks for, and whether or not it names one. Past it the hierarchy the organization
+/// record names is really there, and a second create is refused.
 #[tokio::test]
 async fn a_create_establishes_the_organization_this_account_manages() {
     // The model's own `OrganizationFeatureSet` catalogue, plus `None` for a request that
@@ -194,7 +246,9 @@ async fn a_create_establishes_the_organization_this_account_manages() {
     cases.extend(ORGANIZATION_FEATURE_SET_VALUES.iter().copied().map(Some));
 
     for requested in cases {
-        let router = mounted_router();
+        // A standalone account: one that belongs to no organization, which is the state
+        // in which an account may create one.
+        let router = standalone_router();
         let case = format!("CreateOrganization(FeatureSet={requested:?})");
         // Before the create there is no organization to describe.
         assert_not_in_use(
@@ -218,10 +272,11 @@ async fn a_create_establishes_the_organization_this_account_manages() {
         );
         // A create that names no feature set asks for the one Organizations defaults to.
         let feature_set = requested.unwrap_or(DEFAULT_FEATURE_SET);
-        assert_organization_of_this_account(
+        assert_organization_managed_by(
             &case,
             &created.body["Organization"],
             feature_set,
+            account_id(),
         );
 
         // The read reports the record the create wrote, and reports it identically twice.
@@ -300,12 +355,63 @@ async fn a_create_establishes_the_organization_this_account_manages() {
     }
 }
 
+/// A create made from the account the mount presents establishes the organization THAT
+/// account manages, and the read then reports that organization instead of the membership
+/// the mount recorded: one account, one organization, and the one it belongs to is the one
+/// it manages once it manages one.
+#[tokio::test]
+async fn a_create_makes_the_calling_account_the_management_account_it_reads_back() {
+    for requested in [None, Some(DEFAULT_FEATURE_SET)] {
+        let router = mounted_router();
+        let case = format!("CreateOrganization(FeatureSet={requested:?})");
+        let before = described_organization(&router, &format!("{case}, before the create")).await;
+        assert_ne!(
+            before["MasterAccountId"].as_str(),
+            Some(account_id()),
+            "case {case}: before the create this account manages no organization, got {before:?}"
+        );
+
+        let created = call(
+            &router,
+            "CreateOrganization",
+            &match requested {
+                Some(value) => json!({ "FeatureSet": value }),
+                None => json!({}),
+            },
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case}: expected 200, got {} with {:?}",
+            created.status, created.body
+        );
+
+        let after = described_organization(&router, &format!("{case}, after the create")).await;
+        assert_eq!(
+            after, created.body["Organization"],
+            "case {case}: the read must report the organization the create persisted, \
+             got {after:?}"
+        );
+        assert_organization_managed_by(
+            &case,
+            &after,
+            requested.unwrap_or(DEFAULT_FEATURE_SET),
+            account_id(),
+        );
+        assert_ne!(
+            after["Id"], before["Id"],
+            "case {case}: the created organization is not the one this account belonged to \
+             before it, got {after:?}"
+        );
+    }
+}
+
 /// An all-features organization enables service control policies in its root, and the
 /// hierarchy under that root is usable: an OU hangs under it and is read back and listed
 /// there, with no read of the slice refusing any more.
 #[tokio::test]
 async fn the_hierarchy_of_a_created_organization_is_usable() {
-    let router = mounted_router();
+    let router = standalone_router();
     let created = call(
         &router,
         "CreateOrganization",

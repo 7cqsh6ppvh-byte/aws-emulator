@@ -23,11 +23,17 @@
 //! administrator gate states ([`super::no_administrator_refusal`]) — is in NONE
 //! of their modelled error unions, so it cannot be the refusal here.
 //!
-//! `GetAdminScope`, the read side of what `PutAdminAccount` writes, is NOT in
-//! this class: it reports what the ONE account its request names resolves to, so
-//! it answers from its own lookup — an account that is no administrator is its
-//! modelled `ResourceNotFoundException` — rather than taking an admission test
-//! ahead of that lookup.
+//! `GetAdminScope` is the READ side of what `PutAdminAccount` writes, and the
+//! same administration is the management account's to read account by account:
+//! as recorded, a caller that is a member of an organization it does not manage
+//! is refused this same `InvalidOperationException` for a read of ANOTHER
+//! account's scope ([`other_account_scope_refusal`]). What it is NOT is an
+//! admission test on the organization's state: a caller the call is not reserved
+//! away from — the management account, an account asking about itself, an account
+//! in no organization — is answered from this operation's OWN lookup of the one
+//! account its request names, so an account that is no administrator is its
+//! modelled `ResourceNotFoundException` whether or not the organization holds any
+//! administration at all.
 //!
 //! The refusal's message is built from state, never from a literal: the account
 //! the request is made by, and the organization's management account as AWS
@@ -58,21 +64,37 @@ use crate::ops::types::InvalidOperationException;
 ///
 /// Falls back to the account this emulator presents
 /// ([`::engine::emulator_account_id`]) when no Organizations control plane is
-/// mounted on this engine, or when it holds no organization: the account then
-/// belongs to no organization any other service can see, and the only account
-/// there is to name is that one — which is also the account Organizations
-/// records as the management account of the organization it belongs to, because
-/// an organization's management account is the account it was created from.
+/// mounted on this engine, or when the calling account belongs to no
+/// organization: the account then belongs to no organization any other service
+/// can see, and the only account there is to name is that one — which is also
+/// the account Organizations records as the management account of the
+/// organization it belongs to, because an organization's management account is
+/// the account it was created from.
 pub fn organization_management_account<Eng: Send + Sync + 'static>(engine: &Eng) -> String {
-    let stored = ::service_com_amazonaws_organizations_awsorganizationsv20161128::state::service_state(engine)
-        .and_then(|state| {
-            let store = state.lock();
-            store
-                .organization
-                .as_ref()
-                .map(|organization| organization.master_account_id.clone())
-        });
-    stored.unwrap_or_else(|| ::engine::emulator_account_id().to_string())
+    caller_organization_management_account(engine)
+        .unwrap_or_else(|| ::engine::emulator_account_id().to_string())
+}
+
+/// The management account of the organization the CALLING account belongs to, or
+/// `None` when it belongs to none — and when no Organizations control plane is
+/// mounted on this engine, which is the same absence of an organization from this
+/// service's point of view.
+///
+/// Membership is Organizations' own per-account state, so WHICH organization the
+/// caller belongs to is read from that store's one answer to it
+/// (`caller_organization`): the organization the account created, which it
+/// manages, or the one it joined, which another account manages.
+pub fn caller_organization_management_account<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> Option<String> {
+    let state =
+        ::service_com_amazonaws_organizations_awsorganizationsv20161128::state::service_state(
+            engine,
+        )?;
+    let store = state.lock();
+    store
+        .caller_organization()
+        .map(|organization| organization.master_account_id.clone())
 }
 
 /// The modelled `InvalidOperationException` the live service answers a caller
@@ -110,6 +132,48 @@ pub fn management_account_only_refusal<Eng: Send + Sync + 'static>(
     let caller = ::engine::emulator_account_id();
     let management_account = organization_management_account(engine);
     not_management_account(caller, &management_account)
+}
+
+/// The refusal of a read of ANOTHER account's Firewall Manager administrative
+/// scope made by an account that is not its organization's management account,
+/// or `None` when this caller may make this call.
+///
+/// Which accounts administer the organization — the set of administrator accounts
+/// and the `AdminScope` each of them manages — is the management account's to
+/// write (`PutAdminAccount`: "Only the organization's management account can
+/// create an Firewall Manager administrator account") and, as recorded, its to
+/// READ account by account as well: a caller that is a member of an organization
+/// it does not manage is refused the modelled `InvalidOperationException` naming
+/// it and that management account, ahead of the lookup the request would
+/// otherwise answer from.
+///
+/// Two callers are NOT refused, and each for its own reason:
+///
+/// * the organization's management account, which is the account the call is
+///   reserved to;
+/// * an account asking about ITSELF, which is not performing an action only the
+///   management account can perform — its own administrative scope is what the
+///   recorded reads of an unconfigured organization are answered from, with that
+///   read's own modelled `ResourceNotFoundException`.
+///
+/// An account that belongs to no organization at all has no management account to
+/// be measured against, so nothing is refused for it either.
+///
+/// LOCK ORDER: as [`organization_management_account`] — the Organizations store's
+/// lock only, with no Firewall Manager store guard held.
+pub fn other_account_scope_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    admin_account: &str,
+) -> Option<InvalidOperationException> {
+    let caller = ::engine::emulator_account_id();
+    if admin_account == caller {
+        return None;
+    }
+    let management_account = caller_organization_management_account(engine)?;
+    if management_account == caller {
+        return None;
+    }
+    Some(not_management_account(caller, &management_account))
 }
 
 /// The organization's Firewall Manager administration AS OF `now`: the

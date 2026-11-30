@@ -21,11 +21,14 @@
 //! them), the form of its payload, and the Region the request is signed for —
 //! none of which changes the account the refusal names.
 //!
-//! `GetAdminScope`, the read side of what `PutAdminAccount` writes, is NOT in
-//! that class, and is asserted here as the contrast: it answers from its own
-//! lookup of the account it names, so it reports the modelled
-//! `ResourceNotFoundException` while the organization holds no administration
-//! rather than naming the management account.
+//! `GetAdminScope`, the read side of what `PutAdminAccount` writes, is in that
+//! class only for a read of ANOTHER account's scope made by a caller that is not
+//! the management account (the sibling suite
+//! `fms_admin_scope_is_the_management_accounts_read`). Here the caller IS the
+//! organization's management account, and it is asserted as the contrast: the
+//! read is answered from its own lookup of the account it names, so it reports
+//! the modelled `ResourceNotFoundException` while the organization holds no
+//! administration rather than naming the management account.
 
 use std::sync::Arc;
 
@@ -89,13 +92,13 @@ async fn call(
 }
 
 /// The account AWS Organizations reports as the management account of the
-/// organization this account belongs to.
+/// organization this account belongs to, with the CALLER as that account.
 ///
 /// The organization is created first, through Organizations' own
-/// `CreateOrganization`: membership is established by a REQUEST — "the account whose
-/// user is calling the CreateOrganization operation automatically becomes the
-/// management account of the new organization" — and not by mounting that control
-/// plane, so until a client makes that request the caller belongs to none.
+/// `CreateOrganization`: the organization an account manages is recorded by that
+/// REQUEST — "the account whose user is calling the CreateOrganization operation
+/// automatically becomes the management account of the new organization" — so past
+/// it the caller is the management account every refusal below names.
 async fn management_account(router: &MultiServiceRouter) -> String {
     let (status, body) = call(
         router,

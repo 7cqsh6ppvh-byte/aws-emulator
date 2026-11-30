@@ -73,10 +73,16 @@ impl Emulator {
     }
 
     /// Both services, with the Organizations store in the state of an account that belongs
-    /// to NO organization — which is the state mounting them leaves it in, because
-    /// membership is established by a `CreateOrganization` request and by nothing else.
+    /// to NO organization: neither one of its own nor the membership mounting that control
+    /// plane records — one another account manages — which is removed here from the store
+    /// its handlers answer from.
     fn without_organization() -> Self {
-        Self::new()
+        let emulator = Self::new();
+        {
+            let store = emulator.organizations_store();
+            store.lock().clear_membership();
+        }
+        emulator
     }
 
     /// The AWS Organizations store, which holds the organization under test.

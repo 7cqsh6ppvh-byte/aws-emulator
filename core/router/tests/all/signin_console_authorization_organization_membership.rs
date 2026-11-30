@@ -4,16 +4,16 @@
 //! console-authorization call is authorized for is the entity that control plane's OWN
 //! API reports, and that record exists only once a request created it.
 //!
-//! RULE: an account's membership of an AWS Organizations organization is STATE a request
-//! establishes — the account the `CreateOrganization` call is made from becomes the
-//! management account of the organization it mints — so mounting the Organizations
-//! control plane beside another service records no membership at all, and a service that
-//! derives authority from that membership must refuse every Organizations-scoped target
-//! until that create has happened and then serve exactly the entity the create recorded
-//! for this account. Authority follows the record, never the FORM of an id: an `o-`/`r-`
-//! value that is well formed but names no entity of the account's own organization —
-//! including an id a control plane really minted, offered to a store that holds no
-//! organization — is still refused.
+//! RULE: the organization an account MANAGES is recorded by the `CreateOrganization`
+//! request that creates it — the account that call is made from becomes the management
+//! account of the organization it mints — so mounting the Organizations control plane
+//! beside another service records no organization of this account's own, and a service that
+//! derives authority from that record must refuse every Organizations-scoped target until
+//! that create has happened and then serve exactly the entity the create recorded for this
+//! account. Authority follows the record, never the FORM of an id: an `o-`/`r-` value that
+//! is well formed but names no entity of the account's own organization — including an id
+//! a control plane really minted, offered to a store that holds no organization — is still
+//! refused.
 //!
 //! Only a cross-service suite can pin this: the membership is the Organizations store's,
 //! the gate is AWS SignIn's, and SignIn reads that store through the shared engine — so
@@ -277,8 +277,8 @@ fn reported(answer: &Answer) -> (&str, &str, Option<bool>) {
     )
 }
 
-/// Mounting the Organizations control plane beside AWS SignIn establishes no membership:
-/// its own reads report this account as belonging to no organization, every
+/// Mounting the Organizations control plane beside AWS SignIn records no organization of
+/// this account's own: its own read of that organization's hierarchy reports none, every
 /// Organizations-scoped console-authorization target is refused, and the account-form
 /// target — which names no Organizations entity — is served throughout. The create is
 /// what grants the authority, over exactly the entity it minted.
@@ -286,24 +286,27 @@ fn reported(answer: &Answer) -> (&str, &str, Option<bool>) {
 async fn an_organizations_target_is_the_caller_s_only_once_a_create_records_the_organization() {
     let emulator = Emulator::mounted();
 
-    // The control plane's own reads say it: no organization is recorded, and a read
-    // establishes none — so the same refusal comes back on the second call.
-    for operation in ["DescribeOrganization", "ListRoots"] {
-        for round in 1..=2 {
-            let answer = emulator.organizations(operation, &json!({})).await;
-            assert_eq!(
-                (answer.status, answer.error_code(), answer.member("Message")),
-                (
-                    404,
-                    "AWSOrganizationsNotInUseException",
-                    NOT_IN_USE_MESSAGE
-                ),
-                "case {operation:?} call {round}: a mounted control plane holds no \
-                 organization, got {} with {}",
-                answer.status,
-                answer.body
-            );
-        }
+    // The control plane's own read of the organization's hierarchy says it: no organization
+    // of this account's own is recorded, and a read records none — so the same refusal
+    // comes back on the second call. (`DescribeOrganization` is not read here: it reports
+    // the organization the caller BELONGS to, which a mount records as one another account
+    // manages — the subject of the `default_organization_membership` and
+    // `account_standalone_identity_without_an_organization` suites.)
+    let operation = "ListRoots";
+    for round in 1..=2 {
+        let answer = emulator.organizations(operation, &json!({})).await;
+        assert_eq!(
+            (answer.status, answer.error_code(), answer.member("Message")),
+            (
+                404,
+                "AWSOrganizationsNotInUseException",
+                NOT_IN_USE_MESSAGE
+            ),
+            "case {operation:?} call {round}: a mounted control plane holds no \
+             organization of this account's own, got {} with {}",
+            answer.status,
+            answer.body
+        );
     }
 
     // So no Organizations-form target is this caller's, on the write and both reads

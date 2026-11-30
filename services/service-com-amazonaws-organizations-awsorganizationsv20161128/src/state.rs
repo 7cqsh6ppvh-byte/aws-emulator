@@ -27,16 +27,43 @@ pub use responsibility_transfers::*;
 
 /// Per-service state for com-amazonaws-organizations-awsorganizationsv20161128. A handler reaches it through [`service_state`].
 ///
-/// `organization` is the whole "is this account in an organization" flag: `None` means
-/// not in use, and every operation other than `CreateOrganization` answers
-/// `AWSOrganizationsNotInUseException` for it. A fresh store holds `None` however this
-/// control plane was mounted — see `crate::service::EmulatedService::new`: the account is
-/// in an organization only once a `CreateOrganization` request has put it in one.
+/// Membership of an organization is per ACCOUNT, and an account comes to belong to one in
+/// one of two ways: it CREATES one, which makes it that organization's management account
+/// (`organization`), or it JOINS one another account created (`member_organization`).
+/// Which organization the CALLING account belongs to is therefore one question with one
+/// answer — [`ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_organization`]
+/// — and `AWSOrganizationsNotInUseException` is what that answer being `None` is.
 #[derive(Debug, Default)]
 pub struct ComAmazonawsOrganizationsAwsorganizationsv20161128State {
-    /// The singleton organization `CreateOrganization` persists, or `None` while this
-    /// account is in no organization.
+    /// The singleton organization `CreateOrganization` persists — the one this account
+    /// MANAGES, whose hierarchy this store therefore holds — or `None` while this account
+    /// has created none.
     pub organization: Option<OrganizationRecord>,
+    /// The organization this account belongs to as a MEMBER of an organization ANOTHER
+    /// account manages, or `None` while it belongs to no such organization.
+    ///
+    /// Its `master_account_id` is an account other than the one this emulator presents:
+    /// that is what being a member rather than the management account means, and it is the
+    /// account every management-account-only call of every organization-scoped service
+    /// names when it refuses this caller. Only an organization's own management account
+    /// can read or change the organization's hierarchy and account roster, so this record
+    /// is the organization itself and nothing under it: no root, no OU and no roster of an
+    /// organization this account does not manage is state it could read.
+    ///
+    /// Written by
+    /// [`ComAmazonawsOrganizationsAwsorganizationsv20161128State::join_member_organization`]
+    /// — see `crate::service::EmulatedService::new` for the membership the emulated
+    /// account holds by default.
+    ///
+    /// A `CreateOrganization` request REPLACES this membership with the organization it
+    /// creates, in which the calling account is the management account: this emulator
+    /// presents ONE account, so that request is the only path to the management-account
+    /// topology, and refusing it for the default membership would leave that topology — the
+    /// one every management-account-only call of every organization-scoped service is
+    /// served in — unreachable over the wire. Past such a create this slot is no longer
+    /// what [`ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_organization`]
+    /// reports, because the account then belongs to the organization it manages.
+    pub member_organization: Option<OrganizationRecord>,
     /// The organization's roots. `CreateOrganization` creates exactly one; Organizations
     /// has no operation that creates a second, so this never grows past one entry.
     pub roots: Vec<RootRecord>,
@@ -374,6 +401,45 @@ const ID_MULTIPLIER: u128 = 1_000_000_007;
 /// `a`s.
 const ID_OFFSET: u128 = 734_291;
 
+/// How many digits an AWS account id has: `AccountId` is modelled `^\d{12}$`.
+const ACCOUNT_ID_DIGITS: usize = 12;
+
+/// The space a minted account id is taken modulo: every 12-digit value,
+/// `10^ACCOUNT_ID_DIGITS`. [`ID_MULTIPLIER`] is a prime other than 2 and 5, so it is
+/// coprime with it and `seed -> seed * MULTIPLIER + OFFSET (mod 10^12)` is a BIJECTION
+/// here too.
+const ACCOUNT_ID_SPACE: u128 = 1_000_000_000_000;
+
+/// The policy types enabled in the root of an organization created with `feature_set`.
+///
+/// All features enables service control policies in the root ("service control policies
+/// automatically enabled in the root", `CreateOrganization`); consolidated billing
+/// enables none ("no policy types are enabled by default and you can't use organization
+/// policies"). The ONE derivation, so an organization record and the root record beside
+/// it can never disagree about it.
+fn policy_types_for(feature_set: &str) -> Vec<PolicyTypeRecord> {
+    if feature_set == FEATURE_SET_CONSOLIDATED_BILLING {
+        Vec::new()
+    } else {
+        vec![PolicyTypeRecord {
+            policy_type: POLICY_TYPE_SERVICE_CONTROL_POLICY.to_string(),
+            status: POLICY_TYPE_STATUS_ENABLED.to_string(),
+        }]
+    }
+}
+
+/// An Organizations ARN of `resource` in `account`.
+///
+/// [`::engine::emulator_arn`] builds the ARNs of the account this emulator presents, which
+/// is the right account for every resource that account owns. An organization ANOTHER
+/// account manages is not one of those: its ARN and its management account's ARN carry
+/// that account (`^arn:aws:organizations::\d{12}:…`, which is what every ARN pattern in
+/// this model spells), so this is the one place an ARN of another account's organization
+/// is formed.
+fn organization_arn_of(account: &str, resource: &str) -> String {
+    format!("arn:aws:{ARN_SERVICE}:{ARN_REGION}:{account}:{resource}")
+}
+
 /// How many times a mint retries when the id it derived is already taken, which the
 /// bijection above makes unreachable in practice but which is cheap to guard. Each
 /// retry widens the suffix by one character, so the highest length a retry reaches is
@@ -389,33 +455,25 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     /// Persist an organization with `feature_set`, its single root, and the emulated
     /// account as the management account.
     ///
-    /// The ONE writer of the organization slot, reached from the `CreateOrganization`
-    /// handler alone: membership is state that request writes, so mounting this control
-    /// plane establishes no organization and no other operation builds a record this one
-    /// would not.
+    /// The ONE writer of the `organization` slot, reached from the `CreateOrganization`
+    /// handler alone: the organization this account MANAGES is one that request creates,
+    /// and no other operation builds a record this one would not.
     ///
     /// The management account is the calling account — "The account whose user is calling
     /// the CreateOrganization operation automatically becomes the management account of
     /// the new organization" — and it is seeded as a member account under the root, which
     /// is what makes it a real child edge of the hierarchy rather than an id in the
-    /// organization record only.
+    /// organization record only, and what makes this organization the one
+    /// [`Self::caller_organization`] reports for that account.
     ///
-    /// A root's enabled policy types follow from the feature set: all features enables
-    /// service control policies in the root, consolidated billing enables none ("no
-    /// policy types are enabled by default and you can't use organization policies").
+    /// A root's enabled policy types follow from the feature set
+    /// ([`policy_types_for`]).
     ///
     /// Whether an organization MAY be created is the caller's decision — an account
     /// belongs to at most one, which is `AlreadyInOrganizationException` — so this writes
     /// over whatever the slot holds.
     pub fn create_organization(&mut self, feature_set: &str) {
-        let policy_types = if feature_set == FEATURE_SET_CONSOLIDATED_BILLING {
-            Vec::new()
-        } else {
-            vec![PolicyTypeRecord {
-                policy_type: POLICY_TYPE_SERVICE_CONTROL_POLICY.to_string(),
-                status: POLICY_TYPE_STATUS_ENABLED.to_string(),
-            }]
-        };
+        let policy_types = policy_types_for(feature_set);
 
         let organization_id = self.mint_organization_id();
         let root_id = self.mint_root_id();
@@ -474,6 +532,109 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
                 ),
             },
         );
+    }
+
+    /// Record the organization this account belongs to as a MEMBER: an organization
+    /// another account created and this account joined, so its management account is an
+    /// account other than the one this emulator presents.
+    ///
+    /// The writer of [`Self::member_organization`], and the counterpart of
+    /// [`Self::create_organization`] for the OTHER way an account comes to belong to an
+    /// organization. The management account is minted as an account of this organization
+    /// ([`Self::mint_account_id`]) rather than named by a literal, and every member of the
+    /// record is derived from it and from the organization's own id, so the record
+    /// satisfies `Organization`'s modelled patterns and names no account this emulator
+    /// presents as the caller.
+    ///
+    /// Nothing UNDER the organization is recorded: an account that is not the
+    /// organization's management account cannot read its roots, its OUs or its account
+    /// roster, so there is no such state for this account to be answered from.
+    pub fn join_member_organization(&mut self, feature_set: &str) {
+        let organization_id = self.mint_organization_id();
+        let master_account_id = self.mint_account_id();
+        let master_account_email = format!("{master_account_id}@{MANAGEMENT_EMAIL_DOMAIN}");
+        self.member_organization = Some(OrganizationRecord {
+            arn: organization_arn_of(
+                &master_account_id,
+                &format!("organization/{organization_id}"),
+            ),
+            master_account_arn: organization_arn_of(
+                &master_account_id,
+                &format!("account/{organization_id}/{master_account_id}"),
+            ),
+            id: organization_id,
+            feature_set: feature_set.to_string(),
+            master_account_id,
+            master_account_email,
+            available_policy_types: policy_types_for(feature_set),
+        });
+    }
+
+    /// Record that this account belongs to NO organization: neither one it manages nor one
+    /// it joined, and so nothing that hangs off either.
+    ///
+    /// The counterpart of [`Self::create_organization`] and
+    /// [`Self::join_member_organization`], and the ONE definition of the standalone state
+    /// every reader of [`Self::caller_organization`] answers its not-in-use arm for — so a
+    /// membership slot added later is cleared here rather than left behind by each caller
+    /// that meant "this account is in no organization".
+    ///
+    /// The roots, the OUs, the hierarchy edges and the account roster go with it: they are
+    /// the organization's, so an account that belongs to none holds none of them.
+    pub fn clear_membership(&mut self) {
+        self.organization = None;
+        self.member_organization = None;
+        self.roots.clear();
+        self.organizational_units.clear();
+        self.children.clear();
+        self.accounts.clear();
+    }
+
+    /// The organization the CALLING account belongs to, or `None` while it belongs to
+    /// none: the ONE place "is this account in an organization, and which one" is decided,
+    /// so no two operations can answer it differently.
+    ///
+    /// An account belongs to the organization it created — which is this store's
+    /// `organization` when that organization holds the calling account as a member, as
+    /// [`Self::create_organization`] records it — and otherwise to the organization it
+    /// joined ([`Self::member_organization`]). `DescribeOrganization` ("This operation can
+    /// be called from any account in the organization") answers from this, and
+    /// `AWSOrganizationsNotInUseException` ("Your account isn't a member of an
+    /// organization") is what `None` is.
+    pub fn caller_organization(&self) -> Option<&OrganizationRecord> {
+        let caller = ::engine::emulator_account_id();
+        self.organization
+            .as_ref()
+            .filter(|_| self.accounts.contains_key(caller))
+            .or(self.member_organization.as_ref())
+    }
+
+    /// Mint a 12-digit account id for an account of this organization: `AccountId`'s
+    /// modelled pattern is `^\d{12}$`, so the value is the bijection's next output taken
+    /// modulo [`ACCOUNT_ID_SPACE`] and padded with leading zeros to that width.
+    ///
+    /// Drawn from the same seed and the same bijection as every other id this store mints
+    /// ([`Self::mint_suffix`]), so two accounts never get the same id. It is never the
+    /// account this emulator presents ([`::engine::emulator_account_id`]) and never an
+    /// account already recorded: both already exist, and this mints a NEW account of the
+    /// organization.
+    pub fn mint_account_id(&mut self) -> String {
+        let mut minted = self.next_account_id();
+        for _ in 1..MINT_ATTEMPTS {
+            if minted != ::engine::emulator_account_id() && !self.accounts.contains_key(&minted) {
+                return minted;
+            }
+            minted = self.next_account_id();
+        }
+        minted
+    }
+
+    /// The bijection's next 12-digit value, whether or not it is already taken; see
+    /// [`Self::mint_account_id`], which is what passes a taken one over.
+    fn next_account_id(&mut self) -> String {
+        self.id_seed = self.id_seed.wrapping_add(1);
+        let scrambled = (u128::from(self.id_seed) * ID_MULTIPLIER + ID_OFFSET) % ACCOUNT_ID_SPACE;
+        format!("{scrambled:0width$}", width = ACCOUNT_ID_DIGITS)
     }
 
     /// Mint a fresh `len`-character id suffix of lowercase alphanumerics.

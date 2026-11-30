@@ -2812,7 +2812,11 @@ fn out_of_admin_scope_refusal(
 /// `GetViolationDetails`) and the administrator-scope read (`GetAdminScope`) —
 /// and each answers an identifier that names nothing with the modelled
 /// [`resource_not_found`] instead, because `AccessDeniedException` is in none of
-/// their modelled error sets nor in this service's common errors.
+/// their modelled error sets nor in this service's common errors. `GetAdminScope`
+/// does take ONE refusal ahead of that lookup, and it is not this gate: reading
+/// ANOTHER account's administrative scope is reserved to the organization's
+/// management account ([`other_account_scope_refusal`]), which is a fact about
+/// the caller's organization rather than about what this store holds.
 ///
 /// The refusal [`require_administrator`] states when the organization has no
 /// Firewall Manager administrator: HTTP 400 `AccessDeniedException`, naming the

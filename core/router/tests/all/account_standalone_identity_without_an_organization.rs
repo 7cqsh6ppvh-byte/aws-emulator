@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Account Management's standalone-identity behaviour on an emulator nobody has created an
-//! organization on: the probe a client uses to tell a standalone account from a member
-//! account, and the refusal that standalone account answers a self-targeted call with.
+//! Account Management's standalone-identity behaviour in an account that belongs to no AWS
+//! Organizations organization: the probe a client uses to tell a standalone account from a
+//! member account, and the refusal that standalone account answers a self-targeted call with.
 //!
-//! RULE: membership of an AWS Organizations organization is STATE a request establishes —
-//! the account the `CreateOrganization` call is made from becomes the management account of
-//! the organization it mints — so mounting a control plane establishes no membership and
-//! every organization-scoped read answers the modelled HTTP 404
+//! RULE: membership of an AWS Organizations organization is per-account STATE — an account
+//! belongs to the organization it created, which makes it that organization's management
+//! account, or to one another account created and it joined — so an account that belongs to
+//! NEITHER answers every organization-scoped read with the modelled HTTP 404
 //! `AWSOrganizationsNotInUseException` ("Your account isn't a member of an organization. To
 //! make this request, you must use the credentials of an account that belongs to an
-//! organization.", all fixed text) until that create has happened; and in such a standalone
-//! account an Account Management operation whose account-id member names the CALLER'S OWN
-//! account is refused the modelled HTTP 403 `AccessDeniedException` and writes nothing, the
-//! caller's own account being reached by the standalone call that omits the member.
+//! organization.", all fixed text), and only such an account may create an organization of
+//! its own; and in that standalone account an Account Management operation whose account-id
+//! member names the CALLER'S OWN account is refused the modelled HTTP 403
+//! `AccessDeniedException` and writes nothing, the caller's own account being reached by the
+//! standalone call that omits the member.
+//!
+//! The standalone store is the one this suite arranges ([`Emulator::standalone`]): the
+//! emulator presents an account that belongs to an organization another account manages, so
+//! being in no organization is a state of the Organizations store, reached by removing that
+//! membership from the store the handlers answer from.
 //!
 //! Only a cross-service suite can pin this: the membership lives in the Organizations store,
 //! the self-target gate is Account Management's, and the client that must choose between the
@@ -133,10 +139,26 @@ struct Emulator {
 }
 
 impl Emulator {
-    /// Both services mounted on one fresh engine, and nothing else: no request has been made
-    /// yet, so this account belongs to no organization.
+    /// Both services mounted on one fresh engine, and nothing else: the account this
+    /// emulator presents, with the organization membership a mount records — one another
+    /// account manages.
     fn mounted() -> Self {
+        Self::over(Arc::new(engine::InMemoryEngine::new()))
+    }
+
+    /// Both services on one engine whose Organizations store records NO membership for this
+    /// account: it belongs to neither an organization of its own nor one another account
+    /// manages, which is the standalone account this suite is about.
+    fn standalone() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let emulator = Self::over(Arc::clone(&engine));
+        let state = engine.state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>();
+        state.lock().clear_membership();
+        emulator
+    }
+
+    /// Both services mounted on `engine`, exactly as `core/router/src/lib.rs` mounts them.
+    fn over(engine: Arc<engine::InMemoryEngine>) -> Self {
         let mut router = MultiServiceRouter::new();
         // These callers sign nothing, so they must not be refused for it; the credential
         // scope below is what routes each request and names its Region.
@@ -342,14 +364,14 @@ fn self_targeted_rows(own: &str) -> Vec<(String, &'static str, Value)> {
     ]
 }
 
-/// Every fresh boot presents an account that belongs to NO organization, and says so through
-/// the read a client probes membership with — so the standalone branch of that probe is
-/// reachable at all. Reading Account Management's own identity does not change the answer.
+/// An account that belongs to no organization says so through the read a client probes
+/// membership with, on every boot — so the standalone branch of that probe is reachable at
+/// all. Reading Account Management's own identity does not change the answer.
 #[tokio::test]
-async fn every_fresh_boot_presents_an_account_the_membership_probe_reports_as_standalone() {
+async fn every_boot_of_an_account_in_no_organization_reports_it_standalone_to_the_probe() {
     for boot in 1..=BOOTS {
-        let emulator = Emulator::mounted();
-        let world = format!("on boot {boot} of an emulator nobody created an organization on");
+        let emulator = Emulator::standalone();
+        let world = format!("on boot {boot} of an emulator in an account in no organization");
         emulator.assert_in_no_organization(&world).await;
 
         // The account the probe is about is served by Account Management all the same: being
@@ -373,7 +395,7 @@ async fn every_fresh_boot_presents_an_account_the_membership_probe_reports_as_st
 /// probe is still the standalone answer.
 #[tokio::test]
 async fn a_standalone_account_refuses_every_self_targeted_call_and_starts_nothing() {
-    let emulator = Emulator::mounted();
+    let emulator = Emulator::standalone();
     // The precondition the standalone branch needs, asserted rather than assumed.
     emulator
         .assert_in_no_organization("before any Account Management call")
@@ -434,7 +456,7 @@ async fn the_create_flips_the_membership_probe_while_the_self_target_gate_stands
     cases.extend(FEATURE_SETS.iter().copied().map(Some));
 
     for requested in cases {
-        let emulator = Emulator::mounted();
+        let emulator = Emulator::standalone();
         let world = match requested {
             None => "an organization created with no FeatureSet".to_string(),
             Some(value) => format!("an organization created with FeatureSet={value}"),
@@ -542,5 +564,60 @@ async fn the_create_flips_the_membership_probe_while_the_self_target_gate_stands
             reported.status,
             reported.body
         );
+    }
+}
+
+/// The other side of the probe, over the membership a mount records: the account this
+/// emulator presents belongs to an organization ANOTHER account manages, so the probe is
+/// SERVED and names a management account that is not the caller — and the self-target gate
+/// stands there too, because it is about which account a request names and not about the
+/// organization the caller is in.
+#[tokio::test]
+async fn the_probe_reports_the_organization_a_member_account_belongs_to() {
+    for boot in 1..=BOOTS {
+        let emulator = Emulator::mounted();
+        let world = format!("on boot {boot} of an emulator in a member account");
+        let own = emulator.own_account_id(&world).await;
+
+        // Twice: the read reports the membership, it does not change it.
+        for round in 1..=2 {
+            let described = emulator.organizations("DescribeOrganization", &json!({})).await;
+            assert_eq!(
+                described.status, 200,
+                "case {world:?}, read {round}: a member account's probe must be served, got {} \
+                 with {}",
+                described.status, described.body
+            );
+            let management = described.body["Organization"]["MasterAccountId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                management.len() == 12 && management.chars().all(|digit| digit.is_ascii_digit()),
+                "case {world:?}, read {round}: expected a MasterAccountId matching ^\\d{{12}}$, \
+                 got {}",
+                described.body
+            );
+            assert_ne!(
+                management, own,
+                "case {world:?}, read {round}: this account belongs to an organization it does \
+                 NOT manage, so the management account must be another account, got {}",
+                described.body
+            );
+        }
+
+        for (case, path, request) in self_targeted_rows(&own) {
+            let answer = emulator.account(path, &request).await;
+            assert_eq!(
+                answer.refusal(),
+                DENIED,
+                "case {case:?} with {world}: expected {DENIED:?}, got {:?} with {}",
+                answer.refusal(),
+                answer.body
+            );
+        }
+        emulator
+            .assert_no_update_started(&format!("the status read with {world}"))
+            .await;
     }
 }

@@ -17,8 +17,10 @@
 //! each, and "not in use" over every operation of the slice.
 //!
 //! Every case here starts from the store a freshly mounted control plane holds: an
-//! account that belongs to NO organization, because membership is established by a
-//! `CreateOrganization` request and by nothing else. THAT default is asserted by the
+//! account that belongs to an organization ANOTHER account manages, and so manages none
+//! of its own. The create each case makes is what establishes the organization THIS
+//! account manages, and the standalone store — an account that belongs to no organization
+//! at all — is reached through [`standalone_router`]. Both defaults are asserted by the
 //! `default_organization_membership` suite.
 
 use std::collections::BTreeSet;
@@ -53,20 +55,38 @@ pub(crate) fn account_id() -> &'static str {
 
 /// A router carrying only this service, over one shared engine — what
 /// `core/router/src/lib.rs` builds, narrowed to the service under test, over the store
-/// mounting it establishes: one holding no organization. Request authentication is off so
-/// the suite needs no signing keys; routing still goes through the SigV4 credential scope
-/// on the `authorization` header below.
+/// mounting it records: one in which this account belongs to an organization another
+/// account manages. Request authentication is off so the suite needs no signing keys;
+/// routing still goes through the SigV4 credential scope on the `authorization` header
+/// below.
 ///
 /// `pub(crate)` so a sibling suite drives the booted emulator through this harness.
 pub(crate) fn mounted_router() -> MultiServiceRouter {
     router_over(Arc::new(engine::InMemoryEngine::new()))
 }
 
-/// [`mounted_router`]: a freshly mounted control plane, which is the state of an account
-/// that belongs to NO organization — every case BELOW is about creating an organization,
-/// or about what an operation answers while none exists.
+/// [`mounted_router`]: a freshly mounted control plane, over which every case BELOW
+/// creates the organization it is about.
 fn router() -> MultiServiceRouter {
     mounted_router()
+}
+
+/// A router over the store of a GENUINELY STANDALONE account: one that belongs to no
+/// organization at all, so neither the organization it manages nor a membership in
+/// another account's organization is recorded.
+///
+/// That is the state every organization-scoped read answers
+/// `AWSOrganizationsNotInUseException` in, and the state in which an account may create an
+/// organization of its own. It is reached by removing the membership a mount records,
+/// written into the same store the handlers answer from.
+///
+/// `pub(crate)` so a sibling suite asserts that arm over the same wire path.
+pub(crate) fn standalone_router() -> MultiServiceRouter {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_over(Arc::clone(&engine));
+    let state = engine.state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>();
+    state.lock().clear_membership();
+    router
 }
 
 /// This service mounted on a router over `engine`, the way `core/router/src/lib.rs`
@@ -390,10 +410,14 @@ async fn an_organization_is_created_persisted_and_described_for_every_feature_se
     }
 }
 
+/// Every operation of the slice is refused while the calling account belongs to NO
+/// organization — the state of a standalone account, which is also the state in which it
+/// may create one.
 #[tokio::test]
-async fn every_operation_reports_the_organization_is_not_in_use_before_one_exists() {
+async fn every_operation_reports_the_organization_is_not_in_use_while_this_account_is_in_none() {
     // Each operation of this slice other than the create, with a request that is valid
-    // against the model, so the only thing wrong is that no organization exists.
+    // against the model, so the only thing wrong is that the calling account belongs to
+    // no organization.
     let cases: &[(&str, Value)] = &[
         ("DescribeOrganization", json!({})),
         ("ListRoots", json!({})),
@@ -416,7 +440,7 @@ async fn every_operation_reports_the_organization_is_not_in_use_before_one_exist
     ];
 
     for (operation, body) in cases {
-        let router = router();
+        let router = standalone_router();
         let answer = call(&router, operation, body).await;
         assert_eq!(
             answer.status, 404,
