@@ -59,7 +59,13 @@ use crate::stage_authorizer_deny_blocks_the_backend::{
 
 /// The header API Gateway reports the id of the request it processed in, which the access-log
 /// record's `$context.requestId` has to equal.
-const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
+///
+/// `pub(crate)` with [`Addressing`], [`Row`], [`Answered`], [`invoke`] and [`backend_runs`]: the
+/// sibling suite that asserts the STABILITY of the same evidence over a sequence of requests
+/// ([`crate::stage_authorizer_absence_holds_under_repetition`]) drives the stage through this one
+/// harness rather than a copy of it, so neither suite can address the stage differently from the
+/// other or read a different answer off it.
+pub(crate) const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
 
 /// The emulator's own endpoint, as a client on this machine reaches it: a loopback authority,
 /// which names no service to the front door, so such a client addresses the data plane by the
@@ -68,7 +74,7 @@ const OWN_ENDPOINT: &str = "127.0.0.1:9297";
 
 /// How the request addresses the deployed stage.
 #[derive(Debug, Clone, Copy)]
-enum Addressing {
+pub(crate) enum Addressing {
     /// The api's own `{api-id}.execute-api.{region}.amazonaws.com` host, which is the address
     /// API Gateway publishes for a deployed stage.
     InvokeHost,
@@ -93,17 +99,17 @@ impl Addressing {
 }
 
 /// One row: the token presented, how the request is addressed, and what the stage owes it.
-struct Row {
-    case: &'static str,
+pub(crate) struct Row {
+    pub(crate) case: &'static str,
     /// The value at the authorizer's identity source, or `None` for a request carrying none.
-    token: Option<&'static str>,
-    addressing: Addressing,
+    pub(crate) token: Option<&'static str>,
+    pub(crate) addressing: Addressing,
     /// The status the stage answers.
-    status: u16,
+    pub(crate) status: u16,
     /// The sentence a refused answer states, or `None` for the row the integration serves.
-    message: Option<&'static str>,
+    pub(crate) message: Option<&'static str>,
     /// Whether the method's integration — the backend function — runs at all.
-    backend_runs: bool,
+    pub(crate) backend_runs: bool,
 }
 
 /// The table the rule is asserted over.
@@ -159,26 +165,26 @@ const ROWS: &[Row] = &[
 ];
 
 /// One answered request: its status, its body verbatim and the id the answer reported it under.
-struct Answered {
-    status: u16,
+pub(crate) struct Answered {
+    pub(crate) status: u16,
     body: Bytes,
-    request_id: Option<String>,
+    pub(crate) request_id: Option<String>,
 }
 
 impl Answered {
     /// The body as text.
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).to_string()
     }
 
     /// The body as JSON, `Null` when it is not JSON at all.
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 
     /// The sentence a refused answer carries. A gateway response words it under `message` or
     /// under `Message` depending on which response it is, so both spellings are read.
-    fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         let body = self.json();
         ["message", "Message"]
             .into_iter()
@@ -191,7 +197,7 @@ impl Answered {
 
 /// One request to the deployed stage, carrying the identity source the authorizer declares and
 /// no credential — as a client of a custom-authorized method sends none.
-async fn invoke(
+pub(crate) async fn invoke(
     router: &MultiServiceRouter,
     api: &str,
     marker: &str,
@@ -231,7 +237,7 @@ fn published_principal(row: &Row) -> String {
 }
 
 /// The messages of `group` that report a run of the backend, as its own printed marker names one.
-fn backend_runs(messages: &[String]) -> Vec<String> {
+pub(crate) fn backend_runs(messages: &[String]) -> Vec<String> {
     messages
         .iter()
         .filter(|message| message.contains(BACKEND_MARKER))

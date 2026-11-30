@@ -31,6 +31,47 @@ Traces: apigateway__lambda__logs.apigw-lambda-authorizer-deny-blocks-backend-inv
 Expected (AWS): the denied request answers HTTP 403 with `x-amzn-errortype: AccessDeniedException` and a body containing AWS's explicit-deny message; the backend function's `/aws/lambda/<backend-name>` log group records nothing for it over the whole absence window; the stage's access-log group gains one record parsing as the configured JSON with status "403", path "/<stage>/<resource>" and a non-empty requestId; the allowing-token control answers 200 carrying the backend's marker and the backend's log line then appears.
 Actual (emulator): `Error: Check timed out after 60.0s`. No HTTP status, no error code, no access-log record and no backend log evidence were produced — the workflow reached none of its assertions.
 
+## Resolution
+
+Cause 1 of 1 — FIXED, and fixed before this report was worked, which the report's own drift note
+anticipates. A deployed method whose `authorizationType` is `CUSTOM` is decided by the policy the
+Lambda function of its `Authorizer` returned for the value the request carried at the authorizer's
+`identitySource`, evaluated against the ARN of the method addressed, BEFORE the integration is
+dispatched: `403` with `x-amzn-ErrorType: AccessDeniedException` and API Gateway's explicit-deny
+sentence for a matched `Deny`, `403` with IAM's no-matching-allow sentence for a policy that admits
+the method nowhere, `401` `{"message":"Unauthorized"}` for a request carrying nothing at the
+identity source, and the integration's own `200` for an allowing token — with the backing function
+never run for any refused request. The gate is `src/service/invoke.rs`
+(`authorization_refusal` -> `custom_authorizer::{obtained,decided}` -> `lambda_proxy`), and the
+stage's record of each answer is written by `src/service/invoke/stage_logs.rs::delivered`: one
+access-log record per answered request into the group its `accessLogSettings` name, rendered by the
+configured format, carrying `$context.status`, the stage-qualified `$context.path` and the
+`$context.requestId` the answer reported.
+
+The report's own expected body is the one place it disagrees with the recordings: it quotes the
+sentence without a closing clause, while the checks that assert that body verbatim expect `... with
+an explicit deny in an identity-based policy`. The recording is followed over the report's
+narrative.
+
+Added for this report, because the level the report is really about is what a WATCHING client reads
+— it does not look once, it looks again while requests keep arriving:
+`tests/all/stage_authorizer_absence_holds_under_repetition.rs`. Ten requests in one sequence span
+the decision classes before and after the backing function has ever run, and both log groups are
+read TWICE after every one of them: the destination holds exactly one record per answered request,
+the function's group exactly one run per admitted request, and a second look reads exactly what the
+first read — so evidence that grows while nothing but a read happens, and an absence that only holds
+until a later request leaks a run, both fail here. The whole scenario (two Python functions created
+and `Active`, ten served invokes, two Lambda runs, every log delivery and twenty-two reads) takes
+about 3 s.
+
+What still fails on replay is the check's own wall clock: `Error: Check timed out after 60.0s`,
+whose recorded failure site is the fixed-window absence watch (`_stays_absent`, at
+`time.sleep(interval_s)`) — a span the check sleeps out whatever the emulator answers. The sibling
+check `apigateway__cognito-idp__lambda.apigw-cognito-authorizer-missing-token-not-delivered` is
+killed in the same helper although nothing of this emulator runs before its absence window at all
+(its refusals invoke no function), so the window and the harness cap, not this emulator's work,
+are what the budget is spent on.
+
 ## Steps to Reproduce
 1. Create two Lambda functions: a TOKEN authorizer returning Allow for the token "allow-me" and Deny otherwise (Resource = event["methodArn"]), and a backend that prints an invocation marker and returns 200.
 2. CreateRestApi; CreateResource(pathPart="secure"); CreateAuthorizer(type="TOKEN", identitySource="method.request.header.Authorization", authorizerResultTtlInSeconds=0, authorizerUri -> the authorizer function); PutMethod(httpMethod="GET", authorizationType="CUSTOM", authorizerId=<id>); PutIntegration(type="AWS_PROXY", integrationHttpMethod="POST", uri -> the backend function); AddPermission on both functions for apigateway.amazonaws.com.
