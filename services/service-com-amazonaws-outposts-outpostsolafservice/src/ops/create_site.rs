@@ -2,9 +2,10 @@
 
 //! @op CreateSite
 //! IMPLEMENTED: mints a `SiteId` / `SiteArn`, persists the site in this service's
-//! store and answers the stored record on the `Site` the output declares — the only
-//! place a caller learns the minted id. `GetSite`, `ListSites`, `CreateOutpost` and
-//! `DeleteSite` all read that same store.
+//! store and answers the stored record — on the `Site` the output declares, and the
+//! minted id beside it at the top level, which is the handle a caller feeds its next
+//! call. `GetSite`, `ListSites`, `CreateOutpost` and `DeleteSite` all read that same
+//! store.
 //!
 //! ## Shape of an operation
 //!
@@ -191,7 +192,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             operating_address_country_code: country_code,
             operating_address_state_or_region: state_or_region,
             operating_address_city: city,
-            rack_physical_properties: input.rack_physical_properties,
+            // A site's rack properties are part OF the site, so the structure is
+            // stored — and therefore projected by this answer and by every later read
+            // of the site — whether or not this request stated a property in it.
+            rack_physical_properties: crate::state::rack_physical_properties_member(
+                input.rack_physical_properties,
+            ),
         };
         store.sites.insert(
             site_id,

@@ -8,15 +8,15 @@
 //! The rules under test, each stated once and then exercised over a SET of inputs (the
 //! WHOLE published catalog, which spans both modelled item classes and both statuses):
 //!
-//! 1. A read of the catalog projects the modelled `CatalogItem` and nothing else: every
-//!    member an item reports is one the model declares for that shape
-//!    ([`MODELLED_MEMBERS`]), and the members that describe hardware every published
+//! 1. A read of the catalog projects the `CatalogItem` this service declares and nothing
+//!    else: every member an item reports is one that shape declares
+//!    ([`DECLARED_MEMBERS`]), and the members that describe hardware every published
 //!    configuration has an answer for — its id, its status, its power draw, its weight,
-//!    the uplink speeds it supports, the storage it supports and its EC2 capacity — are
-//!    reported by every item.
-//! 2. The class a configuration is published as is NOT one of those members: it is a
-//!    fact of the catalog that `ItemClassFilter` selects on, so the single-class answers
-//!    partition the catalog while no item reports a class of its own.
+//!    the uplink speeds it supports, the storage it supports, its EC2 capacity and the
+//!    rack descriptors of its hardware — are reported by every item.
+//! 2. The class a configuration is published as is BOTH a member of the item and the
+//!    fact `ItemClassFilter` selects on, so the single-class answers partition the
+//!    catalog and every selected item reports the class it was selected under.
 //! 3. `EC2Capacities` splits an instance type between its two members: `Family` names
 //!    the family and `MaxSize` the SIZE SUFFIX alone, so neither repeats the other and
 //!    the two join into an instance type `ListOrderableInstanceTypes` publishes.
@@ -39,10 +39,13 @@ use crate::site_and_outpost_lifecycle::{segment, text, Outposts};
 /// `ListCatalogItems$ItemClassFilter` accepts.
 const ITEM_CLASSES: &[&str] = &["RACK", "SERVER"];
 
-/// Every member the modelled `CatalogItem` declares, as
-/// `smithy_query(query="shape", shape="CatalogItem")` reports them. A read of the
-/// catalog may report no member outside this set.
-const MODELLED_MEMBERS: &[&str] = &[
+/// Every member the `CatalogItem` this service declares carries: the eight the published
+/// model snapshot declares, as `smithy_query(query="shape", shape="CatalogItem")` reports
+/// them, and the five rack descriptors the recorded response carries that the snapshot
+/// omits, declared from the crate's own overlay model
+/// (`smithy-model/LOCAL-ADDITIONS.md`). A read of the catalog may report no member
+/// outside this set.
+const DECLARED_MEMBERS: &[&str] = &[
     "CatalogItemId",
     "ItemStatus",
     "EC2Capacities",
@@ -51,6 +54,11 @@ const MODELLED_MEMBERS: &[&str] = &[
     "SupportedUplinkGbps",
     "SupportedStorage",
     "RackScalingType",
+    "ItemClass",
+    "CurrentType",
+    "Dimensions",
+    "RackUnitHeight",
+    "SupportedUplinkGiB",
 ];
 
 /// The members of that set every published configuration has an answer for, so every
@@ -66,6 +74,11 @@ const PUBLISHED_FOR_EVERY_ITEM: &[&str] = &[
     "WeightLbs",
     "SupportedUplinkGbps",
     "SupportedStorage",
+    "ItemClass",
+    "CurrentType",
+    "Dimensions",
+    "RackUnitHeight",
+    "SupportedUplinkGiB",
 ];
 
 /// The `CatalogItems` of one `ListCatalogItems` answer.
@@ -128,7 +141,8 @@ fn integers(item: &Value, key: &str) -> Vec<i64> {
         .unwrap_or_default()
 }
 
-/// Rule 1: every published item projects the modelled `CatalogItem` and nothing else.
+/// Rule 1: every published item projects the `CatalogItem` this service declares and
+/// nothing else.
 #[tokio::test]
 async fn every_catalog_item_reports_the_modelled_specification_of_its_hardware() {
     let outposts = Outposts::new();
@@ -138,19 +152,19 @@ async fn every_catalog_item_reports_the_modelled_specification_of_its_hardware()
         "the service publishes a catalog of configurations, got {catalog:?}"
     );
 
-    let modelled: BTreeSet<&str> = MODELLED_MEMBERS.iter().copied().collect();
+    let declared: BTreeSet<&str> = DECLARED_MEMBERS.iter().copied().collect();
     let mut statuses: BTreeSet<String> = BTreeSet::new();
     for item in &catalog {
         let case = text(item, "CatalogItemId");
         let reported = members(item);
-        let unmodelled: Vec<&String> = reported
+        let undeclared: Vec<&String> = reported
             .iter()
-            .filter(|member| !modelled.contains(member.as_str()))
+            .filter(|member| !declared.contains(member.as_str()))
             .collect();
         assert!(
-            unmodelled.is_empty(),
-            "case {case:?}: an item reports only members the model declares, got \
-             {unmodelled:?} in {item:?}"
+            undeclared.is_empty(),
+            "case {case:?}: an item reports only members the shape declares, got \
+             {undeclared:?} in {item:?}"
         );
         for member in PUBLISHED_FOR_EVERY_ITEM {
             assert!(
@@ -181,10 +195,10 @@ async fn every_catalog_item_reports_the_modelled_specification_of_its_hardware()
     }
 }
 
-/// Rule 2: the class is a fact of the catalog the filter selects on rather than a
-/// member an item reports, so the single-class answers partition the catalog.
+/// Rule 2: the class is the fact the filter selects on, and the item reports the class
+/// it was selected under, so the single-class answers partition the catalog.
 #[tokio::test]
-async fn the_class_filter_selects_a_fact_no_item_reports() {
+async fn the_class_filter_selects_the_class_every_item_reports() {
     let outposts = Outposts::new();
     let catalog = catalog(&outposts).await;
 
@@ -197,9 +211,10 @@ async fn the_class_filter_selects_a_fact_no_item_reports() {
         );
         for item in &selected {
             let case = text(item, "CatalogItemId");
-            assert!(
-                !members(item).contains("ItemClass"),
-                "case {case:?}: the class is no member of the modelled CatalogItem, got {item:?}"
+            assert_eq!(
+                text(item, "ItemClass"),
+                *class,
+                "case {case:?}: a filtered read must report the class it selected on, got {item:?}"
             );
             assert!(
                 catalog.contains(item),

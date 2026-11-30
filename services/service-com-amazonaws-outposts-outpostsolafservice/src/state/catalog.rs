@@ -547,6 +547,55 @@ pub const CATALOG_ITEM_STATUS_AVAILABLE: &str = "AVAILABLE";
 /// [`CATALOG_ITEM_STATUS_AVAILABLE`].
 pub const CATALOG_ITEM_STATUS_DISCONTINUED: &str = "DISCONTINUED";
 
+/// The `CurrentType` a configuration whose hardware takes alternating current is
+/// published with.
+///
+/// `CurrentType` is one of the five rack descriptors the published model snapshot
+/// declares no member for and a read of the catalog nevertheless reports (see
+/// `smithy-model/LOCAL-ADDITIONS.md`), so neither the value set nor a default is
+/// modelled: the member is a fact OF the hardware, carried per configuration in
+/// [`CatalogConfiguration::current_type`], and every configuration this service
+/// publishes is AC-powered hardware.
+pub const CURRENT_TYPE_AC: &str = "AC";
+
+/// The `Dimensions` an Outposts RACK configuration is published in: the rack the
+/// hardware is installed as, which is the whole unit such a configuration is ordered
+/// in. See [`CURRENT_TYPE_AC`] for why the value set is this crate's own.
+pub const DIMENSIONS_OUTPOST_RACK: &str = "OUTPOST_RACK";
+
+/// The `Dimensions` of the 1U Outposts SERVER configuration.
+///
+/// AWS offers an Outposts server in a 1U and a 2U form factor, so a server
+/// configuration is published in the one its own hardware is built in rather than in
+/// the rack enclosure a rack configuration carries. See [`CURRENT_TYPE_AC`].
+pub const DIMENSIONS_OUTPOST_SERVER_1U: &str = "OUTPOST_SERVER_1U";
+
+/// The `Dimensions` of the 2U Outposts SERVER configuration. See
+/// [`DIMENSIONS_OUTPOST_SERVER_1U`].
+pub const DIMENSIONS_OUTPOST_SERVER_2U: &str = "OUTPOST_SERVER_2U";
+
+/// How many rack units an Outposts RACK configuration is: the 42U rack AWS installs
+/// at a site, which is the height its `RackUnitHeight` reports.
+const RACK_UNITS_RACK: i32 = 42;
+
+/// How many rack units the 1U Outposts SERVER configuration is. See
+/// [`DIMENSIONS_OUTPOST_SERVER_1U`].
+const RACK_UNITS_SERVER_1U: i32 = 1;
+
+/// How many rack units the 2U Outposts SERVER configuration is. See
+/// [`DIMENSIONS_OUTPOST_SERVER_2U`].
+const RACK_UNITS_SERVER_2U: i32 = 2;
+
+/// The `RackUnitHeight` of hardware `units` rack units high, in the form this API
+/// spells such a height (`HEIGHT_42U` for the 42U rack).
+///
+/// Stated once, so the height a configuration reports is always the height the
+/// configuration itself records ([`CatalogConfiguration::rack_units`]) rather than a
+/// code written out per row. See [`CURRENT_TYPE_AC`].
+fn rack_unit_height(units: i32) -> String {
+    format!("HEIGHT_{units}U")
+}
+
 /// The Amazon EBS storage option, from the modelled `SupportedStorageEnum` value set
 /// [`crate::ops::types::SUPPORTED_STORAGE_ENUM_VALUES`] (`EBS` | `S3`).
 pub const SUPPORTED_STORAGE_EBS: &str = "EBS";
@@ -607,16 +656,25 @@ struct CatalogConfiguration {
     item_class: &'static str,
     /// The `OutpostGeneration` of its hardware, which together with `item_class`
     /// selects the instance types it runs. Not reported: the modelled `CatalogItem`
-    /// carries neither the class nor the generation, only what they imply.
+    /// carries no generation, only what it implies.
     generation: &'static str,
     /// The `CatalogItemStatus` the configuration is published in.
     item_status: &'static str,
+    /// `CurrentType`: the power current its hardware takes
+    /// ([`CURRENT_TYPE_AC`]).
+    current_type: &'static str,
+    /// `Dimensions`: the form factor its hardware is built in
+    /// ([`DIMENSIONS_OUTPOST_RACK`]).
+    dimensions: &'static str,
+    /// How many rack units high its hardware is, which is what `RackUnitHeight`
+    /// reports ([`rack_unit_height`]).
+    rack_units: i32,
     /// `PowerKva`: the power the configuration draws.
     power_kva: f32,
     /// `WeightLbs`: what the configuration weighs.
     weight_lbs: i32,
     /// `SupportedUplinkGbps`: the uplink speeds it supports for the connection to
-    /// the Region.
+    /// the Region, which is also what its `SupportedUplinkGiB` reports.
     supported_uplink_gbps: &'static [i32],
     /// `SupportedStorage`: the storage options it supports.
     supported_storage: &'static [&'static str],
@@ -678,12 +736,16 @@ impl CatalogConfiguration {
 /// are still available — is this emulator's own catalog assignment, exactly as
 /// [`ORDERABLE_FAMILIES`]'s generation assignment is: AWS prices a configuration per
 /// quote rather than publishing a machine-readable catalog. A server is not a rack,
-/// so its power and weight are the hardware's own rather than a rack position's.
+/// so its power and weight are the hardware's own rather than a rack position's, and
+/// so are its form factor and height ([`DIMENSIONS_OUTPOST_SERVER_1U`]).
 const CATALOG_ITEMS: &[CatalogConfiguration] = &[
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
         generation: OUTPOST_GENERATION_1,
         item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
         power_kva: 5.0,
         weight_lbs: 1400,
         supported_uplink_gbps: &[1, 10, 40, 100],
@@ -696,6 +758,9 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         item_class: CATALOG_ITEM_CLASS_RACK,
         generation: OUTPOST_GENERATION_1,
         item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
         power_kva: 10.0,
         weight_lbs: 1600,
         supported_uplink_gbps: &[10, 40, 100],
@@ -708,6 +773,9 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         item_class: CATALOG_ITEM_CLASS_RACK,
         generation: OUTPOST_GENERATION_1,
         item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
         power_kva: 15.0,
         weight_lbs: 1800,
         supported_uplink_gbps: &[10, 40, 100],
@@ -720,6 +788,9 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         item_class: CATALOG_ITEM_CLASS_RACK,
         generation: OUTPOST_GENERATION_1,
         item_status: CATALOG_ITEM_STATUS_DISCONTINUED,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
         power_kva: 5.0,
         weight_lbs: 1400,
         supported_uplink_gbps: &[1, 10],
@@ -732,6 +803,9 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         item_class: CATALOG_ITEM_CLASS_RACK,
         generation: OUTPOST_GENERATION_2,
         item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
         power_kva: 10.0,
         weight_lbs: 1800,
         supported_uplink_gbps: &[10, 40, 100],
@@ -744,6 +818,9 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         item_class: CATALOG_ITEM_CLASS_RACK,
         generation: OUTPOST_GENERATION_2,
         item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_RACK,
+        rack_units: RACK_UNITS_RACK,
         power_kva: 30.0,
         weight_lbs: 2000,
         supported_uplink_gbps: &[40, 100],
@@ -756,6 +833,9 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         item_class: CATALOG_ITEM_CLASS_SERVER,
         generation: OUTPOST_GENERATION_1,
         item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_SERVER_1U,
+        rack_units: RACK_UNITS_SERVER_1U,
         power_kva: 0.5,
         weight_lbs: 50,
         supported_uplink_gbps: &[1, 10],
@@ -768,6 +848,9 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         item_class: CATALOG_ITEM_CLASS_SERVER,
         generation: OUTPOST_GENERATION_1,
         item_status: CATALOG_ITEM_STATUS_AVAILABLE,
+        current_type: CURRENT_TYPE_AC,
+        dimensions: DIMENSIONS_OUTPOST_SERVER_2U,
+        rack_units: RACK_UNITS_SERVER_2U,
         power_kva: 1.0,
         weight_lbs: 70,
         supported_uplink_gbps: &[1, 10],
@@ -780,7 +863,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
 
 /// One entry of the catalog of items: the modelled [`CatalogItem`] as a read of the
 /// catalog reports it, plus the entry's position in the catalog's stable order and
-/// the one fact a filter selects on that the projection does not carry.
+/// the facts of the configuration the projection does not carry.
 ///
 /// The catalog is REFERENCE data, not a resource a caller creates, so the sequence is
 /// the entry's position in that order rather than a creation counter — exactly as
@@ -808,20 +891,21 @@ pub struct CatalogItemRecord {
     /// The `OutpostGeneration` of this item's hardware.
     ///
     /// Held BESIDE the projection for the reason [`Self::capacity_vcpus`] is: the
-    /// modelled `CatalogItem` carries neither the class nor the generation of a
-    /// configuration, only what they imply. It is the generation of the hardware an
+    /// modelled `CatalogItem` carries no generation of a configuration, only what it
+    /// implies. It is the generation of the hardware an
     /// Outpost ordered from this item is installed with, which is the generation that
     /// Outpost then reports as its own (see
     /// [`super::ComAmazonawsOutpostsOutpostsolafserviceState::installed_configuration`]).
     pub generation: &'static str,
     /// The `CatalogItemClass` this item is published as.
     ///
-    /// Held BESIDE the projection for the reason [`Self::generation`] is: the
-    /// modelled `CatalogItem` carries no class member, only the hardware facts a
-    /// class implies. It is the one fact `ListCatalogItems$ItemClassFilter` selects
-    /// on ([`Self::is_class`]), and the class whose hardware an Outpost of the same
-    /// form factor is installed with (see
+    /// Held beside the projection — which reports the class as well — because it is
+    /// the configuration's OWN fact: the one `ListCatalogItems$ItemClassFilter`
+    /// selects on ([`Self::is_class`]), and the class whose hardware an Outpost of the
+    /// same form factor is installed with (see
     /// [`super::ComAmazonawsOutpostsOutpostsolafserviceState::installed_configuration`]).
+    /// A filtered read therefore never selects on a class different from the one the
+    /// item reports.
     pub class: &'static str,
     /// The entry as a read of the catalog reports it.
     pub item: CatalogItem,
@@ -993,6 +1077,19 @@ pub fn catalog_item_catalog() -> Vec<CatalogItemRecord> {
         }),
         "a configuration carries S3 capacity exactly when it supports S3 storage"
     );
+    // A rack is published in the rack enclosure and a server in a form factor of its
+    // own, and every configuration is hardware of some height: a row that mixed the
+    // two up, or published hardware no rack unit high, would describe hardware that
+    // cannot exist.
+    debug_assert!(
+        CATALOG_ITEMS.iter().all(|config| {
+            config.rack_units > 0
+                && (config.dimensions == DIMENSIONS_OUTPOST_RACK)
+                    == (config.item_class == CATALOG_ITEM_CLASS_RACK)
+        }),
+        "a rack configuration is published in the rack enclosure, a server in its own \
+         form factor, and every one of them is at least one rack unit high"
+    );
     let instance_types = instance_type_specifications();
     let mut records: Vec<CatalogItemRecord> = CATALOG_ITEMS
         .iter()
@@ -1003,9 +1100,10 @@ pub fn catalog_item_catalog() -> Vec<CatalogItemRecord> {
             s3_capacity_bytes: config.s3_capacity_bytes,
             generation: config.generation,
             // The class the configuration is published as, which is what
-            // `ListCatalogItems$ItemClassFilter` selects on: the modelled
-            // `CatalogItem` reports no class member, so the fact is held on the
-            // record rather than read back out of the projection.
+            // `ListCatalogItems$ItemClassFilter` selects on, held on the record as
+            // well as reported on the item: the filter selects on the class the
+            // catalog publishes the configuration as, so it reads the configuration's
+            // own fact rather than a member back out of the projection.
             class: config.item_class,
             item: CatalogItem {
                 catalog_item_id: Some(sku_code(&config.sku_seed())),
@@ -1024,6 +1122,19 @@ pub fn catalog_item_catalog() -> Vec<CatalogItemRecord> {
                 rack_scaling_type: config
                     .rack_scaling_type
                     .map(|scaling| scaling.to_string()),
+                // What KIND of hardware the configuration is and how it is built:
+                // facts every published configuration has an answer for, so each is
+                // reported by every item (see `smithy-model/LOCAL-ADDITIONS.md` for
+                // why the snapshot declares no member for them).
+                item_class: Some(config.item_class.to_string()),
+                current_type: Some(config.current_type.to_string()),
+                dimensions: Some(config.dimensions.to_string()),
+                rack_unit_height: Some(rack_unit_height(config.rack_units)),
+                // The uplink speeds the configuration supports, which this member
+                // reports as the Gbps list above does rather than as a second,
+                // separately written list: one fact of the hardware, so the two can
+                // never disagree.
+                supported_uplink_gi_b: Some(config.supported_uplink_gbps.to_vec()),
             },
         })
         .collect();

@@ -897,9 +897,18 @@ async fn create_site_persists_and_both_identifier_forms_read_it_back() {
             Some(request.get("Tags").cloned().unwrap_or_else(|| json!({}))).as_ref(),
             "case {case:?}: Tags must come back as they were stored, got {site:?}"
         );
+        // A site's rack properties are part OF the site too, so the structure comes
+        // back whether or not the create stated a property in it (see
+        // `crate::site_rack_properties_projection`).
         assert_eq!(
             site.get("RackPhysicalProperties"),
-            request.get("RackPhysicalProperties"),
+            Some(
+                request
+                    .get("RackPhysicalProperties")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}))
+            )
+            .as_ref(),
             "case {case:?}: RackPhysicalProperties must round-trip, got {site:?}"
         );
         // `Site` projects only the operating address, and only its country, state

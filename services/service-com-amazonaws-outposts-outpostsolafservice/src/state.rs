@@ -84,7 +84,8 @@ use crate::ops::types::{
     CapacityTaskFailure, ComputeAttributes, ConnectionDetails, InstanceTypeCapacity,
     InstanceTypeItem, InstancesToExclude, LineItem, LineItemAssetInformation, Order,
     OrderingRequirement, Outpost, PricingOption, PrivateConnectivityConfig, Quote, QuoteCapacity,
-    QuoteOption, Site, Subscription, SubscriptionPricingDetails, VpcInformation,
+    QuoteOption, RackPhysicalProperties, Site, Subscription, SubscriptionPricingDetails,
+    VpcInformation,
 };
 
 /// The region every minted ARN falls back to when the request carries no SigV4
@@ -3121,6 +3122,21 @@ pub fn operating_address_projection(
 /// resource's empty tag set into an absent member on the way out.
 pub fn tags_member(tags: &HashMap<String, String>) -> Option<HashMap<String, String>> {
     Some(tags.clone())
+}
+
+/// A resource's nested rack-properties structure as a response member: ALWAYS
+/// present, and empty for a site no rack property has been stated for yet.
+///
+/// A site HAS a rack-properties record from the moment it exists — the hardware
+/// details of its rack position are part of the site, simply unfilled until they are
+/// stated — so every projection of a site reports the structure, and a client reading
+/// a property off a freshly created site reads an absent property rather than faulting
+/// on an absent structure. The members inside it stay exactly as the caller left them:
+/// this rule is about the structure's presence, never about a value inside it.
+pub fn rack_physical_properties_member(
+    properties: Option<RackPhysicalProperties>,
+) -> Option<RackPhysicalProperties> {
+    Some(properties.unwrap_or_default())
 }
 
 /// How the Availability-Zone-ID region abbreviation renders each word an AWS region

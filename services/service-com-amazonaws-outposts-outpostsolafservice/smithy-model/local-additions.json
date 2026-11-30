@@ -15,6 +15,83 @@
         "smithy.api#length": { "min": 1, "max": 255 },
         "smithy.api#pattern": "^(arn:aws([a-z-]+)?:outposts:[a-z\\d-]+:\\d{12}:site/)?(os-[a-f0-9]{17})$"
       }
-    }
+    },
+    "com.amazonaws.outposts#CatalogItem": {
+      "type": "structure",
+      "members": {
+        "CatalogItemId": { "target": "com.amazonaws.outposts#SkuCode" },
+        "ItemStatus": { "target": "com.amazonaws.outposts#CatalogItemStatus" },
+        "EC2Capacities": { "target": "com.amazonaws.outposts#EC2CapacityListDefinition" },
+        "PowerKva": { "target": "com.amazonaws.outposts#CatalogItemPowerKva" },
+        "WeightLbs": { "target": "com.amazonaws.outposts#CatalogItemWeightLbs" },
+        "SupportedUplinkGbps": { "target": "com.amazonaws.outposts#SupportedUplinkGbpsListDefinition" },
+        "SupportedStorage": { "target": "com.amazonaws.outposts#SupportedStorageList" },
+        "RackScalingType": { "target": "com.amazonaws.outposts#RackScalingType" },
+        "ItemClass": { "target": "com.amazonaws.outposts#CatalogItemClass" },
+        "CurrentType": { "target": "com.amazonaws.outposts#CatalogItemCurrentType" },
+        "Dimensions": { "target": "com.amazonaws.outposts#CatalogItemDimensions" },
+        "RackUnitHeight": { "target": "com.amazonaws.outposts#CatalogItemRackUnitHeight" },
+        "SupportedUplinkGiB": { "target": "com.amazonaws.outposts#SupportedUplinkGiBListDefinition" }
+      }
+    },
+    "com.amazonaws.outposts#SkuCode": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 10 },
+        "smithy.api#pattern": "^OR-[A-Z0-9]{7}$"
+      }
+    },
+    "com.amazonaws.outposts#CatalogItemStatus": {
+      "type": "enum",
+      "members": {
+        "AVAILABLE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "AVAILABLE" } },
+        "DISCONTINUED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "DISCONTINUED" } }
+      }
+    },
+    "com.amazonaws.outposts#EC2CapacityListDefinition": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.outposts#EC2Capacity" }
+    },
+    "com.amazonaws.outposts#EC2Capacity": { "type": "structure" },
+    "com.amazonaws.outposts#CatalogItemPowerKva": { "type": "float" },
+    "com.amazonaws.outposts#CatalogItemWeightLbs": { "type": "integer" },
+    "com.amazonaws.outposts#SupportedUplinkGbpsListDefinition": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.outposts#SupportedUplinkGbps" }
+    },
+    "com.amazonaws.outposts#SupportedUplinkGbps": { "type": "integer" },
+    "com.amazonaws.outposts#SupportedStorageList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.outposts#SupportedStorageEnum" }
+    },
+    "com.amazonaws.outposts#SupportedStorageEnum": {
+      "type": "enum",
+      "members": {
+        "EBS": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "EBS" } },
+        "S3": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "S3" } }
+      }
+    },
+    "com.amazonaws.outposts#RackScalingType": {
+      "type": "enum",
+      "members": {
+        "SINGLE_RACK": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "SINGLE_RACK" } },
+        "MULTI_RACK": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "MULTI_RACK" } }
+      }
+    },
+    "com.amazonaws.outposts#CatalogItemClass": {
+      "type": "enum",
+      "members": {
+        "RACK": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "RACK" } },
+        "SERVER": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "SERVER" } }
+      }
+    },
+    "com.amazonaws.outposts#CatalogItemCurrentType": { "type": "string" },
+    "com.amazonaws.outposts#CatalogItemDimensions": { "type": "string" },
+    "com.amazonaws.outposts#CatalogItemRackUnitHeight": { "type": "string" },
+    "com.amazonaws.outposts#SupportedUplinkGiBListDefinition": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.outposts#SupportedUplinkGiB" }
+    },
+    "com.amazonaws.outposts#SupportedUplinkGiB": { "type": "integer" }
   }
 }

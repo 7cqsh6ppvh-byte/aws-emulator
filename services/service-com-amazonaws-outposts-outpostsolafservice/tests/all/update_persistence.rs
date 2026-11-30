@@ -538,9 +538,9 @@ async fn update_site_answers_the_tags_the_site_carries() {
 /// nine rack properties declares: setting one property alone stores that value, leaves
 /// the other eight as they were, and `GetSite` answers it.
 ///
-/// The site is created with NO `RackPhysicalProperties` at all, so the first row also
-/// covers a property the resource had no value for — the case the structure itself has
-/// to appear for.
+/// The site is created with NO rack property stated, so the first row also covers a
+/// property the resource had no value for — written into the structure a site carries
+/// from the moment it exists (see [`crate::site_rack_properties_projection`]).
 #[tokio::test]
 async fn update_rack_properties_stores_every_modelled_value_one_at_a_time() {
     let outposts = Outposts::new();
@@ -548,9 +548,10 @@ async fn update_rack_properties_stores_every_modelled_value_one_at_a_time() {
         .create_site(&json!({ "Name": "rack site" }))
         .await;
     let site_id = text(&created, "SiteId");
-    assert!(
-        created.get("RackPhysicalProperties").is_none(),
-        "a site created with no rack properties reports none, got {created:?}"
+    assert_eq!(
+        created.get("RackPhysicalProperties"),
+        Some(&json!({})),
+        "a site created with no rack property stated reports the structure, empty, got {created:?}"
     );
 
     let mut expected_properties = json!({});
@@ -647,12 +648,12 @@ async fn update_rack_properties_leaves_omitted_properties_alone() {
 }
 
 /// The no-op form of the rule: a request carrying no rack property writes NOTHING, so
-/// the site it names reads back exactly as it did before the call — down to whether it
-/// has a `RackPhysicalProperties` structure at all.
+/// the site it names reads back exactly as it did before the call — down to every
+/// property inside its `RackPhysicalProperties` structure.
 ///
 /// The rows differ along what the site's rack properties are BEFORE the call, which is
-/// what the rule generalises over here: no structure at all, a structure with no
-/// property in it, one property, and every property the structure declares. Each row is
+/// what the rule generalises over here: nothing stated, a structure with no property in
+/// it, one property, and every property the structure declares. Each row is
 /// read back through `GetSite` and `ListSites` as well as the update's own answer, and
 /// the call is repeated, since a request that changes nothing cannot start changing
 /// something on a later try.
@@ -667,7 +668,7 @@ async fn update_rack_properties_carrying_no_property_changes_nothing() {
         .collect::<serde_json::Map<String, Value>>()
         .into();
     let cases: Vec<(&str, Option<Value>)> = vec![
-        ("no rack properties at all", None),
+        ("no rack property stated", None),
         ("a rack properties structure with nothing in it", Some(json!({}))),
         (
             "one rack property",
@@ -687,8 +688,8 @@ async fn update_rack_properties_carrying_no_property_changes_nothing() {
         let site_arn = text(&created, "SiteArn");
         assert_eq!(
             created.get("RackPhysicalProperties"),
-            at_create.as_ref(),
-            "case {case:?}: a created site reports exactly the rack properties it was created with, got {created:?}"
+            Some(at_create.clone().unwrap_or_else(|| json!({}))).as_ref(),
+            "case {case:?}: a created site reports exactly the rack properties it was created with, in the structure every site carries, got {created:?}"
         );
 
         for attempt in 1..=2 {

@@ -51,8 +51,8 @@ async fn update_rack_properties(outposts: &Outposts, identifier: &str, patch: &V
         .await
 }
 
-/// The `RackPhysicalProperties` `GetSite` reports for the site, absent when it holds
-/// none.
+/// The `RackPhysicalProperties` `GetSite` reports for the site — the structure every
+/// site carries, empty while no property has been stated for it.
 async fn stored_properties(outposts: &Outposts, site_id: &str) -> Option<Value> {
     outposts
         .get_site(site_id)
@@ -268,8 +268,8 @@ async fn the_hold_follows_the_order_not_the_outpost_record() {
 }
 
 /// The hold is scoped to the site the order was placed at: an order at another site
-/// holds nothing here, and the site it IS at is still held — including a site that held
-/// no rack properties at all before the call.
+/// holds nothing here, and the site it IS at is still held — including a site no rack
+/// property had been stated for before the call.
 #[tokio::test]
 async fn an_order_at_another_site_holds_nothing_at_this_one() {
     let outposts = Outposts::new();
@@ -278,15 +278,16 @@ async fn an_order_at_another_site_holds_nothing_at_this_one() {
         .create_site(&json!({ "Name": "the quiet site" }))
         .await;
     let quiet_site = text(&quiet, "SiteId");
-    assert!(
-        stored_properties(&outposts, &quiet_site).await.is_none(),
-        "the quiet site is created with no rack properties at all, got {quiet:?}"
+    assert_eq!(
+        stored_properties(&outposts, &quiet_site).await,
+        Some(json!({})),
+        "the quiet site is created with no rack property stated, so it carries the empty \
+         structure every site carries, got {quiet:?}"
     );
 
-    // What the quiet site holds after each accepted row: nothing until a row carries a
-    // property, since a request carrying none writes nothing at all — the structure
-    // included, which a site created without one is still without.
-    let mut expected: Option<Value> = None;
+    // What the quiet site holds after each accepted row: the empty structure until a row
+    // carries a property, since a request carrying none writes nothing at all.
+    let mut expected = json!({});
     for (shape, patch) in rack_patches() {
         let case = format!("{shape} at a site with no order of its own");
         let reply = update_rack_properties(&outposts, &quiet_site, &patch).await;
@@ -296,12 +297,12 @@ async fn an_order_at_another_site_holds_nothing_at_this_one() {
             reply.status, reply.body
         );
         if patch.as_object().is_some_and(|patch| !patch.is_empty()) {
-            expected = Some(overlay(expected.as_ref().unwrap_or(&json!({})), &patch));
+            expected = overlay(&expected, &patch);
         }
         let read = stored_properties(&outposts, &quiet_site).await;
         assert_eq!(
             read.as_ref(),
-            expected.as_ref(),
+            Some(&expected),
             "case {case:?}: the accepted change must read back, got {read:?}"
         );
 

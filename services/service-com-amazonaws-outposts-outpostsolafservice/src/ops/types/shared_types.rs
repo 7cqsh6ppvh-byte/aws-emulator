@@ -318,7 +318,10 @@ pub struct CapacityTaskFailure {
     pub r#type: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.outposts#CatalogItem")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.outposts#CatalogItem",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CatalogItem {
     pub catalog_item_id: Option<String>,
@@ -329,6 +332,28 @@ pub struct CatalogItem {
     pub supported_uplink_gbps: Option<Vec<i32>>,
     pub supported_storage: Option<Vec<String>>,
     pub rack_scaling_type: Option<String>,
+    /// Which kind of hardware the item is, from the same value set
+    /// `ListCatalogItems$ItemClassFilter` selects on.
+    ///
+    /// This member and the four below are absent from the published model snapshot for
+    /// this shape, which is kept exactly as shipped, so this structure is declared from
+    /// the crate's own overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`):
+    /// the recorded read of a published item reports what KIND of hardware it is and how
+    /// that hardware is built, which is what a caller choosing hardware selects on.
+    pub item_class: Option<String>,
+    /// The power current the item's hardware takes. Declared in the same overlay and for
+    /// the same reason as [`Self::item_class`].
+    pub current_type: Option<String>,
+    /// The form factor the item's hardware is built in. Declared in the same overlay and
+    /// for the same reason as [`Self::item_class`].
+    pub dimensions: Option<String>,
+    /// The height of the item's hardware in rack units. Declared in the same overlay and
+    /// for the same reason as [`Self::item_class`].
+    pub rack_unit_height: Option<String>,
+    /// The uplink speeds the item supports for the connection to the Region, the same
+    /// list it reports in [`Self::supported_uplink_gbps`]. Declared in the same overlay
+    /// and for the same reason as [`Self::item_class`].
+    pub supported_uplink_gi_b: Option<Vec<i32>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.outposts#InstanceTypeItem")]

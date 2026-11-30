@@ -281,13 +281,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             || input.maximum_supported_weight_lbs.is_some();
         let record = store.site_mut(&region, &site_id).ok_or_else(not_found)?;
         if carries_property {
-            // A site created without rack properties at all gains the structure as
-            // soon as this call sets its first property, so a property set only here
-            // is reported rather than dropped. Nothing materialises it when the call
-            // sets none: absent and present-but-empty are two different answers from
-            // `GetSite`, `ListSites` and this operation, so a site stored without the
-            // structure keeps reporting none, and one stored with an empty structure
-            // keeps reporting it.
+            // A site carries its rack-properties structure from the moment it is
+            // created ([`crate::state::rack_physical_properties_member`]), so a
+            // property set here is written into the structure the site already has;
+            // the structure is materialised rather than assumed so this operation
+            // cannot be the one call that drops it. Nothing is written when the
+            // request sets no property: a partial update writes only what its request
+            // carried.
             let properties = record
                 .site
                 .rack_physical_properties
