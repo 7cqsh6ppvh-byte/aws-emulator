@@ -197,6 +197,61 @@ const ACCESS_DENIED_STATUS: u16 = 403;
 /// The media type an Amazon S3 REST error body is XML under.
 const XML_CONTENT_TYPE: &str = "application/xml";
 
+/// The media type an AWS QUERY api answers its documents under, which is the one an answer
+/// of that protocol that declared none is reported with ([`sns`], [`sqs`]).
+const QUERY_XML_CONTENT_TYPE: &str = "text/xml";
+
+/// The `Type` of an AWS Query error document whose fault is the CALLER's, which a refusal of
+/// a call the caller may not make is.
+const SENDER_FAULT: &str = "Sender";
+
+/// The error document an AWS QUERY api answers a refusal with: the `Error` member carrying
+/// the FAULT side, the code and the sentence, beside the `RequestId` that names the request —
+/// the envelope that protocol words a failure in — under the status the service refuses the
+/// call with.
+///
+/// ONE writer, for the services of that protocol this module words a refusal of its own for
+/// ([`sns::access_denied`], [`sqs::access_denied`]), so this plane states that envelope once.
+/// `namespace` is the `xmlNamespace` the service answers its documents under, and `None` for
+/// a model that declares none — whose envelope carries no `xmlns` attribute, exactly as that
+/// service's own renderer writes it.
+///
+/// Every value written into the document is escaped for XML by the maintained coder, so a
+/// role ARN, a resource ARN or a name a caller configured cannot end an element.
+fn query_error_answer(
+    status: u16,
+    namespace: Option<&str>,
+    fault: &str,
+    code: &str,
+    message: &str,
+) -> Answered {
+    let element =
+        |name: &str, value: &str| format!("<{name}>{}</{name}>", ::quick_xml::escape::escape(value));
+    let declared = match namespace {
+        Some(namespace) => format!(" xmlns=\"{}\"", ::quick_xml::escape::escape(namespace)),
+        None => String::new(),
+    };
+    let body = format!(
+        "<ErrorResponse{declared}><Error>{fault}{code}{sentence}</Error>\
+         {request}</ErrorResponse>",
+        fault = element("Type", fault),
+        code = element("Code", code),
+        sentence = element("Message", message),
+        request = element(
+            "RequestId",
+            &::service_common::query_error_envelope::new_request_id()
+        ),
+    );
+    Answered {
+        status,
+        content_type: Some(QUERY_XML_CONTENT_TYPE.to_string()),
+        body: body.into_bytes(),
+        // The envelope this module words carries nothing beside its media type, so there is
+        // no backend header for a `responseParameters` mapping to name.
+        ..Answered::default()
+    }
+}
+
 /// The headers Amazon S3's REST API binds the members of an object answer to, each from that
 /// member's own `httpHeader` trait
 /// (`smithy_query(query="operation",operation="GetObject,HeadObject,PutObject")`): an SDK
@@ -640,7 +695,7 @@ impl ServiceCall {
         match self {
             Self::Object(object) => object.action.iam_action().to_string(),
             Self::Bucket(bucket) => bucket.action.iam_action().to_string(),
-            Self::Queue(queue) => queue.iam_action().to_string(),
+            Self::Queue(queue) => queue.iam_action(),
             Self::JsonRpc(call) => call.iam_action(),
             Self::Topic(topic) => topic.iam_action(),
             Self::Function(function) => function.iam_action().to_string(),
@@ -737,7 +792,7 @@ impl ServiceCall {
         match self {
             Self::Object(object) => answered_by_s3(ctx, object, call).await.map(Backend::of),
             Self::Bucket(bucket) => answered_by_s3_bucket(ctx, bucket).await.map(Backend::of),
-            Self::Queue(queue) => sqs::answered(ctx, queue, call).await.map(Backend::of),
+            Self::Queue(queue) => sqs::answered(ctx, queue).await.map(Backend::of),
             Self::JsonRpc(json) => json_rpc::answered(ctx, json).await.map(Backend::of),
             Self::Topic(topic) => sns::answered(ctx, topic).await.map(Backend::of),
             // The one backend whose answer may be a run that ERRORED, which is not mapped by

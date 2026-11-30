@@ -37,10 +37,9 @@
 //! body, text outside ASCII, a long body), and WHICH role the integration names (one that may
 //! send, one whose grant allows no send, one this service cannot assume, and no role at all).
 //!
-//! What a client reads is the document that api answers a query request with: the
-//! `{Action}Response` envelope, whose result member carries the action's output, and the
-//! error form of the same envelope, whose `Error` member carries the fault side, the code
-//! and the sentence of a refusal.
+//! What a client reads is the document that api answers a QUERY request with, forwarded as
+//! the service sent it: the XML `<{Action}Response><{Action}Result>…` envelope for a call it
+//! served, and `<ErrorResponse><Error><Type>…<Code>…<Message>…` for one it refused.
 
 use std::sync::Arc;
 
@@ -282,16 +281,6 @@ fn member(case: &str, body: &Value, name: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("setup {case:?}: no {name:?} in {body}"))
         .to_string()
-}
-
-/// The member at `path` of a JSON document, as text — `None` when the document carries no
-/// value there.
-fn at(body: &Value, path: &[&str]) -> Option<String> {
-    let mut node = body;
-    for step in path {
-        node = node.get(step)?;
-    }
-    node.as_str().map(str::to_string)
 }
 
 /// The text of the first `<name>…</name>` element of an XML body.
@@ -664,14 +653,19 @@ async fn a_deployed_method_integrating_a_queue_action_makes_that_call() {
             "case {:?}: expected the queue's own 200, got {} with {text:?}",
             row.case, answered.status
         );
-        let result = ["SendMessageResponse", "SendMessageResult"];
-        let digest = at(&answered.json(), &[result[0], result[1], "MD5OfMessageBody"])
-            .unwrap_or_else(|| {
-                panic!("case {:?}: expected an MD5OfMessageBody, got {text:?}", row.case)
-            });
+        // The answer is the document the queue's own query protocol wrote, forwarded: the
+        // `{Action}Response` envelope with the action's result under it.
         assert!(
-            at(&answered.json(), &[result[0], result[1], "MessageId"])
-                .is_some_and(|id| !id.is_empty()),
+            text.contains("<SendMessageResponse") && text.contains("<SendMessageResult>"),
+            "case {:?}: expected the SendMessageResponse envelope that protocol answers, got \
+             {text:?}",
+            row.case
+        );
+        let digest = xml_element(&text, "MD5OfMessageBody").unwrap_or_else(|| {
+            panic!("case {:?}: expected an MD5OfMessageBody, got {text:?}", row.case)
+        });
+        assert!(
+            xml_element(&text, "MessageId").is_some_and(|id| !id.is_empty()),
             "case {:?}: expected a MessageId the queue minted, got {text:?}",
             row.case
         );
@@ -743,27 +737,19 @@ async fn a_deployed_method_integrating_a_queue_action_makes_that_call() {
         "case {:?}: expected the queue's own 200, got {} with {text:?}",
         "a receive through the stage", answered.status
     );
-    let received = answered.json();
-    let message = received
-        .get("ReceiveMessageResponse")
-        .and_then(|answer| answer.get("ReceiveMessageResult"))
-        .and_then(|result| result.get("Messages"))
-        .and_then(Value::as_array)
-        .and_then(|messages| messages.first())
-        .cloned()
-        .unwrap_or_else(|| {
-            panic!(
-                "case {:?}: expected the one message the queue holds, got {text:?}",
-                "a receive through the stage"
-            )
-        });
+    assert!(
+        text.contains("<ReceiveMessageResponse") && text.contains("<Message>"),
+        "case {:?}: expected the one message the queue holds, in the envelope that protocol \
+         answers, got {text:?}",
+        "a receive through the stage"
+    );
     assert_eq!(
-        at(&message, &["Body"]).as_deref(),
+        xml_element(&text, "Body").as_deref(),
         Some(polled),
         "case {:?}: expected the body the queue holds, got {text:?}",
         "a receive through the stage"
     );
-    let handle = at(&message, &["ReceiptHandle"]).unwrap_or_else(|| {
+    let handle = xml_element(&text, "ReceiptHandle").unwrap_or_else(|| {
         panic!(
             "case {:?}: expected a ReceiptHandle, got {text:?}",
             "a receive through the stage"
@@ -798,19 +784,13 @@ async fn a_deployed_method_integrating_a_queue_action_makes_that_call() {
         "case {:?}: expected the queue's own 200, got {} with {text:?}",
         "the attribute read", read.status
     );
-    assert_eq!(
-        at(
-            &read.json(),
-            &[
-                "GetQueueAttributesResponse",
-                "GetQueueAttributesResult",
-                "Attributes",
-                "QueueArn",
-            ],
-        )
-        .as_deref(),
-        Some(queue_arn.as_str()),
-        "case {:?}: expected the queue's own ARN among its attributes, got {text:?}",
+    assert!(
+        text.contains("<GetQueueAttributesResponse")
+            && text.contains(&format!(
+                "<Attribute><Name>QueueArn</Name><Value>{queue_arn}</Value></Attribute>"
+            )),
+        "case {:?}: expected the queue's own ARN among the attributes that protocol answers, \
+         got {text:?}",
         "the attribute read"
     );
 }
@@ -926,29 +906,31 @@ async fn the_integration_role_decides_whether_the_queue_call_is_made() {
         );
         match (*expected, *delivered) {
             (200, _) => assert!(
-                at(
-                    &answered.json(),
-                    &["SendMessageResponse", "SendMessageResult", "MessageId"],
-                )
-                .is_some(),
+                text.contains("<SendMessageResponse")
+                    && xml_element(&text, "MessageId").is_some_and(|id| !id.is_empty()),
                 "case {case:?}: expected the queue's own MessageId, got {text:?}"
             ),
             (403, _) => {
+                // A refusal is the error form of the same envelope, forwarded as the
+                // service wrote it.
+                assert!(
+                    text.contains("<ErrorResponse"),
+                    "case {case:?}: expected the ErrorResponse envelope that protocol \
+                     refuses a call in, got {text:?}"
+                );
                 assert_eq!(
-                    at(&answered.json(), &["Error", "Code"]).as_deref(),
+                    xml_element(&text, "Code").as_deref(),
                     Some("AccessDenied"),
                     "case {case:?}: expected the service's own AccessDenied, got {text:?}"
                 );
                 assert_eq!(
-                    at(&answered.json(), &["Error", "Type"]).as_deref(),
+                    xml_element(&text, "Type").as_deref(),
                     Some("Sender"),
                     "case {case:?}: expected the fault to be the caller's, got {text:?}"
                 );
                 assert_eq!(
-                    at(&answered.json(), &["Error", "Message"]).as_deref(),
-                    Some(
-                        format!("Access to the resource {queue_url} is denied.").as_str()
-                    ),
+                    xml_element(&text, "Message").as_deref(),
+                    Some(format!("Access to the resource {queue_url} is denied.").as_str()),
                     "case {case:?}: expected the sentence naming the queue, got {text:?}"
                 );
             }

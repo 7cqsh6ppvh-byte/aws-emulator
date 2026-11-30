@@ -61,8 +61,8 @@ use crate::ops::types::GetIntegrationOutput;
 use super::super::{MethodRequest, UnservedIntegration};
 use super::query_form;
 use super::{
-    named_service, substituted, unanswered, Answered, ACCESS_DENIED_STATUS, ACTION_FORM_PREFIX,
-    APIGATEWAY_VENDOR, PATH_FORM_PREFIX,
+    named_service, query_error_answer, substituted, unanswered, Answered, ACCESS_DENIED_STATUS,
+    ACTION_FORM_PREFIX, APIGATEWAY_VENDOR, PATH_FORM_PREFIX, QUERY_XML_CONTENT_TYPE, SENDER_FAULT,
 };
 
 /// The subdomain field that names Amazon SNS, from the form `Integration$uri` documents.
@@ -80,9 +80,6 @@ const SNS_XML_NAMESPACE: &str = "http://sns.amazonaws.com/doc/2010-03-31/";
 
 /// The media type a query api's request body carries.
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
-
-/// The media type an `awsQuery` answer is XML under.
-const XML_CONTENT_TYPE: &str = "text/xml";
 
 /// The field that names the action, which is how a query api carries one.
 const ACTION_PARAMETER: &str = "Action";
@@ -114,10 +111,6 @@ const ANY_RESOURCE: &str = "*";
 /// service-com-amazonaws-sns-amazonsimplenotificationservice/smithy-model/
 /// com-amazonaws-sns-amazonsimplenotificationservice.json")`).
 const AUTHORIZATION_ERROR_CODE: &str = "AuthorizationError";
-
-/// The `Type` of an `awsQuery` error document whose fault is the CALLER's, which a refusal
-/// of a call the caller may not make is.
-const SENDER_FAULT: &str = "Sender";
 
 /// What an `AWS` integration naming Amazon SNS addresses, as its `uri` and the integration
 /// request resolve against this call: the Region of the endpoint the call is made at, the
@@ -187,34 +180,16 @@ pub(super) fn access_denied(call: &TopicCall, principal: &str) -> Answered {
         &call.topic_arn(),
         &::service_common::iam_authorization::no_identity_policy_allows(&action),
     );
-    // Every value written into the document is escaped for XML by the maintained coder, so a
-    // role ARN or a topic ARN a caller configured cannot end an element: an IAM path admits
-    // every printable character, `<` and `&` among them.
-    let element = |name: &str, value: &str| {
-        format!(
-            "<{name}>{}</{name}>",
-            ::quick_xml::escape::escape(value)
-        )
-    };
-    let body = format!(
-        "<ErrorResponse xmlns=\"{SNS_XML_NAMESPACE}\"><Error>{fault}{code}{sentence}</Error>\
-         {request}</ErrorResponse>",
-        fault = element("Type", SENDER_FAULT),
-        code = element("Code", AUTHORIZATION_ERROR_CODE),
-        sentence = element("Message", &message),
-        request = element(
-            "RequestId",
-            &::service_common::query_error_envelope::new_request_id()
-        ),
-    );
-    Answered {
-        status: ACCESS_DENIED_STATUS,
-        content_type: Some(XML_CONTENT_TYPE.to_string()),
-        body: body.into_bytes(),
-        // The envelope this module words carries nothing beside its media type, so there is
-        // no backend header for a `responseParameters` mapping to name.
-        ..Answered::default()
-    }
+    // The envelope itself is this plane's one writer for that protocol
+    // ([`super::query_error_answer`]); what is this module's own is the namespace this api
+    // answers its documents under, the class and the sentence.
+    query_error_answer(
+        ACCESS_DENIED_STATUS,
+        Some(SNS_XML_NAMESPACE),
+        SENDER_FAULT,
+        AUTHORIZATION_ERROR_CODE,
+        &message,
+    )
 }
 
 /// What `integration`'s `uri` addresses when it names an Amazon SNS topic action:
@@ -351,7 +326,7 @@ pub(super) async fn answered(
         SNS_SUBDOMAIN,
         &topic.region,
         SNS_SERVICE_NAME,
-        Some(XML_CONTENT_TYPE),
+        Some(QUERY_XML_CONTENT_TYPE),
     )
     .await
 }
