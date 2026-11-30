@@ -20,9 +20,13 @@
 //! nothing, because the flag asks whether the CALLER MAY make the request ("without actually
 //! making the request", `DryRun`) rather than anything about the named pool; then a
 //! well-formed id this account holds no pool for is `InvalidIpamPoolId.NotFound`; a pool
-//! whose deletion has already been asked for is `IncorrectState`; a `Cascade` the pool's own
-//! scope does not admit is `InvalidParameterCombination`; and what the pool still holds is
-//! `DependencyViolation`.
+//! whose deletion has already been asked for and is still under way is `IncorrectState`; a
+//! `Cascade` the pool's own scope does not admit is `InvalidParameterCombination`; and what
+//! the pool still holds is `DependencyViolation`.
+//!
+//! A pool whose deletion has FINISHED — the terminal `delete-complete` state the clock owed
+//! it — has been deleted, so its id names no pool for this call to act on: it is refused with
+//! `InvalidIpamPoolId.NotFound`, the same way an id no pool was ever minted for is.
 //!
 //! ## Shape of an operation
 //!
@@ -183,17 +187,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The pool the request names, resolved against the account's pools now that the
         // request's own form has been accepted and the DryRun question answered: an id this
-        // account holds no pool for is `.NotFound`.
-        let pool = store.ipam_pools.get(pool_id).cloned().ok_or_else(|| {
+        // account holds no pool for is `.NotFound`, and a pool whose deletion has FINISHED is
+        // one of those — it has been deleted, so there is no pool of that id any more
+        // ([`state::ComAmazonawsEc2Amazonec2State::existing_ipam_pool`], the crate's one
+        // reading of that question).
+        let pool = store.existing_ipam_pool(pool_id).cloned().ok_or_else(|| {
             state::id_not_found(
                 state::INVALID_IPAM_POOL_ID_NOT_FOUND,
                 state::IPAM_POOL_ID_KIND,
                 pool_id,
             )
         })?;
-        // A pool a delete has already been asked for has nothing left to delete, so a second
-        // delete is refused rather than restarting the clock on it — in EC2's own wording for
-        // a resource refused SOLELY for the state it is in, through the one writer of it.
+        // A pool whose deletion is still UNDER WAY has nothing left to delete either, so a
+        // second delete is refused rather than restarting the clock on it — in EC2's own
+        // wording for a resource refused SOLELY for the state it is in, through the one writer
+        // of it.
         if state::ipam_pool_is_deleting(&pool) {
             return Err(state::incorrect_state_of(
                 "IPAM pool",

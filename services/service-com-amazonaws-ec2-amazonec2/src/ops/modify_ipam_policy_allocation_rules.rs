@@ -260,12 +260,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Each rule's pool has to EXIST: a rule is what a service allocates addresses out of,
-        // so a policy may not be left pointing at a pool this account holds none of — the pool
-        // and the policy are resources of this same store, which is where that is checked.
+        // so a policy may not be left pointing at a pool this account holds none of — a pool
+        // whose deletion has finished being one of those — the pool and the policy being
+        // resources of this same store, which is where that is checked.
         if let Some(unknown) = rules
             .iter()
             .filter_map(|rule| rule.source_ipam_pool_id.as_deref())
-            .find(|pool_id| !store.ipam_pools.contains_key(*pool_id))
+            .find(|pool_id| !store.holds_ipam_pool(pool_id))
         {
             return Err(state::id_not_found(
                 state::INVALID_IPAM_POOL_ID_NOT_FOUND,

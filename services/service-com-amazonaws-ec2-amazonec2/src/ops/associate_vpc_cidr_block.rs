@@ -267,7 +267,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::vpc_not_found_for_user(&input.vpc_id));
         }
         // An IPAM pool the range would be taken from is resolved the same way: a pool id
-        // this account holds no pool for has no range to give out.
+        // this account holds no pool for has no range to give out — a pool whose deletion has
+        // finished being one of them.
         for pool_id in [
             input.ipv4_ipam_pool_id.as_deref(),
             input.ipv6_ipam_pool_id.as_deref(),
@@ -275,7 +276,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .into_iter()
         .flatten()
         {
-            if !store.ipam_pools.contains_key(pool_id) {
+            if !store.holds_ipam_pool(pool_id) {
                 return Err(state::id_not_found(
                     state::INVALID_IPAM_POOL_ID_NOT_FOUND,
                     state::IPAM_POOL_ID_KIND,

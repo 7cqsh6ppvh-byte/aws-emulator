@@ -156,8 +156,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions();
 
         // "The ID of the pool that has the CIDR you want to deprovision" (`$IpamPoolId`): an
-        // id this account holds no pool for is `.NotFound`.
-        if !store.ipam_pools.contains_key(pool_id) {
+        // id this account holds no pool for is `.NotFound` — a pool whose deletion has
+        // finished being one of them.
+        if !store.holds_ipam_pool(pool_id) {
             return Err(state::id_not_found(
                 state::INVALID_IPAM_POOL_ID_NOT_FOUND,
                 state::IPAM_POOL_ID_KIND,

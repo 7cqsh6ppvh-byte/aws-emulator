@@ -15,8 +15,10 @@
 //!   them; a `Cascade` the pool's scope does not admit is refused instead.
 //! * An id outside the form this service ISSUES for an `IpamPoolId` is refused with
 //!   `InvalidIpamPoolId.Malformed` before any lookup; an id of that form naming no pool of
-//!   the account is refused with `InvalidIpamPoolId.NotFound`; and a pool whose deletion has
-//!   already been asked for is refused with `IncorrectState`. None of them writes anything.
+//!   the account is refused with `InvalidIpamPoolId.NotFound`; a pool whose deletion is still
+//!   under way is refused with `IncorrectState`; and a pool whose deletion has FINISHED has
+//!   been deleted, so its id names no pool and is refused with `InvalidIpamPoolId.NotFound`
+//!   too. None of them writes anything.
 //! * `DryRun` answers the permission question with `DryRunOperation` and writes nothing,
 //!   whether or not the pool it names exists.
 //!
@@ -31,15 +33,16 @@ use ec2::ops::types::{ByoipCidr, IPAM_POOL_STATE_VALUES, IpamScope};
 use ec2::state::{
     ADDRESS_FAMILY_IPV4, ADDRESS_FAMILY_IPV6, BYOIP_CIDR_STATE_PROVISIONED, ByoipCidrRecord,
     ComAmazonawsEc2Amazonec2State as Ec2State, DEPENDENCY_VIOLATION, INCORRECT_STATE,
-    INVALID_PARAMETER_COMBINATION, IPAM_POOL_ID_PREFIX, IPAM_POOL_STATE_CREATE_COMPLETE,
-    IPAM_POOL_STATE_CREATE_IN_PROGRESS, IPAM_POOL_STATE_DELETE_COMPLETE,
-    IPAM_POOL_STATE_DELETE_IN_PROGRESS, IPAM_SCOPE_TYPE_PRIVATE, IPAM_SCOPE_TYPE_PUBLIC,
-    RESOURCE_TYPE_IPAM_POOL, TRANSITION_DELAY, canonical_byoip_cidr, ipam_resource_arn,
+    INVALID_IPAM_POOL_ID_NOT_FOUND, INVALID_PARAMETER_COMBINATION, IPAM_POOL_ID_PREFIX,
+    IPAM_POOL_STATE_CREATE_COMPLETE, IPAM_POOL_STATE_CREATE_IN_PROGRESS,
+    IPAM_POOL_STATE_DELETE_COMPLETE, IPAM_POOL_STATE_DELETE_IN_PROGRESS, IPAM_SCOPE_TYPE_PRIVATE,
+    IPAM_SCOPE_TYPE_PUBLIC, RESOURCE_TYPE_IPAM_POOL, TRANSITION_DELAY, canonical_byoip_cidr,
+    ipam_resource_arn,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{call, element, error_code};
+use super::ec2_query::{call, element, error_code, error_message};
 
 /// The Region every call here is signed for, and the Region the seeded IPAM is in.
 const REGION: &str = "us-east-1";
@@ -755,13 +758,68 @@ async fn an_unresolvable_id_is_refused_with_this_resources_own_code() {
     }
 }
 
-/// A pool whose deletion has already been asked for has nothing left to delete, so a second
-/// delete is refused — while the deletion is under way and once the clock has finished it.
+/// How long a poll waits for a move the clock owes a pool: far above [`TRANSITION_DELAY`], so
+/// a loaded host still reaches the state, and nothing is asserted about how long it took.
+const CLOCK_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a poll waits between two looks at the pool.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// The state `DescribeIpamPools` reports for `pool_id` — the read that MATERIALISES a move the
+/// clock already owed the pool, so looking through it is what carries a pool to its terminal
+/// state.
+async fn described_state(
+    case: &str,
+    router: &MultiServiceRouter,
+    pool_id: &str,
+) -> Option<String> {
+    let (status, body) = invoke(router, "DescribeIpamPools", &[p("IpamPoolId.1", pool_id)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the read of {pool_id} must answer, got {status} with body {body}"
+    );
+    element(&body, "state")
+}
+
+/// Look until the pool `pool_id` is in `state`, or a generous deadline passes.
+///
+/// The clock owes the move whether or not anybody calls, so the condition is what a test waits
+/// for — never a span of time: a host that takes longer than another still reaches it.
+async fn poll_until_state(case: &str, router: &MultiServiceRouter, pool_id: &str, state: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let reported = described_state(case, router, pool_id).await;
+        if reported.as_deref() == Some(state) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the pool {pool_id} to reach {state:?}, got {reported:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// A pool whose deletion is still UNDER WAY has nothing left to delete, so a second delete is
+/// refused for the state it is in — and once the clock has FINISHED the deletion the pool has
+/// been deleted, so its id names no pool at all and the second delete is refused as absent,
+/// naming the id the request sent.
 #[tokio::test]
-async fn a_second_delete_is_refused_as_an_incorrect_state() {
-    for (case, wait) in [
-        ("while the deletion is still under way", false),
-        ("once the clock has finished the deletion", true),
+async fn a_second_delete_is_refused_for_the_state_then_as_absent() {
+    // (case, whether the clock has finished the deletion, the code, the state the store holds)
+    for (case, wait, expected_code, expected_state) in [
+        (
+            "while the deletion is still under way",
+            false,
+            INCORRECT_STATE,
+            IPAM_POOL_STATE_DELETE_IN_PROGRESS,
+        ),
+        (
+            "once the clock has finished the deletion",
+            true,
+            INVALID_IPAM_POOL_ID_NOT_FOUND,
+            IPAM_POOL_STATE_DELETE_COMPLETE,
+        ),
     ] {
         let (router, engine) = super::ec2_query::emulator();
         let ipam = seed_ipam(&engine);
@@ -773,7 +831,7 @@ async fn a_second_delete_is_refused_as_an_incorrect_state() {
             "case {case:?}: expected HTTP 200, got {status} with body {body}"
         );
         if wait {
-            tokio::time::sleep(past_the_transition()).await;
+            poll_until_state(case, &router, &pool_id, IPAM_POOL_STATE_DELETE_COMPLETE).await;
         }
 
         let (status, body) = invoke(&router, "DeleteIpamPool", &delete_params(&pool_id, &[])).await;
@@ -783,14 +841,18 @@ async fn a_second_delete_is_refused_as_an_incorrect_state() {
         );
         assert_eq!(
             error_code(&body),
-            INCORRECT_STATE,
-            "case {case:?}: expected {INCORRECT_STATE}, got body {body}"
+            expected_code,
+            "case {case:?}: expected {expected_code}, got body {body}"
         );
-        let expected_state = if wait {
-            IPAM_POOL_STATE_DELETE_COMPLETE
-        } else {
-            IPAM_POOL_STATE_DELETE_IN_PROGRESS
-        };
+        if wait {
+            // The sentence EC2 words for an id no pool of the account has: the resource kind
+            // and the id the REQUEST named.
+            assert_eq!(
+                error_message(&body),
+                format!("The ipam-pool ID '{pool_id}' does not exist"),
+                "case {case:?}: expected the sentence naming the pool id, got body {body}"
+            );
+        }
         assert_eq!(
             stored_state(&engine, &pool_id).as_deref(),
             Some(expected_state),

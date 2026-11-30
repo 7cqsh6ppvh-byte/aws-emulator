@@ -440,7 +440,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let pool_depth = match input.source_ipam_pool_id.as_deref() {
             None => state::TOP_LEVEL_IPAM_POOL_DEPTH,
             Some(source_pool_id) => {
-                let source = store.ipam_pools.get(source_pool_id).ok_or_else(|| {
+                let source = store.existing_ipam_pool(source_pool_id).ok_or_else(|| {
                     state::id_not_found(
                         state::INVALID_IPAM_POOL_ID_NOT_FOUND,
                         state::IPAM_POOL_ID_KIND,

@@ -161,18 +161,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let state_handle = state::require_service_state(&*self.engine)?;
         let mut store = state_handle.lock();
+        // The clock first, the way every other state-touching handler in this crate starts: a
+        // pool whose `create-complete` or `delete-complete` move has fallen due is already in
+        // that state, so the destination below is resolved against the state the store is
+        // ACTUALLY in. Those moves were owed at this instant whether or not anybody called.
+        store.materialize_due_transitions();
 
         // The DESTINATION of the move is resolved BEFORE the range is read, and it is named
         // by BOTH members: "the Amazon Web Services account ID of the OWNER of the IPAM pool"
         // (`IpamPoolOwner`) says whose pool `IpamPoolId` names, so the pair resolves a pool
         // of that account or nothing at all. An id no pool of the named owner has — one
-        // nothing holds, and one held by a DIFFERENT account, which the named owner can no
-        // more see than a pool that was never created — is refused with the pool's own
-        // `NotFound` code, whatever the range turns out to be, so a client can tell "no such
-        // pool" from every other reason the move could fail.
+        // nothing holds, one whose deletion has finished, and one held by a DIFFERENT account,
+        // which the named owner can no more see than a pool that was never created — is
+        // refused with the pool's own `NotFound` code, whatever the range turns out to be, so
+        // a client can tell "no such pool" from every other reason the move could fail.
         let pool = store
-            .ipam_pools
-            .get(pool_id)
+            .existing_ipam_pool(pool_id)
             .filter(|pool| pool.owner_id.as_deref() == Some(input.ipam_pool_owner.as_str()))
             .cloned()
             .ok_or_else(|| {

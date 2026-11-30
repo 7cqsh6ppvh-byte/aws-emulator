@@ -247,8 +247,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The ID of the IPAM pool you want to modify" (`IpamPoolId`): an id this account
         // holds no pool for has nothing to modify, which is the pool's own `NotFound` refusal
-        // every reader of an `IpamPoolId` in this crate answers.
-        let current = store.ipam_pools.get(pool_id).cloned().ok_or_else(|| {
+        // every reader of an `IpamPoolId` in this crate answers — and a pool whose deletion
+        // has finished is one of those ids, the pool having been deleted.
+        let current = store.existing_ipam_pool(pool_id).cloned().ok_or_else(|| {
             state::id_not_found(
                 state::INVALID_IPAM_POOL_ID_NOT_FOUND,
                 state::IPAM_POOL_ID_KIND,

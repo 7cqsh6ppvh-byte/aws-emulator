@@ -256,6 +256,56 @@ impl ComAmazonawsEc2Amazonec2State {
     }
 }
 
+/// The accounts AWS names as the ones a VPC ENDPOINT's usage may be charged to, in the order
+/// its refusal lists them: the endpoint's own account and the account that owns the endpoint
+/// service it connects to — the two parties to a VPC endpoint.
+///
+/// What [`invalid_payer_responsibility_message`] states, which is why the list lives beside it
+/// rather than being written into the sentence: the modelled `PayerResponsibilityType` catalog
+/// ([`crate::ops::types::PAYER_RESPONSIBILITY_TYPE_VALUES`]) also carries the account of a
+/// RESOURCE GATEWAY, which that sentence does not name.
+pub const VPC_ENDPOINT_CHARGE_PAYERS: [&str; 2] =
+    ["vpc-endpoint-account", "vpc-endpoint-service-account"];
+
+/// The sentence EC2 refuses a `PayerResponsibility` outside the value set it publishes with:
+/// fixed text naming the accounts a VPC endpoint's usage is charged to
+/// ([`VPC_ENDPOINT_CHARGE_PAYERS`]). Nothing of the request is echoed into it.
+///
+/// The ONE place that sentence is built, so the request boundary's refusal of a value outside
+/// the modelled catalog ([`crate::service::parameter_refusals`]) and the handler's own backstop
+/// for the same member cannot word one class two ways.
+pub fn invalid_payer_responsibility_message() -> String {
+    format!(
+        "Invalid payer responsibility. Valid values are: {}",
+        VPC_ENDPOINT_CHARGE_PAYERS.join(", "),
+    )
+}
+
+/// Refuse a `PayerResponsibility` the service does not publish: HTTP 400 [`INVALID_PARAMETER`]
+/// — EC2's own code for a parameter error, which is what an EC2 client branches on — with the
+/// sentence [`invalid_payer_responsibility_message`] words for that class.
+pub fn invalid_payer_responsibility<E>() -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        invalid_payer_responsibility_message(),
+    )
+}
+
+/// Is `allowed` — the value set the boundary's constraint walk reports a refused enum value
+/// against — the modelled `PayerResponsibilityType` catalog, the accounts a VPC endpoint's
+/// usage can be charged to ([`crate::ops::types::PAYER_RESPONSIBILITY_TYPE_VALUES`])?
+///
+/// Keyed on the TYPE's value set, the way every catalog-keyed refusal of this crate is
+/// ([`is_modelled_catalog`] records that rule), so the refusal belongs to the member's type
+/// rather than to any one operation that carries it.
+pub fn is_payer_responsibility_type_catalog(allowed: &[String]) -> bool {
+    is_modelled_catalog(
+        allowed,
+        crate::ops::types::PAYER_RESPONSIBILITY_TYPE_VALUES,
+    )
+}
+
 /// The description EC2 gives the endpoint network interface serving the endpoint
 /// `endpoint_id`: `VPC Endpoint Interface <vpce-id>`, the sentence AWS was recorded reporting
 /// for one, with the endpoint's own id as its one variable part.
@@ -2856,6 +2906,20 @@ pub const IPAM_POOL_STATE_DELETE_COMPLETE: &str = "delete-complete";
 pub fn ipam_pool_is_deleting(pool: &IpamPool) -> bool {
     let state = pool.state.as_deref().unwrap_or_default();
     state == IPAM_POOL_STATE_DELETE_IN_PROGRESS || state == IPAM_POOL_STATE_DELETE_COMPLETE
+}
+
+/// Whether the deletion of `pool` has FINISHED: it has reached
+/// [`IPAM_POOL_STATE_DELETE_COMPLETE`], the terminal state of a pool's life, at which point
+/// the pool has been deleted and no longer exists.
+///
+/// The ONE definition of "is this pool gone", told apart from
+/// [`ipam_pool_is_deleting`] — which covers the transient
+/// [`IPAM_POOL_STATE_DELETE_IN_PROGRESS`] as well — because the two are answered differently:
+/// a deletion still under way is a state a call can be refused FOR, while a deletion that has
+/// finished leaves nothing to refuse for and the id resolves to no pool at all
+/// ([`ComAmazonawsEc2Amazonec2State::existing_ipam_pool`]).
+pub fn ipam_pool_is_deleted(pool: &IpamPool) -> bool {
+    pool.state.as_deref() == Some(IPAM_POOL_STATE_DELETE_COMPLETE)
 }
 
 /// The `IpamPool$Locale` a pool created without one reports: the pool's default locale,

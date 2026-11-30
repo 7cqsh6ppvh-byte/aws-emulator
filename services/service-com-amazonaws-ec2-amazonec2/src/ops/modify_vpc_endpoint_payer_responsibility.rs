@@ -161,13 +161,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The scope of usage/charges for which the billing account is being modified"
         // (`Scope`) and "The Amazon Web Services account to which the usage of VPC endpoint is
         // charged" (`PayerResponsibility`): each names one member of its own enum, so a value
-        // outside it names no scope and no account. Both are read through the crate's one
-        // reader of a requested catalog word — the boundary's constraint walk refuses a
-        // spelling outside the enum before any handler runs, and reading it here keeps one from
-        // reaching the store whatever reaches the handler, worded the way the boundary words
-        // the same class. What it answers is the MODEL's own spelling of the member named,
-        // which is what the store is given below; a member the request leaves empty is absent
-        // rather than outside the enum.
+        // outside it names no scope and no account. Both are resolved through the crate's one
+        // reader of a catalog member — the boundary's constraint walk refuses a spelling outside
+        // the enum before any handler runs, and reading it here keeps one from reaching the
+        // store whatever reaches the handler, worded the way the boundary words the same class:
+        // the scope through the crate's shared refusal for a value outside a member's catalog,
+        // the account through EC2's own parameter error for THIS member
+        // ([`state::invalid_payer_responsibility`], which is what the boundary answers for it
+        // too). What they answer is the MODEL's own spelling of the member named, which is what
+        // the store is given below; a member the request leaves empty is absent rather than
+        // outside the enum.
         let Some(scope) = state::requested_word(
             "scope",
             Some(input.scope.as_str()).filter(|value| !value.is_empty()),
@@ -178,15 +181,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "The request must contain the parameter Scope",
             ));
         };
-        let Some(payer_responsibility) = state::requested_word(
-            "payerResponsibility",
-            Some(input.payer_responsibility.as_str()).filter(|value| !value.is_empty()),
+        let Some(payer_responsibility) = state::catalog_member(
             PAYER_RESPONSIBILITY_TYPE_VALUES,
-        )?
-        else {
-            return Err(state::missing_parameter(
-                "The request must contain the parameter PayerResponsibility",
-            ));
+            input.payer_responsibility.as_str(),
+        ) else {
+            if input.payer_responsibility.is_empty() {
+                return Err(state::missing_parameter(
+                    "The request must contain the parameter PayerResponsibility",
+                ));
+            }
+            // An account outside the published set is EC2's own parameter error, in the one
+            // sentence this crate words that class in — the same code and the same wording the
+            // request boundary answers for a value outside the modelled catalog
+            // ([`crate::service::parameter_refusals`]), so a caller reads one refusal whichever
+            // side of dispatch found the value.
+            return Err(state::invalid_payer_responsibility());
         };
 
         // "The ID of the VPC endpoint service" (`ServiceId`): optional — the endpoint already

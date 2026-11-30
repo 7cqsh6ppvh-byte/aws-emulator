@@ -174,6 +174,12 @@ fn nonexistent_instance_types(
 /// the same way ([`crate::state::is_ipam_policy_resource_type_catalog`]) — so the boundary and
 /// the handler that resolves the member answer one code and one wording for it.
 ///
+/// An account outside the `PayerResponsibilityType` catalog a VPC endpoint's usage is charged
+/// to is the next: EC2 answers its own `InvalidParameter` — the code for a parameter error,
+/// rather than the framework's model-constraint code — with the sentence it words for that
+/// parameter type ([`crate::state::invalid_payer_responsibility_message`]), keyed on that
+/// catalog the same way ([`crate::state::is_payer_responsibility_type_catalog`]).
+///
 /// A `MaxResults` below the smallest page the operation publishes is the other refusal this
 /// service states: EC2 answers its own code and sentence for it, naming the value and the
 /// bound ([`crate::state::max_results_refusal`]). It is keyed on the member the constraint
@@ -408,6 +414,22 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
                     violation.value.as_deref().unwrap_or_default(),
                     &allowed.iter().map(String::as_str).collect::<Vec<&str>>(),
                 ),
+            })
+        }
+        ViolationKind::EnumValue(allowed)
+            if crate::state::is_payer_responsibility_type_catalog(allowed) =>
+        {
+            // An account outside the `PayerResponsibilityType` catalog is EC2's own
+            // `InvalidParameter` — the code an EC2 client branches on for a parameter error —
+            // rather than the framework's model-constraint code, in the sentence EC2 words for
+            // that parameter type
+            // ([`crate::state::invalid_payer_responsibility_message`], which the handler that
+            // resolves the member answers with too, so a caller reads one code and one wording
+            // whichever side of dispatch refused the value). That sentence states the accounts
+            // AWS names and echoes no part of the request at all.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER.to_string(),
+                message: crate::state::invalid_payer_responsibility_message(),
             })
         }
         ViolationKind::EnumValue(allowed)

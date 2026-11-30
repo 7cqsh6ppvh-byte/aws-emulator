@@ -17,7 +17,9 @@
 //! every payer account it publishes (the catalogs are read from the model's own value sets
 //! rather than written out here), how many scopes one endpoint carries, and which of them a
 //! later call re-settles. The refusal rows span which member is at fault, and each asserts the
-//! endpoint's settings are left as they were.
+//! endpoint's settings are left as they were — a payer account outside the published set being
+//! a PARAMETER error of this service (`InvalidParameter` with the sentence EC2 words for that
+//! class) rather than the framework's generic model-constraint refusal.
 
 use ec2::ops::types::{PAYER_RESPONSIBILITY_SCOPE_VALUES, PAYER_RESPONSIBILITY_TYPE_VALUES};
 use ec2::state::ComAmazonawsEc2Amazonec2State as Ec2State;
@@ -448,7 +450,7 @@ async fn a_refused_call_leaves_the_endpoints_settings_as_they_were() {
                 param("PayerResponsibility", "somebody-elses-account"),
             ],
             400,
-            None,
+            Some("InvalidParameter"),
         ),
         (
             "a dry run by a caller that holds the permission",
@@ -500,6 +502,110 @@ async fn a_refused_call_leaves_the_endpoints_settings_as_they_were() {
         format!("The Vpc Endpoint Id '{UNKNOWN_ENDPOINT}' does not exist"),
         "case {case:?}: expected the sentence naming the endpoint id, got {body}"
     );
+}
+
+/// THE RULE for a value the service does not publish: a `PayerResponsibility` outside the set
+/// EC2 publishes is a PARAMETER error of this service — HTTP 400 `InvalidParameter`, the code
+/// an EC2 client branches on, with the sentence EC2 words for that class, which names the
+/// accounts it accepts and echoes nothing of the request — and never the generic
+/// model-constraint refusal the framework would give, which carries no EC2 code at all.
+///
+/// The rows span what that generalises over: what the value LOOKS like (a plausible billing
+/// word, a published value in another case, an account id, an empty-looking token, a value far
+/// longer than any EC2 publishes) crossed with every scope the model publishes — the refusal
+/// belongs to the member's own value set, not to the scope beside it.
+#[tokio::test]
+async fn a_payer_account_outside_the_published_set_is_refused_as_a_parameter_error() {
+    let fixture = fixture().await;
+    let endpoint_id = endpoint("the endpoint the rows aim at", &fixture).await;
+    let settled = settings(&[("vpc-endpoint-charges", "vpc-endpoint-account")]);
+    charge(
+        "the setting the refused rows must not disturb",
+        &fixture.router,
+        &endpoint_id,
+        "vpc-endpoint-charges",
+        "vpc-endpoint-account",
+    )
+    .await;
+
+    // The sentence AWS words for this class. Written out here rather than built from the
+    // crate's own template, so the test pins the WORDS a client reads.
+    let expected_message =
+        "Invalid payer responsibility. Valid values are: vpc-endpoint-account, \
+         vpc-endpoint-service-account";
+
+    // (case, the value the request sends) — each outside the set the service publishes.
+    let values: Vec<(&str, String)> = vec![
+        ("a plausible billing word", "requester-pays".to_string()),
+        (
+            "a published value in upper case",
+            "VPC-ENDPOINT-ACCOUNT".to_string(),
+        ),
+        (
+            "a published value with a trailing word",
+            "vpc-endpoint-account-2".to_string(),
+        ),
+        ("an account id", engine::emulator_account_id().to_string()),
+        ("a single character", "x".to_string()),
+        (
+            "a value far longer than any EC2 publishes",
+            "a".repeat(4000),
+        ),
+    ];
+
+    for scope in PAYER_RESPONSIBILITY_SCOPE_VALUES {
+        for (case, value) in &values {
+            let case = format!("{case}, in the scope {scope}");
+            let (status, body) = modify(
+                &fixture.router,
+                &[
+                    param("VpcEndpointId", &endpoint_id),
+                    param("Scope", scope),
+                    param("PayerResponsibility", value),
+                ],
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            assert_eq!(
+                error_code(&body).as_str(),
+                "InvalidParameter",
+                "case {case:?}: expected the service's own parameter-error code, got {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                expected_message,
+                "case {case:?}: expected the sentence AWS words for this class, got {body}"
+            );
+            let described = described_settings(&case, &fixture.router, &endpoint_id).await;
+            assert_eq!(
+                described, settled,
+                "case {case:?}: expected the endpoint to still carry {settled:?}, got \
+                 {described:?}"
+            );
+        }
+    }
+
+    // The other half of the rule: every value the service DOES publish is accepted, so the
+    // refusal above is about the value set and not about the member.
+    for payer in PAYER_RESPONSIBILITY_TYPE_VALUES {
+        let case = format!("the published value {payer}");
+        let reported = charge(
+            &case,
+            &fixture.router,
+            &endpoint_id,
+            "vpc-endpoint-charges",
+            payer,
+        )
+        .await;
+        assert_eq!(
+            reported,
+            settings(&[("vpc-endpoint-charges", payer)]),
+            "case {case:?}: expected the published value to be recorded, got {reported:?}"
+        );
+    }
 }
 
 /// A request carrying none of the members the operation needs is told which parameter is

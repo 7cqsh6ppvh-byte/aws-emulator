@@ -359,9 +359,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(pool_id) => {
                 // "The ID of an IPv4 IPAM pool you want to use for allocating this VPC's
                 // CIDR" (`Ipv4IpamPoolId`): an id this account holds no pool for is
-                // `.NotFound`, and a pool on its way out is not one a range can come out of —
+                // `.NotFound` — a pool whose deletion has finished being one of them — and a
+                // pool whose deletion is still under way is not one a range can come out of —
                 // the same two questions `AllocateIpamPoolCidr` asks of the pool it names.
-                let pool = store.ipam_pools.get(pool_id).cloned().ok_or_else(|| {
+                let pool = store.existing_ipam_pool(pool_id).cloned().ok_or_else(|| {
                     state::id_not_found(
                         state::INVALID_IPAM_POOL_ID_NOT_FOUND,
                         state::IPAM_POOL_ID_KIND,

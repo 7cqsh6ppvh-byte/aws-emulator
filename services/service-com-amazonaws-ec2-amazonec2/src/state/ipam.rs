@@ -594,6 +594,34 @@ impl ComAmazonawsEc2Amazonec2State {
         }
         Some(view)
     }
+
+    /// The pool `pool_id` names as a call that ACTS on one resolves it: `None` when this
+    /// account holds no pool under that id — which a pool whose deletion has FINISHED is.
+    ///
+    /// A pool the clock has carried to [`IPAM_POOL_STATE_DELETE_COMPLETE`] has been deleted,
+    /// so there is nothing left of it to act on: an operation that names one as the subject or
+    /// the source of a change resolves it as ABSENT and refuses the id with the pool's own
+    /// `NotFound` code, exactly as it refuses an id no pool was ever minted for. The transient
+    /// [`IPAM_POOL_STATE_DELETE_IN_PROGRESS`] is the only state in which a deletion is still
+    /// under way, and so the only one a call is refused as a state conflict for.
+    ///
+    /// The record itself stays in the store, because a pool in either delete state still has a
+    /// state to REPORT ([`Self::begin_ipam_pool_deletion`]) — a read of the pools answers the
+    /// terminal state the delete left, the way it answers every other state.
+    ///
+    /// The ONE reader of "does this account still hold this pool", so two mutations cannot
+    /// disagree about whether a deleted pool is still there.
+    pub fn existing_ipam_pool(&self, pool_id: &str) -> Option<&IpamPool> {
+        self.ipam_pools
+            .get(pool_id)
+            .filter(|pool| !ipam_pool_is_deleted(pool))
+    }
+
+    /// Whether this account still holds a pool under `pool_id`, for the callers that only have
+    /// to know the pool is there ([`Self::existing_ipam_pool`] is the one reading both answer).
+    pub fn holds_ipam_pool(&self, pool_id: &str) -> bool {
+        self.existing_ipam_pool(pool_id).is_some()
+    }
 }
 
 // =============================================================================

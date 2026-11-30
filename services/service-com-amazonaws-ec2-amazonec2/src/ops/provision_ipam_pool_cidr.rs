@@ -216,9 +216,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions();
 
         // "The ID of the IPAM pool to which you want to assign a CIDR" (`$IpamPoolId`): an id
-        // this account holds no pool for is `.NotFound`, and a pool on its way out is not one
-        // a CIDR can be added to.
-        let pool = store.ipam_pools.get(pool_id).cloned().ok_or_else(|| {
+        // this account holds no pool for is `.NotFound` — a pool whose deletion has finished
+        // being one of them — and a pool whose deletion is still under way is not one a CIDR
+        // can be added to.
+        let pool = store.existing_ipam_pool(pool_id).cloned().ok_or_else(|| {
             state::id_not_found(
                 state::INVALID_IPAM_POOL_ID_NOT_FOUND,
                 state::IPAM_POOL_ID_KIND,

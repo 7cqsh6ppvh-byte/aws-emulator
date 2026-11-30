@@ -191,11 +191,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Constraints: Up to 255 characters in length. The name cannot start with
         // com.amazonaws" — that namespace is the one the Amazon Web Services SERVICE prefix
         // lists of a Region are named in, so a caller's own list may not take a name in it.
+        // A name past the bound is refused in EC2's own sentence for that class, built by the
+        // crate's one template for it.
         if input.prefix_list_name.chars().count() > state::MAX_PREFIX_LIST_NAME_CHARS {
-            return Err(state::invalid_parameter_value(format!(
-                "prefixListName accepts at most {max} characters",
-                max = state::MAX_PREFIX_LIST_NAME_CHARS,
-            )));
+            return Err(state::invalid_parameter_value(
+                state::prefix_list_name_too_long_message(),
+            ));
         }
         if input
             .prefix_list_name

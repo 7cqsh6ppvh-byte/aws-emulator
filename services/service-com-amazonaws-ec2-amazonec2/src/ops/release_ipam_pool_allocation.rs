@@ -187,9 +187,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions();
 
         // "The ID of the IPAM pool which contains the allocation you want to release"
-        // (`$IpamPoolId`): an id this account holds no pool for is `.NotFound`, exactly as it
-        // is for the read of the same pool's allocations.
-        if !store.ipam_pools.contains_key(pool_id) {
+        // (`$IpamPoolId`): an id this account holds no pool for is `.NotFound` — a pool whose
+        // deletion has finished being one of them — exactly as it is for the read of the same
+        // pool's allocations.
+        if !store.holds_ipam_pool(pool_id) {
             return Err(state::id_not_found(
                 state::INVALID_IPAM_POOL_ID_NOT_FOUND,
                 state::IPAM_POOL_ID_KIND,

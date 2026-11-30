@@ -59,6 +59,24 @@ pub const FIRST_PREFIX_LIST_VERSION: i64 = 1;
 /// characters in length" (`CreateManagedPrefixListRequest$PrefixListName`).
 pub const MAX_PREFIX_LIST_NAME_CHARS: usize = 255;
 
+/// The sentence EC2 refuses a `PrefixListName` longer than [`MAX_PREFIX_LIST_NAME_CHARS`]
+/// with, under its own [`INVALID_PARAMETER_VALUE`] code.
+///
+/// Fixed text but for the one variable part — the documented ceiling, rendered in parentheses
+/// — so a bound the model and the docs state differently is reported as whatever this crate
+/// holds names to. Nothing of the request is echoed: the fault is the LENGTH, which the
+/// sentence states in full.
+///
+/// The ONE place that sentence is built, so the create of a prefix list and the modify that
+/// renames one refuse an over-long name in the same words — the name's bound being a fact of
+/// a prefix list name rather than of the operation that writes one.
+pub fn prefix_list_name_too_long_message() -> String {
+    format!(
+        "The prefix list name is too long. A prefix list name can be up to \
+         ({MAX_PREFIX_LIST_NAME_CHARS}) characters in length."
+    )
+}
+
 /// The name prefix a caller's own prefix list may not take: "The name cannot start with
 /// com.amazonaws" (`CreateManagedPrefixListRequest$PrefixListName`) — that is the namespace
 /// the Amazon Web Services SERVICE prefix lists of a Region are named in
