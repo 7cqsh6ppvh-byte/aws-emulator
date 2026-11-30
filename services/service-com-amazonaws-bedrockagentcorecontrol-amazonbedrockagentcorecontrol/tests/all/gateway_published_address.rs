@@ -147,11 +147,11 @@ async fn mcp(
     (status, body_json(response.body()))
 }
 
+/// A response body as the JSON-RPC message it carries, read through this crate's one
+/// reading of the transport a published gateway URL answers on
+/// ([`crate::gateway_mcp_endpoint::mcp_message`]).
 fn body_json(bytes: &Bytes) -> Value {
-    if bytes.is_empty() {
-        return Value::Null;
-    }
-    serde_json::from_slice(bytes).unwrap_or(Value::Null)
+    crate::gateway_mcp_endpoint::mcp_message(bytes)
 }
 
 fn text(body: &Value, member: &str) -> String {

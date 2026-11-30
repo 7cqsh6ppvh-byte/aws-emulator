@@ -187,6 +187,17 @@ pub use agent_runtimes::*;
 mod harness_invocation;
 pub use harness_invocation::*;
 
+/// The LIFECYCLE HOOKS of that plane: [`ConfiguredHook`], the hooks a harness is configured
+/// with, and [`apply_hooks`], which applies the ones attached to one point of the agent loop
+/// and reports the decision each yielded.
+mod harness_hooks;
+pub use harness_hooks::*;
+
+/// The TOOL side of that plane: [`tool_request_for_turn`], which says which tool one turn of
+/// the agent loop requests and what it requests it with.
+mod harness_tool_use;
+pub use harness_tool_use::*;
+
 /// The browser tools plane: [`BrowserStore`] and [`BrowserSessionRecord`], plus the
 /// lookups and the write path the browser session operations go through.
 mod browser;

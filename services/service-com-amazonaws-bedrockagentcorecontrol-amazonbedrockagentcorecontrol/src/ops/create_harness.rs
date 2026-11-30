@@ -143,6 +143,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // One harness holds one hook per name: the name is what a decision this harness's
+        // hooks apply is reported under, so a list that repeats one is refused — before
+        // anything is resolved or minted — rather than persisted with the hook behind a
+        // reported decision left undecidable.
+        if let Some(repeated) = input
+            .hooks
+            .as_deref()
+            .and_then(crate::state::repeated_harness_hook_name)
+        {
+            return Err(CreateHarnessErrorModeled::ValidationException(
+                crate::state::harness_hook_name_repeated(repeated),
+            )
+            .into());
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateHarnessErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the harness store is unavailable".to_string()),

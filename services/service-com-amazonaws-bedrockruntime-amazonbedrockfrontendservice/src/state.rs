@@ -3651,6 +3651,27 @@ pub fn tool_input_arguments(
     json_to_document(&arguments)
 }
 
+/// The argument document a tool declared with `input_schema` is requested with:
+/// the instantiation of that schema, under the same ceilings and with the same
+/// placeholders [`tool_input_arguments`] composes a Bedrock tool's arguments with.
+///
+/// For a plane whose tool declarations are its OWN shapes rather than this
+/// service's `ToolConfiguration` — the AgentCore harness's agent loop, whose
+/// tools carry a JSON Schema of their own — so a tool request made anywhere in
+/// this emulator instantiates a declared schema the one way, and no second copy
+/// of the projection or of its bounds exists.
+pub fn declared_tool_arguments(input_schema: &serde_json::Value) -> ::aws_smithy_types::Document {
+    let mut budget = ArgumentBudget::new();
+    let arguments = instantiate_schema(input_schema, input_schema, "", 0, &mut budget);
+    // "The top level schema type must be object": a schema describing anything
+    // else names no arguments at all.
+    let arguments = match arguments {
+        object @ serde_json::Value::Object(_) => object,
+        _ => serde_json::Value::Object(serde_json::Map::new()),
+    };
+    json_to_document(&arguments)
+}
+
 /// One instance of the JSON Schema `schema`: a value of the type it declares.
 ///
 /// `root` is the whole schema a local `$ref` is resolved inside, `name` is the

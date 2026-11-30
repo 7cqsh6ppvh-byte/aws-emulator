@@ -161,12 +161,28 @@ fn call(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
-/// A response body as JSON, or `Value::Null` when it is empty.
-fn body_json(bytes: &Bytes) -> Value {
+/// A response body as the JSON-RPC message it carries, or `Value::Null` when it is empty.
+///
+/// The endpoint answers on the transport the request's `Accept` header negotiated, and the
+/// client driven here accepts MCP's event stream (as the recorded one does), so the message
+/// arrives as the `data` of one SSE event; a body that is a single JSON document is read as
+/// itself. Shared with this crate's other suites that drive a published gateway URL, so one
+/// reading of the transport serves all of them.
+pub(crate) fn mcp_message(bytes: &Bytes) -> Value {
     if bytes.is_empty() {
         return Value::Null;
     }
-    serde_json::from_slice(bytes).unwrap_or(Value::Null)
+    let body = String::from_utf8_lossy(bytes);
+    let document = match body.lines().find_map(|line| line.strip_prefix("data:")) {
+        Some(data) => data.trim().to_string(),
+        None => body.to_string(),
+    };
+    serde_json::from_str(&document).unwrap_or(Value::Null)
+}
+
+/// A response body as JSON, or `Value::Null` when it is empty.
+fn body_json(bytes: &Bytes) -> Value {
+    mcp_message(bytes)
 }
 
 fn text(body: &Value, member: &str) -> String {

@@ -41,15 +41,28 @@
 //!   ([`crate::state::qualified_tool_name`]). Only tools a target DECLARES are listed:
 //!   the inline tool schema of a Lambda MCP target. A target whose schema lives in S3,
 //!   and every other target shape, declares none here, so nothing is listed for it.
-//! * `tools/call` — translated into an invocation of the target's own `lambdaArn`, through
-//!   the in-process callback into this same emulator
+//! * `tools/call` — validated against the schema the called tool is DECLARED with
+//!   ([`missing_required_arguments`]) and then translated into an invocation of the
+//!   target's own `lambdaArn`, through the in-process callback into this same emulator
 //!   ([`crate::state::invoke_lambda_tool`]). The tool's result is what the function
-//!   returned; an invocation Lambda refused is reported as a tool error carrying that
-//!   answer, never as a result nothing produced.
+//!   returned, in the JSON envelope a tool result carries ([`payload_text`]); an
+//!   invocation that did not produce one is reported as a tool error, never as a result
+//!   nothing produced, and carries nothing of the target's own failure detail
+//!   ([`TOOL_INVOCATION_FAILED`]).
 //! * `ping` — the JSON-RPC liveness call, an empty result.
 //!
 //! A JSON-RPC notification is answered `202` with no body, as a request that expects no
 //! response must be.
+//!
+//! # The two transports one response may travel as
+//!
+//! MCP's streamable-HTTP transport lets a server answer a `POST` either as a single JSON
+//! document or as an event stream, and a client states which of them it can read in its
+//! `Accept` header. A client that accepts `text/event-stream` is answered as one
+//! ([`accepts_event_stream`], [`event_stream_response`]): the JSON-RPC message is the
+//! `data` of one SSE event, so a client that negotiated the stream reads the same message
+//! off the transport it asked for. A failure of the ENDPOINT is not a JSON-RPC message and
+//! stays in the AWS envelope below whatever the request accepts.
 //!
 //! # The two error envelopes
 //!
@@ -71,9 +84,16 @@ use smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, 
 use crate::ops::types::{SchemaDefinition, ToolDefinition};
 use crate::state;
 
-/// The media type JSON-RPC travels as on this wire, and the one every answer here
-/// carries.
+/// The media type JSON-RPC travels as on this wire when the client did not negotiate the
+/// event stream, and the one every endpoint-level answer carries.
 const JSON_CONTENT_TYPE: &str = "application/json";
+
+/// The media type MCP's streamable-HTTP transport carries a server-to-client message as,
+/// and the one a client negotiates by accepting it.
+const EVENT_STREAM_CONTENT_TYPE: &str = "text/event-stream";
+
+/// The SSE event type an MCP message is framed under on that transport.
+const EVENT_STREAM_MESSAGE_EVENT: &str = "message";
 
 /// The JSON-RPC version every request and response on this wire declares (JSON-RPC 2.0
 /// §4: "A String specifying the version of the JSON-RPC protocol. MUST be exactly
@@ -242,11 +262,15 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
             return refusal;
         }
 
+        // Which transport the answer travels as is the client's own statement of what it
+        // can read, so it is settled before any message is written.
+        let transport = Transport::of(req);
         let body = req.body().bytes().unwrap_or_default();
         let message: Value = match ::serde_json::from_slice(body) {
             Ok(message) => message,
             Err(error) => {
                 return jsonrpc_error(
+                    transport,
                     400,
                     Value::Null,
                     PARSE_ERROR,
@@ -256,6 +280,7 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         };
         let Some(request) = JsonRpcRequest::of(&message) else {
             return jsonrpc_error(
+                transport,
                 400,
                 message.get("id").cloned().unwrap_or(Value::Null),
                 INVALID_REQUEST,
@@ -270,9 +295,9 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         };
 
         match request.method {
-            METHOD_INITIALIZE => jsonrpc_result(id, gateway.initialize_result()),
-            METHOD_PING => jsonrpc_result(id, json!({})),
-            METHOD_TOOLS_LIST => jsonrpc_result(id, gateway.tools_list_result()),
+            METHOD_INITIALIZE => jsonrpc_result(transport, id, gateway.initialize_result()),
+            METHOD_PING => jsonrpc_result(transport, id, json!({})),
+            METHOD_TOOLS_LIST => jsonrpc_result(transport, id, gateway.tools_list_result()),
             METHOD_TOOLS_CALL => match gateway.tool_call(request.params) {
                 Ok(call) => {
                     let outcome = state::invoke_lambda_tool(
@@ -282,13 +307,22 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                         Some(call.client_context),
                     )
                     .await;
-                    jsonrpc_result(id, tool_call_result(outcome))
+                    jsonrpc_result(transport, id, tool_call_result(outcome))
                 }
-                Err(message) => jsonrpc_error(200, id, INVALID_PARAMS, &message),
+                // A call the TOOL's own contract refuses is a tool failure, which MCP
+                // reports inside the result; one the JSON-RPC exchange cannot read at all
+                // is a protocol failure.
+                Err(ToolCallRefusal::Tool(message)) => {
+                    jsonrpc_result(transport, id, tool_error_result(message))
+                }
+                Err(ToolCallRefusal::Protocol(message)) => {
+                    jsonrpc_error(transport, 200, id, INVALID_PARAMS, &message)
+                }
             },
             // Everything else, including a notification method that arrived WITH an id:
             // a request for something that has no response is no method to call.
             other => jsonrpc_error(
+                transport,
                 200,
                 id,
                 METHOD_NOT_FOUND,
@@ -507,20 +541,24 @@ impl ServingGateway {
     }
 
     /// Resolve a `tools/call` against this gateway's tools, or say why it names none.
-    fn tool_call(&self, params: Option<&Value>) -> Result<ToolCall, String> {
+    fn tool_call(&self, params: Option<&Value>) -> Result<ToolCall, ToolCallRefusal> {
         let name = params
             .and_then(|params| params.get("name"))
             .and_then(Value::as_str)
-            .ok_or_else(|| "Invalid params: tools/call requires a tool name".to_string())?;
+            .ok_or_else(|| {
+                ToolCallRefusal::Protocol(
+                    "Invalid params: tools/call requires a tool name".to_string(),
+                )
+            })?;
         let tool = self
             .tools
             .iter()
             .find(|tool| tool.qualified_name == name)
             .ok_or_else(|| {
-                format!(
+                ToolCallRefusal::Protocol(format!(
                     "Invalid params: this gateway serves no tool named {}",
                     bounded(name)
-                )
+                ))
             })?;
         // "arguments" is the tool's input object, which is what the target's handler is
         // invoked with; a call that carries none invokes it with an empty one.
@@ -529,7 +567,18 @@ impl ServingGateway {
             .cloned()
             .unwrap_or_else(|| json!({}));
         if !arguments.is_object() {
-            return Err("Invalid params: tools/call arguments must be an object".to_string());
+            return Err(ToolCallRefusal::Protocol(
+                "Invalid params: tools/call arguments must be an object".to_string(),
+            ));
+        }
+        // The schema the gateway ADVERTISES for this tool is the one its arguments have to
+        // satisfy, and it is enforced here — before anything is invoked — so a target
+        // function is never handed an input its own declaration forbids.
+        let missing = missing_required_arguments(&tool.definition.input_schema, &arguments);
+        if !missing.is_empty() {
+            return Err(ToolCallRefusal::Tool(missing_required_fields_message(
+                &missing,
+            )));
         }
         Ok(ToolCall {
             lambda_arn: tool.lambda_arn.clone(),
@@ -537,6 +586,51 @@ impl ServingGateway {
             client_context: tool_client_context(&tool.tool_name),
         })
     }
+}
+
+/// Why a `tools/call` was not invoked, and therefore which envelope says so.
+#[derive(Debug)]
+enum ToolCallRefusal {
+    /// The JSON-RPC exchange could not be read as a call of a tool this gateway serves: a
+    /// protocol failure, reported as a JSON-RPC `error`.
+    Protocol(String),
+    /// The call named a tool and carried arguments the tool's own declaration refuses: a
+    /// TOOL failure, which MCP reports inside the result with `isError` set.
+    Tool(String),
+}
+
+/// The members `arguments` leaves out of the ones `schema` REQUIRES, in the order the
+/// schema declares them.
+///
+/// A tool's `inputSchema` is a `SchemaDefinition` whose `required` member lists the
+/// property names an input object must carry (`smithy_query shape=SchemaDefinition`:
+/// `type`, `properties`, `required`, `items`, `description`), so that list is what an
+/// argument object is checked against. A schema that requires nothing, and one whose
+/// top-level type is not an object, require no member of a call.
+fn missing_required_arguments(schema: &SchemaDefinition, arguments: &Value) -> Vec<String> {
+    let Some(required) = &schema.required else {
+        return Vec::new();
+    };
+    let Some(carried) = arguments.as_object() else {
+        return Vec::new();
+    };
+    required
+        .iter()
+        .filter(|name| !carried.contains_key(name.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// How a tool reports arguments its schema requires and the call did not carry: the fixed
+/// sentence, then every missing member name in the order the schema declares them, each
+/// quoted.
+fn missing_required_fields_message(missing: &[String]) -> String {
+    let named: Vec<String> = missing.iter().map(|name| format!("'{name}'")).collect();
+    format!(
+        "ValidationException - Parameter validation failed: Invalid request parameters:\n\
+         - Missing required field(s): {}",
+        named.join(", ")
+    )
 }
 
 /// The `ClientContext` a tool invocation carries, so the function knows which of its
@@ -556,30 +650,67 @@ const TOOL_NAME_CONTEXT_KEY: &str = "bedrockAgentCoreToolName";
 /// "should be reported inside the result object" with `isError` set, so the model driving
 /// the client can see it: a function that failed, and an invocation Lambda refused, are
 /// both the latter.
+///
+/// An invocation that did not produce a response payload carries NOTHING of why: the
+/// gateway answers the one sentence it reports every failed tool invocation with
+/// ([`TOOL_INVOCATION_FAILED`]), because the target's own failure detail — the runtime's
+/// error type, its message, the limit it met — is the target's, not the caller's. The
+/// detail is logged instead, so a failed invocation stays diagnosable.
 fn tool_call_result(outcome: Result<state::LambdaInvocation, String>) -> Value {
-    let (text, is_error) = match outcome {
-        Ok(invocation) => {
-            let text = payload_text(&invocation.payload);
-            match invocation.function_error {
-                Some(error) => (format!("{error}: {text}"), true),
-                None => (text, false),
+    match outcome {
+        Ok(invocation) => match invocation.function_error {
+            Some(error) => {
+                ::tracing::warn!(
+                    function_error = %error,
+                    "the function behind a gateway tool reported a failure"
+                );
+                tool_error_result(TOOL_INVOCATION_FAILED.to_string())
             }
+            None => {
+                let text = payload_text(&invocation.payload);
+                json!({"content": [{"type": "text", "text": text}], "isError": false})
+            }
+        },
+        Err(refusal) => {
+            ::tracing::warn!(
+                refusal = %refusal,
+                "the invocation behind a gateway tool was not performed"
+            );
+            tool_error_result(TOOL_INVOCATION_FAILED.to_string())
         }
-        Err(refusal) => (refusal, true),
-    };
-    json!({"content": [{"type": "text", "text": text}], "isError": is_error})
+    }
 }
 
-/// The function's response payload as the text content of a tool result: the string the
-/// function returned when it returned one, and the JSON document it returned otherwise.
+/// What a gateway reports for a tool invocation that produced no response: the fixed
+/// sentence AWS answers a failed tool call with, carrying no value of its own.
+const TOOL_INVOCATION_FAILED: &str = "An internal error occurred. Please retry later.";
+
+/// A `tools/call` result reporting a TOOL failure: the one text item saying what went
+/// wrong, with `isError` set.
+fn tool_error_result(text: String) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": true})
+}
+
+/// The function's response payload as the text content of a tool result.
+///
+/// A tool's content is the JSON envelope a client parses: the string the function
+/// returned when it returned one, the JSON document it returned otherwise, and — for a
+/// response that is not JSON at all — that payload's own text carried under the
+/// [`NON_JSON_CONTENT_MEMBER`] member of an object, so a client reading tool content as
+/// JSON is never handed bytes it cannot parse.
 fn payload_text(payload: &[u8]) -> String {
     match ::serde_json::from_slice::<Value>(payload) {
         Ok(Value::String(text)) => text,
         Ok(document) => document.to_string(),
-        // Not JSON at all: the bytes as they arrived, which is what the function wrote.
-        Err(_) => String::from_utf8_lossy(payload).to_string(),
+        // Not JSON at all: the bytes as they arrived, wrapped.
+        Err(_) => {
+            json!({NON_JSON_CONTENT_MEMBER: String::from_utf8_lossy(payload)}).to_string()
+        }
     }
 }
+
+/// The member a target response that is not JSON is relayed under.
+const NON_JSON_CONTENT_MEMBER: &str = "content";
 
 /// One tool's `inputSchema` / `outputSchema` as the JSON Schema object MCP carries, built
 /// from the [`SchemaDefinition`] the target declared.
@@ -663,18 +794,60 @@ impl<'m> JsonRpcRequest<'m> {
     }
 }
 
+/// Which transport one answer travels as, read off what the request states it accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    /// A single JSON document, for a client that accepts no event stream.
+    Json,
+    /// MCP's streamable-HTTP event stream, for a client that accepts one.
+    EventStream,
+}
+
+impl Transport {
+    /// The transport `req` negotiated.
+    fn of(req: &RtRequest) -> Self {
+        if accepts_event_stream(req) {
+            Self::EventStream
+        } else {
+            Self::Json
+        }
+    }
+}
+
+/// Whether the request states it accepts MCP's event-stream transport: any media range of
+/// any `Accept` header value naming [`EVENT_STREAM_CONTENT_TYPE`], whatever position it
+/// holds in the list — a client that can read the stream is answered on it.
+fn accepts_event_stream(req: &RtRequest) -> bool {
+    req.headers().get_all("accept").any(|value| {
+        value.split(',').any(|range| {
+            range
+                .split(';')
+                .next()
+                .is_some_and(|media| media.trim().eq_ignore_ascii_case(EVENT_STREAM_CONTENT_TYPE))
+        })
+    })
+}
+
 /// A JSON-RPC response carrying a result, at HTTP 200: the exchange succeeded, whatever
 /// the tool behind it reported.
-fn jsonrpc_result(id: Value, result: Value) -> RtResponse {
-    json_response(
+fn jsonrpc_result(transport: Transport, id: Value, result: Value) -> RtResponse {
+    jsonrpc_response(
+        transport,
         200,
         &json!({"jsonrpc": JSONRPC_VERSION, "id": id, "result": result}),
     )
 }
 
 /// A JSON-RPC response carrying an error object (JSON-RPC 2.0 §5.1).
-fn jsonrpc_error(status: u16, id: Value, code: i64, message: &str) -> RtResponse {
-    json_response(
+fn jsonrpc_error(
+    transport: Transport,
+    status: u16,
+    id: Value,
+    code: i64,
+    message: &str,
+) -> RtResponse {
+    jsonrpc_response(
+        transport,
         status,
         &json!({
             "jsonrpc": JSONRPC_VERSION,
@@ -682,6 +855,33 @@ fn jsonrpc_error(status: u16, id: Value, code: i64, message: &str) -> RtResponse
             "error": {"code": code, "message": message},
         }),
     )
+}
+
+/// One JSON-RPC message on the transport the request negotiated.
+fn jsonrpc_response(transport: Transport, status: u16, body: &Value) -> RtResponse {
+    match transport {
+        Transport::Json => json_response(status, body),
+        Transport::EventStream => event_stream_response(status, body),
+    }
+}
+
+/// One JSON-RPC message as the single SSE event of an event-stream answer: the message
+/// event type, then the message itself as the event's `data`, terminated by the blank line
+/// that ends an SSE event.
+fn event_stream_response(status: u16, body: &Value) -> RtResponse {
+    let framed = format!(
+        "event: {EVENT_STREAM_MESSAGE_EVENT}\ndata: {body}\n\n"
+    );
+    let mut answer = RtResponse::new(
+        StatusCode::try_from(status).expect("the status is a constant of this module"),
+        SdkBody::from(framed),
+    );
+    let headers = answer.headers_mut();
+    headers.insert("content-type", EVENT_STREAM_CONTENT_TYPE);
+    // An event stream is a live exchange, never a document to be held: SSE states that a
+    // client must not cache one.
+    headers.insert("cache-control", "no-cache");
+    answer
 }
 
 /// The answer to a notification: accepted, with no body, because a notification has no
@@ -799,5 +999,173 @@ fn request_query(uri: &str) -> &str {
     match uri.find('?') {
         Some(mark) => &uri[mark + 1..],
         None => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the content a tool result carries is the JSON envelope a client parses — the
+    /// string a target returned, the document it returned, and the payload's own text under
+    /// the `content` member of an object for a response that is no JSON at all.
+    #[test]
+    fn a_targets_response_is_relayed_as_the_json_envelope_a_client_parses() {
+        // (case, the bytes the target answered with, the content item they are relayed as)
+        //
+        // The rows span the forms a response can take: every JSON value a target can
+        // return, and the responses that are no JSON document at all.
+        let rows: Vec<(&str, &str, &str)> = vec![
+            (
+                "a JSON object",
+                r#"{"total": 5}"#,
+                // Relayed as the document it is, compactly.
+                r#"{"total":5}"#,
+            ),
+            ("a JSON array", "[1, 2]", "[1,2]"),
+            ("a JSON string", r#""plain text""#, "plain text"),
+            ("a JSON number", "5", "5"),
+            ("a JSON null", "null", "null"),
+            // `NaN` is the token a runtime writes for a value JSON has no literal for, so
+            // the payload is not a JSON document.
+            ("a payload that is no JSON document", "NaN", r#"{"content":"NaN"}"#),
+            ("a payload that is prose", "not json at all", r#"{"content":"not json at all"}"#),
+            ("no payload at all", "", r#"{"content":""}"#),
+            (
+                "a payload carrying a quote",
+                "say \"go\"",
+                r#"{"content":"say \"go\""}"#,
+            ),
+        ];
+        for (case, answered, expected) in rows {
+            let relayed = payload_text(answered.as_bytes());
+            assert_eq!(
+                relayed, expected,
+                "case {case:?}: expected {expected:?}, got {relayed:?}"
+            );
+            // Whatever the target wrote, the content item a client reads is JSON.
+            assert!(
+                ::serde_json::from_str::<Value>(&relayed).is_ok()
+                    || ::serde_json::from_slice::<Value>(answered.as_bytes())
+                        .is_ok_and(|value| value.is_string()),
+                "case {case:?}: expected the content to be readable as JSON, got {relayed:?}"
+            );
+        }
+    }
+
+    /// RULE: an invocation that produced no response is one tool error carrying the fixed
+    /// sentence and nothing of the failure behind it; one that produced a response is that
+    /// response, with `isError` clear.
+    #[test]
+    fn an_invocation_that_produced_no_response_reports_one_fixed_sentence() {
+        // (case, what the invocation answered, isError, the one text item expected)
+        let rows: Vec<(&str, Result<state::LambdaInvocation, String>, bool, &str)> = vec![
+            (
+                "a response the function returned",
+                Ok(state::LambdaInvocation {
+                    payload: br#"{"total":5}"#.to_vec(),
+                    function_error: None,
+                }),
+                false,
+                r#"{"total":5}"#,
+            ),
+            (
+                "a function that failed",
+                Ok(state::LambdaInvocation {
+                    payload: br#"{"errorType":"Function.ResponseSizeTooLarge"}"#.to_vec(),
+                    function_error: Some("Unhandled".to_string()),
+                }),
+                true,
+                TOOL_INVOCATION_FAILED,
+            ),
+            (
+                "an invocation that was refused",
+                Err("ResourceNotFoundException: no such function".to_string()),
+                true,
+                TOOL_INVOCATION_FAILED,
+            ),
+        ];
+        for (case, outcome, is_error, expected) in rows {
+            let result = tool_call_result(outcome);
+            assert_eq!(
+                result,
+                json!({"content": [{"type": "text", "text": expected}], "isError": is_error}),
+                "case {case:?}: expected the one text item {expected:?} with isError \
+                 {is_error}, got {result}"
+            );
+        }
+    }
+
+    /// RULE: the members a call leaves out of the ones its tool's schema REQUIRES are
+    /// reported, in the order the schema declares them, and nothing else is.
+    #[test]
+    fn the_missing_required_members_are_the_ones_the_schema_declares() {
+        let schema = |required: Option<Vec<&str>>| SchemaDefinition {
+            r#type: "object".to_string(),
+            properties: None,
+            required: required
+                .map(|names| names.into_iter().map(ToString::to_string).collect()),
+            items: None,
+            description: None,
+        };
+        /// One row: the case, the members the schema requires, the arguments carried and
+        /// the ones reported missing.
+        type Row<'r> = (&'r str, Option<Vec<&'r str>>, Value, Vec<&'r str>);
+        let rows: Vec<Row<'_>> = vec![
+            (
+                "one of two carried",
+                Some(vec!["left", "right"]),
+                json!({"left": 1}),
+                vec!["right"],
+            ),
+            (
+                "neither carried",
+                Some(vec!["left", "right"]),
+                json!({}),
+                vec!["left", "right"],
+            ),
+            (
+                "both carried, beside a member the schema does not require",
+                Some(vec!["left", "right"]),
+                json!({"left": 1, "right": 2, "label": "sum"}),
+                Vec::new(),
+            ),
+            (
+                "a schema requiring nothing",
+                None,
+                json!({}),
+                Vec::new(),
+            ),
+            (
+                "a schema requiring nothing, with an empty list",
+                Some(Vec::new()),
+                json!({}),
+                Vec::new(),
+            ),
+            (
+                "a required member carried as null, which is still carried",
+                Some(vec!["left"]),
+                json!({"left": Value::Null}),
+                Vec::new(),
+            ),
+        ];
+        for (case, required, arguments, missing) in rows {
+            let reported = missing_required_arguments(&schema(required), &arguments);
+            assert_eq!(
+                reported, missing,
+                "case {case:?}: expected {missing:?}, got {reported:?}"
+            );
+        }
+        // The sentence those names are reported in names them in that order, each quoted.
+        let message = missing_required_fields_message(&[
+            "left".to_string(),
+            "right".to_string(),
+        ]);
+        assert_eq!(
+            message,
+            "ValidationException - Parameter validation failed: Invalid request parameters:\n\
+             - Missing required field(s): 'left', 'right'",
+            "case \"two missing members\": got {message:?}"
+        );
     }
 }

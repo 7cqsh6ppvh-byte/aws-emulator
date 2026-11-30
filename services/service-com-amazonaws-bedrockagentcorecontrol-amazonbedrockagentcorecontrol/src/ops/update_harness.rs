@@ -149,6 +149,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The hook list this update would replace the stored one with holds one hook per
+        // name, for the reason `CreateHarness` states: the name is what a decision is
+        // reported under, so an update that repeats one is refused before anything is
+        // changed.
+        if let Some(repeated) = input
+            .hooks
+            .as_deref()
+            .and_then(crate::state::repeated_harness_hook_name)
+        {
+            return Err(UpdateHarnessErrorModeled::ValidationException(
+                crate::state::harness_hook_name_repeated(repeated),
+            )
+            .into());
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateHarnessErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the harness store is unavailable".to_string()),

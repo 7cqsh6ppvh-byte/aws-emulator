@@ -57,6 +57,13 @@ pub const HARNESS_STOP_END_TURN: &str = "end_turn";
 /// same enum.
 pub const HARNESS_STOP_MAX_TOKENS: &str = "max_tokens";
 
+/// `HarnessStopReason` for a turn that requested a tool and is waiting for its result,
+/// from the same enum.
+pub const HARNESS_STOP_TOOL_USE: &str = "tool_use";
+
+/// `HarnessStopReason` for a turn a hook's `deny` stopped, from the same enum.
+pub const HARNESS_STOP_HOOK_STOPPED: &str = "hook_stopped";
+
 /// Why a call addressed to a harness cannot be served, with the sentence it is refused
 /// with. Which modelled error carries it is the operation's own choice.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,6 +200,15 @@ pub struct InvokedHarness {
     pub system_prompt: Vec<String>,
     /// The generation ceiling the harness is configured with, when it carries one.
     pub max_tokens: Option<i32>,
+    /// The tools the harness offers its agent loop, in the order it holds them
+    /// ([`super::registered_tools`]).
+    pub tools: Vec<super::RegisteredTool>,
+    /// The tools the harness allows the agent to use (`allowedTools`), which an invocation
+    /// may narrow further.
+    pub allowed_tools: Vec<String>,
+    /// The lifecycle hooks the harness is configured with, in the order it holds them
+    /// ([`super::configured_hooks`]).
+    pub hooks: Vec<super::ConfiguredHook>,
 }
 
 /// Resolve the harness an invocation addresses, read off the component that OWNS
@@ -253,6 +269,9 @@ pub fn resolve_harness<Eng: Send + Sync + 'static>(
             })
             .collect(),
         max_tokens: harness.max_tokens,
+        tools: super::registered_tools(&harness.tools),
+        allowed_tools: harness.allowed_tools.clone(),
+        hooks: super::configured_hooks(&harness.hooks),
     })
 }
 
@@ -296,7 +315,23 @@ pub fn harness_turn(
     prompt: &str,
     max_output_tokens: Option<i32>,
 ) -> HarnessTurn {
-    let input_tokens = runtime_state::count_text_tokens(prompt);
+    harness_text_turn(
+        model_id,
+        messages,
+        runtime_state::count_text_tokens(prompt),
+        max_output_tokens,
+    )
+}
+
+/// [`harness_turn`] for a caller that has ALREADY counted the invocation's input tokens
+/// ([`harness_input_tokens`]) — the agent loop, which counts the conversation once and may
+/// serve more than one model turn over it.
+pub fn harness_text_turn(
+    model_id: &str,
+    messages: u32,
+    input_tokens: u32,
+    max_output_tokens: Option<i32>,
+) -> HarnessTurn {
     // A configuration that names no ceiling leaves the generation uncapped: AWS publishes
     // no default `maxTokens` for a harness, and the model's own default is the model's, so
     // nothing here invents one.
@@ -324,6 +359,23 @@ pub fn harness_turn(
             HARNESS_STOP_END_TURN.to_string()
         },
     }
+}
+
+/// The input tokens one invocation accounts for: what the Bedrock Runtime plane's tokenizer
+/// makes of a text this invocation carried — the conversation and the system prompt that
+/// went in, and the assistant content the stream carried out.
+///
+/// CPU-bound, like the rest of the tokenizing here, so a caller runs it OFF the async
+/// worker wherever the text is one a caller chose the size of.
+pub fn harness_text_tokens(text: &str) -> u32 {
+    runtime_state::count_text_tokens(text)
+}
+
+/// A counted number of tokens as the wire reports it (every member of
+/// `HarnessTokenUsage` is a `@range(min: 0)` integer), through the same clamp every token
+/// count of this emulator goes through.
+pub fn harness_token_count(tokens: u32) -> i32 {
+    runtime_state::token_count_i32(tokens)
 }
 
 /// The text an invocation's input is: the system prompt the turn was given and the text of

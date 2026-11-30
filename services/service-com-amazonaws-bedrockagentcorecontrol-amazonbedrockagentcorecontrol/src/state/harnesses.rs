@@ -108,6 +108,52 @@ pub fn harness_endpoint_name_taken(endpoint_name: &str, harness_id: &str) -> Str
     format!("an endpoint named {endpoint_name} already exists on harness {harness_id}")
 }
 
+/// The name ONE hook of a harness is identified by, whichever point of the agent
+/// loop it is attached to.
+///
+/// Every member of `HarnessHook` carries the same `@required` `name`
+/// (`smithy_query shape=HarnessHook`), so the name is read off the union rather
+/// than per call site.
+pub fn harness_hook_name(hook: &HarnessHook) -> &str {
+    match hook {
+        HarnessHook::beforeInvocation(hook) => &hook.name,
+        HarnessHook::afterInvocation(hook) => &hook.name,
+        HarnessHook::beforeToolCall(hook) => &hook.name,
+        HarnessHook::afterToolCall(hook) => &hook.name,
+    }
+}
+
+/// The first name `hooks` carries twice, or `None` for a list whose hook names are
+/// all distinct.
+///
+/// A hook's NAME is what a decision applied during an invocation is reported under
+/// (`HarnessHookEvent$name` on the invocation's stream), so one harness holds one
+/// hook per name — two hooks under one name would leave the hook a reported
+/// decision came from undecidable. The check spans the WHOLE list, not one event
+/// point: the name identifies the hook of the harness, not of the point it is
+/// attached to.
+pub fn repeated_harness_hook_name(hooks: &[HarnessHook]) -> Option<&str> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    hooks
+        .iter()
+        .map(harness_hook_name)
+        .find(|name| !seen.insert(name))
+}
+
+/// The modelled refusal a hook list repeating a name gets: the member it is carried
+/// in and the name that is repeated, in the one shape this service reports a refused
+/// member in ([`field_validation_failed`]).
+pub fn harness_hook_name_repeated(name: &str) -> ValidationException {
+    field_validation_failed(
+        HOOKS_MEMBER,
+        &format!("a hook named {name} is already configured on this harness"),
+    )
+}
+
+/// The request member a harness's hooks are carried in, as `CreateHarness` and
+/// `UpdateHarness` both spell it.
+const HOOKS_MEMBER: &str = "hooks";
+
 /// How this service words [`MAX_ENDPOINTS_PER_HARNESS`] being met: the harness
 /// the request named and the ceiling it is at, in the form every ceiling of this
 /// service is reported in (`CreateGatewayTarget`'s targets per gateway,

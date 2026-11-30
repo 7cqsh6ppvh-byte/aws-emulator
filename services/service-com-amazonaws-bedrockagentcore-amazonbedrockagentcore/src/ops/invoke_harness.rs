@@ -4,8 +4,8 @@
 //!
 //! `POST /harnesses/invoke -> 200`. Invokes the managed agent loop of one harness and
 //! answers with the turn it served as a `vnd.amazon.eventstream` body: the `messageStart`,
-//! `contentBlockDelta`, `contentBlockStop`, `messageStop` and `metadata` events of
-//! `InvokeHarnessStreamOutput`.
+//! `contentBlockStart`, `contentBlockDelta`, `contentBlockStop`, `messageStop`, `hookEvent`
+//! and `metadata` events of `InvokeHarnessStreamOutput`.
 //!
 //! This operation is hand-authored rather than generated: its output member `stream`
 //! targets a `@streaming` union, which the op-stub generator declines
@@ -31,8 +31,15 @@
 //! 4. The SESSION the invocation runs in is recorded against the AgentCore Runtime
 //!    environment the harness runs on ([`crate::state::harness_session`]), which is what a
 //!    later `StopRuntimeSession` addressed at that environment's runtime ARN stops.
-//! 5. The TURN is composed and framed: one assistant message carrying one text block, then
-//!    the stop reason and the metadata.
+//! 5. The HOOKS the harness is configured with are applied at the points of the agent loop
+//!    they are attached to ([`crate::state::apply_hooks`]), and every decision they yield is
+//!    reported on the stream as a `hookEvent`: a `before_invocation` deny stops the turn,
+//!    and a `before_tool_call` deny skips the tool the turn asked for while the loop
+//!    continues.
+//! 6. The TURN is composed and framed: a turn offered tools requests one
+//!    ([`crate::state::tool_request_for_turn`]), and one that is not — or that is handed a
+//!    tool's result — carries one assistant text block, then the stop reason and the
+//!    metadata.
 //!
 //! # No language model runs in this emulator
 //!
@@ -42,12 +49,15 @@
 //! [`crate::state::harness_turn`]). It is never the caller's own messages handed back as if
 //! an agent had replied, and never prose synthesised to look like orchestration. Everything
 //! around it is real: the token counts are that plane's tokenizer over the text that went
-//! in and the text that came out, the stop reason is whether the configured generation
-//! ceiling cut the notice off, and the latency is how long serving this invocation took.
+//! in and the text that came out, the stop reason is what ended each message the loop
+//! served, and the latency is how long serving this invocation took.
 //!
-//! No tool is therefore ever requested, which is why the stream carries no
-//! `contentBlockStart`, no tool-use delta and no `hookEvent`: this emulator reports nothing
-//! for work nothing performed.
+//! WHICH TOOL a turn asks for is not a model's choice here either: it is taken from the
+//! state of the conversation, by the one rule this emulator's inference plane already
+//! applies to a request that offers tools ([`crate::state::tool_request_for_turn`]). The
+//! arguments are the instantiation of the schema the tool was DECLARED with, and the tool
+//! request is handed to the CALLER, which answers it with a `toolResult` in the
+//! conversation of the next invocation: nothing here reports a tool as having run.
 //!
 //! ## Input
 //!
@@ -114,11 +124,15 @@ const FIRST_CONTENT_BLOCK: i32 = 0;
 /// shape="InvokeHarnessStreamOutput")`).
 const EVENT_MESSAGE_START: &str = "messageStart";
 /// See [`EVENT_MESSAGE_START`].
+const EVENT_CONTENT_BLOCK_START: &str = "contentBlockStart";
+/// See [`EVENT_MESSAGE_START`].
 const EVENT_CONTENT_BLOCK_DELTA: &str = "contentBlockDelta";
 /// See [`EVENT_MESSAGE_START`].
 const EVENT_CONTENT_BLOCK_STOP: &str = "contentBlockStop";
 /// See [`EVENT_MESSAGE_START`].
 const EVENT_MESSAGE_STOP: &str = "messageStop";
+/// See [`EVENT_MESSAGE_START`].
+const EVENT_HOOK_EVENT: &str = "hookEvent";
 /// See [`EVENT_MESSAGE_START`].
 const EVENT_METADATA: &str = "metadata";
 
@@ -249,89 +263,343 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
         // async worker, with no state guard of this service held: one invocation's prompt
         // cannot stall another caller's request.
         let prompt = crate::state::harness_prompt_text(&input.messages, &system_prompt);
+        let counted = prompt.clone();
+        let input_tokens =
+            ::tokio::task::spawn_blocking(move || crate::state::harness_text_tokens(&counted))
+                .await
+                .map_err(|error| internal(format!("the turn could not be composed: {error}")))?;
         let model_id = model.model_id.clone();
         let message_count = u32::try_from(input.messages.len()).unwrap_or(u32::MAX);
-        let turn = ::tokio::task::spawn_blocking(move || {
-            crate::state::harness_turn(&model_id, message_count, &prompt, max_output_tokens)
-        })
-        .await
-        .map_err(|error| internal(format!("the turn could not be composed: {error}")))?;
         let now = SystemTime::now();
         // Invoking a harness is what this operation DOES, so the session it ran in is
         // written: the runtime environment the harness runs on holds it, which is what a
-        // later stop of that session addresses.
-        state
-            .lock()
-            .insert_runtime_session(crate::state::harness_session(
+        // later stop of that session addresses. The sequence value taken here is what the
+        // ids this invocation mints — its `hookEventId`s and its `toolUseId` — are derived
+        // from, so no two invocations mint the same one.
+        let seq = {
+            let mut store = state.lock();
+            store.insert_runtime_session(crate::state::harness_session(
                 &harness,
                 &input.runtime_session_id,
                 now,
             ));
+            store.next_seq()
+        };
 
-        let mut frames = self.frame(
-            protocol,
-            &turn,
-            // The latency the metadata reports is measured, not chosen: how long this
-            // invocation took from the request being read to its turn being framed.
-            i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
-        )?;
+        let hook_conversation = crate::state::conversation_json(&input.messages);
+        let hook_context = crate::state::HookEventContext {
+            harness_arn: &input.harness_arn,
+            harness_id: &harness.harness_id,
+            runtime_session_id: &input.runtime_session_id,
+            actor_id: input.actor_id.as_deref(),
+            messages: &hook_conversation,
+        };
+        let mut stream = ServedStream::new(protocol);
+
+        // The hooks attached to the start of the loop decide whether this invocation runs
+        // at all. Every decision they applied is reported, and one deny among them stops
+        // the turn on the stop reason `HarnessStopReason` declares for exactly that.
+        let before_invocation = crate::state::apply_hooks(
+            ctx,
+            &harness.hooks,
+            crate::state::HOOK_EVENT_BEFORE_INVOCATION,
+            hook_context,
+            None,
+            seq,
+        )
+        .await;
+        stream.hook_events(&before_invocation)?;
+        if crate::state::any_hook_denies(&before_invocation) {
+            stream.message_start()?;
+            stream.message_stop(crate::state::HARNESS_STOP_HOOK_STOPPED)?;
+            return self.answer(stream, input_tokens, started);
+        }
+
+        // The tools the agent may use: the invocation's own narrowing when it carries one,
+        // else the harness's own.
+        let allowed_tools = input
+            .allowed_tools
+            .clone()
+            .unwrap_or_else(|| harness.allowed_tools.clone());
+        let requested = crate::state::tool_request_for_turn(
+            &harness.tools,
+            &allowed_tools,
+            &input.messages,
+            seq,
+        );
+
+        let Some(tool) = requested else {
+            // A turn with no tool to ask for answers in text.
+            let turn = Self::compose_text_turn(&model_id, message_count, input_tokens, max_output_tokens)
+                .await?;
+            stream.message_start()?;
+            stream.text_block(&turn.text)?;
+            stream.message_stop(&turn.stop_reason)?;
+            let after = crate::state::apply_hooks(
+                ctx,
+                &harness.hooks,
+                crate::state::HOOK_EVENT_AFTER_INVOCATION,
+                hook_context,
+                None,
+                seq,
+            )
+            .await;
+            stream.hook_events(&after)?;
+            return self.answer(stream, input_tokens, started);
+        };
+
+        // The turn asks for the tool, and the hooks attached to a tool call then decide
+        // whether the loop carries it out.
+        stream.message_start()?;
+        stream.tool_request(&tool)?;
+        stream.message_stop(crate::state::HARNESS_STOP_TOOL_USE)?;
+        let hook_call = crate::state::HookToolCall {
+            tool_use_id: tool.tool_use_id.clone(),
+            name: tool.name.clone(),
+            input: tool.input_json(),
+        };
+        let before_tool_call = crate::state::apply_hooks(
+            ctx,
+            &harness.hooks,
+            crate::state::HOOK_EVENT_BEFORE_TOOL_CALL,
+            hook_context,
+            Some(&hook_call),
+            seq,
+        )
+        .await;
+        stream.hook_events(&before_tool_call)?;
+        if crate::state::any_hook_denies(&before_tool_call) {
+            // The tool is SKIPPED, and the loop goes on: the next message of the turn is
+            // the one the model serves without the tool's result.
+            let turn = Self::compose_text_turn(&model_id, message_count, input_tokens, max_output_tokens)
+                .await?;
+            stream.message_start()?;
+            stream.text_block(&turn.text)?;
+            stream.message_stop(&turn.stop_reason)?;
+            let after = crate::state::apply_hooks(
+                ctx,
+                &harness.hooks,
+                crate::state::HOOK_EVENT_AFTER_INVOCATION,
+                hook_context,
+                None,
+                seq,
+            )
+            .await;
+            stream.hook_events(&after)?;
+        }
+        // Nothing denied the call: the request stands, and the CALLER answers it with the
+        // `toolResult` of the next invocation. The invocation is not complete, so the hooks
+        // attached to its completion have not been reached.
+        self.answer(stream, input_tokens, started)
+    }
+
+    /// The text turn one iteration of the loop serves, composed off the async worker: the
+    /// composition is the Bedrock Runtime plane's generation stage plus a tokenizer over
+    /// what it produced, both CPU-bound.
+    async fn compose_text_turn(
+        model_id: &str,
+        message_count: u32,
+        input_tokens: u32,
+        max_output_tokens: Option<i32>,
+    ) -> Result<crate::state::HarnessTurn, InvokeHarnessErrorModeled> {
+        let model_id = model_id.to_string();
+        ::tokio::task::spawn_blocking(move || {
+            crate::state::harness_text_turn(
+                &model_id,
+                message_count,
+                input_tokens,
+                max_output_tokens,
+            )
+        })
+        .await
+        .map_err(|error| internal(format!("the turn could not be composed: {error}")))
+    }
+
+    /// The response one served invocation is: its frames, closed by the metadata of the
+    /// tokens it accounted for and the latency it took.
+    fn answer(
+        &self,
+        mut stream: ServedStream<'_>,
+        input_tokens: u32,
+        started: Instant,
+    ) -> Result<Response, InvokeHarnessErrorModeled> {
+        // The latency the metadata reports is measured, not chosen: how long this
+        // invocation took from the request being read to its turn being framed.
+        let latency_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        stream.metadata(input_tokens, latency_ms)?;
+        let mut frames = stream.into_frames();
         frames.shrink_to_fit();
         Ok(event_stream_only_response(frames))
     }
+}
 
-    /// The frames one served turn is: the message it opens, its one text block, the stop
-    /// reason it ended on and the metadata of the invocation.
-    fn frame(
-        &self,
-        protocol: &dyn ServerHttpProtocol,
-        turn: &crate::state::HarnessTurn,
-        latency_ms: i64,
-    ) -> Result<Vec<u8>, InvokeHarnessErrorModeled> {
-        let mut frames = Vec::new();
-        let framed = |event_type: &str,
-                      event: &dyn ::aws_smithy_schema::serde::SerializableStruct,
-                      schema: &::aws_smithy_schema::Schema| {
-            frame_event(protocol, event_type, false, event, schema).map_err(|error| {
-                internal(format!("the {event_type} event could not be framed: {error}"))
-            })
-        };
-        frames.extend(framed(
+/// The frames one served invocation is, as they are written, with the output tokens the
+/// assistant content among them accounts for.
+///
+/// Every number the metadata reports is counted here rather than chosen: one message's text
+/// and one tool request are each tokenized by the Bedrock Runtime plane's own tokenizer as
+/// they are framed, so the usage reported at the end is the usage of what the stream
+/// really carried.
+struct ServedStream<'p> {
+    protocol: &'p dyn ServerHttpProtocol,
+    frames: Vec<u8>,
+    output_tokens: u32,
+}
+
+impl<'p> ServedStream<'p> {
+    /// An empty stream, framed with `protocol`.
+    fn new(protocol: &'p dyn ServerHttpProtocol) -> Self {
+        Self {
+            protocol,
+            frames: Vec::new(),
+            output_tokens: 0,
+        }
+    }
+
+    /// One event of `InvokeHarnessStreamOutput`, appended.
+    fn framed(
+        &mut self,
+        event_type: &str,
+        event: &dyn ::aws_smithy_schema::serde::SerializableStruct,
+        schema: &::aws_smithy_schema::Schema,
+    ) -> Result<(), InvokeHarnessErrorModeled> {
+        let frame = frame_event(self.protocol, event_type, false, event, schema)
+            .map_err(|error| internal(format!("the {event_type} event could not be framed: {error}")))?;
+        self.frames.extend(frame);
+        Ok(())
+    }
+
+    /// The start of one assistant message of the turn.
+    fn message_start(&mut self) -> Result<(), InvokeHarnessErrorModeled> {
+        self.framed(
             EVENT_MESSAGE_START,
             &HarnessMessageStartEvent {
                 // A served turn is the assistant's side of the conversation.
                 role: crate::state::HARNESS_ROLE_ASSISTANT.to_string(),
             },
             &HarnessMessageStartEvent::SCHEMA,
-        )?);
-        frames.extend(framed(
+        )
+    }
+
+    /// The one text block of a message that answers in text.
+    fn text_block(&mut self, text: &str) -> Result<(), InvokeHarnessErrorModeled> {
+        self.output_tokens = self
+            .output_tokens
+            .saturating_add(crate::state::harness_text_tokens(text));
+        self.framed(
             EVENT_CONTENT_BLOCK_DELTA,
             &HarnessContentBlockDeltaEvent {
                 content_block_index: FIRST_CONTENT_BLOCK,
-                delta: HarnessContentBlockDelta::Text(turn.text.clone()),
+                delta: HarnessContentBlockDelta::Text(text.to_string()),
             },
             &HarnessContentBlockDeltaEvent::SCHEMA,
-        )?);
-        frames.extend(framed(
+        )?;
+        self.framed(
             EVENT_CONTENT_BLOCK_STOP,
             &HarnessContentBlockStopEvent {
                 content_block_index: FIRST_CONTENT_BLOCK,
             },
             &HarnessContentBlockStopEvent::SCHEMA,
-        )?);
-        frames.extend(framed(
+        )
+    }
+
+    /// The one tool-request block of a message that asks for a tool: the block opening
+    /// under the id the request is issued with, the arguments it carries, and the block's
+    /// end.
+    fn tool_request(
+        &mut self,
+        tool: &crate::state::RequestedTool,
+    ) -> Result<(), InvokeHarnessErrorModeled> {
+        let arguments = tool.input_json().to_string();
+        // What the stream carries for a tool request is the tool's name and the argument
+        // document, so that is what its output tokens are counted over.
+        self.output_tokens = self
+            .output_tokens
+            .saturating_add(crate::state::harness_text_tokens(&tool.name))
+            .saturating_add(crate::state::harness_text_tokens(&arguments));
+        self.framed(
+            EVENT_CONTENT_BLOCK_START,
+            &HarnessContentBlockStartEvent {
+                content_block_index: FIRST_CONTENT_BLOCK,
+                start: HarnessContentBlockStart::toolUse(HarnessToolUseBlockStart {
+                    tool_use_id: tool.tool_use_id.clone(),
+                    name: tool.name.clone(),
+                    r#type: Some(crate::state::HARNESS_TOOL_USE_TYPE.to_string()),
+                    // A tool of the harness itself is served by no MCP server, so there is
+                    // no server name to report for it.
+                    server_name: None,
+                }),
+            },
+            &HarnessContentBlockStartEvent::SCHEMA,
+        )?;
+        self.framed(
+            EVENT_CONTENT_BLOCK_DELTA,
+            &HarnessContentBlockDeltaEvent {
+                content_block_index: FIRST_CONTENT_BLOCK,
+                delta: HarnessContentBlockDelta::toolUse(HarnessToolUseBlockDelta {
+                    input: arguments,
+                }),
+            },
+            &HarnessContentBlockDeltaEvent::SCHEMA,
+        )?;
+        self.framed(
+            EVENT_CONTENT_BLOCK_STOP,
+            &HarnessContentBlockStopEvent {
+                content_block_index: FIRST_CONTENT_BLOCK,
+            },
+            &HarnessContentBlockStopEvent::SCHEMA,
+        )
+    }
+
+    /// The end of one assistant message, and why it ended.
+    fn message_stop(&mut self, stop_reason: &str) -> Result<(), InvokeHarnessErrorModeled> {
+        self.framed(
             EVENT_MESSAGE_STOP,
             &HarnessMessageStopEvent {
-                stop_reason: turn.stop_reason.clone(),
+                stop_reason: stop_reason.to_string(),
             },
             &HarnessMessageStopEvent::SCHEMA,
-        )?);
-        frames.extend(framed(
+        )
+    }
+
+    /// One `hookEvent` per decision a hook applied, in the order they were applied.
+    fn hook_events(
+        &mut self,
+        applied: &[crate::state::AppliedHookDecision],
+    ) -> Result<(), InvokeHarnessErrorModeled> {
+        for decision in applied {
+            self.framed(
+                EVENT_HOOK_EVENT,
+                &HarnessHookEvent {
+                    hook_event_id: decision.hook_event_id.clone(),
+                    name: decision.name.clone(),
+                    r#type: decision.event.to_string(),
+                    decision: Some(decision.decision.clone()),
+                    reason: decision.reason.clone(),
+                },
+                &HarnessHookEvent::SCHEMA,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The metadata of the invocation: the tokens that went in, the tokens the stream
+    /// carried out, and the latency serving it took.
+    fn metadata(
+        &mut self,
+        input_tokens: u32,
+        latency_ms: i64,
+    ) -> Result<(), InvokeHarnessErrorModeled> {
+        let output_tokens = self.output_tokens;
+        self.framed(
             EVENT_METADATA,
             &HarnessMetadataEvent {
                 usage: HarnessTokenUsage {
-                    input_tokens: turn.input_tokens,
-                    output_tokens: turn.output_tokens,
-                    total_tokens: turn.total_tokens,
+                    input_tokens: crate::state::harness_token_count(input_tokens),
+                    output_tokens: crate::state::harness_token_count(output_tokens),
+                    total_tokens: crate::state::harness_token_count(
+                        input_tokens.saturating_add(output_tokens),
+                    ),
                     // No prompt cache is served, so nothing was read from or written to
                     // one.
                     cache_read_input_tokens: None,
@@ -340,8 +608,12 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
                 metrics: HarnessStreamMetrics { latency_ms },
             },
             &HarnessMetadataEvent::SCHEMA,
-        )?);
-        Ok(frames)
+        )
+    }
+
+    /// The frames this stream is, once nothing more will be written to it.
+    fn into_frames(self) -> Vec<u8> {
+        self.frames
     }
 }
 

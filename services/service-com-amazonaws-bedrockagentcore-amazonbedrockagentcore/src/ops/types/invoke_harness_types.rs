@@ -223,18 +223,76 @@ pub struct HarnessContentBlockDeltaEvent {
 
 /// `HarnessContentBlockDelta`: what one increment carries.
 ///
-/// Only the `text` member is declared. The other four are increments of a tool request, of
-/// a tool result and of model reasoning, and a turn this emulator serves has none of those
-/// to report (no language model runs here, so no tool is ever requested) — so they are not
-/// modelled rather than declared and never written.
+/// Two members are declared: the `text` of an assistant message, and the `toolUse` input a
+/// turn that requests a tool carries ([`crate::state::tool_request_for_turn`]). The other
+/// three are increments of a tool RESULT and of model reasoning — a tool result is the
+/// CALLER's side of a tool request and reaches a harness in the conversation rather than in
+/// this stream, and no reasoning is served — so they are not modelled rather than declared
+/// and never written.
 #[smithy_macros::smithy(
     union_for = "com.amazonaws.bedrockagentcore#HarnessContentBlockDelta",
-    unsupported = ["toolUse", "toolResult", "reasoningContent", "toolResultMetadata"]
+    unsupported = ["toolResult", "reasoningContent", "toolResultMetadata"]
 )]
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum HarnessContentBlockDelta {
     Text(String),
+    toolUse(HarnessToolUseBlockDelta),
+}
+
+/// `HarnessToolUseBlockDelta`: one increment of the argument document a tool request
+/// carries, as the text the arguments are serialized to.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#HarnessToolUseBlockDelta")]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessToolUseBlockDelta {
+    pub input: String,
+}
+
+/// The `contentBlockStart` member: the content block at `contentBlockIndex` opens, and
+/// what it opens as.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#HarnessContentBlockStartEvent")]
+#[derive(Debug, Clone)]
+pub struct HarnessContentBlockStartEvent {
+    pub content_block_index: i32,
+    pub start: HarnessContentBlockStart,
+}
+
+/// `HarnessContentBlockStart`: which kind of block opened.
+///
+/// Only `toolUse` is declared: a block this stream opens is the tool request a turn of the
+/// agent loop made, and a tool RESULT is the caller's side of such a request, which reaches
+/// a harness in the conversation of the next invocation rather than in this stream.
+#[smithy_macros::smithy(
+    union_for = "com.amazonaws.bedrockagentcore#HarnessContentBlockStart",
+    unsupported = ["toolResult"]
+)]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum HarnessContentBlockStart {
+    toolUse(HarnessToolUseBlockStart),
+}
+
+/// `HarnessToolUseBlockStart`: the id a tool request is issued under and the tool it is
+/// for.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#HarnessToolUseBlockStart")]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessToolUseBlockStart {
+    pub tool_use_id: String,
+    pub name: String,
+    pub r#type: Option<String>,
+    pub server_name: Option<String>,
+}
+
+/// The `hookEvent` member: one decision a lifecycle hook of the harness applied during
+/// this invocation ([`crate::state::apply_hooks`]).
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#HarnessHookEvent")]
+#[derive(Debug, Clone, Default)]
+pub struct HarnessHookEvent {
+    pub hook_event_id: String,
+    pub name: String,
+    pub r#type: String,
+    pub decision: Option<String>,
+    pub reason: Option<String>,
 }
 
 /// The `contentBlockStop` member: the content block at `contentBlockIndex` is complete.

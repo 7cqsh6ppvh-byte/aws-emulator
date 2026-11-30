@@ -13,11 +13,13 @@
 //!    `404 UnknownService`; both were what that URL answered before it was served at all.
 //!
 //! 2. `tools/call` on that endpoint is TRANSLATED into an invocation of the target's own
-//!    `lambdaArn`, through the in-process callback into this same emulator — so what the
-//!    tool reports is what Lambda answered for that function, and two different states of
-//!    the function give two different answers. The function this suite creates holds no
-//!    readable deployment package, so no tool call here can return a result — which is the
-//!    point: the answer carries Lambda's own refusal rather than a result nothing produced.
+//!    `lambdaArn`, through the in-process callback into this same emulator — so a call that
+//!    names a tool the gateway serves is answered as a TOOL result, while one that names no
+//!    tool of it never reaches an invocation and is a JSON-RPC error. The function this
+//!    suite creates holds no readable deployment package, so no tool call here can return a
+//!    result — which is the point: what the caller is told is the one sentence a failed
+//!    invocation carries, never a result nothing produced and never the runtime's own
+//!    failure detail.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,6 +41,17 @@ const ZIP_FILE: &str = "UEsDBAoAAAAAAAAAAAA=";
 /// Past the 500 ms the gateway, its target and the Lambda function each take to leave
 /// their transient status, so one wait settles all three.
 const PAST_SETTLE: Duration = Duration::from_millis(900);
+
+/// The sentence a gateway reports every failed tool invocation with, carrying nothing of
+/// the failure behind it.
+const TOOL_INVOCATION_FAILED: &str = "An internal error occurred. Please retry later.";
+
+/// How long a wait for a clock-owed transition looks again before giving up, and how long
+/// it waits between two looks. Generous: a wait is for the CONDITION, so it finishes as
+/// soon as the transition is due.
+const READY_DEADLINE: Duration = Duration::from_secs(60);
+/// See [`READY_DEADLINE`].
+const READY_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 type Control =
     service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::EmulatedService<
@@ -142,11 +155,25 @@ async fn mcp(router: &MultiServiceRouter, url: &str, message: &Value) -> (u16, V
     (status, body_json(response.body()))
 }
 
-fn body_json(bytes: &Bytes) -> Value {
+/// A response body as the JSON-RPC message it carries, or `Value::Null` when it is empty.
+///
+/// The endpoint answers on the transport the request's `Accept` header negotiated, and the
+/// client driven here accepts MCP's event stream, so the message arrives as the `data` of
+/// one SSE event; a body that is a single JSON document is read as itself.
+pub(crate) fn mcp_message(bytes: &Bytes) -> Value {
     if bytes.is_empty() {
         return Value::Null;
     }
-    serde_json::from_slice(bytes).unwrap_or(Value::Null)
+    let body = String::from_utf8_lossy(bytes);
+    let document = match body.lines().find_map(|line| line.strip_prefix("data:")) {
+        Some(data) => data.trim().to_string(),
+        None => body.to_string(),
+    };
+    serde_json::from_str(&document).unwrap_or(Value::Null)
+}
+
+fn body_json(bytes: &Bytes) -> Value {
+    mcp_message(bytes)
 }
 
 fn text(body: &Value, member: &str) -> String {
@@ -235,6 +262,64 @@ async fn create_target(
         status, 202,
         "case {name:?}: expected HTTP 202 from CreateGatewayTarget, got {status} ({created})"
     );
+}
+
+/// Wait until the gateway `gateway_id` reports `READY` — the status from which its endpoint
+/// serves and from which it takes a target.
+///
+/// Looks again until the CONDITION holds or a generous deadline passes, so it finishes as
+/// soon as the clock-owed transition out of `CREATING` is due.
+async fn await_gateway_ready(router: &MultiServiceRouter, gateway_id: &str) {
+    let deadline = std::time::Instant::now() + READY_DEADLINE;
+    loop {
+        let (status, read) = call(
+            router,
+            "bedrock-agentcore",
+            "GET",
+            &format!("/gateways/{gateway_id}/"),
+            Value::Null,
+        )
+        .await;
+        let reported = text(&read, "status");
+        if status == 200 && reported == "READY" {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "setup {gateway_id:?}: expected the gateway to reach READY, got {status} \
+             ({reported:?})"
+        );
+        tokio::time::sleep(READY_POLL_INTERVAL).await;
+    }
+}
+
+/// Wait until the gateway at `url` lists `qualified` among its tools, and answer the
+/// `tools/list` answer that did.
+///
+/// A target contributes its tools from `READY` onwards, so this is the condition that says
+/// the target's own clock-owed transition is due.
+async fn await_tool_listed(router: &MultiServiceRouter, url: &str, qualified: &str) -> Value {
+    let deadline = std::time::Instant::now() + READY_DEADLINE;
+    loop {
+        let (status, listed) = mcp(
+            router,
+            url,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+        )
+        .await;
+        let lists = listed["result"]["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| text(tool, "name") == qualified));
+        if status == 200 && lists {
+            return listed;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "setup {qualified:?}: expected the gateway to list the target's tool, got \
+             {status} ({listed})"
+        );
+        tokio::time::sleep(READY_POLL_INTERVAL).await;
+    }
 }
 
 /// The request parts the router hands to `Service::can_handle`.
@@ -347,32 +432,27 @@ async fn exactly_one_service_claims_the_published_gateway_endpoint() {
     );
 }
 
-/// RULE 2: a tool call is an invocation of the target's function, so what it reports is
-/// what Lambda answered for THAT function — and two different states of the function give
-/// two different answers.
+/// RULE 2: a tool call is an invocation of the target's function, so a call that names a
+/// tool the gateway serves is answered as a TOOL result — `isError` for an invocation that
+/// produced no response — while a call that names no tool it serves never reaches an
+/// invocation at all and is a JSON-RPC error instead. What that tool error SAYS carries
+/// nothing of the target's own failure: whichever way the function cannot answer, the
+/// caller is told the one sentence the gateway reports every failed invocation with.
 #[tokio::test]
 async fn a_tool_call_is_translated_into_an_invocation_of_the_target_function() {
     let router = router();
     let lambda_arn = create_function(&router, "mcp-writer").await;
     let (gateway_id, url) = create_gateway(&router, "callgateway").await;
     // A gateway takes a target only once the clock-owed transition out of `CREATING` has
-    // come due, so this waits that transition out before the target is added.
-    tokio::time::sleep(PAST_SETTLE).await;
+    // come due, so this waits for the gateway to report READY before the target is added,
+    // and then for the target's own tool to be listed — the CONDITION each wait is for,
+    // looked at again until it holds or a generous deadline passes.
+    await_gateway_ready(&router, &gateway_id).await;
     create_target(&router, &gateway_id, "writer", "put_object", &lambda_arn).await;
-    tokio::time::sleep(PAST_SETTLE).await;
+    let listed = await_tool_listed(&router, &url, "writer___put_object").await;
 
     // The tool the gateway aggregates for that target, under the qualified name a gateway
     // reports: `<targetName>___<toolName>`.
-    let (status, listed) = mcp(
-        &router,
-        &url,
-        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case \"tools/list\": expected HTTP 200, got {status} ({listed})"
-    );
     let names: Vec<String> = listed["result"]["tools"]
         .as_array()
         .cloned()
@@ -408,14 +488,16 @@ async fn a_tool_call_is_translated_into_an_invocation_of_the_target_function() {
          readable deployment package, so no result may be reported, got {}",
         called["result"]
     );
-    assert!(
-        present.contains("InvalidZipFileException"),
-        "case \"tools/call on a function that exists\": the tool error must carry what Lambda \
-         answered for the invocation, got {present:?}"
+    assert_eq!(
+        present, TOOL_INVOCATION_FAILED,
+        "case \"tools/call on a function that exists\": the tool error carries the one \
+         sentence a failed invocation is reported with and nothing of the runtime's own \
+         answer, got {present:?}"
     );
 
-    // The SAME tool call once Lambda no longer holds the function: the answer changes with
-    // the function's state, which is what shows the call really reaches Lambda.
+    // The SAME tool call once Lambda no longer holds the function: still an invocation of
+    // that function, still reported as the tool error of an invocation that produced no
+    // response — the caller is told no more about the second failure than about the first.
     let (status, deleted) = call(
         &router,
         "lambda",
@@ -441,15 +523,32 @@ async fn a_tool_call_is_translated_into_an_invocation_of_the_target_function() {
         "case \"tools/call after the function was deleted\": expected a tool error, got {}",
         after["result"]
     );
-    assert!(
-        absent.contains("ResourceNotFound"),
-        "case \"tools/call after the function was deleted\": the tool error must carry Lambda's \
-         own answer, got {absent:?}"
-    );
-    assert_ne!(
+    assert_eq!(
         absent, present,
-        "case \"tools/call across two states of the function\": the answer must come from the \
-         invocation, so the two states cannot report the same text, got {absent:?}"
+        "case \"tools/call across two states of the function\": a failed invocation carries \
+         one sentence whatever failed behind it, got {absent:?} where {present:?} was \
+         reported"
+    );
+
+    // A call that names a tool this gateway does not serve is refused BEFORE any
+    // invocation, which is the JSON-RPC error envelope rather than a tool result — so the
+    // two answers above are the ones an invocation produced.
+    let (status, unserved) = mcp(
+        &router,
+        &url,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "absent___put_object", "arguments": {}},
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, unserved["error"]["code"].clone(), unserved["result"].clone()),
+        (200, json!(-32602), Value::Null),
+        "case \"tools/call naming no tool of this gateway\": expected the JSON-RPC Invalid \
+         params error and no result, got {status} ({unserved})"
     );
 
     // The gateway still serves: a failed tool call is the tool's answer, not the

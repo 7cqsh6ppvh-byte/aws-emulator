@@ -202,11 +202,11 @@ fn tools_list() -> Value {
     json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
 }
 
+/// A response body as the JSON-RPC message it carries, read through the one reading of the
+/// transport a published gateway URL answers on
+/// ([`crate::bedrock_agentcore_gateway_mcp_endpoint::mcp_message`]).
 fn body_json(bytes: &Bytes) -> Value {
-    if bytes.is_empty() {
-        return Value::Null;
-    }
-    serde_json::from_slice(bytes).unwrap_or(Value::Null)
+    crate::bedrock_agentcore_gateway_mcp_endpoint::mcp_message(bytes)
 }
 
 fn text(body: &Value, member: &str) -> String {
