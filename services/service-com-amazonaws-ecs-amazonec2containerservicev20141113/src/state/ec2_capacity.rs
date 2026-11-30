@@ -177,7 +177,13 @@ fn read_launched_capacity(
     for instance in store.instances.values() {
         match reached_state(instance) {
             ReachedState::Running => {
-                let Some(cluster_name) = joined_cluster(store, instance) else {
+                // A zone's name is its Region's with a letter appended, and the service
+                // that owns zones is the one that reads it that way
+                // ([`ec2::region_of_zone_name`]), so this is its reading rather than a
+                // second one. Read before the cluster, which an ARN-form reference resolves
+                // against this Region.
+                let region = ec2::region_of_zone_name(&instance.placement_az).to_string();
+                let Some(cluster_name) = joined_cluster(store, instance, &region) else {
                     continue;
                 };
                 let registered_at = instance.launch_time + AGENT_REGISTRATION_SPAN;
@@ -190,11 +196,7 @@ fn read_launched_capacity(
                     auto_scaling_group_name: auto_scaling_group_of(instance),
                     private_ipv4_address: (!instance.private_ip.is_empty())
                         .then(|| instance.private_ip.clone()),
-                    // A zone's name is its Region's with a letter appended, and the service
-                    // that owns zones is the one that reads it that way
-                    // ([`ec2::region_of_zone_name`]), so this is its reading rather than a
-                    // second one.
-                    region: ec2::region_of_zone_name(&instance.placement_az).to_string(),
+                    region,
                     registered_at,
                     resources: reported_resources(instance),
                     attributes: reported_attributes(instance),
@@ -273,15 +275,35 @@ pub const AGENT_CONFIG_PATH: &str = "/etc/ecs/ecs.config";
 /// data Amazon EC2 runs nothing for — the cluster is the one the LAUNCH configured
 /// ([`launched_cluster`]): the document the user data carries is read for it rather than the
 /// machine's storage.
+///
+/// What the configuration carries is a cluster REFERENCE, not a name: the agent passes the
+/// value straight through as `RegisterContainerInstanceRequest$cluster`, "the short name or
+/// full Amazon Resource Name (ARN) of the cluster to register your container instance with"
+/// — so it is resolved to the cluster it names exactly as that member is
+/// ([`cluster_name_from_reference`]), and either form of the reference joins the same
+/// cluster.
+///
+/// An ARN is a WHOLE identifier, so the rest of its segments are weighed before it is
+/// reduced to a name, exactly as they are for the reference a request supplies
+/// ([`names_another_region`], [`names_another_account`]): the agent reaches the endpoint of
+/// its OWN Region with its own account's credentials, and such an endpoint resolves no other
+/// Region's and no other account's cluster — so an agent configured with one registers
+/// nowhere rather than into the same-named cluster of the Region the machine happens to be
+/// in.
 fn joined_cluster(
     store: &::service_com_amazonaws_ec2_amazonec2::ComAmazonawsEc2Amazonec2State,
     instance: &::service_com_amazonaws_ec2_amazonec2::state::InstanceRecord,
+    region: &str,
 ) -> Option<String> {
-    store
+    let reference = store
         .read_in_instance_guest(&instance.instance_id, AGENT_CONFIG_PATH)
         .as_deref()
         .and_then(assigned_cluster_in)
-        .or_else(|| launched_cluster(instance.user_data.as_deref()))
+        .or_else(|| launched_cluster(instance.user_data.as_deref()))?;
+    if names_another_region(&reference, region) || names_another_account(&reference) {
+        return None;
+    }
+    Some(cluster_name_from_reference(Some(&reference)))
 }
 
 /// The Auto Scaling group the machine belongs to, read off the instance's own Amazon EC2
