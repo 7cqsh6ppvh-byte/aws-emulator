@@ -42,10 +42,14 @@ use super::credential_scoped_authorization::{element, Answer, Emulator, ACCOUNT_
 /// The code and the message `PutBucketPolicy` refuses a document naming an identity it cannot
 /// resolve as a grantee with. Written out here rather than imported from the service, so the
 /// wording has something to be wrong about.
-const MALFORMED_POLICY: &str = "MalformedPolicy";
+///
+/// `pub(crate)`, like the harness below it: the service-linked role suite
+/// ([`super::bucket_policy_service_linked_role_principal`]) asserts the same refusal, and one
+/// spelling keeps the two from wording it differently.
+pub(crate) const MALFORMED_POLICY: &str = "MalformedPolicy";
 /// See [`MALFORMED_POLICY`]: fixed text in full — the value that did not resolve is not quoted
 /// back.
-const INVALID_PRINCIPAL: &str = "Invalid principal in policy";
+pub(crate) const INVALID_PRINCIPAL: &str = "Invalid principal in policy";
 
 /// The code S3 answers an authorization refusal with, and the status it carries (Amazon S3
 /// "Error responses": `AccessDenied`, HTTP 403).
@@ -70,8 +74,12 @@ enum Entity {
 }
 
 /// In which FORM the `Principal` element names the row's entity.
+///
+/// `pub(crate)`: the service-linked role suite
+/// ([`super::bucket_policy_service_linked_role_principal`]) names its grantee in the same two
+/// forms, through this one declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Form {
+pub(crate) enum Form {
     /// `"Principal": {"AWS": "<arn>"}` — the entity alone.
     Alone,
     /// `"Principal": {"AWS": ["<arn>", "<account root>"]}` — one entry of a list whose other
@@ -81,7 +89,7 @@ enum Form {
 
 impl Form {
     /// The `Principal` element this form writes for `arn`.
-    fn element(self, arn: &str) -> serde_json::Value {
+    pub(crate) fn element(self, arn: &str) -> serde_json::Value {
         match self {
             Self::Alone => json!({"AWS": arn}),
             Self::InAList => json!({"AWS": [arn, account_root()]}),
@@ -102,7 +110,7 @@ struct Row {
 
 /// The ARN that names the account itself, which always resolves: the other entry of an
 /// [`Form::InAList`] row, and the grantee of every row's BASELINE document.
-fn account_root() -> String {
+pub(crate) fn account_root() -> String {
     format!("arn:aws:iam::{}:root", engine::emulator_account_id())
 }
 
@@ -217,7 +225,11 @@ async fn assume_role(emulator: &Emulator, name: &str, session_name: &str) -> Str
 }
 
 /// `PUT /<bucket>?policy` as the account's own credential.
-async fn put_bucket_policy(emulator: &Emulator, bucket: &str, document: &str) -> Answer {
+pub(crate) async fn put_bucket_policy(
+    emulator: &Emulator,
+    bucket: &str,
+    document: &str,
+) -> Answer {
     emulator
         .s3(
             ACCOUNT_KEY,
@@ -230,14 +242,14 @@ async fn put_bucket_policy(emulator: &Emulator, bucket: &str, document: &str) ->
 
 /// `GET /<bucket>?policy` as the account's own credential — the document the bucket carries,
 /// byte for byte.
-async fn get_bucket_policy(emulator: &Emulator, bucket: &str) -> Answer {
+pub(crate) async fn get_bucket_policy(emulator: &Emulator, bucket: &str) -> Answer {
     emulator
         .s3(ACCOUNT_KEY, "GET", &format!("/{bucket}?policy"), b"")
         .await
 }
 
 /// Create `bucket` as the account's own credential.
-async fn create_bucket(emulator: &Emulator, bucket: &str) {
+pub(crate) async fn create_bucket(emulator: &Emulator, bucket: &str) {
     let created = emulator.s3(ACCOUNT_KEY, "PUT", &format!("/{bucket}"), b"").await;
     assert_eq!(
         created.status, 200,

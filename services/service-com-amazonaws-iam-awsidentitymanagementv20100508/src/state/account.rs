@@ -1576,6 +1576,33 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
         service_provisioned_role(role_name)
     }
 
+    /// Whether this account's IAM holds a role whose ARN is `role_arn` — the question
+    /// another service asks when it has to resolve an IAM role a document it was handed
+    /// names before it stores that document.
+    ///
+    /// Resolved exactly the way the role REPORT resolves a role, so what EXISTS is one
+    /// reading: the account's own record first, and failing that the record the owning
+    /// service keeps provisioned under a published service-linked role name
+    /// ([`Self::provisioned_role`]). A role no caller created is still a role IAM reports,
+    /// so a document naming it names an identity that exists; a role the account has given
+    /// up stops resolving here the instant it stops resolving there.
+    ///
+    /// The ARN is compared IN FULL, so a value naming a role of another account, or the
+    /// published name under a path IAM holds nothing under, resolves to nothing.
+    ///
+    /// A READ: the store is only consulted.
+    pub fn holds_role_arn(&self, role_arn: &str) -> bool {
+        if self.roles.values().any(|role| role.arn == role_arn) {
+            return true;
+        }
+        // The role NAME an ARN of this account carries is the tree's one reading of that
+        // form (`service_common::iam_role::role_name`), which is also how the caller
+        // decided the value names a role at all.
+        ::service_common::iam_role::role_name(role_arn)
+            .and_then(|role_name| self.provisioned_role(role_name))
+            .is_some_and(|role| role.arn == role_arn)
+    }
+
     /// Record that the account has given up the service-linked role keyed by `role_key`:
     /// the record the owning service keeps provisioned under that name stops resolving
     /// ([`Self::provisioned_role`]).
