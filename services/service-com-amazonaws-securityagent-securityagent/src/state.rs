@@ -26,6 +26,12 @@
 //! writes one record and `BatchGetCodeReviews` — and every code review operation
 //! implemented after it — reads back THAT record rather than a second copy of it.
 //!
+//! The code review JOBS started from each of those code reviews sit beside them, keyed
+//! by their own id and carrying the ids of the review and the space they belong to, so
+//! `StartCodeReviewJob` writes one record and `BatchGetCodeReviewJobs` — and every code
+//! review job operation implemented after it — reads back THAT record, including the
+//! terminal status the clock owes the job, rather than a second copy of it.
+//!
 //! The pentest configurations created in an agent space live here too, and beside them
 //! the pentest JOBS started from each, keyed by their own ids, so `CreatePentest`,
 //! `StartPentestJob`, `StopPentestJob`, `ResumePentestJob` and the batch reads — and
@@ -66,6 +72,20 @@ pub use aws_managed_requirements::*;
 mod code_reviews;
 
 pub use code_reviews::*;
+
+/// The lifecycle vocabulary every job class of this service shares: the `JobStatus`
+/// values and the span a clock-owed change of status takes. Re-exported, so a handler of
+/// any job reaches them through this one module.
+mod jobs;
+
+pub use jobs::*;
+
+/// The code review jobs started from a stored code review, their record and the one
+/// projection every code review job response is answered from. Re-exported, so a handler
+/// reaches them through this one module like every other resource of this service.
+mod code_review_jobs;
+
+pub use code_review_jobs::*;
 
 /// The pentests an agent space holds, the pentest jobs started from them, their stored
 /// records and the projections every pentest and pentest job response is answered from.
@@ -1856,6 +1876,10 @@ pub struct ComAmazonawsSecurityagentSecurityagentState {
     /// reason as [`Self::applications`]: one stable order for a read that walks the code
     /// reviews of an agent space and for a cursor to resume in.
     pub code_reviews: BTreeMap<String, CodeReviewRecord>,
+    /// Every stored code review job, keyed by its `codeReviewJobId`. A `BTreeMap` for the
+    /// same reason as [`Self::code_reviews`]: one stable order for a read that walks the
+    /// jobs of one code review.
+    pub code_review_jobs: BTreeMap<String, CodeReviewJobRecord>,
     /// Every stored pentest, keyed by its `pentestId`. A `BTreeMap` for the same reason
     /// as [`Self::applications`]: one stable order for a read that walks the pentests of
     /// an agent space and for a cursor to resume in.
@@ -1919,6 +1943,7 @@ impl Default for ComAmazonawsSecurityagentSecurityagentState {
                 .collect(),
             artifacts: BTreeMap::new(),
             code_reviews: BTreeMap::new(),
+            code_review_jobs: BTreeMap::new(),
             pentests: BTreeMap::new(),
             pentest_jobs: BTreeMap::new(),
             domain_verification_tokens: BTreeMap::new(),
@@ -2300,6 +2325,54 @@ impl ComAmazonawsSecurityagentSecurityagentState {
         self.code_reviews
             .get(code_review_id)
             .filter(|review| review.agent_space_id == agent_space_id)
+    }
+
+    /// Mint the `codeReviewJobId` of a new code review job; see
+    /// [`Self::mint_code_review_id`] for why the draw and the form are these, and
+    /// [`CODE_REVIEW_JOB_ID_PREFIX`] for the class prefix that tells a job's id from its
+    /// code review's.
+    pub fn mint_code_review_job_id(&mut self) -> String {
+        format!(
+            "{CODE_REVIEW_JOB_ID_PREFIX}{}",
+            self.identifiers.next_uuid()
+        )
+    }
+
+    /// How many code review jobs the code review `code_review_id` holds, i.e. how many
+    /// count against that review's job quota
+    /// ([`MAX_CODE_REVIEW_JOBS_PER_CODE_REVIEW`]).
+    pub fn code_review_job_count(&self, code_review_id: &str) -> usize {
+        self.code_review_jobs
+            .values()
+            .filter(|job| job.code_review_id == code_review_id)
+            .count()
+    }
+
+    /// The code review job `code_review_job_id` names IN the agent space
+    /// `agent_space_id`, or `None` when that space holds no such job — resolved exactly as
+    /// [`Self::code_review_in`] resolves a code review.
+    pub fn code_review_job_in(
+        &self,
+        agent_space_id: &str,
+        code_review_job_id: &str,
+    ) -> Option<&CodeReviewJobRecord> {
+        self.code_review_jobs
+            .get(code_review_job_id)
+            .filter(|job| job.agent_space_id == agent_space_id)
+    }
+
+    /// Settle every code review job transition the clock has made due by `now`.
+    ///
+    /// Called by each handler that projects a stored code review job, so the terminal
+    /// status a started job is owed surfaces on the first call after it fell due,
+    /// whichever call that is, and every one of them reports the same record. This
+    /// materialises a change the CLOCK already owed: it is the only write a reporting
+    /// operation makes, and the record it leaves is the one a read made at the due instant
+    /// would have found.
+    pub fn settle_code_review_jobs(&mut self, now: SystemTime) {
+        for job in self.code_review_jobs.values_mut() {
+            job.settle(now);
+        }
     }
 
     /// Mint the `pentestId` of a new pentest.

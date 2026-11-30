@@ -18,14 +18,49 @@ pub struct BatchGetCodeReviewJobsInput {
     pub agent_space_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#BatchGetCodeReviewJobsOutput")]
+/// `BatchGetCodeReviewJobsOutput`, with its schema and serializer written out instead of
+/// derived, for the two reasons
+/// [`BatchGetPentestJobsOutput`](super::BatchGetPentestJobsOutput) states:
+///
+/// 1. BOTH PARTITION LISTS, ALWAYS. A batch read answers every requested id in exactly
+///    one of `codeReviewJobs` and `notFound`, so a caller iterates both unconditionally
+///    and a strict deserializer faults on an absent one. The two fields are therefore
+///    plain `Vec`s, not `Option`s: there is no state of this response in which a list is
+///    absent, so none can be omitted.
+/// 2. THE ELEMENT'S WIRE FORM. A `CodeReviewJob` carries `@timestampFormat("date-time")`
+///    members, so it is written against the hand-written [`CodeReviewJob::SCHEMA`] below
+///    rather than through the derive, which would render them as epoch numbers.
 #[derive(Debug, Clone, Default)]
 pub struct BatchGetCodeReviewJobsOutput {
-    pub code_review_jobs: Option<Vec<CodeReviewJob>>,
-    pub not_found: Option<Vec<String>>,
+    pub code_review_jobs: Vec<CodeReviewJob>,
+    pub not_found: Vec<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#CodeReviewJob")]
+sa_schema_and_codec!(
+    BatchGetCodeReviewJobsOutput,
+    BATCH_GET_CODE_REVIEW_JOBS_OUTPUT_SCHEMA,
+    "com.amazonaws.securityagent#BatchGetCodeReviewJobsOutput",
+    "com.amazonaws.securityagent",
+    "BatchGetCodeReviewJobsOutput",
+    modelled: [
+        (
+            M_CODE_REVIEW_JOBS,
+            code_review_jobs,
+            "codeReviewJobs",
+            0,
+            req,
+            list_of_struct(CodeReviewJob)
+        ),
+        (M_NOT_FOUND, not_found, "notFound", 1, req, list_of_string),
+    ],
+    recorded: [],
+);
+
+/// `CodeReviewJob`, with its schema and serializer written out instead of derived, for the
+/// reason [`PentestJob`](super::PentestJob) carries: `createdAt`/`updatedAt` are
+/// `@timestampFormat("date-time")` members the derive would render as epoch numbers
+/// (`smithy_query(query="shape",shape="CodeReviewJob",
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
 #[derive(Debug, Clone, Default)]
 pub struct CodeReviewJob {
     pub code_review_job_id: Option<String>,
@@ -48,3 +83,66 @@ pub struct CodeReviewJob {
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
 
+sa_schema_and_codec!(
+    CodeReviewJob,
+    CODE_REVIEW_JOB_SCHEMA,
+    "com.amazonaws.securityagent#CodeReviewJob",
+    "com.amazonaws.securityagent",
+    "CodeReviewJob",
+    modelled: [
+        (M_CODE_REVIEW_JOB_ID, code_review_job_id, "codeReviewJobId", 0, opt, string),
+        (M_CODE_REVIEW_ID, code_review_id, "codeReviewId", 1, opt, string),
+        (M_TITLE, title, "title", 2, opt, string),
+        (M_OVERVIEW, overview, "overview", 3, opt, string),
+        (M_STATUS, status, "status", 4, opt, string),
+        (M_DOCUMENTS, documents, "documents", 5, opt, list_of_struct(DocumentInfo)),
+        (M_SOURCE_CODE, source_code, "sourceCode", 6, opt, list_of_struct(SourceCodeRepository)),
+        (M_STEPS, steps, "steps", 7, opt, list_of_struct(Step)),
+        (
+            M_EXECUTION_CONTEXT,
+            execution_context,
+            "executionContext",
+            8,
+            opt,
+            list_of_struct(ExecutionContext)
+        ),
+        (M_SERVICE_ROLE, service_role, "serviceRole", 9, opt, string),
+        (M_LOG_CONFIG, log_config, "logConfig", 10, opt, struct_of(CloudWatchLog)),
+        (
+            M_ERROR_INFORMATION,
+            error_information,
+            "errorInformation",
+            11,
+            opt,
+            struct_of(ErrorInformation)
+        ),
+        (
+            M_INTEGRATED_REPOSITORIES,
+            integrated_repositories,
+            "integratedRepositories",
+            12,
+            opt,
+            list_of_struct(IntegratedRepository)
+        ),
+        (
+            M_CODE_REMEDIATION_STRATEGY,
+            code_remediation_strategy,
+            "codeRemediationStrategy",
+            13,
+            opt,
+            string
+        ),
+        (M_MAX_TASK_HOURS, max_task_hours, "maxTaskHours", 14, opt, double),
+        (
+            M_REPORT_DESTINATION,
+            report_destination,
+            "reportDestination",
+            15,
+            opt,
+            struct_of(ReportDestination)
+        ),
+        (M_CREATED_AT, created_at, "createdAt", 16, opt, date_time),
+        (M_UPDATED_AT, updated_at, "updatedAt", 17, opt, date_time),
+    ],
+    recorded: [],
+);

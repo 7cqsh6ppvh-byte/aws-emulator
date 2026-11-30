@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartCodeReviewJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartCodeReviewJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartCodeReviewJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts a code review job for a stored code review: mints the job's identity,
+//! snapshots the review's title and configuration onto a job record that is running, and
+//! answers from that stored record, so a later read of the store reports exactly what the
+//! caller was told. The job is owed its terminal status by the clock, so a caller that
+//! polls it sees it reach one without asking for anything else.
 //!
 //! ## Shape of an operation
 //!
@@ -85,12 +82,28 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `StartCodeReviewJobError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityagent#StartCodeReviewJob")]
+// here — hence the `StartCodeReviewJobError` alias below.
+//
+// `StartCodeReviewJob` lists no errors of its own, so the four service-wide shapes this
+// handler needs are widened in with `extra_errors`: `ValidationException` (HTTP 400),
+// `ResourceNotFoundException` (HTTP 404) for an `agentSpaceId` or a `codeReviewId` that
+// resolves to nothing, `ServiceQuotaExceededException` (HTTP 402) past the code review's
+// job quota, and `InternalServerException` (HTTP 500).
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityagent#StartCodeReviewJob",
+    extra_errors = [
+        "InternalServerException",
+        "ResourceNotFoundException",
+        "ServiceQuotaExceededException",
+        "ValidationException"
+    ]
+)]
 #[derive(Debug)]
 pub enum StartCodeReviewJobErrorModeled {
+    InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -144,18 +157,124 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartCodeReviewJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartCodeReviewJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartCodeReviewJob"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartCodeReviewJobErrorModeled::InternalServerException(InternalServerException {
+                message: "the code review store is unavailable".to_string(),
+            })
+        })?;
+
+        // Both ids are `@required` but carry no `@length` in the model, so an empty one
+        // reaches the handler. It names no resource and never could, so it is a bad
+        // request rather than a missing resource — the same split every operation of this
+        // service that looks an id up applies.
+        if input.agent_space_id.is_empty() {
+            return Err(refused("agentSpaceId", "member must not be empty"));
+        }
+        if input.code_review_id.is_empty() {
+            return Err(refused("codeReviewId", "member must not be empty"));
+        }
+        // The diff a differential scan reads is named by an S3 URI the member's own
+        // documentation describes as "pointing to a unified diff file"; `String` carries
+        // no `@length`, so a blank one reaches the handler. It points at no file and never
+        // could, so it is refused naming the member rather than stored on a job that would
+        // report a scope nothing can be read from.
+        if let Some(DiffSource::s3Uri(uri)) = input.diff_source.as_ref() {
+            if uri.trim().is_empty() {
+                return Err(refused("diffSource.s3Uri", "member must not be blank"));
+            }
+        }
+
+        let mut state = state.lock();
+
+        // A job runs a code review OF an agent space, so both have to resolve: the
+        // service's `ResourceNotFoundException` (HTTP 404) with the sentence each class
+        // states, and nothing written to the store.
+        if !state.agent_spaces.contains_key(&input.agent_space_id) {
+            return Err(StartCodeReviewJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::AGENT_SPACE_NOT_FOUND.to_string(),
+                },
+            )
+            .into());
+        }
+        let Some(code_review) = state
+            .code_review_in(&input.agent_space_id, &input.code_review_id)
+            .cloned()
+        else {
+            return Err(StartCodeReviewJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::CODE_REVIEW_NOT_FOUND.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // Every job is a stored record carrying the configuration snapshot it runs under,
+        // and a start never removes one, so how many ONE code review can accumulate is
+        // bounded: past the quota this operation answers the service's own
+        // `ServiceQuotaExceededException` (HTTP 402) instead of growing the store without
+        // end.
+        if state.code_review_job_count(&input.code_review_id)
+            >= crate::state::MAX_CODE_REVIEW_JOBS_PER_CODE_REVIEW
+        {
+            return Err(
+                StartCodeReviewJobErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "The request would exceed the maximum number of code review \
+                             jobs ({}) for this code review",
+                            crate::state::MAX_CODE_REVIEW_JOBS_PER_CODE_REVIEW
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A fresh identity per call, taken while the store is locked, so two starts of one
+        // code review are two distinct jobs and neither overwrites the other.
+        let now = ::std::time::SystemTime::now();
+        let record = crate::state::CodeReviewJobRecord::started(
+            state.mint_code_review_job_id(),
+            &code_review,
+            input.diff_source,
+            now,
+        );
+
+        // The response reports the record that was just persisted — the same fields
+        // `BatchGetCodeReviewJobs` projects — so what the caller is told is what a later
+        // read of the store reports.
+        let output = StartCodeReviewJobOutput {
+            title: Some(record.title.clone()),
+            status: Some(record.status.clone()),
+            created_at: Some(crate::state::timestamp(record.created_at)),
+            updated_at: Some(crate::state::timestamp(record.updated_at)),
+            code_review_id: record.code_review_id.clone(),
+            code_review_job_id: record.code_review_job_id.clone(),
+            agent_space_id: Some(record.agent_space_id.clone()),
+        };
+        state
+            .code_review_jobs
+            .insert(record.code_review_job_id.clone(), record);
+
+        Ok(output)
     }
+}
+
+/// The operation's `ValidationException` (HTTP 400) for a member whose value the service
+/// cannot accept, naming the member and the constraint it failed — the form every
+/// client-input refusal of this service takes.
+fn refused(path: &str, violation: &str) -> StartCodeReviewJobError {
+    StartCodeReviewJobErrorModeled::ValidationException(ValidationException {
+        message: format!(
+            "1 validation error detected: value for '{path}' failed to satisfy \
+             constraint: {violation}"
+        ),
+        field_list: Some(vec![ValidationExceptionField {
+            path: path.to_string(),
+            message: violation.to_string(),
+        }]),
+    })
+    .into()
 }

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetCodeReviewJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetCodeReviewJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetCodeReviewJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reads the stored code review jobs an agent space holds: each requested id is answered
+//! from the record `StartCodeReviewJob` wrote, once, in the order it was asked for, and an
+//! id the space holds no job for is reported in `notFound` rather than as a failure.
 //!
 //! ## Shape of an operation
 //!
@@ -75,12 +70,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `BatchGetCodeReviewJobsError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityagent#BatchGetCodeReviewJobs")]
+// here — hence the `BatchGetCodeReviewJobsError` alias below.
+//
+// `BatchGetCodeReviewJobs` lists no errors of its own, and an id it resolves to no job is
+// reported in `notFound` rather than as a failure, so the only shape this handler needs
+// is widened in with `extra_errors`: `InternalServerException` (HTTP 500).
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityagent#BatchGetCodeReviewJobs",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum BatchGetCodeReviewJobsErrorModeled {
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -134,18 +135,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetCodeReviewJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetCodeReviewJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetCodeReviewJobs"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchGetCodeReviewJobsErrorModeled::InternalServerException(InternalServerException {
+                message: "the code review store is unavailable".to_string(),
+            })
+        })?;
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        // The one write a read of a job makes, and only ever to materialise a change the
+        // CLOCK already owed: a started job reaches its terminal status at the instant that
+        // status fell due, whichever call happens to report it first, so every later caller
+        // sees the same record this one does.
+        state.settle_code_review_jobs(now);
+
+        let mut code_review_jobs = Vec::new();
+        let mut not_found = Vec::new();
+        // Each requested id is answered once, in the order it was asked for: a repeat of
+        // an id already answered adds no second entry to either list.
+        let mut answered = ::std::collections::BTreeSet::new();
+        for code_review_job_id in &input.code_review_job_ids {
+            if !answered.insert(code_review_job_id.clone()) {
+                continue;
+            }
+            // A job is reachable only through the agent space whose code review it runs,
+            // so an id of ANOTHER space resolves to nothing here and is answered exactly
+            // as an id nothing started is.
+            match state.code_review_job_in(&input.agent_space_id, code_review_job_id) {
+                // The stored record's own projection, never the request's text, so the
+                // read reports what the start left on it and what the clock has since made
+                // due.
+                Some(record) => code_review_jobs.push(record.modelled()),
+                // An unknown id is part of the answer, not a failure of the call: the
+                // operation models no error for it and reports it in `notFound`.
+                None => not_found.push(code_review_job_id.clone()),
+            }
+        }
+
+        // Both lists always, even when empty: every requested id lands in exactly one of
+        // them, so a caller iterates both unconditionally instead of distinguishing an
+        // absent member from an empty one.
+        Ok(BatchGetCodeReviewJobsOutput {
+            code_review_jobs,
+            not_found,
+        })
     }
 }

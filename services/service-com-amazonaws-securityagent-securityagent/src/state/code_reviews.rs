@@ -78,6 +78,15 @@ pub fn code_review_assets_violation(assets: &Assets) -> Option<(String, String)>
     assets_entry_violation(assets, MAX_CODE_REVIEW_ASSET_ENTRIES)
 }
 
+/// The sentence a refusal of a code review the named agent space does not hold states.
+///
+/// CHOSEN, not recorded: the corpus carries no such refusal for a code review, so the
+/// sentence takes the FIXED form this service's other not-found sentences take
+/// ([`super::AGENT_SPACE_NOT_FOUND`], [`super::PENTEST_NOT_FOUND`]) — it names the
+/// resource class and carries nothing the caller sent. Stated here once, so every
+/// operation that fails to resolve a code review answers the same sentence.
+pub const CODE_REVIEW_NOT_FOUND: &str = "The specified code review does not exist.";
+
 /// One stored code review: "a new code review configuration in an agent space" (source:
 /// the `CreateCodeReview` operation doc), carrying the members the caller supplied plus
 /// the identity and the timestamps the service mints.

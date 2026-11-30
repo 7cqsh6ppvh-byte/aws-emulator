@@ -26,7 +26,11 @@ pub enum DiffSource {
     s3Uri(String),
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#StartCodeReviewJobOutput")]
+/// `StartCodeReviewJobOutput`, with its schema and serializer written out instead of
+/// derived, for the reason
+/// [`StartPentestJobOutput`](super::StartPentestJobOutput) carries:
+/// `createdAt`/`updatedAt` are `@timestampFormat("date-time")` members the derive would
+/// render as epoch numbers. The machinery lives in `super::wire_shape`.
 #[derive(Debug, Clone, Default)]
 pub struct StartCodeReviewJobOutput {
     pub title: Option<String>,
@@ -37,4 +41,22 @@ pub struct StartCodeReviewJobOutput {
     pub code_review_job_id: String,
     pub agent_space_id: Option<String>,
 }
+
+sa_schema_and_codec!(
+    StartCodeReviewJobOutput,
+    START_CODE_REVIEW_JOB_OUTPUT_SCHEMA,
+    "com.amazonaws.securityagent#StartCodeReviewJobOutput",
+    "com.amazonaws.securityagent",
+    "StartCodeReviewJobOutput",
+    modelled: [
+        (M_TITLE, title, "title", 0, opt, string),
+        (M_STATUS, status, "status", 1, opt, string),
+        (M_CREATED_AT, created_at, "createdAt", 2, opt, date_time),
+        (M_UPDATED_AT, updated_at, "updatedAt", 3, opt, date_time),
+        (M_CODE_REVIEW_ID, code_review_id, "codeReviewId", 4, req, string),
+        (M_CODE_REVIEW_JOB_ID, code_review_job_id, "codeReviewJobId", 5, req, string),
+        (M_AGENT_SPACE_ID, agent_space_id, "agentSpaceId", 6, opt, string),
+    ],
+    recorded: [],
+);
 
