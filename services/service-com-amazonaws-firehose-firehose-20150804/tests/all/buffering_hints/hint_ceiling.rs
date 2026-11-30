@@ -20,11 +20,11 @@
 //!
 //! The parent suite [`crate::buffering_hints`] pins the same rule on the windows a row asks
 //! for, from the published minimum up. What this child adds is the TOP of the published range
-//! and the SPELLINGS of a minutes-long window: every one of them is still held once a window of
-//! tens of seconds has been waited out in full, so a long window is neither quietly collapsed
-//! into the put that opened the buffer nor quietly shortened to something a reader happens to
-//! be waiting for. What the destination's own listing then reports about the object is the
-//! sibling suite [`super::delivered_listing_entry`].
+//! and the SPELLINGS of a window past that ceiling: every one of them is still held once a
+//! window of tens of seconds has been waited out in full, so a long window is neither quietly
+//! collapsed into the put that opened the buffer nor quietly shortened to something a reader
+//! happens to be waiting for. What the destination's own listing then reports about the object is
+//! the sibling suite [`super::delivered_listing_entry`].
 //!
 //! No case here reads the wall clock or waits out the ceiling: every destination is read right
 //! after its own put, where a row whose window is still running must hold nothing, and is then
@@ -69,8 +69,9 @@ enum Due {
     /// Once the interval the row asked for has elapsed — tens of seconds, which the case waits
     /// out in full.
     AfterItsInterval,
-    /// Not while the case runs: the window the row asked for is minutes long and its records
-    /// are far below its size, so it is still buffering when the case ends.
+    /// Not while the case runs: the window the row asked for is past the ceiling an interval
+    /// longer than it is shortened to (`state::delivery::MAX_BUFFER_WINDOW`) and its records are
+    /// far below its size, so it is still buffering when the case ends.
     StillBuffering,
 }
 
@@ -268,7 +269,7 @@ async fn an_interval_of_minutes_is_not_collapsed_into_the_put_that_opened_the_bu
         let keys = emulator.keys_under(BUCKET, &leg.prefix).await;
         assert!(
             keys.is_empty(),
-            "case {:?}: a minutes-long window is still running once a window of tens of \
+            "case {:?}: a window past the ceiling is still running once a window of tens of \
              seconds has elapsed, got {keys:?}",
             leg.case
         );

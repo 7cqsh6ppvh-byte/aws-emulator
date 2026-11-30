@@ -49,8 +49,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// after its own put, and short enough that the case is not waiting on [`DELIVERY_DEADLINE`].
 const FEW_SECONDS: i64 = 4;
 
-/// A minutes-long interval, in seconds, inside the same published range: far longer than the
-/// case runs.
+/// A minutes-long interval, in seconds, inside the same published range: past the window
+/// ceiling an interval longer than it is shortened to (`state::delivery::MAX_BUFFER_WINDOW`),
+/// which is itself far longer than the case runs.
 const MINUTES: i64 = 120;
 
 /// `BufferingHints$IntervalInSeconds` where the member is left out: "The default value is 300."
@@ -65,8 +66,8 @@ enum Fires {
     /// The configured `SizeInMBs`, which the records put cross — so the row is written inside
     /// the interval it configured.
     ItsSize,
-    /// Neither, while the case runs: the interval is minutes away and the records are far below
-    /// the size.
+    /// Neither, while the case runs: the window the row is held for is tens of seconds away and
+    /// the records are far below the size.
     Neither,
 }
 

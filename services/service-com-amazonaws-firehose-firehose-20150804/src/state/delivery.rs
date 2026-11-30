@@ -247,12 +247,15 @@ const DEFAULT_BUFFER_INTERVAL: Duration = Duration::from_secs(300);
 /// the hint names. So an interval this long or shorter is the wait its records get, to the
 /// second ([`delivery_window`]), and a longer one is shortened to this.
 ///
-/// A CHOSEN span, like [`FULL_BUFFER_DELIVERY_SPAN`] at the other end: every interval the
-/// member's published range admits up to two minutes is still waited out exactly as
-/// configured, a longer one is still a wait of minutes rather than a delivery collapsed
-/// into the put that opened the buffer, and no buffer is withheld past the window a
-/// producer that reads its destination back waits for it.
-pub const MAX_BUFFER_WINDOW: Duration = Duration::from_secs(120);
+/// A CHOSEN span, like [`FULL_BUFFER_DELIVERY_SPAN`] at the other end, and the thing it is
+/// chosen against is the CONSUMER: a producer that puts a record — or wires a vended-log
+/// pipeline through a destination stream — and then reads that stream's own destination back
+/// for it waits tens of seconds, not minutes, so a buffer withheld longer than this is one
+/// no reader of the destination ever observes. Every interval the member's published range
+/// admits up to half a minute is still waited out exactly as configured, and a longer one is
+/// still a wait of tens of seconds rather than a delivery collapsed into the put that opened
+/// the buffer.
+pub const MAX_BUFFER_WINDOW: Duration = Duration::from_secs(30);
 
 /// How long after a stream's buffer opens — the instant the oldest record it holds landed
 /// — the delivery comes due once the buffer holds at least `BufferingHints$SizeInMBs` of
@@ -4329,8 +4332,9 @@ mod tests {
                 FULL_BUFFER_DELIVERY_SPAN,
             ),
             ("one second", Some(1), 1, Duration::from_secs(1)),
-            ("a minute", Some(60), 1, Duration::from_secs(60)),
-            ("the ceiling itself, asked for", Some(120), 1, MAX_BUFFER_WINDOW),
+            ("ten seconds, inside the ceiling", Some(10), 1, Duration::from_secs(10)),
+            ("the ceiling itself, asked for", Some(30), 1, MAX_BUFFER_WINDOW),
+            ("a minute, past the ceiling", Some(60), 1, MAX_BUFFER_WINDOW),
             (
                 "the documented default interval stated explicitly, at the ceiling",
                 Some(300),

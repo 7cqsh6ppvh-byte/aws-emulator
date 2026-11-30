@@ -242,10 +242,11 @@ impl Started {
         )
     }
 
-    /// The one exchange both calls above are: the request is built for `path`, carries the
-    /// `Host` header of `addressed` and the digest of its body, is signed for `signing_name`
-    /// with the published key pair, and is sent over the connection the authority of
-    /// `addressed` names — so neither caller can drift from the other on how a call is made.
+    /// The one exchange both calls above are, answered as TEXT: the request is built for
+    /// `path`, carries the `Host` header of `addressed` and the digest of its body, is signed
+    /// for `signing_name` with the published key pair, and is sent over the connection the
+    /// authority of `addressed` names ([`Self::sent_bytes`]) — so neither caller can drift from
+    /// the other on how a call is made.
     ///
     /// `addressed` is the triple (the authority the connection is made to, the `Host` the
     /// request carries, the Region the call is signed for): a client addressing an AWS endpoint
@@ -260,6 +261,45 @@ impl Started {
         headers: &[(&str, &str)],
         body: Vec<u8>,
     ) -> Result<(u16, String), String> {
+        let (status, answered) =
+            self.sent_bytes(addressed, signing_name, method, path, headers, body)?;
+        Ok((status, String::from_utf8_lossy(&answered).to_string()))
+    }
+
+    /// The same signed call answered with the BYTES it was answered with, for a body that is
+    /// not text: a delivered log file is a gzip stream, and reading one as text loses it.
+    pub(crate) fn call_bytes_in_region(
+        &self,
+        region: &str,
+        signing_name: &str,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> (u16, Vec<u8>) {
+        let dialled = format!("127.0.0.1:{}", self.port);
+        let host = format!("{signing_name}.{region}.amazonaws.com");
+        self.sent_bytes(
+            (&dialled, &host, region),
+            signing_name,
+            method,
+            path,
+            headers,
+            body,
+        )
+        .unwrap_or_else(|error| panic!("the emulator answers: {error}"))
+    }
+
+    /// The exchange every call above is, answered with the response's own bytes.
+    fn sent_bytes(
+        &self,
+        addressed: (&str, &str, &str),
+        signing_name: &str,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>), String> {
         let (authority, host, region) = addressed;
         let uri = format!("https://{authority}{path}");
         let mut request = http::Request::builder().method(method).uri(&uri);
@@ -279,7 +319,7 @@ impl Started {
             .execute(sendable)
             .map_err(|error| format!("nothing answered at {uri}: {error}"))?;
         let status = response.status().as_u16();
-        Ok((status, response.text().unwrap_or_default()))
+        Ok((status, response.bytes().map_or_else(|_| Vec::new(), Vec::from)))
     }
 
     /// One UNSIGNED request, carrying `Host` and nothing of SigV4 — the position a browser
