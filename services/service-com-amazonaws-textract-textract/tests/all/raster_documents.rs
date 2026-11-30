@@ -700,10 +700,11 @@ async fn bytes_in_no_format_this_service_reads_are_refused_as_unsupported() {
             "UnsupportedDocumentException",
         ),
         (
-            // Textract itself accepts PDF; this emulator renders no PDF page and parses
-            // no PDF content stream, so it reads nothing out of one. The status and the
+            // Bytes that only OPEN like a PDF: Textract accepts the format and this
+            // service reads a readable PDF's own text (`crate::pdf_documents`), so what is
+            // refused here is a document no page can be parsed out of. The status and the
             // code are the requirement here too, not the sentence.
-            "a PDF, which this emulator does not decode",
+            "a PDF no page can be parsed out of",
             b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n%%EOF\n".to_vec(),
             "UnsupportedDocumentException",
         ),

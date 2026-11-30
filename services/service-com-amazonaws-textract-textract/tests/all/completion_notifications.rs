@@ -20,11 +20,12 @@
 //!
 //! The table spans what the rule generalises over: which asynchronous operation started the
 //! job (both implemented starts, each with its own `API` value), whether the request chose a
-//! `JobTag`, the shape of the document's key and the raster format it is stored in, and the
-//! terminal status the job reaches — a document that is read (`SUCCEEDED`) and an object in
-//! no document format, which is taken on and then fails (`FAILED`). Every page is rendered
-//! in the test from known text, so the status is asserted against a job this suite really
-//! caused rather than against a recorded answer.
+//! `JobTag`, the shape of the document's key and the format it is stored in (each raster the
+//! service reads, and a PDF of one page and of several), and the terminal status the job
+//! reaches — a document that is read (`SUCCEEDED`) and an object in no document format,
+//! which is taken on and then fails (`FAILED`). Every page is rendered or written in the
+//! test from known text, so the status is asserted against a job this suite really caused
+//! rather than against a recorded answer.
 //!
 //! Every wait here is on the CONDITION the test is about — a status on the queue, or the
 //! absence of one over a window the positive half shows a delivery arrives inside a fraction
@@ -289,6 +290,10 @@ enum Staged {
     /// Bytes in no document format at all: a document this service takes on and then cannot
     /// read, whose job fails.
     Bytes(&'static [u8]),
+    /// A PDF document of these pages, each page written from its own lines: a document whose
+    /// characters the document itself states, which the asynchronous path reads whatever its
+    /// page count, so its job succeeds.
+    Pdf(&'static [&'static [&'static str]]),
 }
 
 /// One row: which start, with which members, over which staged document, and the terminal
@@ -328,6 +333,9 @@ async fn given_document(router: &MultiServiceRouter, row: &Row) -> Value {
             given_object(router, row.key, &encode(&page, *format)).await;
         }
         Staged::Bytes(bytes) => given_object(router, row.key, bytes).await,
+        Staged::Pdf(pages) => {
+            given_object(router, row.key, &crate::pdf_documents::pdf_document(pages)).await;
+        }
     }
     json!({ "S3Object": { "Bucket": BUCKET, "Name": row.key } })
 }
@@ -401,6 +409,29 @@ async fn an_asynchronous_job_publishes_its_completion_status_to_its_notification
             job_tag: Some("quarter.close-2026"),
             key: "scans/2026/march/invoice.tiff",
             staged: Staged::Raster(&["INVOICE 7781", "Due Date: 2026-11-01"], ImageFormat::Tiff),
+            status: "SUCCEEDED",
+        },
+        Row {
+            case: "text detection of a one-page PDF, with a job tag",
+            start: "StartDocumentTextDetection",
+            read: "GetDocumentTextDetection",
+            extra: json!({}),
+            job_tag: Some("topic-arn"),
+            key: "in/receipt.pdf",
+            staged: Staged::Pdf(&[&["RECEIPT 3307", "Total due 1250.00"]]),
+            status: "SUCCEEDED",
+        },
+        Row {
+            case: "analysis of a PDF of two pages, with no job tag",
+            start: "StartDocumentAnalysis",
+            read: "GetDocumentAnalysis",
+            extra: json!({ "FeatureTypes": ["FORMS"] }),
+            job_tag: None,
+            key: "in/statement.pdf",
+            staged: Staged::Pdf(&[
+                &["Opening balance 40 USD"],
+                &["Closing balance 95 USD"],
+            ]),
             status: "SUCCEEDED",
         },
         Row {

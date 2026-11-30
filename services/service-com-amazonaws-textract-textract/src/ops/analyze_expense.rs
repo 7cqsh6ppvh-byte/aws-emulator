@@ -242,6 +242,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into())
                 }
             };
+        // A synchronous operation reads ONE page of a document; a document of more pages is
+        // the asynchronous path's work, and is refused here with the same error a document
+        // this service does not process gets.
+        crate::state::synchronously_readable(&content).map_err(|reason| unreadable_error(&reason))?;
 
         Ok(AnalyzeExpenseOutput {
             document_metadata: Some(content.metadata()),

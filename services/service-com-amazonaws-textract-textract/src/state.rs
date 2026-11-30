@@ -32,13 +32,20 @@
 //!   characters it measured and the confidence it measured them with, and reports nothing
 //!   for ink it could not match to a glyph. A page with no ink is a page with no words,
 //!   answered as such rather than refused;
+//! * bytes that are a PDF document an Amazon S3 object holds — a format Amazon Textract
+//!   names for a document, and one `Document$Bytes` does not carry — the pages are parsed
+//!   and each one's text is read out of the text objects the document STATES it with
+//!   ([`pdf`]), so nothing is recognised off pixels: a PDF is not a picture of a page, it
+//!   carries its own characters. A page that shows no text is a page with no words, counted
+//!   as a page of the document all the same;
 //! * bytes no document can be read out of — in no document format at all, in an accepted
 //!   format but truncated or otherwise undecodable, or in a document format the channel
 //!   does not accept — refused as [`Unreadable::UnsupportedFormat`], which the handlers
 //!   answer with the modelled `UnsupportedDocumentException` and the one sentence Amazon
 //!   Textract states that refusal with ([`UNSUPPORTED_DOCUMENT_FORMAT_MESSAGE`]). A PDF
-//!   is answered there too: Textract accepts PDF, but this emulator has no page
-//!   rasteriser and parses no PDF content stream, so it reads nothing out of one;
+//!   nothing can be read out of is answered there too — bytes that only open like one, a
+//!   document whose cross-reference table or page tree no parser can walk, or one whose
+//!   content is locked away;
 //! * an S3 object whose bytes Amazon S3 does not serve — refused as
 //!   [`Unreadable::S3Unreadable`], which the handlers answer with the modelled
 //!   `InvalidS3ObjectException`. Where Amazon S3 ESTABLISHED that it holds no such
@@ -63,6 +70,11 @@
 //!   measurement to give them, so its words are laid out on the character grid their own
 //!   columns and lengths place them on ([`bounding_box`]) and report the page's own
 //!   confidence — a per-word spread there would be a measurement nothing made;
+//! * a page whose characters the document STATES rather than draws — a PDF, whose text is
+//!   parsed out of its own content streams ([`pdf`]) — had nothing measured off it at all,
+//!   so its lines and words are laid out on that same character grid and report
+//!   [`pdf::STATED_TEXT_CONFIDENCE`]: those characters are the document's own, read exactly
+//!   as written, rather than ink matched to a glyph;
 //! * every block above a word spans exactly the words it was read from (a `LINE`, a
 //!   `KEY_VALUE_SET`, a `CELL`, an `ExpenseDetection`), while a `PAGE` spans the content
 //!   that was DETECTED on the page: `BoundingBox` is "the bounding box around the detected
@@ -103,6 +115,8 @@ pub mod intelligence;
 /// What a document insights job EXTRACTS, and where it writes it.
 pub mod insights;
 pub mod ocr;
+/// The text a PDF document states, read out of its own pages.
+pub mod pdf;
 pub mod s3_source;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -162,6 +176,14 @@ pub const MAX_S3_DOCUMENT_BYTES: usize = 10 * 1024 * 1024;
 ///
 /// AWS's Textract hard limits cap a PDF or TIFF document at 3,000 pages.
 pub const MAX_DOCUMENT_PAGES: usize = 3000;
+
+/// The most pages a document a SYNCHRONOUS operation reads may hold.
+///
+/// AWS's Textract hard limits cap a document submitted to a synchronous operation at a
+/// single page, and the asynchronous operations are the path for a document of many
+/// ([`MAX_DOCUMENT_PAGES`]). A synchronous call over a document of more pages is refused
+/// with `UnsupportedDocumentException` (see [`synchronously_readable`]).
+pub const MAX_SYNCHRONOUS_PAGES: usize = 1;
 
 /// An emulator-side ceiling on how many `Block` values one document may expand into.
 ///
@@ -1792,14 +1814,25 @@ pub fn read_content(
             }],
         });
     }
+    // A PDF is a document whose characters are STATED rather than drawn, and it is a
+    // document an Amazon S3 OBJECT may hold: the formats the operations name are the formats
+    // of a document at large, while `Document$Bytes` carries "a blob of base64-encoded
+    // document bytes … in PNG or JPEG format" — the same split the raster sniff above holds
+    // a TIFF to. So an object's pages are parsed and each page's text is read out of the
+    // text objects the document carries, with no recogniser in the path and nothing measured
+    // off a page, because no page was drawn.
+    if channel == DocumentChannel::S3Object && pdf::is_pdf(bytes) {
+        return Ok(DocumentContent {
+            pages: bounded(pdf::read_pages(bytes)?)?,
+            confidence: pdf::STATED_TEXT_CONFIDENCE,
+            measured: Vec::new(),
+        });
+    }
     // Every other byte string is a document this service reads no page out of, and they
     // all get the ONE refusal the service states for that: bytes in no document format at
-    // all, bytes in a document format this channel does not take, and a PDF — which
-    // Textract itself accepts, while this emulator reads nothing out of one, because
-    // rendering a PDF page needs a page rasteriser it does not have and the text a PDF
-    // carries sits in content streams nothing here parses. WHICH it was is logged rather
-    // than answered: the refusal names neither the format the document was sent in nor
-    // the part of it that could not be read.
+    // all, and bytes in a document format this channel does not take. WHICH it was is
+    // logged rather than answered: the refusal names neither the format the document was
+    // sent in nor the part of it that could not be read.
     ::tracing::debug!(
         declared = declared_format(bytes),
         channel = ?channel,
@@ -1809,8 +1842,9 @@ pub fn read_content(
 }
 
 /// The name of the format these bytes declare, for the log of a refused document: the
-/// raster container `image`'s own sniffing recognises, a PDF by its file header, or
-/// `"unrecognised"` for bytes that declare no format this emulator knows at all.
+/// raster container `image`'s own sniffing recognises, a PDF by its file header (one no
+/// page could be parsed out of, since a readable one is read), or `"unrecognised"` for
+/// bytes that declare no format this emulator knows at all.
 ///
 /// Reported to the emulator's operator only. It is never part of an answer: a caller is
 /// told the one sentence Amazon Textract states for a document it cannot read, which
@@ -1819,14 +1853,11 @@ fn declared_format(bytes: &[u8]) -> &'static str {
     if let Some(raster) = ocr::declared_raster_format(bytes) {
         return raster;
     }
-    if bytes.starts_with(PDF_MAGIC) {
+    if pdf::is_pdf(bytes) {
         return "PDF";
     }
     "unrecognised"
 }
-
-/// The bytes every PDF document starts with ("%PDF-", per the PDF file header).
-const PDF_MAGIC: &[u8] = b"%PDF-";
 
 /// HOW a document was submitted, which decides the formats it may be in.
 ///
@@ -1870,6 +1901,26 @@ fn bounded(pages: Vec<String>) -> Result<Vec<String>, Unreadable> {
         )));
     }
     Ok(pages)
+}
+
+/// `Err` when a SYNCHRONOUS read path cannot take `content` on, for the pages it holds.
+///
+/// Amazon Textract splits its page ceiling by path: an asynchronous job reads a document of
+/// many pages ([`MAX_DOCUMENT_PAGES`]), while a synchronous operation processes ONE page of
+/// a document — a multi-page document submitted to one is refused with
+/// `UnsupportedDocumentException`, the same refusal the service states for any document it
+/// does not process, so nothing of the request reaches the error surface. Only a document
+/// whose pages come as pages — a parsed PDF ([`pdf`]) — can be over that ceiling at all: a
+/// raster is one page of pixels.
+pub fn synchronously_readable(content: &DocumentContent) -> Result<(), Unreadable> {
+    if content.pages.len() > MAX_SYNCHRONOUS_PAGES {
+        ::tracing::debug!(
+            pages = content.pages.len(),
+            "the document holds more pages than a synchronous operation reads"
+        );
+        return Err(Unreadable::UnsupportedFormat);
+    }
+    Ok(())
 }
 
 /// An upper bound on the number of `Block` values these pages expand into, over EVERY

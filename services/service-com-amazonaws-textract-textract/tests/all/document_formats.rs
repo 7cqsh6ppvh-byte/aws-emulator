@@ -15,11 +15,12 @@
 //! sentence the service states for that class, by every path that reads a document.
 //!
 //! The table spans what the rule generalises over: the FORMAT the bytes declare (the two
-//! accepted inline, the one accepted only from an object, two the service names but this
-//! emulator reads nothing out of, two formats it does not process at all, characters, and
-//! bytes that declare no format), the CHANNEL the document arrived on, and the operation
-//! that read it. A PDF is among the refused rows deliberately: Textract accepts the
-//! format, and this emulator renders no PDF page, so it reads nothing out of one.
+//! accepted inline, the one accepted only from an object, two formats it does not process
+//! at all, characters, and bytes that declare no format), the CHANNEL the document arrived
+//! on, and the operation that read it. The PDF row carries bytes that only OPEN like a PDF:
+//! Textract accepts the format and this service reads a readable PDF's own text
+//! (`crate::pdf_documents`), so what is refused here is a document no page can be parsed out
+//! of, like any other document nothing can be read out of.
 
 use image::ImageFormat;
 use serde_json::{json, Value};
@@ -34,8 +35,12 @@ use crate::s3_sourced_documents::{
 /// with no part of it taken from the request.
 const UNSUPPORTED_DOCUMENT_FORMAT_MESSAGE: &str = "Request has unsupported document format";
 
-/// Comfortably past `state::JOB_COMPLETION_DELAY`, so a job's terminal transition is due.
-const PAST_JOB_COMPLETION: std::time::Duration = std::time::Duration::from_millis(900);
+/// How long a job is polled for before giving up. GENEROUS: what is asserted is the status
+/// the job settles in, not how quickly it gets there.
+const TERMINAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long one poll waits before asking again.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// One row of the format table: the bytes, and which channel carries them.
 struct FormatCase {
@@ -85,9 +90,10 @@ fn format_cases() -> Vec<FormatCase> {
             object_read: true,
         },
         FormatCase {
-            // Textract accepts PDF; this emulator renders no PDF page and parses no PDF
-            // content stream, so it reads nothing out of one on either channel.
-            name: "a PDF",
+            // Bytes that only OPEN like a PDF: no cross-reference table, no page tree, so
+            // no page can be parsed out of them. A readable PDF is read (see
+            // `crate::pdf_documents`).
+            name: "a PDF no page can be parsed out of",
             bytes: b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n%%EOF\n".to_vec(),
             inline_read: false,
             object_read: false,
@@ -231,7 +237,7 @@ async fn a_job_over_an_object_the_service_cannot_read_ends_failed() {
             "FAILED",
         ),
         (
-            "a PDF this emulator reads no page out of",
+            "a PDF no page can be parsed out of",
             b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n%%EOF\n".to_vec(),
             "FAILED",
         ),
@@ -257,17 +263,29 @@ async fn a_job_over_an_object_the_service_cannot_read_ends_failed() {
             "case {name:?}: an accepted start must answer with a JobId, got {started}"
         );
 
-        std::thread::sleep(PAST_JOB_COMPLETION);
-        let (status, settled) = call(
-            &router,
-            "GetDocumentTextDetection",
-            &json!({ "JobId": job_id }),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {name:?}: the settled read must succeed, got {status} with {settled}"
-        );
+        // Wait for the CONDITION — a job that has left `IN_PROGRESS` — rather than for a
+        // duration, looking again until it holds or the generous deadline passes.
+        let deadline = std::time::Instant::now() + TERMINAL_DEADLINE;
+        let settled = loop {
+            let (status, settled) = call(
+                &router,
+                "GetDocumentTextDetection",
+                &json!({ "JobId": job_id }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {name:?}: the settled read must succeed, got {status} with {settled}"
+            );
+            if settled["JobStatus"].as_str() != Some("IN_PROGRESS") {
+                break settled;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "case {name:?}: the job never left IN_PROGRESS"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        };
         assert_eq!(
             settled["JobStatus"].as_str(),
             Some(*expected),

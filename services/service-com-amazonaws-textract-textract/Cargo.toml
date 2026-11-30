@@ -32,6 +32,9 @@ image = { version = "0.25", default-features = false, features = [
     "jpeg",
     "tiff",
 ] }
+# Parses the PDF documents Textract accepts — the cross-reference table, the page tree, the
+# fonts and each page's content stream — so a page's text is the text the document states.
+pdf-extract = "0.12"
 # Public-domain 8x8 ASCII glyph bitmaps, used as the recogniser's match templates.
 font8x8 = "0.3"
 # Pre-rasterised Noto Sans Mono ASCII glyphs, the recogniser's second family of match
@@ -94,6 +97,9 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs` for the single integration-test target.
 automod = { workspace = true }
+# Writes the PDF documents the PDF suites submit, so what a read path parses is a document a
+# PDF parser opens rather than bytes shaped like one.
+pdf-writer = "0.13"
 # The Amazon S3 service, mounted beside textract on one engine so a document staged with
 # `PutObject` is the one the S3-sourced read paths resolve.
 service-com-amazonaws-s3-amazons3 = { workspace = true }

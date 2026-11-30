@@ -360,9 +360,10 @@ async fn analyze_expense_reports_one_expense_document_per_page() {
 
     // (case, text, expected (ExpenseIndex, summary field count, line item group count)).
     // A page with no table still carries the first line item group, with no line items.
-    // Every row is ONE page: a raster is one page, and the multi-page document formats
-    // (PDF, a TIFF of several frames) are not ones this emulator decodes, so the rows
-    // differ along what the page CARRIES rather than along how many pages there are.
+    // Every row is ONE page: a raster is one page, and a synchronous expense analysis reads
+    // a single page of a document (a multi-page PDF is refused, see
+    // `crate::pdf_documents`), so the rows differ along what the page CARRIES rather than
+    // along how many pages there are.
     let cases: Vec<PageCase> = vec![
         ("a labelled line", "Total: 1.00", vec![(1, 1, 1)]),
         (

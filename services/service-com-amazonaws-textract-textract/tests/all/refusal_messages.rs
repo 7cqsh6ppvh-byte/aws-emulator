@@ -125,9 +125,10 @@ async fn a_document_no_page_can_be_read_out_of_is_refused_as_an_unsupported_form
             bytes_document(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"),
         ),
         (
-            // Textract accepts PDF; this emulator renders no PDF page, so it reads
-            // nothing out of one.
-            "a PDF, which this emulator does not decode",
+            // Bytes that only OPEN like a PDF: Textract accepts the format and this
+            // service reads a readable PDF's own text (`crate::pdf_documents`), so what
+            // is refused here is a document no page can be parsed out of.
+            "a PDF no page can be parsed out of",
             bytes_document(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"),
         ),
         (
