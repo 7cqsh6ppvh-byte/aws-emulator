@@ -4555,9 +4555,36 @@ pub fn kms_key_identifier(region: &str, identifier: &str) -> String {
     ::engine::emulator_arn(KMS_ARN_NAMESPACE, region, &resource)
 }
 
-/// A server clock reading as the wire `DateTime` a timestamp member carries.
+/// Nanoseconds in one millisecond, which is the finest remainder a timestamp this
+/// service reports is stated to ([`to_wire_timestamp`]).
+const NANOS_PER_MILLISECOND: u32 = 1_000_000;
+
+/// A server clock reading as the wire `DateTime` a timestamp member carries: the
+/// MILLISECOND the reading falls in.
+///
+/// Every timestamp member of this model targets the `Timestamp` shape and this
+/// service speaks `awsJson1_1`, whose encoding for one is an epoch-seconds NUMBER
+/// with a fractional part; the finest remainder that number states is a
+/// millisecond, so the sub-millisecond digits of a clock reading are DROPPED
+/// before it becomes a reported instant. A response carrying a finer remainder is
+/// one no client can hold on to — an epoch-seconds JSON number re-read, hashed or
+/// diffed by a consumer comes back at millisecond resolution — so the digits are
+/// cut here, at the single path every reported instant of this service is built
+/// through, rather than at each member.
+///
+/// TRUNCATED, not rounded to the nearest millisecond: an instant is when something
+/// happened, and rounding up would state one that had not arrived when the call was
+/// served. Cutting the INSTANT, rather than trimming the text, is also what keeps
+/// one form for every reading: a remainder that happens to be whole renders exactly
+/// as one that was cut to the same millisecond.
 pub fn to_wire_timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from(at)
+    let reading = ::aws_smithy_types::DateTime::from(at);
+    ::aws_smithy_types::DateTime::from_millis(
+        reading
+            .secs()
+            .saturating_mul(1_000)
+            .saturating_add(i64::from(reading.subsec_nanos() / NANOS_PER_MILLISECOND)),
+    )
 }
 
 /// `at` as the RFC 3339 instant the `time` field of an event envelope carries.
