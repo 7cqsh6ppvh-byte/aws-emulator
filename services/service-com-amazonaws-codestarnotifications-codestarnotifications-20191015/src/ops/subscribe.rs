@@ -184,8 +184,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
+        // Read with the request's own region, for the same reason the rule lookup below
+        // is: a token first used at another regional endpoint bought a subscription on a
+        // rule this endpoint does not hold, so it has no record here.
         if let Some(token) = input.client_request_token.as_deref() {
-            if let Some(previous) = store.idempotent_request(Self::NAME, token) {
+            if let Some(previous) = store.idempotent_request(&region, Self::NAME, token) {
                 if previous.fingerprint != fingerprint {
                     return Err(SubscribeErrorModeled::ValidationException(
                         ValidationException {
@@ -245,6 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.register_target(&arn, &target);
         if let Some(token) = input.client_request_token.as_deref() {
             store.remember_idempotent_request(
+                &region,
                 Self::NAME,
                 token,
                 st::IdempotentRequest {

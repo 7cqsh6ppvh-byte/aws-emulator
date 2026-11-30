@@ -21,10 +21,11 @@ pub struct ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
     /// the request was signed for. The index behind `ResourceAlreadyExistsException`;
     /// build its key with [`rule_name_key`].
     pub rule_names: HashMap<String, String>,
-    /// `(operation, ClientRequestToken)` -> the request it first served, so a replay of
-    /// the same token on the same operation with the same parameters answers with the
-    /// original resource. Reach it through [`Self::idempotent_request`] /
-    /// [`Self::remember_idempotent_request`], which build the key.
+    /// `(region, operation, ClientRequestToken)` -> the request it first served, so a
+    /// replay of the same token on the same operation in the same region with the same
+    /// parameters answers with the original resource. Reach it through
+    /// [`Self::idempotent_request`] / [`Self::remember_idempotent_request`], which build
+    /// the key.
     pub idempotency: HashMap<String, IdempotentRequest>,
     /// The order tokens entered `idempotency`, so the ledger can be held to
     /// [`MAX_IDEMPOTENCY_TOKENS`] by forgetting the oldest.
@@ -335,23 +336,31 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
         Some(removed)
     }
 
-    /// What this `(operation, token)` pair already served, if the ledger still holds it.
-    pub fn idempotent_request(&self, operation: &str, token: &str) -> Option<&IdempotentRequest> {
-        self.idempotency.get(&idempotency_key(operation, token))
+    /// What this `(region, operation, token)` triple already served, if the ledger still
+    /// holds it.
+    pub fn idempotent_request(
+        &self,
+        region: &str,
+        operation: &str,
+        token: &str,
+    ) -> Option<&IdempotentRequest> {
+        self.idempotency
+            .get(&idempotency_key(region, operation, token))
     }
 
-    /// Record what this `(operation, token)` pair served, forgetting the oldest entries
-    /// once the ledger is at [`MAX_IDEMPOTENCY_TOKENS`].
+    /// Record what this `(region, operation, token)` triple served, forgetting the oldest
+    /// entries once the ledger is at [`MAX_IDEMPOTENCY_TOKENS`].
     ///
     /// A forgotten token simply has no memory left: a replayed create then meets the
     /// name-uniqueness check, and a replayed subscribe upserts the same target again.
     pub fn remember_idempotent_request(
         &mut self,
+        region: &str,
         operation: &str,
         token: &str,
         record: IdempotentRequest,
     ) {
-        let key = idempotency_key(operation, token);
+        let key = idempotency_key(region, operation, token);
         if self.idempotency.insert(key.clone(), record).is_none() {
             self.idempotency_order.push_back(key);
         }
@@ -833,11 +842,22 @@ pub fn now_timestamp() -> ::aws_smithy_types::DateTime {
     ::aws_smithy_types::DateTime::from(SystemTime::now())
 }
 
-/// The ledger key for an idempotency token: the OPERATION as well as the token, so one
-/// token used on two operations cannot hand either of them the other's resource.
-fn idempotency_key(operation: &str, token: &str) -> String {
-    // `\u{1f}` (unit separator) cannot appear in `ClientRequestToken`'s `^[\w:/-]+$`.
-    format!("{operation}\u{1f}{token}")
+/// The ledger key for an idempotency token: the REGION the request was signed for and
+/// the OPERATION as well as the token, so one token used on two operations cannot hand
+/// either of them the other's resource, and a token first used at one regional endpoint
+/// has no memory at another.
+///
+/// The region belongs in the key for the reason every other index of this store carries
+/// one (see [`rule_name_key`] and
+/// [`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::rule_in_region`]):
+/// a notification rule is held by the region whose endpoint minted it, so a ledger
+/// shared across regions would answer a replay with a resource the endpoint that served
+/// the replay does not hold, and would refuse a token this region has never seen.
+fn idempotency_key(region: &str, operation: &str, token: &str) -> String {
+    // `\u{1f}` (unit separator) cannot appear in `ClientRequestToken`'s `^[\w:/-]+$`, in
+    // an operation name, or in a credential scope's region, so two different triples
+    // cannot collide on one key.
+    format!("{region}\u{1f}{operation}\u{1f}{token}")
 }
 
 /// Refuse a value a modelled enum does not list, returning the reason each handler then
@@ -1136,6 +1156,7 @@ mod tests {
         let total = MAX_IDEMPOTENCY_TOKENS + 25;
         for index in 0..total {
             state.remember_idempotent_request(
+                "us-east-1",
                 "CreateNotificationRule",
                 &format!("token-{index}"),
                 IdempotentRequest {
@@ -1152,13 +1173,17 @@ mod tests {
         );
         assert!(
             state
-                .idempotent_request("CreateNotificationRule", &format!("token-{}", total - 1))
+                .idempotent_request(
+                    "us-east-1",
+                    "CreateNotificationRule",
+                    &format!("token-{}", total - 1),
+                )
                 .is_some(),
             "case {total} tokens: the newest token must still be remembered"
         );
         assert!(
             state
-                .idempotent_request("CreateNotificationRule", "token-0")
+                .idempotent_request("us-east-1", "CreateNotificationRule", "token-0")
                 .is_none(),
             "case {total} tokens: the oldest token must have been forgotten"
         );
@@ -1169,6 +1194,7 @@ mod tests {
         let mut state = ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::default();
         for operation in ["CreateNotificationRule", "Subscribe"] {
             state.remember_idempotent_request(
+                "us-east-1",
                 operation,
                 "shared-token",
                 IdempotentRequest {
@@ -1180,7 +1206,7 @@ mod tests {
         }
         for operation in ["CreateNotificationRule", "Subscribe"] {
             let record = state
-                .idempotent_request(operation, "shared-token")
+                .idempotent_request("us-east-1", operation, "shared-token")
                 .expect("each operation keeps its own record");
             assert_eq!(
                 record.arn,
@@ -1283,6 +1309,7 @@ mod tests {
             let mut state =
                 ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::default();
             state.remember_idempotent_request(
+                "us-east-1",
                 "Subscribe",
                 "dropped-token",
                 IdempotentRequest {
@@ -1292,6 +1319,7 @@ mod tests {
                 },
             );
             state.remember_idempotent_request(
+                "us-east-1",
                 "Subscribe",
                 "other-token",
                 IdempotentRequest {
@@ -1305,7 +1333,7 @@ mod tests {
 
             assert!(
                 state
-                    .idempotent_request("Subscribe", "dropped-token")
+                    .idempotent_request("us-east-1", "Subscribe", "dropped-token")
                     .is_none(),
                 "case {case:?}: the token that subscribed the dropped address must be \
                  forgotten, got {:?}",
@@ -1313,7 +1341,7 @@ mod tests {
             );
             assert!(
                 state
-                    .idempotent_request("Subscribe", "other-token")
+                    .idempotent_request("us-east-1", "Subscribe", "other-token")
                     .is_some(),
                 "case {case:?}: an unrelated record must keep its memory, got {:?}",
                 state.idempotency

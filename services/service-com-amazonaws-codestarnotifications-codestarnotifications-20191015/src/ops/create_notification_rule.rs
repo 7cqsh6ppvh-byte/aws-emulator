@@ -266,8 +266,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
+        // The ledger is read with the request's own region, because the rule a token
+        // bought is held by the region that minted it: a token first used at another
+        // regional endpoint has no record here, so this request creates its own rule
+        // instead of reporting one this endpoint could not then read back.
         if let Some(token) = input.client_request_token.as_deref() {
-            if let Some(previous) = store.idempotent_request(Self::NAME, token) {
+            if let Some(previous) = store.idempotent_request(&region, Self::NAME, token) {
                 if previous.fingerprint != fingerprint {
                     return Err(invalid(format!(
                         "ClientRequestToken {token} was already used with different parameters"
@@ -360,6 +364,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.rules.insert(arn.clone(), rule);
         if let Some(token) = input.client_request_token.as_deref() {
             store.remember_idempotent_request(
+                &region,
                 Self::NAME,
                 token,
                 st::IdempotentRequest {

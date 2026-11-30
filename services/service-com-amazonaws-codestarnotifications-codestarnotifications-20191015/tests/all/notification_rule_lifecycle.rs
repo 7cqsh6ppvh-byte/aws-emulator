@@ -716,6 +716,397 @@ async fn an_idempotency_token_replays_the_first_rule() {
     }
 }
 
+/// What a replay of a `ClientRequestToken` must answer, which is a function of the row
+/// and of nothing else.
+#[derive(Debug, PartialEq, Eq)]
+enum ReplayOutcome {
+    /// The same region, the same parameters: the resource the token first bought.
+    TheFirstRule,
+    /// The same region, a changed parameter: refused.
+    Refused,
+    /// Another region: the token bought nothing here, so this endpoint does its own write.
+    ARuleOfItsOwn,
+}
+
+/// One row of the region-scoped idempotency table: the region a token is first used in,
+/// the region the same token is replayed in, and the region the replayed body's
+/// `Resource` names — the one fingerprinted member that carries a region.
+struct TokenRegionCase {
+    label: &'static str,
+    first: &'static str,
+    replayed: &'static str,
+    replay_resource: &'static str,
+    outcome: ReplayOutcome,
+}
+
+/// The table the region-scoping rule runs over. The rows differ in whether the replay is
+/// served by the endpoint that first saw the token, in which direction the pair of regions
+/// runs, and in whether the replayed body changes a region-bearing parameter — so the one
+/// recorded case (a us-east-1 token replayed for eu-west-1) is one row of several.
+const TOKEN_REGION_CASES: &[TokenRegionCase] = &[
+    TokenRegionCase {
+        label: "the same region, the same parameters",
+        first: "us-east-1",
+        replayed: "us-east-1",
+        replay_resource: "us-east-1",
+        outcome: ReplayOutcome::TheFirstRule,
+    },
+    TokenRegionCase {
+        label: "the same region, a changed Resource",
+        first: "us-east-1",
+        replayed: "us-east-1",
+        replay_resource: "eu-west-1",
+        outcome: ReplayOutcome::Refused,
+    },
+    TokenRegionCase {
+        label: "another region, the same parameters",
+        first: "us-east-1",
+        replayed: "eu-west-1",
+        replay_resource: "us-east-1",
+        outcome: ReplayOutcome::ARuleOfItsOwn,
+    },
+    TokenRegionCase {
+        label: "another region, the same parameters, the other way round",
+        first: "eu-west-1",
+        replayed: "us-east-1",
+        replay_resource: "eu-west-1",
+        outcome: ReplayOutcome::ARuleOfItsOwn,
+    },
+    TokenRegionCase {
+        label: "another region, with a Resource of that region",
+        first: "eu-central-1",
+        replayed: "ap-southeast-2",
+        replay_resource: "ap-southeast-2",
+        outcome: ReplayOutcome::ARuleOfItsOwn,
+    },
+    TokenRegionCase {
+        label: "another region of the same geography",
+        first: "us-west-2",
+        replayed: "us-west-1",
+        replay_resource: "us-west-1",
+        outcome: ReplayOutcome::ARuleOfItsOwn,
+    },
+];
+
+/// The target every region-scoping row subscribes; a target is an account-wide resource,
+/// so one address serves every row.
+const REGION_SCOPE_TARGET: &str = "arn:aws:sns:us-east-1:123456789012:region-scope-topic";
+
+/// A `CreateNotificationRule` body whose `Resource` names `resource_region`, so a row can
+/// vary the one fingerprinted member that carries a region.
+fn regional_create_body(name: &str, resource_region: &str, token: &str) -> Value {
+    json!({
+        "Name": name,
+        "Resource": format!("arn:aws:codecommit:{resource_region}:123456789012:MyRepo"),
+        "DetailType": "BASIC",
+        "EventTypeIds": ["codecommit-repository-comments-on-commits"],
+        "Targets": [{ "TargetType": "SNS", "TargetAddress": REGION_SCOPE_TARGET }],
+        "ClientRequestToken": token,
+    })
+}
+
+/// The `Arn` of every rule a listing reported.
+fn listed_arns(body: &Value) -> Vec<String> {
+    body.get("NotificationRules")
+        .and_then(Value::as_array)
+        .map(|rules| rules.iter().map(|summary| string(summary, "Arn")).collect())
+        .unwrap_or_default()
+}
+
+/// A `ClientRequestToken` is remembered by the regional endpoint that served it: a token
+/// replayed against ANOTHER region has bought nothing there, so that endpoint creates its
+/// own rule (and never reports, or refuses on account of, a rule it does not hold) — while
+/// a replay against the region that first used it keeps answering with the first rule.
+#[tokio::test]
+async fn an_idempotency_token_is_scoped_to_the_region_it_was_first_used_in() {
+    let emulator = Emulator::new();
+
+    for (index, case) in TOKEN_REGION_CASES.iter().enumerate() {
+        let label = case.label;
+        let name = format!("region-scope-{index}");
+        let token = format!("region-scope-token-{index}");
+
+        let first_body = regional_create_body(&name, case.first, &token);
+        let (status, created) = emulator
+            .post_in(case.first, "/createNotificationRule", &first_body)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: the first create must succeed, got {status} with {created}"
+        );
+        // The ARN the first endpoint minted is a rule of ITS region.
+        let first_arn = string(&created, "Arn");
+        assert_arn(label, &first_arn, case.first);
+
+        let replay_body = regional_create_body(&name, case.replay_resource, &token);
+        let (status, replayed) = emulator
+            .post_in(case.replayed, "/createNotificationRule", &replay_body)
+            .await;
+
+        match case.outcome {
+            ReplayOutcome::Refused => {
+                assert_eq!(
+                    status, 400,
+                    "case {label:?}: a token reused in its own region with a changed \
+                     parameter is refused, got {status} with {replayed}"
+                );
+                assert_eq!(
+                    error_code(&replayed),
+                    "ValidationException",
+                    "case {label:?}: got {replayed}"
+                );
+            }
+            ReplayOutcome::TheFirstRule => {
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: a replay in the same region succeeds, got {status} with {replayed}"
+                );
+                assert_eq!(
+                    string(&replayed, "Arn"),
+                    first_arn,
+                    "case {label:?}: expected the first rule {first_arn:?}, got {replayed}"
+                );
+            }
+            ReplayOutcome::ARuleOfItsOwn => {
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: a token this region has never seen is not refused, \
+                     got {status} with {replayed}"
+                );
+                let replay_arn = string(&replayed, "Arn");
+                assert_ne!(
+                    replay_arn, first_arn,
+                    "case {label:?}: the endpoint must mint its own rule rather than \
+                     report {first_arn:?}, got {replayed}"
+                );
+                assert_arn(label, &replay_arn, case.replayed);
+
+                // The rule the answer names is readable at the endpoint that minted it,
+                let (status, described) = emulator
+                    .post_in(
+                        case.replayed,
+                        "/describeNotificationRule",
+                        &json!({ "Arn": replay_arn }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: the ARN the create returned must describe at the \
+                     endpoint that returned it, got {status} with {described}"
+                );
+                assert_eq!(
+                    string(&described, "Name"),
+                    name,
+                    "case {label:?}: expected Name {name:?}, got {described}"
+                );
+
+                // the other region's rule is not,
+                let (status, absent) = emulator
+                    .post_in(
+                        case.replayed,
+                        "/describeNotificationRule",
+                        &json!({ "Arn": first_arn }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 404,
+                    "case {label:?}: a rule of {:?} is absent from {:?}, got {status} with {absent}",
+                    case.first, case.replayed
+                );
+                assert_eq!(
+                    error_code(&absent),
+                    "ResourceNotFoundException",
+                    "case {label:?}: got {absent}"
+                );
+
+                // and the first rule still stands in the region that created it.
+                let (status, still_there) = emulator
+                    .post_in(
+                        case.first,
+                        "/describeNotificationRule",
+                        &json!({ "Arn": first_arn }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: the first rule must survive, got {status} with {still_there}"
+                );
+
+                // The replay region holds exactly the one rule it minted.
+                let (status, listed) = emulator
+                    .post_in(case.replayed, "/listNotificationRules", &json!({}))
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: the listing must succeed, got {status} with {listed}"
+                );
+                let arns = listed_arns(&listed);
+                assert_eq!(
+                    arns.iter().filter(|arn| **arn == replay_arn).count(),
+                    1,
+                    "case {label:?}: {replay_arn:?} must be held once by {:?}, got {arns:?}",
+                    case.replayed
+                );
+                assert!(
+                    !arns.contains(&first_arn),
+                    "case {label:?}: {:?} must not hold {first_arn:?}, got {arns:?}",
+                    case.replayed
+                );
+
+                // And the token now has a memory of its own in this region.
+                let (status, again) = emulator
+                    .post_in(case.replayed, "/createNotificationRule", &replay_body)
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: the replay in this region succeeds, got {status} with {again}"
+                );
+                assert_eq!(
+                    string(&again, "Arn"),
+                    replay_arn,
+                    "case {label:?}: expected this region's own rule {replay_arn:?}, got {again}"
+                );
+            }
+        }
+    }
+}
+
+/// The region pairs the `Subscribe` rows run over: the region a token is first used in,
+/// and another region the same token is then replayed at.
+const SUBSCRIBE_REGION_PAIRS: &[(&str, &str)] = &[
+    ("us-east-1", "eu-west-1"),
+    ("eu-west-1", "ap-northeast-1"),
+    ("eu-central-1", "us-west-2"),
+];
+
+/// A `CreateNotificationRule` body with no targets (the modelled minimum of zero), so the
+/// subscription a row adds is the only one its rule carries.
+fn untargeted_create_body(name: &str, region: &str) -> Value {
+    json!({
+        "Name": name,
+        "Resource": format!("arn:aws:codecommit:{region}:123456789012:MyRepo"),
+        "DetailType": "BASIC",
+        "EventTypeIds": ["codecommit-repository-comments-on-commits"],
+        "Targets": [],
+    })
+}
+
+/// The same rule holds for `Subscribe`, the other operation that takes a
+/// `ClientRequestToken`: a token is remembered by the region that served it, so a replay
+/// at another regional endpoint is answered by that endpoint's own state — the rule it
+/// does not hold is absent, and the rule it does hold is subscribed.
+#[tokio::test]
+async fn a_subscribe_token_is_scoped_to_the_region_it_was_first_used_in() {
+    let emulator = Emulator::new();
+
+    for (index, (first, other)) in SUBSCRIBE_REGION_PAIRS.iter().enumerate() {
+        let case = format!("{first} then {other}");
+        let name = format!("subscribe-region-{index}");
+        let token = format!("subscribe-region-token-{index}");
+        let address = format!("arn:aws:sns:{first}:123456789012:subscribe-region-{index}");
+
+        // One rule per region, each holding the name its own region's index has free.
+        let (status, in_first) = emulator
+            .post_in(
+                first,
+                "/createNotificationRule",
+                &untargeted_create_body(&name, first),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the rule in {first} must be created, got {status} with {in_first}"
+        );
+        let arn_first = string(&in_first, "Arn");
+        let (status, in_other) = emulator
+            .post_in(
+                other,
+                "/createNotificationRule",
+                &untargeted_create_body(&name, other),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the rule in {other} must be created, got {status} with {in_other}"
+        );
+        let arn_other = string(&in_other, "Arn");
+
+        let subscribe_first = json!({
+            "Arn": arn_first,
+            "Target": { "TargetType": "SNS", "TargetAddress": address },
+            "ClientRequestToken": token,
+        });
+        let (status, subscribed) = emulator.post_in(first, "/subscribe", &subscribe_first).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the first subscribe must succeed, got {status} with {subscribed}"
+        );
+        assert_eq!(
+            string(&subscribed, "Arn"),
+            arn_first,
+            "case {case:?}: expected the rule it subscribed, got {subscribed}"
+        );
+
+        // The same token at the OTHER endpoint, naming the first region's rule: that
+        // endpoint holds no such rule, so the ledger must not answer for it.
+        let (status, absent) = emulator.post_in(other, "/subscribe", &subscribe_first).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: a rule of {first} is absent from {other}, got {status} with {absent}"
+        );
+        assert_eq!(
+            error_code(&absent),
+            "ResourceNotFoundException",
+            "case {case:?}: got {absent}"
+        );
+
+        // The same token at that endpoint, naming its OWN rule, does its own write.
+        let subscribe_other = json!({
+            "Arn": arn_other,
+            "Target": { "TargetType": "SNS", "TargetAddress": address },
+            "ClientRequestToken": token,
+        });
+        let (status, elsewhere) = emulator.post_in(other, "/subscribe", &subscribe_other).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a token {other} has never seen is not refused, got {status} with {elsewhere}"
+        );
+        assert_eq!(
+            string(&elsewhere, "Arn"),
+            arn_other,
+            "case {case:?}: expected {arn_other:?}, got {elsewhere}"
+        );
+        let (status, described) = emulator
+            .post_in(
+                other,
+                "/describeNotificationRule",
+                &json!({ "Arn": arn_other }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the subscribed rule must describe, got {status} with {described}"
+        );
+        assert_eq!(
+            target_addresses_of(&described),
+            vec![address.clone()],
+            "case {case:?}: the subscription must really be there, got {described}"
+        );
+
+        // And the replay in the region that first used the token still reports its rule.
+        let (status, replayed) = emulator.post_in(first, "/subscribe", &subscribe_first).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the replay in {first} succeeds, got {status} with {replayed}"
+        );
+        assert_eq!(
+            string(&replayed, "Arn"),
+            arn_first,
+            "case {case:?}: expected {arn_first:?}, got {replayed}"
+        );
+    }
+}
+
 /// Every permutation of three positions — the whole order space of a three-entry
 /// collection, used to re-list one in every order a caller could have sent it.
 const PERMUTATIONS_OF_THREE: [[usize; 3]; 6] = [
@@ -1120,11 +1511,7 @@ async fn filters_or_within_a_name_and_and_across_names() {
         let listed = emulator
             .ok(case, "/listNotificationRules", &json!({ "Filters": filters }))
             .await;
-        let got: Vec<String> = listed
-            .get("NotificationRules")
-            .and_then(Value::as_array)
-            .map(|rules| rules.iter().map(|r| string(r, "Arn")).collect())
-            .unwrap_or_default();
+        let got = listed_arns(&listed);
         assert_eq!(
             got, expected,
             "case {case:?}: unexpected filtered listing {listed}"
@@ -1173,13 +1560,9 @@ async fn rules_are_scoped_to_the_region_they_were_created_in() {
             .post_in(region, "/listNotificationRules", &json!({}))
             .await;
         assert_eq!(status, 200, "case {region:?}: got {status} with {listed}");
-        let listed_arns: Vec<String> = listed
-            .get("NotificationRules")
-            .and_then(Value::as_array)
-            .map(|rules| rules.iter().map(|r| string(r, "Arn")).collect())
-            .unwrap_or_default();
+        let held = listed_arns(&listed);
         assert_eq!(
-            listed_arns,
+            held,
             vec![arn.clone()],
             "case {region:?}: a regional listing names only that region's rules, got {listed}"
         );
