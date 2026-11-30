@@ -386,6 +386,19 @@ pub struct ComAmazonawsFsxAwssimbaapiserviceV20180301State {
     /// Insertion order of `data_repository_association_idempotency_tokens`, oldest first —
     /// what lets that map be bounded, exactly as `token_order` bounds the first one.
     data_repository_association_token_order: VecDeque<String>,
+    /// Stored data repository tasks, keyed by `TaskId`. A `BTreeMap` for the same reason as
+    /// `file_systems`: `DescribeDataRepositoryTasks` pages over it, and minted ids sort in
+    /// creation order. See [`data_repository_tasks`] for the record. BOUNDED by
+    /// [`MAX_DATA_REPOSITORY_TASKS`], and per file system by
+    /// [`MAX_DATA_REPOSITORY_TASKS_PER_FILE_SYSTEM`]; write it through
+    /// [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::insert_data_repository_task`],
+    /// which enforces both.
+    pub data_repository_tasks: BTreeMap<String, DataRepositoryTaskRecord>,
+    /// Source of minted `TaskId`s.
+    pub next_data_repository_task_id_counter: u64,
+    /// See [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::cluster_peer_tokens`], for
+    /// `CreateDataRepositoryTask`.
+    pub data_repository_task_tokens: IdempotentCreates<CreatedByToken>,
     /// Stored cluster peers, keyed by `ClusterPeerId`. A `BTreeMap` for the same reason as
     /// `file_systems`: `DescribeClusterPeers` pages over it, and minted ids sort in creation
     /// order. See [`cluster_peers`] for the record. BOUNDED per file system by
@@ -452,6 +465,8 @@ pub enum ResourceLookup {
     SnapshotPolicy(String),
     /// A snapshot this service stores, by `SnapshotId`.
     Snapshot(String),
+    /// A data repository task this service stores, by `TaskId`.
+    DataRepositoryTask(String),
     /// An ARN naming a resource type FSx owns that holds no record here:
     /// `ResourceNotFound`. Carries the resource id from the request's ARN, because the
     /// error's `Message` is built from the identifier the caller sent (see
@@ -485,6 +500,7 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
         self.settle_due_backup_transitions(now);
         self.settle_due_volume_transitions(now);
         self.settle_due_data_repository_association_transitions(now);
+        self.settle_due_data_repository_task_transitions(now);
         self.settle_due_cluster_peer_transitions(now);
         self.settle_due_ontap_policy_transitions(now);
         self.settle_due_snapshot_transitions(now);
@@ -514,8 +530,9 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
             // outliving the file system that had them.
             self.remove_volumes_of_file_system(&id);
             // A data repository association belongs to its file system too, for the same
-            // reason.
+            // reason, and so does a data repository task: it is work ON the file system.
             self.remove_data_repository_associations_of_file_system(&id);
+            self.remove_data_repository_tasks_of_file_system(&id);
             // A cluster peer and a policy belong to the file system they were created on,
             // for the same reason.
             self.remove_cluster_peers_of_file_system(&id);
@@ -617,6 +634,11 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
         {
             return ResourceLookup::SnapshotPolicy(arn.resource_id);
         }
+        if arn.resource_type == TASK_RESOURCE_TYPE
+            && self.data_repository_tasks.contains_key(&arn.resource_id)
+        {
+            return ResourceLookup::DataRepositoryTask(arn.resource_id);
+        }
         if arn.resource_type == SNAPSHOT_RESOURCE_TYPE {
             // A snapshot is named within the volume it is of
             // (`snapshot/<volume id>/<snapshot id>`, [`snapshot_arn`]), so the id is the
@@ -662,6 +684,10 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
                 self.snapshot_policies.get(id).map(|record| &record.tags)
             }
             ResourceLookup::Snapshot(id) => self.snapshots.get(id).map(|record| &record.tags),
+            ResourceLookup::DataRepositoryTask(id) => self
+                .data_repository_tasks
+                .get(id)
+                .map(|record| &record.tags),
             ResourceLookup::NotFound(_) | ResourceLookup::NotFsxResource => None,
         }
     }
@@ -697,6 +723,10 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
             ResourceLookup::Snapshot(id) => {
                 self.snapshots.get_mut(id).map(|record| &mut record.tags)
             }
+            ResourceLookup::DataRepositoryTask(id) => self
+                .data_repository_tasks
+                .get_mut(id)
+                .map(|record| &mut record.tags),
             ResourceLookup::NotFound(_) | ResourceLookup::NotFsxResource => None,
         }
     }
@@ -843,6 +873,13 @@ pub use administrative_actions::*;
 /// and `DescribeDataRepositoryAssociations` reads. Re-exported, as above.
 mod data_repository_associations;
 pub use data_repository_associations::*;
+
+/// The data-repository-task slice: the bulk operations `CreateDataRepositoryTask` starts
+/// between a file system and the data repository linked to it, what
+/// `DescribeDataRepositoryTasks` reads and what `CancelDataRepositoryTask` stops.
+/// Re-exported, as above.
+mod data_repository_tasks;
+pub use data_repository_tasks::*;
 
 /// Resolving the Amazon S3 bucket an association's `DataRepositoryPath` names against the
 /// service that OWNS buckets, which is not this one. Re-exported, as above.

@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelDataRepositoryTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelDataRepositoryTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelDataRepositoryTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Cancels a stored data repository task that has not ended: the task moves to `CANCELING`
+//! and the clock owes it its way to `CANCELED`. A task that has already ended is refused with
+//! the modelled `DataRepositoryTaskEnded`. The ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -89,6 +83,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::{
+    data_repository_task_ended_message, data_repository_task_not_found_message,
+    DataRepositoryTaskCancellation,
+};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -162,17 +161,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelDataRepositoryTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelDataRepositoryTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelDataRepositoryTask"))
+        // request metadata.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CancelDataRepositoryTaskErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some("the FSx data repository task store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        store.settle_due_transitions();
+
+        // "Cancels an existing Amazon FSx for Lustre data repository task if that task is in
+        // either the `PENDING` or `EXECUTING` state": the cancellation is asynchronous too, so
+        // the task answers `CANCELING` and the clock owes it its way to `CANCELED`. A task
+        // that has already ended is the modelled `DataRepositoryTaskEnded`, and the record is
+        // left exactly as it stands.
+        match store.begin_data_repository_task_cancellation(&input.task_id) {
+            Some(DataRepositoryTaskCancellation::Canceling(lifecycle)) => {
+                Ok(CancelDataRepositoryTaskOutput {
+                    // The lifecycle the STORED record now reports, so a following
+                    // `DescribeDataRepositoryTasks` cannot disagree with this answer.
+                    lifecycle: Some(lifecycle),
+                    task_id: Some(input.task_id.clone()),
+                })
+            }
+            Some(DataRepositoryTaskCancellation::Ended(lifecycle)) => Err(
+                CancelDataRepositoryTaskErrorModeled::DataRepositoryTaskEnded(
+                    DataRepositoryTaskEnded {
+                        // Built from the lifecycle the STORED task ended in, so the refusal
+                        // says WHY it can no longer be canceled.
+                        message: Some(data_repository_task_ended_message(&lifecycle)),
+                    },
+                )
+                .into(),
+            ),
+            None => Err(
+                CancelDataRepositoryTaskErrorModeled::DataRepositoryTaskNotFound(
+                    DataRepositoryTaskNotFound {
+                        // Built from the id the caller asked about, so the response says WHICH
+                        // task could not be found.
+                        message: Some(data_repository_task_not_found_message(&input.task_id)),
+                    },
+                )
+                .into(),
+            ),
+        }
     }
 }

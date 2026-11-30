@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeDataRepositoryTasks
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeDataRepositoryTasks`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeDataRepositoryTasks::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the stored data repository tasks a request selects: by `TaskIds`, by `Filters`, or
+//! every task this account holds, one page at a time. The ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -97,6 +91,13 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::{
+    data_repository_task_not_found_message, data_repository_tasks_page_scope, decode_page_token,
+    normalised_filters, page_size, unsupported_data_repository_task_filter_name_message,
+    DataRepositoryTaskRecord, DATA_REPOSITORY_TASK_FILTER_NAMES,
+    MAX_DATA_REPOSITORY_TASKS_PER_PAGE,
+};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -169,17 +170,115 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeDataRepositoryTasks` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeDataRepositoryTasksErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeDataRepositoryTasks"))
+        // request metadata.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribeDataRepositoryTasksErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some("the FSx data repository task store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        // A reporting operation, so this only materialises the task steps the clock had
+        // already made due at this instant.
+        store.settle_due_transitions();
+
+        let requested = input.task_ids.clone().unwrap_or_default();
+        let mut selected = requested.clone();
+        selected.sort();
+        selected.dedup();
+
+        let filters = normalised_filters(
+            input
+                .filters
+                .iter()
+                .flatten()
+                .map(|filter| (filter.name.clone(), filter.values.clone())),
+        );
+
+        // Only the SHAPE of the request is refused: a `Filter` whose name this listing does
+        // not select by cannot be read as a selection at all, so it is the modelled
+        // `BadRequest`. A filter VALUE is a selector, not an assertion that what it names
+        // exists: one matching no stored task selects nothing and leaves the page that much
+        // shorter.
+        if let Some((unsupported, _)) = filters
+            .iter()
+            .find(|(name, _)| !DATA_REPOSITORY_TASK_FILTER_NAMES.contains(&name.as_str()))
+        {
+            return Err(DescribeDataRepositoryTasksErrorModeled::BadRequest(BadRequest {
+                message: Some(unsupported_data_repository_task_filter_name_message(
+                    unsupported,
+                )),
+            })
+            .into());
+        }
+
+        // "Returns the description of specific ... data repository tasks, if one or more
+        // `TaskIds` values are provided in the request, or if filters are used in the
+        // request": the ids and the filters select TOGETHER, and a named id this store holds
+        // nothing for (or that the filters exclude) is the modelled `DataRepositoryTaskNotFound`
+        // rather than a shorter page. A request naming no id reports every stored task the
+        // filters admit.
+        let keys = match crate::state::described_keys(
+            &store.data_repository_tasks,
+            &selected,
+            &filters,
+        ) {
+            Ok(keys) => keys,
+            Err(missing) => {
+                return Err(
+                    DescribeDataRepositoryTasksErrorModeled::DataRepositoryTaskNotFound(
+                        DataRepositoryTaskNotFound {
+                            // Built from the id the caller asked about, so the response says
+                            // WHICH of the requested ids it could not report.
+                            message: Some(data_repository_task_not_found_message(&missing)),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        };
+
+        // The page token is scoped to the SELECTION it was minted for, so a token from an
+        // unfiltered listing is not accepted for a filtered one: a cursor only means anything
+        // over the same ordered set of keys.
+        let page_scope = data_repository_tasks_page_scope(&selected, &filters);
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => match decode_page_token(&page_scope, token) {
+                Some(cursor) => Some(cursor),
+                // A token this service did not mint means nothing to it.
+                None => {
+                    return Err(DescribeDataRepositoryTasksErrorModeled::BadRequest(
+                        BadRequest {
+                            message: Some(
+                                "NextToken is not a token this service issued".to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            },
+            None => None,
+        };
+
+        let (page, next_token) = crate::state::paginate(
+            &page_scope,
+            &keys,
+            resume_after.as_deref(),
+            page_size(input.max_results, MAX_DATA_REPOSITORY_TASKS_PER_PAGE),
+        );
+
+        Ok(DescribeDataRepositoryTasksOutput {
+            data_repository_tasks: Some(
+                page.iter()
+                    .filter_map(|id| store.data_repository_tasks.get(id))
+                    .map(DataRepositoryTaskRecord::to_data_repository_task)
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }

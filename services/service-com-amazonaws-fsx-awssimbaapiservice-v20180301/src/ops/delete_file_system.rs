@@ -121,7 +121,8 @@
 use super::types::*;
 
 use crate::state::{
-    deleted_file_system_not_found_message, PendingTransition, TransitionTarget, LIFECYCLE_DELETING,
+    data_repository_task_blocks_deletion_message, deleted_file_system_not_found_message,
+    PendingTransition, TransitionTarget, LIFECYCLE_DELETING,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -209,6 +210,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_due_transitions();
 
+        // Whether the file system still has a data repository task in progress, asked before
+        // the record is borrowed mutably below.
+        let has_task_in_progress = store
+            .data_repository_task_in_progress_on_file_system(&input.file_system_id)
+            .is_some();
+
         let Some(record) = store.file_systems.get_mut(&input.file_system_id) else {
             return Err(DeleteFileSystemErrorModeled::FileSystemNotFound(FileSystemNotFound {
                 // Built from the id the request named: on this operation FSx's `Message` is
@@ -220,14 +227,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A delete is NOT gated on the file system's lifecycle. The only refusal this
-        // operation documents is a different one — "if a data repository task is in a
-        // `PENDING` or `EXECUTING` state, deleting an Amazon FSx for Lustre file system will
-        // fail with an HTTP status code 400 (Bad Request)" — and this slice stores no data
-        // repository tasks (`CreateDataRepositoryTask` is still 501), so no stored state can
-        // meet it. In particular a file system that is still coming up is deleted like any
-        // other: "the `DeleteFileSystem` operation returns while the file system has the
-        // `DELETING` status", which is the whole of what it reports.
+        // The ONE refusal this operation documents, and it is not about the file system's own
+        // lifecycle: "if a data repository task is in a `PENDING` or `EXECUTING` state,
+        // deleting an Amazon FSx for Lustre file system will fail with an HTTP status code 400
+        // (Bad Request)". Exactly those two lifecycles refuse it, which is what the message
+        // states; a task already on its way out of them does not.
+        if has_task_in_progress {
+            return Err(DeleteFileSystemErrorModeled::BadRequest(BadRequest {
+                message: Some(data_repository_task_blocks_deletion_message()),
+            })
+            .into());
+        }
+
+        // A delete is otherwise NOT gated on the file system's lifecycle. In particular a file
+        // system that is still coming up is deleted like any other: "the `DeleteFileSystem`
+        // operation returns while the file system has the `DELETING` status", which is the
+        // whole of what it reports.
         //
         // `@idempotent`: a delete of a file system already on its way out reports the same
         // lifecycle again and does not restart the removal the clock already owes.

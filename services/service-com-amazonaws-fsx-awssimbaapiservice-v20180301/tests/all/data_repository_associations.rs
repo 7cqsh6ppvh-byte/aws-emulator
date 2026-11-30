@@ -802,9 +802,10 @@ async fn deleting_an_association_unlinks_it_and_the_clock_removes_it() {
 }
 
 /// RULE: a delete is not gated on the file system's lifecycle — `DeleteFileSystem` documents
-/// exactly one 400 for it (a data repository TASK in `PENDING` or `EXECUTING`, which this
-/// service stores none of) and otherwise "returns while the file system has the `DELETING`
-/// status" — and the associations of a deleted file system go with it.
+/// exactly one 400 for it (a data repository TASK in `PENDING` or `EXECUTING`, which no file
+/// system here has, and which the task suite covers) and otherwise "returns while the file
+/// system has the `DELETING` status" — and the associations of a deleted file system go with
+/// it.
 #[tokio::test]
 async fn a_file_system_is_deleted_whatever_lifecycle_it_is_in_and_its_associations_go_with_it() {
     let emulator = emulator().await;

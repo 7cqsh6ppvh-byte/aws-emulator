@@ -13,13 +13,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// The FSx for NetApp ONTAP peering and policy suites, which create their resources ON the
-/// file systems this suite's harness mints and reach that harness through it, and the
-/// snapshot suite, which takes its snapshots of the volumes those file systems are created
-/// with.
+/// file systems this suite's harness mints and reach that harness through it, the snapshot
+/// suite, which takes its snapshots of the volumes those file systems are created with, and
+/// the data-repository-task suite, which runs its tasks on them.
 ///
 /// Declared here rather than in `tests/all.rs`, which the merge gate refuses a fix that
 /// edits: a file under `tests/all/<suite>/` is declared by its own parent module, so this is
 /// where a new suite of this crate goes until the crate adopts the `automod` layout.
+#[path = "file_system_lifecycle/data_repository_tasks.rs"]
+mod data_repository_tasks;
 #[path = "file_system_lifecycle/ontap_cluster_peers.rs"]
 mod ontap_cluster_peers;
 #[path = "file_system_lifecycle/ontap_policies.rs"]

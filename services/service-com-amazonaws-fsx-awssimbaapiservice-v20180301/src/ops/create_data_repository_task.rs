@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDataRepositoryTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDataRepositoryTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDataRepositoryTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts a bulk operation between an FSx for Lustre file system and the data repository
+//! linked to it. A created task is persisted in `PENDING`, the clock owes it its way through
+//! `EXECUTING` to `SUCCEEDED`, and `DescribeDataRepositoryTasks` reads it back. The ONLY file
+//! to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -127,6 +122,18 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use crate::state::{
+    data_repository_task_arn, data_repository_task_executing_message,
+    data_repository_task_limit_message, file_system_not_found_message,
+    report_path_required_message, stored_completion_report, CreatedByToken,
+    DataRepositoryTaskLimitReached, DataRepositoryTaskRecord, DataRepositoryTaskStage,
+    PendingTaskStage, DATA_REPOSITORY_TASK_PENDING, FILE_SYSTEM_TYPE_LUSTRE,
+    MAX_DATA_REPOSITORY_TASKS_PER_FILE_SYSTEM,
+};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -201,18 +208,213 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDataRepositoryTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDataRepositoryTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDataRepositoryTask"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateDataRepositoryTaskErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some("the FSx data repository task store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        // Every ARN this service mints is built for the region the caller signed for.
+        let region = crate::state::request_region(&ctx.parts().headers);
+        let requested_tags: BTreeMap<String, String> = input
+            .tags
+            .iter()
+            .flatten()
+            .map(|tag| (tag.key.clone(), tag.value.clone()))
+            .collect();
+        let fingerprint = task_parameter_fingerprint(&input, &requested_tags);
+
+        let mut store = state.lock();
+        store.settle_due_transitions();
+
+        // `@idempotencyToken`, as AWS documents it: "(Optional) An idempotency token for
+        // resource creation". A token whose first call's parameters match replays that call's
+        // answer; one whose parameters differ is the modelled `IncompatibleParameterError`. A
+        // request carrying no token replays nothing.
+        if let Some(token) = input.client_request_token.as_deref() {
+            if let Some(previous) = store.data_repository_task_tokens.get(token).cloned() {
+                match store.data_repository_tasks.get(&previous.resource_id) {
+                    Some(_) if previous.fingerprint != fingerprint => {
+                        return Err(
+                            CreateDataRepositoryTaskErrorModeled::IncompatibleParameterError(
+                                IncompatibleParameterError {
+                                    parameter: "ClientRequestToken".to_string(),
+                                    message: Some(format!(
+                                        "the client request token {token} was already used to \
+                                         create {} with different parameters",
+                                        previous.resource_id
+                                    )),
+                                },
+                            )
+                            .into(),
+                        );
+                    }
+                    Some(record) => {
+                        return Ok(CreateDataRepositoryTaskOutput {
+                            data_repository_task: Some(record.to_data_repository_task()),
+                        });
+                    }
+                    // The task that token created is gone with its file system, so the token
+                    // replays nothing: drop it and create a new task below.
+                    None => store.data_repository_task_tokens.forget(token),
+                }
+            }
+        }
+
+        // A task runs ON a file system the account HAS.
+        let Some(file_system) = store.file_systems.get(&input.file_system_id) else {
+            return Err(CreateDataRepositoryTaskErrorModeled::FileSystemNotFound(
+                FileSystemNotFound {
+                    // Built from the id the caller asked about, so the response says WHICH
+                    // file system was missing.
+                    message: Some(file_system_not_found_message(&input.file_system_id)),
+                },
+            )
+            .into());
+        };
+
+        // "Creates an Amazon FSx for Lustre data repository task": a file system of any other
+        // type runs none, which the model words as `UnsupportedOperation` ("the requested
+        // operation is not supported for this resource or API"). Amazon File Cache resources
+        // run the other kind of task, and this service stores none of those
+        // (`CreateFileCache` is still 501).
+        if file_system.file_system_type != FILE_SYSTEM_TYPE_LUSTRE {
+            return Err(CreateDataRepositoryTaskErrorModeled::UnsupportedOperation(
+                UnsupportedOperation {
+                    message: Some(format!(
+                        "Data repository tasks are not supported for file systems of type {}.",
+                        file_system.file_system_type
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // A data repository task moves data between the file system and the data repository
+        // linked to it, and that link is NOT demanded here: the recorded service accepts the
+        // call on a Lustre file system whatever is linked to it, and the task then processes
+        // whatever the link holds — which is what the task's own `Status` counts report. So a
+        // file system with nothing to transfer runs a task that processes nothing.
+
+        // "Required if `Enabled` is set to `true`. Specifies the location of the report": an
+        // enabled report with no location could not be delivered anywhere. `Format` and
+        // `Scope` each have exactly one supported value, so a request naming neither is stored
+        // with them rather than refused (see `crate::state::stored_completion_report`).
+        if input.report.enabled && input.report.path.is_none() {
+            return Err(CreateDataRepositoryTaskErrorModeled::BadRequest(BadRequest {
+                message: Some(report_path_required_message()),
+            })
+            .into());
+        }
+
+        // "An existing data repository task is currently executing on the file system. Wait
+        // until the existing task has completed, then create the new task." — the modelled
+        // `DataRepositoryTaskExecuting`, which is exactly the state a stored task that has not
+        // ended is in.
+        if store
+            .unfinished_data_repository_task_of_file_system(&input.file_system_id)
+            .is_some()
+        {
+            return Err(
+                CreateDataRepositoryTaskErrorModeled::DataRepositoryTaskExecuting(
+                    DataRepositoryTaskExecuting {
+                        message: Some(data_repository_task_executing_message()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The record store is bounded per file system, and in total. Checked here, before an
+        // id is minted, and enforced again by `insert_data_repository_task` below, which is
+        // the one write path.
+        if store.data_repository_task_count_of_file_system(&input.file_system_id)
+            >= MAX_DATA_REPOSITORY_TASKS_PER_FILE_SYSTEM
+        {
+            return Err(task_limit_exceeded(
+                DataRepositoryTaskLimitReached::PerFileSystem,
+            ));
+        }
+
+        let task_id = store.mint_data_repository_task_id();
+        let created_at = SystemTime::now();
+        let record = DataRepositoryTaskRecord {
+            resource_arn: data_repository_task_arn(&region, &task_id),
+            task_id: task_id.clone(),
+            file_system_id: input.file_system_id.clone(),
+            task_type: input.r#type.clone(),
+            // "`PENDING` - The task has not started": the work is asynchronous, so the create
+            // returns before anything is processed and the clock owes the task its way to
+            // `EXECUTING` and then to `SUCCEEDED`.
+            lifecycle: DATA_REPOSITORY_TASK_PENDING.to_string(),
+            paths: input.paths.clone().unwrap_or_default(),
+            report: stored_completion_report(&input.report),
+            capacity_to_release: input.capacity_to_release,
+            release_configuration: input.release_configuration.clone(),
+            creation_time: created_at,
+            start_time: None,
+            end_time: None,
+            last_updated_time: created_at,
+            tags: requested_tags,
+            pending: Some(PendingTaskStage::due_now_plus_span(
+                DataRepositoryTaskStage::Executing,
+            )),
+        };
+        if let Err(limit) = store.insert_data_repository_task(record.clone()) {
+            return Err(task_limit_exceeded(limit));
+        }
+        if let Some(token) = input.client_request_token.clone() {
+            store.data_repository_task_tokens.remember(
+                token,
+                CreatedByToken {
+                    resource_id: task_id,
+                    fingerprint,
+                },
+            );
+        }
+
+        // The response is the STORED record, so a following `DescribeDataRepositoryTasks`
+        // reports the very same values.
+        Ok(CreateDataRepositoryTaskOutput {
+            data_repository_task: Some(record.to_data_repository_task()),
+        })
     }
+}
+
+/// The modelled refusal for a create that would hold more tasks than the service's own bound,
+/// worded once beside the bounds themselves.
+fn task_limit_exceeded(limit: DataRepositoryTaskLimitReached) -> CreateDataRepositoryTaskError {
+    CreateDataRepositoryTaskErrorModeled::BadRequest(BadRequest {
+        message: Some(data_repository_task_limit_message(limit)),
+    })
+    .into()
+}
+
+/// A FIXED-SIZE digest of the parameters one create call states, for the `@idempotencyToken`
+/// comparison: a replay carrying the same token but different parameters is
+/// `IncompatibleParameterError`, and a digest is what makes remembering one token cost a
+/// bounded amount of memory however large the request was.
+///
+/// Every member that decides what the task IS takes part; the token itself does not, because
+/// it is the key the digest is remembered under.
+fn task_parameter_fingerprint(
+    input: &CreateDataRepositoryTaskInput,
+    tags: &BTreeMap<String, String>,
+) -> String {
+    let rendered = format!(
+        "{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        input.file_system_id,
+        input.r#type,
+        input.paths,
+        input.report,
+        input.capacity_to_release,
+        input.release_configuration,
+        tags,
+    );
+    ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(
+        rendered.as_bytes(),
+    ))
 }
