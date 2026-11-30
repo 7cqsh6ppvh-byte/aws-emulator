@@ -23,6 +23,10 @@
 //!
 //! Removing the resource withdraws what this published: the record set belongs to the
 //! provider that wrote it, so a zone the same stack declares is left able to be deleted.
+//!
+//! A declaration that names a zone for a name it asks to be proven by MAIL is refused before
+//! the certificate is requested at all ([`declaration_refusal`]), since the two instructions
+//! describe different evidence and no record would ever be handed out to publish.
 
 use super::*;
 
@@ -59,6 +63,54 @@ pub(crate) fn declared_validation_zones(declared: &Value) -> Vec<DeclaredValidat
                 .then(|| (domain, bare_hosted_zone_id(&zone).to_string()))
         })
         .collect()
+}
+
+/// The `ValidationMethod` whose evidence of domain control is a mail exchange with the name's
+/// registered contacts rather than a record in its zone (`com.amazonaws.acm#ValidationMethod`,
+/// whose `ValidationDomain` "is the suffix of the email addresses" ACM writes to).
+///
+/// A name proven that way has no challenge record at all — "`ResourceRecord` … is only
+/// populated for `DNS` validation" — so there is nothing for a zone to hold.
+pub(crate) const EMAIL_VALIDATION_METHOD: &str = "EMAIL";
+
+/// What this provider reports for a declaration that names a hosted zone for a name it also
+/// asks to be proven by mail: the two instructions describe different evidence, so no
+/// certificate could satisfy the declaration as written.
+pub(crate) const HOSTED_ZONE_WITH_EMAIL_VALIDATION: &str =
+    "HostedZoneId cannot be used with Email validation";
+
+/// This provider's own refusal of a `AWS::CertificateManager::Certificate` declaration it
+/// cannot act on, or `None` for one it can.
+///
+/// Asked BEFORE the create is sent ([`super::request_certificate`]): a provider validates the
+/// declaration it was handed before it calls the service that owns the type, so a declaration
+/// it refuses mints nothing and the failed resource publishes no identifier — which is what a
+/// client reading a failed row relies on when it decides there is nothing to clean up.
+///
+/// The one thing there is to check is the pair of instructions a `DomainValidationOptions`
+/// entry can carry: `HostedZoneId` asks this provider to publish the name's DNS challenge
+/// record ([`declared_validation_zones`]), and that record exists only while ACM is validating
+/// the name through DNS — so an entry naming a zone under the mail method
+/// ([`EMAIL_VALIDATION_METHOD`]) asks for a record no certificate would ever hand out. Every
+/// other property of the declaration is ACM's own to judge, and is left to it.
+pub(crate) fn declaration_refusal(declared: &Value) -> Option<Refusal> {
+    let method = declared.get("ValidationMethod").and_then(scalar_text)?;
+    if method != EMAIL_VALIDATION_METHOD {
+        return None;
+    }
+    let Some(Value::Array(options)) = declared.get("DomainValidationOptions") else {
+        return None;
+    };
+    let names_a_zone = options.iter().any(|option| {
+        option
+            .get(super::ACM_HOSTED_ZONE_ID)
+            .and_then(scalar_text)
+            .is_some_and(|zone| !zone.is_empty())
+    });
+    names_a_zone.then(|| Refusal {
+        code: provisioning::HANDLER_ERROR_INVALID_REQUEST.to_string(),
+        message: HOSTED_ZONE_WITH_EMAIL_VALIDATION.to_string(),
+    })
 }
 
 /// The challenge record ACM hands out for `domain` on the certificate it reported, as the

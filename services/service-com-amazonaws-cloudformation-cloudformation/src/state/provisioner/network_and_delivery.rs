@@ -2527,12 +2527,22 @@ pub(super) const CERTIFICATE_ISSUED: &str = "ISSUED";
 /// answers with `CertificateArn`, and "Ref returns the certificate ARN" — so that answer is
 /// reported back as the resource's physical id, which is what a client then passes to
 /// `DescribeCertificate`.
+///
+/// What this provider itself will not act on is refused BEFORE the create is sent
+/// ([`certificate_validation_records::declaration_refusal`]): a declaration the provider's own
+/// input check rejects mints no certificate, so the failed resource publishes no identifier and
+/// no certificate is left behind for a client that reads that row to find.
 pub(super) async fn request_certificate(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
+    if let Some(refusal) =
+        certificate_validation_records::declaration_refusal(&resource.properties)
+    {
+        return Err(refusal);
+    }
     let properties = resource
         .properties
         .as_object()
