@@ -15,9 +15,9 @@
 //! written again:
 //!
 //! * the address this process is SERVED at — the base
-//!   [`::smithy_server_runtime::OperationContext::endpoint`] reports, which is the data
-//!   port's own published address and therefore the socket this emulator answers requests
-//!   on;
+//!   [`::smithy_server_runtime::OperationContext::endpoint`] reports, which the core sets
+//!   from the data port's POST-BIND address when it starts serving, so it is the socket this
+//!   emulator is answering this very request on;
 //! * otherwise the address this emulator is CONFIGURED to serve on
 //!   ([`configured_authority`]), for a process answering on no socket at all, where the
 //!   reading above has nothing to report.
@@ -27,8 +27,14 @@
 //! client was pointed at — a forwarding front end, an endpoint of an earlier run, one of
 //! AWS's own names — and re-announcing it as a relay sends the next client to an address
 //! this process does not answer on, which is exactly the failure above. So the two readings
-//! below are the whole answer, and the same address is announced to every viewer of every
+//! above are the whole answer, and the same address is announced to every viewer of every
 //! channel.
+//!
+//! It is the emulator's OWN FRONT DOOR that is named, not the socket this service opens for
+//! a channel's peers ([`super::wss_endpoint`]): that one serves one protocol to a peer
+//! holding the channel's own endpoint, while the address a relay is dialled at is simply
+//! where this emulator answers — and the front door is the socket this operation's own
+//! request arrived on.
 //!
 //! The emulator serves no TURN relay of its own, so what this address gives a client is the
 //! emulator itself: a dial that fails locally, in the environment the call was served from,
@@ -48,8 +54,8 @@ const RELAY_TRANSPORTS: [(&str, &str); 3] = [("turn", "udp"), ("turns", "udp"), 
 /// The `host:port` the relay URIs of an issued credential set name: the address this
 /// emulator ANSWERS on, by the reading this module's header states — the endpoint this
 /// process is served at (`served_base`, the base
-/// [`::smithy_server_runtime::OperationContext::endpoint`] reports), else the one it is
-/// configured to serve on.
+/// [`::smithy_server_runtime::OperationContext::endpoint`] reports, which the core sets from
+/// the data port's post-bind address), else the one it is configured to serve on.
 ///
 /// Reported with a port in every case, because an address a client DIALS a relay at names
 /// one: an authority that states none is dialled on the port `https` implies
@@ -117,12 +123,12 @@ mod tests {
     use super::*;
 
     /// The rule: the relay authority is the address this emulator ANSWERS on — the endpoint
-    /// this process is served at, else the one it is configured to serve on — whatever a
-    /// request carries as its own addressing.
+    /// this process is served at, else the one it is configured to serve on — and a port is
+    /// always named, because a client dials one.
     ///
-    /// The rows differ along what the reading generalises over: the form of the served base
-    /// (a loopback literal with a port, a bracketed IPv6 literal, a name carrying no port,
-    /// a trailing `/`) and a process served on no port at all.
+    /// The rows differ along the form of the served base (a loopback literal with a port, an
+    /// ephemeral port, a bracketed IPv6 literal, a name carrying no port, a trailing `/`)
+    /// and a process served on no port at all.
     #[test]
     fn the_relay_authority_is_an_address_this_emulator_is_served_at() {
         let configured = configured_authority();

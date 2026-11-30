@@ -6,16 +6,23 @@
 //! one address):
 //!
 //! > Every address this plane announces for a client to DIAL names the host and port THIS
-//! > emulator ANSWERS on — the endpoint this process is served at, else the one it is
-//! > configured to serve on — never a host AWS publishes an endpoint at and never an
-//! > address a request merely carried, in the `turn:`/`turns:` URI form `IceServer$Uris`
-//! > documents.
+//! > emulator ANSWERS on — the endpoint this process is served at, which the core sets from
+//! > the data port's post-bind address, else the one it is configured to serve on — never a
+//! > host AWS publishes an endpoint at and never an address a request merely carried, in the
+//! > `turn:`/`turns:` URI form `IceServer$Uris` documents.
 //!
-//! The rows span what the rule generalises over: the port this process is served on, and
-//! the addressing a request carries (the served endpoint itself, another of this emulator's
-//! own names, a bracketed IPv6 literal, a port this process does not serve, a name carrying
-//! no port, one of AWS's own hosts) — none of which moves the answer. The channel's region
-//! and name differ with the rows, because neither is part of the answer either.
+//! So a case asserts the announced authority as a PROPERTY as well as a value: it is the
+//! authority of the base this process is served at, it names the interface this emulator's
+//! listeners are bound on (an address of this process, by the tree's own reading of that
+//! question), and it is none of the addressings the request carried.
+//!
+//! The rows span what the rule generalises over: the addressing a request carries (the served
+//! endpoint itself, another of this emulator's own names, a bracketed IPv6 literal, a port
+//! this process does not serve, a name carrying no port, one of AWS's own hosts) and the base
+//! this process is served at (a port of its own, a bracketed IPv6 literal, a name carrying no
+//! port, a trailing separator, no port at all) — none of which moves the answer. The
+//! channel's region and name differ with the rows, because neither is part of the answer
+//! either.
 
 use std::sync::Arc;
 
@@ -130,8 +137,68 @@ fn served_uris(case: &str, answer: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
+/// The ONE authority every announced URI of a 200 names, having checked they agree on it and
+/// carry the documented URI form: `scheme ":" host [":" port] "?transport=" transport`, with
+/// no `//` authority marker, one URI per offered transport and in that order.
+fn announced_authority(case: &str, uris: &[String]) -> String {
+    assert_eq!(
+        uris.len(),
+        RELAY_TRANSPORTS.len(),
+        "case {case:?}: expected one URI per offered transport, got {uris:?}"
+    );
+    let mut authority: Option<String> = None;
+    for (uri, (scheme, transport)) in uris.iter().zip(RELAY_TRANSPORTS) {
+        let rest = uri
+            .strip_prefix(&format!("{scheme}:"))
+            .unwrap_or_else(|| panic!("case {case:?}: expected a {scheme}: URI, got {uri:?}"));
+        // The documented TURN URI form carries no `//` authority marker: a client parses
+        // `scheme:host:port?transport=…` by that grammar.
+        assert!(
+            !rest.starts_with("//"),
+            "case {case:?}: an announced URI must keep the documented TURN URI form, got \
+             {uri:?}"
+        );
+        let named = rest
+            .strip_suffix(&format!("?transport={transport}"))
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected ?transport={transport} on {uri:?}")
+            })
+            .to_string();
+        match &authority {
+            Some(first) => assert_eq!(
+                &named, first,
+                "case {case:?}: every announced URI must name one authority, got {uris:?}"
+            ),
+            None => authority = Some(named),
+        }
+    }
+    authority.unwrap_or_else(|| panic!("case {case:?}: the answer announced no URI at all"))
+}
+
+/// Require that `authority` is an address of THIS emulator and of nothing else: it names the
+/// interface this emulator's listeners are bound on, by the tree's own reading of that
+/// question, and no host AWS publishes an endpoint at.
+fn names_an_address_of_this_emulator(case: &str, authority: &str) {
+    use service_common::data_plane_addressing as addressing;
+    assert!(
+        addressing::host_names_the_bound_interface(authority),
+        "case {case:?}: the announced relay authority must name the interface this emulator \
+         is bound on, got {authority:?}"
+    );
+    assert!(
+        !addressing::addresses_an_aws_endpoint(authority),
+        "case {case:?}: the announced relay authority must name no AWS endpoint, got \
+         {authority:?}"
+    );
+    assert!(
+        addressing::addressed_port(Some(authority)).is_some(),
+        "case {case:?}: the announced relay authority must name the port a client dials, got \
+         {authority:?}"
+    );
+}
+
 /// One row: the address a client addressed, the address this process is served at, and the
-/// relay authority the answer must name.
+/// authority every announced relay URI must then name.
 struct AddressCase {
     case: &'static str,
     /// The channel the call asks about: its region and name differ along the rows and are
@@ -198,6 +265,20 @@ async fn every_announced_relay_uri_names_an_address_this_emulator_is_served_at()
             expected_authority: "127.0.0.1:9297",
         },
         AddressCase {
+            case: "a served base naming no port is dialled on the port https implies",
+            arn: "arn:aws:kinesisvideo:eu-north-1:123456789012:channel/implicit-port/1700000005",
+            addressed: "localhost:39355",
+            served_base: Some("https://localhost"),
+            expected_authority: "localhost:443",
+        },
+        AddressCase {
+            case: "a served base with a trailing path separator",
+            arn: "arn:aws:kinesisvideo:ap-south-1:123456789012:channel/trailing-slash/1700000006",
+            addressed: "127.0.0.1:9297",
+            served_base: Some("https://127.0.0.1:9443/"),
+            expected_authority: "127.0.0.1:9443",
+        },
+        AddressCase {
             case: "a client that addressed AWS's own host is told where this process is served",
             arn: "arn:aws:kinesisvideo:us-east-1:123456789012:channel/aws-addressed/1700000003",
             addressed: "kinesisvideo.us-east-1.amazonaws.com",
@@ -218,23 +299,24 @@ async fn every_announced_relay_uri_names_an_address_this_emulator_is_served_at()
         );
 
         let uris = served_uris(case.case, &answer);
-        let expected: Vec<String> = RELAY_TRANSPORTS
-            .iter()
-            .map(|(scheme, transport)| {
-                format!(
-                    "{scheme}:{}?transport={transport}",
-                    case.expected_authority
-                )
-            })
-            .collect();
+        let authority = announced_authority(case.case, &uris);
         assert_eq!(
-            uris, expected,
-            "case {:?}: expected the relay URIs {expected:?}, got {uris:?}",
-            case.case
+            authority, case.expected_authority,
+            "case {:?}: expected the relay authority {:?}, got {authority:?}",
+            case.case, case.expected_authority
         );
+        names_an_address_of_this_emulator(case.case, &authority);
+        // Nothing the request carried is announced, unless it happens to BE the address this
+        // process is served at.
+        if case.addressed != case.expected_authority {
+            assert_ne!(
+                authority, case.addressed,
+                "case {:?}: the addressing a request carried must not be announced",
+                case.case
+            );
+        }
 
-        // The channel's own identity names no part of the address, and no announced URI
-        // names a host AWS publishes an endpoint at.
+        // The channel's own identity names no part of the address.
         let channel_name = case.arn.split('/').nth(1).expect("the ARN names a channel");
         let region = case
             .arn
@@ -251,14 +333,6 @@ async fn every_announced_relay_uri_names_an_address_this_emulator_is_served_at()
             assert!(
                 !uri.contains(channel_name),
                 "case {:?}: an announced URI must not name the channel ({channel_name}), got \
-                 {uri:?}",
-                case.case
-            );
-            // The documented TURN URI form carries no `//` authority marker: a client
-            // parses `scheme:host:port?transport=…` by that grammar.
-            assert!(
-                !uri.contains("//"),
-                "case {:?}: an announced URI must keep the documented TURN URI form, got \
                  {uri:?}",
                 case.case
             );
@@ -287,17 +361,25 @@ async fn every_announced_relay_uri_names_an_address_this_emulator_is_served_at()
     }
 }
 
-/// RULE: a credential set minted under this emulator's address is never replayed under
-/// another — the issuance keeps its credentials for its whole lifetime, and every call is
-/// answered with the relay address this process is served at, whichever of this emulator's
-/// addresses the asking client used.
+/// RULE, stated as the invariant it is: a credential set minted under this emulator's address
+/// is never replayed under another — the issuance keeps its credentials for its whole
+/// lifetime, and every call is answered with the address this process is served at, whichever
+/// of this emulator's addresses the asking client used.
 #[tokio::test]
 async fn a_stored_credential_set_keeps_the_address_this_process_is_served_at() {
     const ARN: &str = "arn:aws:kinesisvideo:us-west-2:123456789012:channel/re-addressed/1700000000";
     const SERVED_AUTHORITY: &str = "127.0.0.1:9297";
     // The emulator is served at one address and addressed at several: the rows are the
-    // endpoints one client after another addresses it on, in order.
-    let addressings = ["127.0.0.1:9297", "localhost:9297", "[::1]:9297"];
+    // endpoints one client after another addresses it on, in order, differing along the
+    // spelling (a literal, a name, a bracketed IPv6 literal, a port this process does not
+    // serve, one of AWS's own hosts).
+    let addressings = [
+        "127.0.0.1:9297",
+        "localhost:9297",
+        "[::1]:9297",
+        "127.0.0.1:43577",
+        "kinesisvideo.us-west-2.amazonaws.com",
+    ];
 
     let (engine, router) = emulator_served_at(Some("https://127.0.0.1:9297"));
     seed_channel(&engine, ARN);
@@ -311,16 +393,13 @@ async fn a_stored_credential_set_keeps_the_address_this_process_is_served_at() {
         );
 
         let uris = served_uris(addressed, &answer);
-        let expected: Vec<String> = RELAY_TRANSPORTS
-            .iter()
-            .map(|(scheme, transport)| {
-                format!("{scheme}:{SERVED_AUTHORITY}?transport={transport}")
-            })
-            .collect();
+        let authority = announced_authority(addressed, &uris);
         assert_eq!(
-            uris, expected,
-            "case {addressed:?}: expected the relay URIs {expected:?}, got {uris:?}"
+            authority, SERVED_AUTHORITY,
+            "case {addressed:?}: expected the relay authority {SERVED_AUTHORITY:?}, got \
+             {authority:?}"
         );
+        names_an_address_of_this_emulator(addressed, &authority);
 
         let server = &answer["IceServerList"][0];
         let issued = (
@@ -347,7 +426,7 @@ async fn a_stored_credential_set_keeps_the_address_this_process_is_served_at() {
 
 /// RULE, stated as the invariant it is: whatever a request CARRIES as its address, every
 /// announced relay URI names the authority this process is SERVED at — so no client is ever
-/// sent to an address nothing here answers on.
+/// sent to an address this emulator does not answer on.
 ///
 /// The rows differ along the addressing a request can carry (an address of a front end
 /// between the client and this process, a routable host, a host naming a service, a name
@@ -409,16 +488,50 @@ async fn every_announced_relay_uri_names_the_authority_this_process_is_served_at
             );
 
             let uris = served_uris(&case, &answer);
-            let expected: Vec<String> = RELAY_TRANSPORTS
-                .iter()
-                .map(|(scheme, transport)| {
-                    format!("{scheme}:{served_authority}?transport={transport}")
-                })
-                .collect();
+            let authority = announced_authority(&case, &uris);
             assert_eq!(
-                uris, expected,
-                "case {case:?}: expected the relay URIs {expected:?}, got {uris:?}"
+                authority, served_authority,
+                "case {case:?}: expected the relay authority {served_authority:?}, got \
+                 {authority:?}"
             );
+            names_an_address_of_this_emulator(&case, &authority);
         }
+    }
+}
+
+/// RULE: an emulator served on no port at all announces the address it is CONFIGURED to serve
+/// on — an address of this emulator, with the port a client dials named — rather than the
+/// host nothing resolves that such a process reports as its base, and rather than anything
+/// the request carried.
+#[tokio::test]
+async fn an_emulator_served_on_no_port_announces_the_address_it_is_configured_to_serve_on() {
+    const ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/unserved/1700000007";
+    // The rows are the addressings a client of such a process can carry: one of this
+    // emulator's own, a port it does not serve, and one of AWS's own hosts.
+    let addressings = ["127.0.0.1:21443", "localhost", "kinesisvideo.us-east-1.amazonaws.com"];
+    let configured = signaling::state::relay_authority(smithy_server_runtime::UNSERVED_URL_BASE);
+
+    for addressed in addressings {
+        let (engine, router) = emulator_served_at(None);
+        seed_channel(&engine, ARN);
+
+        let (status, answer) = get_ice_server_config(&router, addressed, ARN).await;
+        assert_eq!(
+            status, 200,
+            "case {addressed:?}: expected HTTP 200, got {status} with {answer}"
+        );
+        let uris = served_uris(addressed, &answer);
+        let authority = announced_authority(addressed, &uris);
+        assert_eq!(
+            authority, configured,
+            "case {addressed:?}: expected the configured relay authority {configured:?}, got \
+             {authority:?}"
+        );
+        names_an_address_of_this_emulator(addressed, &authority);
+        assert!(
+            !authority.contains("invalid"),
+            "case {addressed:?}: the announced relay authority must not name the host an \
+             unserved base reports, got {authority:?}"
+        );
     }
 }
