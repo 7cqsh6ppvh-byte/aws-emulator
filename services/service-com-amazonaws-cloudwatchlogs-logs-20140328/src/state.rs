@@ -277,6 +277,10 @@ pub use scheduled_query_executions::*;
 /// performs.
 pub mod scheduled_query_delivery_authorization;
 
+/// The identity one execution of a scheduled query is performed under: a session of the
+/// query's own execution role.
+pub mod scheduled_query_execution_role;
+
 /// The log anomaly detectors this account holds, as they are stored.
 mod anomaly_detectors;
 pub use anomaly_detectors::*;

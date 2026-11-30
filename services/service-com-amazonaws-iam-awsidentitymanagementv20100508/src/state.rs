@@ -45,6 +45,9 @@ pub mod policy_statement_grammar;
 pub mod reported_entities;
 pub mod reported_services;
 pub mod role_templates;
+/// What this account knows about a role having been USED, which is the detail a reader of a
+/// role reports as its `RoleLastUsed`: recorded by the service that acted as the role.
+pub mod role_use;
 pub mod service_specific_credential_mint;
 pub mod simulated_decisions;
 pub mod ssh_public_keys;

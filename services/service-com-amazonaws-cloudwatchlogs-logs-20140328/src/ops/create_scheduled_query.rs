@@ -319,10 +319,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.schedule_start_time = input.schedule_start_time;
         record.schedule_end_time = input.schedule_end_time;
         // "The initial state of the scheduled query [...] Default is ENABLED": the state the
-        // request named, or the documented default the record starts at when it named none.
-        if let Some(requested) = &input.state {
-            record.state = requested.clone();
-        }
+        // request named, or the documented default when it named none — entered AT this create,
+        // which is the instant a query this create enabled becomes eligible to run
+        // ([`crate::state::ScheduledQueryRecord::enter_state`]).
+        let created_state = input
+            .state
+            .clone()
+            .unwrap_or_else(|| crate::state::SCHEDULED_QUERY_STATE_ENABLED.to_string());
+        record.enter_state(&created_state, created_at);
         record.tags = input
             .tags
             .iter()

@@ -317,11 +317,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 record.schedule_end_time = input.schedule_end_time;
                 // "The updated state of the scheduled query", or — under the same PUT semantics
                 // as every other optional member — the state a scheduled query naming none is
-                // in, which is the documented default.
-                record.state = input
-                    .state
-                    .clone()
-                    .unwrap_or_else(|| crate::state::SCHEDULED_QUERY_STATE_ENABLED.to_string());
+                // in, which is the documented default. The state is ENTERED at this write, so a
+                // query this write enables becomes eligible to run now and owes no run for the
+                // time it was not running
+                // ([`crate::state::ScheduledQueryRecord::enter_state`]).
+                record.enter_state(
+                    &input
+                        .state
+                        .clone()
+                        .unwrap_or_else(|| crate::state::SCHEDULED_QUERY_STATE_ENABLED.to_string()),
+                    updated_at,
+                );
                 record.last_updated_time_ms = Some(updated_at);
                 record.clone()
             })

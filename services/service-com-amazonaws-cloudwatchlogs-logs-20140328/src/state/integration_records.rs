@@ -145,6 +145,17 @@ pub struct ScheduledQueryRecord {
     /// `state` — "The current state of the scheduled query" (`ENABLED` | `DISABLED`), the one
     /// the create named or [`SCHEDULED_QUERY_STATE_ENABLED`] when it named none.
     pub state: String,
+    /// The instant this query entered the `ENABLED` state it is in, in epoch milliseconds, and
+    /// `None` for a query that is not `ENABLED`.
+    ///
+    /// A query runs only while it is enabled, so this is the instant from which its schedule's
+    /// runs are OWED ([`super::scheduled_query_executions`]): a query enabled by a later write
+    /// owes nothing for the time it was not running, so no run of it is dated before the write
+    /// that enabled it. It does not move while the query stays enabled — a write that leaves it
+    /// enabled does not interrupt the schedule it is already running on — and it is `None` for a
+    /// record whose owner states no such instant, which runs from its creation as every query a
+    /// create enabled does.
+    pub enabled_since_ms: Option<i64>,
     /// `scheduleType` — "The schedule type of the scheduled query", which for a query a caller
     /// created is [`SCHEDULE_TYPE_CUSTOMER_MANAGED`].
     pub schedule_type: String,
@@ -187,6 +198,25 @@ pub struct ScheduledQueryRecord {
 }
 
 impl ScheduledQueryRecord {
+    /// Put this query into `state` as of `at`, which is what a call that STATES a state does —
+    /// the create that minted the query and the update that writes its configuration.
+    ///
+    /// A query runs only while it is `ENABLED`, so the state carries the instant the query
+    /// became eligible to run with it ([`Self::enabled_since_ms`]): entering `ENABLED` from any
+    /// other state stamps that instant, leaving it stamps nothing (the query is already running
+    /// on its schedule, and a write that leaves it enabled does not interrupt that), and leaving
+    /// `ENABLED` clears it, because a query that is not enabled owes no run at all.
+    pub fn enter_state(&mut self, state: &str, at: i64) {
+        let was_enabled =
+            self.state == SCHEDULED_QUERY_STATE_ENABLED && self.enabled_since_ms.is_some();
+        self.state = state.to_string();
+        if state != SCHEDULED_QUERY_STATE_ENABLED {
+            self.enabled_since_ms = None;
+        } else if !was_enabled {
+            self.enabled_since_ms = Some(at);
+        }
+    }
+
     /// A scheduled query a caller created, from the members a create must name.
     ///
     /// Everything else — the description, the log groups, the timezone, the offsets, the
@@ -215,6 +245,9 @@ impl ScheduledQueryRecord {
             end_time_offset: None,
             destination_configuration: None,
             state: SCHEDULED_QUERY_STATE_ENABLED.to_string(),
+            // The state is set by the caller that has it ([`Self::enter_state`]), which is what
+            // stamps the instant the query became eligible to run.
+            enabled_since_ms: None,
             schedule_type: SCHEDULE_TYPE_CUSTOMER_MANAGED.to_string(),
             schedule_start_time: None,
             schedule_end_time: None,

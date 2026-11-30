@@ -10,12 +10,13 @@
 //!
 //! WHEN a run happens is therefore owed by the CLOCK rather than by a call, exactly as a
 //! started query's status is: the instants a query's own `scheduleExpression` names are walked
-//! from the instant the query became eligible to run — the later of when it was created and
-//! its `scheduleStartTime` ("The query will not execute before this time") — and each one that
-//! has already passed is a run that was owed at that instant even if nobody had looked
-//! ([`due_instants`]). A read of the history MATERIALISES those runs; nothing is slept on and
-//! no run is ever brought forward because something was read. A query that is `DISABLED` runs
-//! nothing, and neither does one past its `scheduleEndTime` ("The query will stop executing
+//! from the instant the query became eligible to run — the latest of when it was created, when
+//! a write ENABLED it and its `scheduleStartTime` ("The query will not execute before this
+//! time") — and each one that has already passed is a run that was owed at that instant even if
+//! nobody had looked ([`due_instants`]). A read of the history MATERIALISES those runs; nothing
+//! is slept on and no run is ever brought forward because something was read, and none is
+//! back-dated into a window the query was not running in either. A query that is `DISABLED`
+//! runs nothing, and neither does one past its `scheduleEndTime` ("The query will stop executing
 //! after this time").
 //!
 //! WHAT a run produces is a real Insights query over this account's own log events:
@@ -121,7 +122,7 @@ pub const DESTINATION_TYPE_S3: &str = "S3";
 /// A lookup-table destination, from the model's `ScheduledQueryDestinationType` enum.
 pub const DESTINATION_TYPE_LOOKUP_TABLE: &str = "LOOKUP_TABLE";
 
-/// How long after a scheduled query becomes eligible to run its FIRST run falls due.
+/// How long after a CREATE that enabled it a scheduled query's FIRST run falls due.
 ///
 /// AWS documents no delay before the first run of a scheduled query — only the schedule that
 /// governs the runs after it — so this span is THE EMULATOR'S OWN CHOICE for the transition the
@@ -129,6 +130,10 @@ pub const DESTINATION_TYPE_LOOKUP_TABLE: &str = "LOOKUP_TABLE";
 /// history straight after creating a query still sees the query before its first run; every
 /// run after the first falls at the instant the query's OWN `scheduleExpression` names
 /// ([`super::Schedule::next_after`]). The instant is derived and never slept on.
+///
+/// It is the CREATE's span alone: a query a later write enabled runs at the instant of that
+/// write, which is what makes the first run under a configuration attributable to it
+/// ([`due_instants`]).
 pub const FIRST_EXECUTION_DELAY_MS: i64 = 3_000;
 
 /// THE EMULATOR'S OWN CEILING on the execution records one scheduled query keeps, not a
@@ -360,13 +365,30 @@ impl ScheduledQueryRecord {
 
 /// The instants the clock has ALREADY made due for `record`, oldest first, as of `now_ms`.
 ///
-/// A run is due at an instant the query's own `scheduleExpression` names, from the instant it
-/// became eligible to run — the later of its creation and its `scheduleStartTime` — with the
-/// first one [`FIRST_EXECUTION_DELAY_MS`] after that instant. A query that is not `ENABLED`
-/// runs nothing ("The initial state of the scheduled query"), one whose `scheduleEndTime` has
-/// passed stops running after it, and one whose owner records no creation instant at all is a
-/// query the SERVICE manages rather than one this store runs
+/// A run is due at an instant the query's own `scheduleExpression` names, from the instant the
+/// query became ELIGIBLE to run — the latest of its creation, the instant it entered the
+/// `ENABLED` state it is in ([`ScheduledQueryRecord::enabled_since_ms`]) and its
+/// `scheduleStartTime` ("The query will not execute before this time"). A query that is not
+/// `ENABLED` runs nothing ("The initial state of the scheduled query"), one whose
+/// `scheduleEndTime` has passed stops running after it, and one whose owner records no creation
+/// instant at all is a query the SERVICE manages rather than one this store runs
 /// ([`super::log_alarm_queries`]), so none of them has an instant due here.
+///
+/// Why the ENABLE anchors the walk: a scheduled query runs while it is enabled, so the runs it
+/// owes are the instants its schedule made due WHILE IT WAS RUNNING. A query that was not
+/// enabled owes nothing for the time it was not running, so no run of it is dated before the
+/// write that enabled it — which is what makes an execution attributable to the configuration
+/// that produced it, rather than an observation window holding runs from before the change. The
+/// runs recorded before that write stay where they are: they really happened, under what was
+/// configured then.
+///
+/// WHERE THE FIRST RUN FALLS depends on what made the query eligible. A query a WRITE enabled
+/// runs AT the instant of that write: the write is what starts it running — "The query will not
+/// execute before this time" is the only thing that holds a run back — and the client that
+/// issued it has already seen the query in the state it was in, so nothing is owed before the
+/// first run tells it the write took effect. A query its own CREATE enabled gets
+/// [`FIRST_EXECUTION_DELAY_MS`] first, the span this emulator chose for the transition the clock
+/// owes a newly created query.
 ///
 /// The two ends of the schedule window are the caller's own "Unix epoch format" instants,
 /// which state no unit of their own, so each is read in the magnitude it states and walked in
@@ -382,20 +404,34 @@ fn due_instants(record: &ScheduledQueryRecord, now_ms: i64) -> Vec<i64> {
     let Some(schedule) = super::schedule_of(&record.schedule_expression) else {
         return Vec::new();
     };
+    let enabled_since_ms = record.enabled_since_ms.unwrap_or(created_ms);
     let eligible_from = record
         .schedule_start_time
         .map(super::scheduled_query_epoch::instant_ms)
         .unwrap_or(created_ms)
-        .max(created_ms);
+        .max(created_ms)
+        .max(enabled_since_ms);
+    // The first run of a query a WRITE enabled falls at the instant that write made it eligible;
+    // the first run of a query its own create enabled falls a span after it.
+    let first_run_ms = if enabled_since_ms > created_ms {
+        eligible_from
+    } else {
+        eligible_from.saturating_add(FIRST_EXECUTION_DELAY_MS)
+    };
     let stops_after = record
         .schedule_end_time
         .map(super::scheduled_query_epoch::window_end_ms);
     let timezone = record.timezone.as_deref();
-    let mut candidate = match record.last_triggered_time_ms {
+    let mut candidate = match record
+        .last_triggered_time_ms
+        .filter(|last| *last >= eligible_from)
+    {
         // Every run after the first falls at the next instant the schedule names after the
         // run before it.
         Some(last) => schedule.next_after(last, timezone),
-        None => Some(eligible_from.saturating_add(FIRST_EXECUTION_DELAY_MS)),
+        // The first run since the query became eligible to run, whether it has never run at
+        // all or last ran before the enable that started it running again.
+        None => Some(first_run_ms),
     };
     let mut due: ::std::collections::VecDeque<i64> = ::std::collections::VecDeque::new();
     let mut walked = 0usize;
@@ -572,12 +608,18 @@ fn run_log_groups(record: &ScheduledQueryRecord) -> (Vec<String>, Vec<String>) {
 /// and its results recorded on it, and each destination the query is configured with is
 /// delivered to before it is reported as processed.
 ///
+/// Each run is performed AS the query's own execution role — resolved and assumed afresh for
+/// that run ([`super::scheduled_query_execution_role`]) — so the run is recorded as the
+/// session it was made by and the role's use is recorded where a reader of the role reports it.
+///
 /// The store's guard is never held across a run or a delivery: everything a run needs is read
 /// under it ([`super::insights::prepare`]), the run and the Amazon S3 write then happen with it
-/// released, and it is taken again only to record what each produced.
+/// released, and it is taken again only to record what each produced. The role is assumed with
+/// the guard released too, because the mint reaches the token service's and IAM's own stores.
 pub async fn settle<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     callback: &EmbeddedEmulator,
+    credentials: &::emulator_server::CredentialStore,
     region: &str,
     identifier: &str,
 ) {
@@ -621,6 +663,34 @@ pub async fn settle<Eng: Send + Sync + 'static>(
             }
             continue;
         };
+        // The run is performed under the query's execution role, resolved at THIS run's own
+        // instant: a role the account did not hold when the query was created is picked up by
+        // the first run that follows its creation, and the role's use is recorded as this run
+        // happens. The session is held for the whole run and given up with it.
+        let assumed = {
+            let role_arn = state
+                .lock()
+                .scheduled_query(identifier)
+                .map(|record| record.execution_role_arn.clone());
+            role_arn.and_then(|role_arn| {
+                super::scheduled_query_execution_role::assume_for_run(
+                    &**engine,
+                    credentials,
+                    region,
+                    &role_arn,
+                    ::std::time::SystemTime::now(),
+                )
+            })
+        };
+        // "The ARN of the user who ran the query": a run performed as a session of the
+        // execution role was made BY that session, which is the identity
+        // `sts:GetCallerIdentity` answers for the credential it was performed with.
+        if let Some(assumed) = assumed.as_ref() {
+            let mut store = state.lock();
+            if let Some(query) = store.queries.get_mut(&query_id) {
+                query.user_identity = Some(assumed.session_arn.clone());
+            }
+        }
         let execution = super::insights::run(prepared).await;
         // Each destination is handed the rows in the encoding IT takes: a lookup table holds the
         // CSV body its own operations read ([`super::parse_table_body`]), and an Amazon S3
@@ -716,6 +786,9 @@ pub async fn settle<Eng: Send + Sync + 'static>(
         {
             execution.run_landed = true;
         }
+        // The run is over, so the session it was performed under is given up: the identity
+        // existed for exactly as long as the work it was opened for.
+        drop(assumed);
     }
 }
 

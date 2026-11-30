@@ -172,6 +172,10 @@ fn triggered_secs(case: &str, record: &Value) -> i64 {
 /// A firing is owed by the clock from that instant on, so this is how a case stands a query up
 /// that has ALREADY been scheduled for several of its own periods: nothing else about the query
 /// moves, and every firing the periods owe is materialised by the next read over the wire.
+///
+/// Eligibility is the latest of the query's creation and the instant it entered the `ENABLED`
+/// state it is in — a query owes no run for a time it was not running — and this query was
+/// enabled by its own create, so both instants move together.
 fn backdate_eligibility(logs: &Logs, name: &str, by_ms: i64) -> i64 {
     let state = logs
         .engine()
@@ -182,6 +186,7 @@ fn backdate_eligibility(logs: &Logs, name: &str, by_ms: i64) -> i64 {
         .unwrap_or_else(|| panic!("the scheduled query {name} is stored"));
     let created_ms = now_ms() - by_ms;
     query.creation_time_ms = Some(created_ms);
+    query.enabled_since_ms = Some(created_ms);
     created_ms
 }
 

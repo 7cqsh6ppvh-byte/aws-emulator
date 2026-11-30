@@ -295,6 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::scheduled_query_executions::settle(
                     &self.engine,
                     ctx.callback(),
+                    ctx.credential_store(),
                     &region,
                     &input.identifier,
                 )
