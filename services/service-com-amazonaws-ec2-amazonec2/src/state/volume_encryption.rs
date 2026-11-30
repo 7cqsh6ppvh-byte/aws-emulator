@@ -96,6 +96,41 @@ pub async fn volume_key_refusal(
     }
 }
 
+/// The ARN of the key the reference `kms_key_id` names, as the service that owns the key
+/// resolves that reference, or `None` for a reference it resolves to no key of the account.
+///
+/// A `KmsKeyId` may be "a key ID, key ARN, alias name, or alias ARN"
+/// (`CreateVolumeRequest$KmsKeyId`), so the reference a request carries is not the key's own
+/// name: the ARN is what KMS reports for whichever of those four forms arrived
+/// (`kms:DescribeKey`'s `KeyMetadata$Arn`), which is how the key is NAMED wherever it has to
+/// be identified — in a volume's failed outcome among them. Asked of KMS, over the same
+/// in-process transport and with the same addressing as the data-key ask above, so nothing
+/// here resolves an ARN by assembling one from the request.
+pub async fn volume_key_arn(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kms_key_id: &str,
+) -> Option<String> {
+    match kms_client(ctx, region)
+        .describe_key()
+        .key_id(kms_key_id)
+        .send()
+        .await
+    {
+        Ok(answer) => answer
+            .key_metadata()
+            .and_then(|metadata| metadata.arn())
+            .map(str::to_string),
+        Err(error) => {
+            ::tracing::debug!(
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "KMS named no key for this volume's encryption key reference"
+            );
+            None
+        }
+    }
+}
+
 /// The refusal KMS stated, or `None` for a failure that says nothing about the key: one the
 /// transport refused ([`TRANSPORT_REFUSALS`]), and one that reached no answer at all.
 fn stated_refusal<E: ProvideErrorMetadata + ::std::error::Error + 'static>(

@@ -21,6 +21,15 @@
 //! REFUSED performed no delete and publishes nothing: the event is the outcome of a delete,
 //! not of a call.
 //!
+//! A create that CANNOT produce a volume is both of those outcomes: the create is reported
+//! [`VOLUME_CREATE_FAILED`], and the volume the service answered with is then taken back,
+//! which is a volume leaving the account and so is published as that same call's
+//! [`DELETE_VOLUME_EVENT`] / [`VOLUME_DELETED`] outcome ([`VolumeNotification::of_create`]
+//! builds the pair). The withdrawal carries the CREATE's own `request-id`, because it is
+//! what became of that call rather than a delete anybody asked for, so a consumer pairs the
+//! two and knows the failed volume is gone instead of polling for one that will never
+//! appear.
+//!
 //! The notification is built from the STORED record ([`VolumeNotification::of_create`]), so
 //! every value in it is one the store decided, and it is published WHEN THE OUTCOME FALLS
 //! DUE ([`VolumeNotification::publish_when_due`]) — the create itself answers the `creating`
@@ -33,6 +42,10 @@
 //! * `cause` is why it failed, in the words of the service that refused it
 //!   ([`crate::state::VolumeKeyRefusal::cause`]) — the key and the state it is in — and is
 //!   EMPTY for an outcome that did not fail, nothing having caused it.
+//! * `resources` names the volume the outcome is about and, for an outcome a volume's
+//!   ENCRYPTION KEY decided, that key as well ([`crate::state::volume_key_arn`]) — the
+//!   resources the outcome implicates, so a rule filtering on `resources` reaches the
+//!   failures of one key. An outcome no key decided names the volume alone.
 //! * the event's `time` is the instant the outcome falls DUE
 //!   ([`crate::state::VolumeRecord::available_at`]), not the instant the publication was
 //!   made, so a consumer reads when the volume settled.
@@ -113,9 +126,12 @@ static PUBLICATION_SLOTS: ::tokio::sync::Semaphore =
 pub struct VolumeNotification {
     /// The Region the event is published in: the Region the volume was created in.
     pub region: String,
-    /// The volume's ARN, which the envelope carries in `resources`: the event names the
+    /// The volume's ARN, which the envelope carries first in `resources`: the event names the
     /// resource it is about, which is what a rule filtering on `resources` reads.
     pub volume_arn: String,
+    /// The ARN of the encryption key the outcome was decided by, named in `resources` after
+    /// the volume, and `None` for every outcome no key decided.
+    pub key_arn: Option<String>,
     /// WHEN the outcome falls due, in epoch milliseconds.
     pub at_millis: i64,
     /// How long the clock still owes before that instant.
@@ -132,6 +148,10 @@ pub struct VolumeNotification {
     /// handler has returned (`vendor/smithy-schema-server`'s ec2Query renderer), which no
     /// handler can reach, so the event names the call with an id of its own in the same form.
     pub request_id: String,
+    /// The withdrawal this outcome is followed by: what the service did about a create that
+    /// could not produce its volume, published after this outcome and under the same
+    /// `request-id`, and `None` for every outcome nothing followed.
+    pub withdrawal: Option<Box<VolumeNotification>>,
 }
 
 impl VolumeNotification {
@@ -140,27 +160,61 @@ impl VolumeNotification {
     /// `refusal` is what the service that owns the volume's encryption key said when it
     /// would not produce the volume's data key ([`crate::state::volume_key_refusal`]), and
     /// `None` for every create that will produce a volume: so the result follows the
-    /// outcome the store settled on rather than the shape of the request.
+    /// outcome the store settled on rather than the shape of the request. `key_arn` is how
+    /// that service NAMES the key it refused ([`crate::state::volume_key_arn`]), which the
+    /// failed outcome implicates beside the volume.
+    ///
+    /// A refused create is answered with a volume the service then takes back, so the
+    /// notification it builds carries the WITHDRAWAL that follows it: a volume leaving the
+    /// account, published under this same call's `request-id` for the reason the module docs
+    /// give.
     #[must_use]
     pub fn of_create(
         record: &VolumeRecord,
         now: Instant,
         region: &str,
         refusal: Option<&VolumeKeyRefusal>,
+        key_arn: Option<&str>,
     ) -> Self {
         let (result, cause) = match refusal {
             Some(refusal) => (VOLUME_CREATE_FAILED.to_string(), refusal.cause()),
             None => (VOLUME_STATE_AVAILABLE.to_string(), String::new()),
         };
-        Self {
+        let created = Self {
             region: region.to_string(),
             volume_arn: record.view.volume_arn.clone().unwrap_or_default(),
+            key_arn: refusal.and(key_arn).map(str::to_string),
             at_millis: outcome_millis(record, now),
             due_in: record.available_at.saturating_duration_since(now),
             event: CREATE_VOLUME_EVENT,
             result,
             cause,
             request_id: ::service_common::query_error_envelope::new_request_id(),
+            withdrawal: None,
+        };
+        if refusal.is_none() {
+            return created;
+        }
+        // The volume is taken back at the instant it would have become available
+        // ([`VolumeRecord::withdrawn_at`]), which is the instant this create's own outcome
+        // falls due, so the withdrawal is published straight after it rather than on a
+        // schedule of its own. It names only the volume: the key decided the create, and what
+        // the withdrawal reports is a volume leaving the account.
+        let withdrawal = Self {
+            region: created.region.clone(),
+            volume_arn: created.volume_arn.clone(),
+            key_arn: None,
+            at_millis: created.at_millis,
+            due_in: created.due_in,
+            event: DELETE_VOLUME_EVENT,
+            result: VOLUME_DELETED.to_string(),
+            cause: String::new(),
+            request_id: created.request_id.clone(),
+            withdrawal: None,
+        };
+        Self {
+            withdrawal: Some(Box::new(withdrawal)),
+            ..created
         }
     }
 
@@ -177,13 +231,24 @@ impl VolumeNotification {
         Self {
             region: region.to_string(),
             volume_arn: record.view.volume_arn.clone().unwrap_or_default(),
+            key_arn: None,
             at_millis: epoch_millis_in(Duration::ZERO),
             due_in: Duration::ZERO,
             event: DELETE_VOLUME_EVENT,
             result: VOLUME_DELETED.to_string(),
             cause: String::new(),
             request_id: ::service_common::query_error_envelope::new_request_id(),
+            withdrawal: None,
         }
+    }
+
+    /// The resources this outcome implicates, in the order the envelope names them: the
+    /// volume it is about, and the encryption key that decided it where one did.
+    #[must_use]
+    pub fn resources(&self) -> Vec<String> {
+        let mut resources = vec![self.volume_arn.clone()];
+        resources.extend(self.key_arn.clone());
+        resources
     }
 
     /// The event's `detail`: which call, which result, and why.
@@ -216,9 +281,13 @@ impl VolumeNotification {
     /// An outcome that finds no slot is not published, and says so in the log, which is the
     /// same best-effort answer as an emulator with no EventBridge to publish to.
     ///
+    /// A create that could not produce its volume publishes the pair in order from that one
+    /// task \u2014 the outcome, then the withdrawal that followed it \u2014 so a consumer never reads
+    /// the volume's removal before the failure that caused it.
+    ///
     /// Call it with NO store lock held. Nothing about the answer to the create changes,
     /// whatever becomes of the publication, for the reason the module docs give.
-    pub fn publish_when_due(self, callback: EmbeddedEmulator) {
+    pub fn publish_when_due(mut self, callback: EmbeddedEmulator) {
         let Ok(slot) = PUBLICATION_SLOTS.try_acquire() else {
             ::tracing::warn!(
                 volume = %self.volume_arn,
@@ -234,7 +303,11 @@ impl VolumeNotification {
             if !self.due_in.is_zero() {
                 ::tokio::time::sleep(self.due_in).await;
             }
+            let withdrawal = self.withdrawal.take();
             self.publish(&callback).await;
+            if let Some(withdrawal) = withdrawal {
+                (*withdrawal).publish(&callback).await;
+            }
         });
     }
 
@@ -245,7 +318,7 @@ impl VolumeNotification {
     /// the operation is told, for the reason the module docs give.
     pub async fn publish(self, callback: &EmbeddedEmulator) {
         let client = ::service_common::eventbridge_client::eventbridge_client(callback, &self.region);
-        let entry = ::aws_sdk_eventbridge::types::PutEventsRequestEntry::builder()
+        let mut entry = ::aws_sdk_eventbridge::types::PutEventsRequestEntry::builder()
             .event_bus_name(DEFAULT_EVENT_BUS)
             .source(EC2_EVENT_SOURCE)
             .detail_type(VOLUME_NOTIFICATION_DETAIL_TYPE)
@@ -255,9 +328,11 @@ impl VolumeNotification {
             .time(::aws_sdk_eventbridge::primitives::DateTime::from_millis(
                 self.at_millis,
             ))
-            .resources(&self.volume_arn)
-            .detail(self.detail().to_string())
-            .build();
+            .detail(self.detail().to_string());
+        for resource in self.resources() {
+            entry = entry.resources(resource);
+        }
+        let entry = entry.build();
         match client.put_events().entries(entry).send().await {
             Ok(answer) if answer.failed_entry_count() > 0 => {
                 ::tracing::warn!(

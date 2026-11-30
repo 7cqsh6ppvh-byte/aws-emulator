@@ -10,7 +10,10 @@
 //! the volume in the envelope's `resources` and carrying in the event `detail` the call it
 //! is the outcome of (`createVolume`), the `result` that call reached — the state a volume
 //! that comes into being reaches, or `failed` for one that cannot be created at all — and
-//! the `cause` of a failure, in the words of the service that refused it.** EventBridge
+//! the `cause` of a failure, in the words of the service that refused it; a create that
+//! failed also names the key that refused it in `resources` and is followed by the
+//! WITHDRAWAL of the volume it answered with, a `deleteVolume` / `deleted` outcome under the
+//! create's own `request-id`.** EventBridge
 //! then routes it by its CONTENT, so a rule whose `EventPattern` names that result delivers
 //! it to that rule's queue and a rule naming the other result receives none of it.
 //!
@@ -50,6 +53,11 @@ const ZONE: &str = "us-west-2a";
 const EC2_SOURCE: &str = "aws.ec2";
 const VOLUME_NOTIFICATION: &str = "EBS Volume Notification";
 const CREATE_VOLUME_EVENT: &str = "createVolume";
+
+/// The `detail.event` and `result` of the WITHDRAWAL a failed create is followed by: the
+/// volume the create answered with leaves the account.
+const DELETE_VOLUME_EVENT: &str = "deleteVolume";
+const DELETED: &str = "deleted";
 
 /// The two results a create reaches.
 const AVAILABLE: &str = "available";
@@ -285,7 +293,7 @@ async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value>
     envelopes
 }
 
-/// The envelopes on the queue at `url` that name `volume_arn`, looked for until
+/// At least `want` envelopes on the queue at `url` that name `volume_arn`, looked for until
 /// [`DELIVERY_DEADLINE`] passes rather than waited out — so the answer is the one the
 /// service published however fast the host runs.
 async fn delivered_for(
@@ -293,6 +301,7 @@ async fn delivered_for(
     case: &str,
     url: &str,
     volume_arn: &str,
+    want: usize,
 ) -> Vec<Value> {
     let deadline = Instant::now() + DELIVERY_DEADLINE;
     let mut arrived: Vec<Value> = Vec::new();
@@ -309,16 +318,31 @@ async fn delivered_for(
             })
             .cloned()
             .collect();
-        if !mine.is_empty() {
+        if mine.len() >= want {
             return mine;
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: an EBS volume notification for {volume_arn} must reach the rule's \
-             queue, got {arrived:?}"
+            "case {case:?}: {want} EBS volume notification(s) for {volume_arn} must reach the \
+             rule's queue, got {arrived:?}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
+}
+
+/// The one envelope in `envelopes` whose `detail.event` is `event`, or a panic naming the
+/// case.
+fn only_event<'a>(case: &str, envelopes: &'a [Value], event: &str) -> &'a Value {
+    let matching: Vec<&Value> = envelopes
+        .iter()
+        .filter(|candidate| candidate["detail"]["event"].as_str() == Some(event))
+        .collect();
+    assert_eq!(
+        matching.len(),
+        1,
+        "case {case:?}: exactly one {event} envelope is published, got {envelopes:?}"
+    );
+    matching[0]
 }
 
 /// One customer managed key AWS KMS minted, answering its key id and its ARN.
@@ -340,6 +364,9 @@ struct Row {
     /// The `cause` it must carry: the sentence the service that refused the volume stated,
     /// and empty for an outcome that did not fail.
     cause: String,
+    /// The ARN of the key the outcome was decided by, which a failed envelope names beside the
+    /// volume, and `None` for a row whose key served.
+    key_arn: Option<String>,
 }
 
 /// THE RULE over the outcomes of a create, routed by the result each one reports.
@@ -399,18 +426,21 @@ async fn an_ebs_volume_create_outcome_reaches_the_rule_that_matches_it() {
             extra: vec![("Encrypted", "true".to_string()), ("KmsKeyId", enabled)],
             result: AVAILABLE,
             cause: String::new(),
+            key_arn: None,
         },
         Row {
             case: "a volume under a disabled key",
             extra: vec![("Encrypted", "true".to_string()), ("KmsKeyId", disabled)],
             result: FAILED,
             cause: format!("{disabled_arn} is disabled."),
+            key_arn: Some(disabled_arn.clone()),
         },
         Row {
             case: "a volume under a key scheduled for deletion",
             extra: vec![("Encrypted", "true".to_string()), ("KmsKeyId", pending)],
             result: FAILED,
             cause: format!("{pending_arn} is pending deletion."),
+            key_arn: Some(pending_arn.clone()),
         },
     ];
 
@@ -428,14 +458,18 @@ async fn an_ebs_volume_create_outcome_reaches_the_rule_that_matches_it() {
         let volume_id = element(&created, "volumeId");
         let volume_arn = element(&created, "volumeArn");
 
-        let delivered = delivered_for(&router, case, &every_url, &volume_arn).await;
+        // A create that cannot produce a volume publishes its outcome AND the withdrawal of
+        // the volume it answered with; one that produces a volume publishes the outcome only.
+        let withdrawn = row.result == FAILED;
+        let want = if withdrawn { 2 } else { 1 };
+        let delivered = delivered_for(&router, case, &every_url, &volume_arn, want).await;
         assert_eq!(
             delivered.len(),
-            1,
-            "case {case:?}: exactly one notification is published for {volume_id}, got \
+            want,
+            "case {case:?}: exactly {want} notification(s) are published for {volume_id}, got \
              {delivered:?}"
         );
-        let envelope = &delivered[0];
+        let envelope = only_event(case, &delivered, CREATE_VOLUME_EVENT);
         assert_eq!(
             envelope["source"].as_str(),
             Some(EC2_SOURCE),
@@ -463,11 +497,46 @@ async fn an_ebs_volume_create_outcome_reaches_the_rule_that_matches_it() {
             "case {case:?}: expected the cause {:?}, got {envelope}",
             row.cause
         );
+        // The resources the outcome implicates: the volume, and the key that refused it where
+        // one did.
+        let mut expected_resources = vec![volume_arn.clone()];
+        expected_resources.extend(row.key_arn.clone());
+        let resources: Vec<String> = envelope["resources"]
+            .as_array()
+            .map(|resources| {
+                resources
+                    .iter()
+                    .map(|resource| resource.as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            resources, expected_resources,
+            "case {case:?}: expected the resources {expected_resources:?}, got {envelope}"
+        );
+
+        // THE WITHDRAWAL: a volume that could not be created is taken back, published as the
+        // SAME call's delete outcome — which the rule pinned to the failed result does not
+        // take, that envelope reporting a volume that left rather than a create that failed.
+        if withdrawn {
+            let withdrawal = only_event(case, &delivered, DELETE_VOLUME_EVENT);
+            assert_eq!(
+                withdrawal["detail"]["result"].as_str(),
+                Some(DELETED),
+                "case {case:?}: expected the result {DELETED}, got {withdrawal}"
+            );
+            assert_eq!(
+                withdrawal["detail"]["request-id"].as_str(),
+                envelope["detail"]["request-id"].as_str(),
+                "case {case:?}: the withdrawal is what became of the create, got {withdrawal} \
+                 after {envelope}"
+            );
+        }
 
         // The rule pinned to the failed result sees this volume's envelope only when that
         // is what it carried — the negative half of the same rule.
         if row.result == FAILED {
-            let routed = delivered_for(&router, case, &failed_url, &volume_arn).await;
+            let routed = delivered_for(&router, case, &failed_url, &volume_arn, 1).await;
             assert_eq!(
                 routed.len(),
                 1,

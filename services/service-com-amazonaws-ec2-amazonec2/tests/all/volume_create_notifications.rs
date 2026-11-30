@@ -11,8 +11,11 @@
 //! the id of the call itself.
 //! A volume that will come into being reports the state it reaches (`available`) with no
 //! cause, and one that cannot be created at all reports `failed` with the reason the
-//! service that refused it gave — so anything that reacts to a volume's fate learns of a
-//! failure instead of waiting for a volume that will never appear.
+//! service that refused it gave, naming that service's key beside the volume in `resources`
+//! and followed by the WITHDRAWAL of the volume the create answered with — a `deleteVolume`
+//! / `deleted` outcome under the create's own `request-id` — so anything that reacts to a
+//! volume's fate learns of a failure, and of the failed volume going away, instead of
+//! waiting for a volume that will never appear.
 //!
 //! The rows span what the rule generalises over: the OUTCOME (a volume that is created, and
 //! one that is not) and, for a failure, WHY (a key that is disabled, one scheduled for
@@ -37,46 +40,51 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::ec2_query::{call, element};
 
 /// The Region every call here is signed for.
-const REGION: &str = "us-east-1";
+pub const REGION: &str = "us-east-1";
 
 /// The zone every volume here is created in.
-const ZONE: &str = "us-east-1a";
+pub const ZONE: &str = "us-east-1a";
 
 /// The `source`, `detail-type` and `detail.event` the outcome of a volume create is
 /// published under, spelled out here rather than imported, so a wrong constant in the
 /// implementation cannot make a test pass.
-const EC2_EVENT_SOURCE: &str = "aws.ec2";
-const VOLUME_NOTIFICATION: &str = "EBS Volume Notification";
-const CREATE_VOLUME_EVENT: &str = "createVolume";
+pub const EC2_EVENT_SOURCE: &str = "aws.ec2";
+pub const VOLUME_NOTIFICATION: &str = "EBS Volume Notification";
+pub const CREATE_VOLUME_EVENT: &str = "createVolume";
+
+/// The `event` and `result` of the WITHDRAWAL a failed create is followed by: the volume the
+/// create answered with leaves the account.
+pub const DELETE_VOLUME_EVENT: &str = "deleteVolume";
+pub const DELETED: &str = "deleted";
 
 /// The `result` each outcome carries.
-const AVAILABLE: &str = "available";
-const FAILED: &str = "failed";
+pub const AVAILABLE: &str = "available";
+pub const FAILED: &str = "failed";
 
 /// How long a poll keeps asking for an event before giving up. Generous: the publication is
 /// made once the outcome falls due, so this is many times the work a row does and still lets
 /// a broken case fail rather than hang.
-const DELIVERY_BUDGET: Duration = Duration::from_secs(60);
+pub const DELIVERY_BUDGET: Duration = Duration::from_secs(60);
 
 /// How long a poll waits between asks.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// How many `ReceiveMessage` rounds one drain makes: a receive answers at most ten
 /// messages, and this is well above the events the whole table publishes.
 const MAX_RECEIVE_ROUNDS: usize = 8;
 
 /// One request's form parameters, as the ec2Query harness takes them.
-type Params = Vec<(String, String)>;
+pub type Params = Vec<(String, String)>;
 
 /// A `(key, value)` request parameter.
-fn p(key: &str, value: impl Into<String>) -> (String, String) {
+pub fn p(key: &str, value: impl Into<String>) -> (String, String) {
     (key.to_string(), value.into())
 }
 
 /// Amazon EC2, AWS KMS, EventBridge and Amazon SQS over ONE shared engine, exactly as the
 /// assembled router mounts them: the key a volume names, the bus its outcome is published
 /// onto and the queue a rule delivers that event to are each that service's own resource.
-fn emulator() -> MultiServiceRouter {
+pub fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -128,7 +136,12 @@ async fn json_call(
 }
 
 /// One AWS KMS call, which must be served.
-async fn kms_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
+pub async fn kms_ok(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: Value,
+) -> Value {
     let (status, payload) =
         json_call(router, "kms", "TrentService", "1.1", operation, body).await;
     assert_eq!(
@@ -160,7 +173,7 @@ async fn sqs_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: 
 
 /// One customer managed key KMS minted, answering its key id and its ARN — the ARN being
 /// how KMS names the key in what it says about it.
-async fn key(router: &MultiServiceRouter, case: &str) -> (String, String) {
+pub async fn key(router: &MultiServiceRouter, case: &str) -> (String, String) {
     let created = kms_ok(router, case, "CreateKey", json!({})).await;
     let metadata = &created["KeyMetadata"];
     let key_id = metadata["KeyId"]
@@ -219,7 +232,7 @@ async fn queue(router: &MultiServiceRouter, case: &str, name: &str) -> (String, 
 /// A default-bus rule matching every `aws.ec2` volume notification, delivering to the queue
 /// `queue_arn`, and the queue's url — the ONE wiring both tests below watch the events
 /// through.
-async fn watched_queue(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+pub async fn watched_queue(router: &MultiServiceRouter, case: &str, name: &str) -> String {
     let (url, queue_arn) = queue(router, case, name).await;
     events_ok(
         router,
@@ -248,7 +261,7 @@ async fn watched_queue(router: &MultiServiceRouter, case: &str, name: &str) -> S
 
 /// Every event waiting on `url` right now, taken off the queue so a later drain reports only
 /// what arrived after this one.
-async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
+pub async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
     let mut events = Vec::new();
     for _ in 0..MAX_RECEIVE_ROUNDS {
         let received = sqs_ok(
@@ -282,49 +295,72 @@ async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value>
     events
 }
 
-/// The events delivered to `url` that name `volume_arn` in their `resources`, looked for
-/// until the deadline passes rather than waited out, so the answer is the one the service
-/// published however fast the host runs. Every other event drained on the way is answered
-/// too, so nothing a row published is lost to another row's poll.
-async fn delivered_for(
+/// Whether `event` names `volume_arn` in its `resources`.
+pub fn names_volume(event: &Value, volume_arn: &str) -> bool {
+    event["resources"].as_array().is_some_and(|resources| {
+        resources
+            .iter()
+            .any(|resource| resource.as_str() == Some(volume_arn))
+    })
+}
+
+/// At least `want` events delivered to `url` that name `volume_arn` in their `resources`,
+/// looked for until the deadline passes rather than waited out, so the answer is the one the
+/// service published however fast the host runs. Every other event drained on the way is kept
+/// in `spare`, so nothing a row published is lost to another row's poll, and the events
+/// `spare` already holds for this volume count towards `want`.
+pub async fn delivered_for(
     router: &MultiServiceRouter,
     case: &str,
     url: &str,
     volume_arn: &str,
-) -> (Vec<Value>, Vec<Value>) {
+    want: usize,
+    spare: &mut Vec<Value>,
+) -> Vec<Value> {
     let deadline = Instant::now() + DELIVERY_BUDGET;
     let mut mine: Vec<Value> = Vec::new();
-    let mut others: Vec<Value> = Vec::new();
     loop {
-        for event in drain(router, case, url).await {
-            let names_volume = event["resources"]
-                .as_array()
-                .is_some_and(|resources| {
-                    resources
-                        .iter()
-                        .any(|resource| resource.as_str() == Some(volume_arn))
-                });
-            if names_volume {
+        let held: Vec<Value> = std::mem::take(spare);
+        for event in held.into_iter().chain(drain(router, case, url).await) {
+            if names_volume(&event, volume_arn) {
                 mine.push(event);
             } else {
-                others.push(event);
+                spare.push(event);
             }
         }
-        if !mine.is_empty() {
-            return (mine, others);
+        if mine.len() >= want {
+            return mine;
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: an EBS volume notification for {volume_arn} must be delivered, \
-             drained {others:?} instead"
+            "case {case:?}: {want} EBS volume notification(s) for {volume_arn} must be \
+             delivered, got {mine:?} and drained {spare:?} beside them"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
+/// The one event in `events` whose `detail.event` is `event`, or a panic naming the case.
+pub fn only_event<'a>(case: &str, events: &'a [Value], event: &str) -> &'a Value {
+    let matching: Vec<&Value> = events
+        .iter()
+        .filter(|candidate| candidate["detail"]["event"].as_str() == Some(event))
+        .collect();
+    assert_eq!(
+        matching.len(),
+        1,
+        "case {case:?}: exactly one {event} event is published, got {events:?}"
+    );
+    matching[0]
+}
+
 /// One volume created in [`ZONE`] with `extra` beside the members every row carries,
 /// answering the volume id it was accepted under and the ARN the account knows it by.
-async fn create_volume(router: &MultiServiceRouter, case: &str, extra: Params) -> (String, String) {
+pub async fn create_volume(
+    router: &MultiServiceRouter,
+    case: &str,
+    extra: Params,
+) -> (String, String) {
     let mut params = vec![
         p("AvailabilityZone", ZONE),
         p("VolumeType", "gp3"),
@@ -363,6 +399,9 @@ struct Row {
     result: &'static str,
     /// The `cause` it must carry.
     cause: Cause,
+    /// The ARN of the encryption key the outcome was decided by, which the envelope names
+    /// beside the volume — and `None` for a row whose outcome no key of the account decided.
+    key_arn: Option<String>,
 }
 
 /// THE RULE over the outcomes a volume create can reach.
@@ -397,18 +436,22 @@ async fn every_volume_create_publishes_one_notification_of_its_outcome() {
             extra: Vec::new(),
             result: AVAILABLE,
             cause: Cause::Exactly(String::new()),
+            key_arn: None,
         },
         Row {
             case: "an encrypted volume naming no key of its own",
             extra: vec![p("Encrypted", "true")],
             result: AVAILABLE,
             cause: Cause::Exactly(String::new()),
+            key_arn: None,
         },
         Row {
             case: "a volume under a key KMS will produce a data key under",
             extra: vec![p("Encrypted", "true"), p("KmsKeyId", enabled.clone())],
             result: AVAILABLE,
             cause: Cause::Exactly(String::new()),
+            // A key that SERVED decided nothing: the outcome names the volume alone.
+            key_arn: None,
         },
         Row {
             case: "a volume under a disabled key",
@@ -417,6 +460,7 @@ async fn every_volume_create_publishes_one_notification_of_its_outcome() {
             // The sentence KMS states about a key in that state, which is what names the
             // key and what about it refused the data key.
             cause: Cause::Exactly(format!("{disabled_arn} is disabled.")),
+            key_arn: Some(disabled_arn.clone()),
         },
         Row {
             case: "a volume under a key scheduled for deletion",
@@ -426,6 +470,7 @@ async fn every_volume_create_publishes_one_notification_of_its_outcome() {
             ],
             result: FAILED,
             cause: Cause::Exactly(format!("{pending_deletion_arn} is pending deletion.")),
+            key_arn: Some(pending_deletion_arn.clone()),
         },
         Row {
             case: "a volume under a key identifier no key of the account carries",
@@ -435,6 +480,9 @@ async fn every_volume_create_publishes_one_notification_of_its_outcome() {
             ],
             result: FAILED,
             cause: Cause::Stated,
+            // KMS names no key for a reference it resolves to none, so there is no key ARN
+            // for the envelope to carry: it names the volume alone.
+            key_arn: None,
         },
     ];
 
@@ -447,29 +495,19 @@ async fn every_volume_create_publishes_one_notification_of_its_outcome() {
     for row in &rows {
         let case = row.case;
         let (volume_id, volume_arn) = create_volume(&router, case, row.extra.clone()).await;
-        let mut mine: Vec<Value> = spare
-            .iter()
-            .filter(|event| {
-                event["resources"].as_array().is_some_and(|resources| {
-                    resources
-                        .iter()
-                        .any(|resource| resource.as_str() == Some(volume_arn.as_str()))
-                })
-            })
-            .cloned()
-            .collect();
-        if mine.is_empty() {
-            let (delivered, others) = delivered_for(&router, case, &url, &volume_arn).await;
-            mine = delivered;
-            spare.extend(others);
-        }
+        // A create that cannot produce a volume publishes its outcome AND the withdrawal of
+        // the volume it answered with; one that produces a volume publishes the outcome only.
+        let withdrawn = row.result == FAILED;
+        let want = if withdrawn { 2 } else { 1 };
+        let mine = delivered_for(&router, case, &url, &volume_arn, want, &mut spare).await;
 
         assert_eq!(
             mine.len(),
-            1,
-            "case {case:?}: exactly one notification is published for {volume_id}, got {mine:?}"
+            want,
+            "case {case:?}: exactly {want} notification(s) are published for {volume_id}, got \
+             {mine:?}"
         );
-        let event = &mine[0];
+        let event = only_event(case, &mine, CREATE_VOLUME_EVENT);
         assert_eq!(
             event["source"].as_str(),
             Some(EC2_EVENT_SOURCE),
@@ -480,17 +518,23 @@ async fn every_volume_create_publishes_one_notification_of_its_outcome() {
             Some(VOLUME_NOTIFICATION),
             "case {case:?}: expected the detail-type {VOLUME_NOTIFICATION}, got {event}"
         );
+        // The volume the outcome is about, and the key that decided it where one did.
+        let mut expected_resources = vec![volume_arn.clone()];
+        expected_resources.extend(row.key_arn.clone());
+        let resources: Vec<String> = event["resources"]
+            .as_array()
+            .map(|resources| {
+                resources
+                    .iter()
+                    .map(|resource| resource.as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
         assert_eq!(
-            event["resources"].as_array().map(Vec::len),
-            Some(1),
-            "case {case:?}: the event names the one volume it is about, got {event}"
+            resources, expected_resources,
+            "case {case:?}: expected the resources {expected_resources:?}, got {event}"
         );
         let detail = &event["detail"];
-        assert_eq!(
-            detail["event"].as_str(),
-            Some(CREATE_VOLUME_EVENT),
-            "case {case:?}: expected the event {CREATE_VOLUME_EVENT}, got {event}"
-        );
         assert_eq!(
             detail["result"].as_str(),
             Some(row.result),
@@ -528,6 +572,34 @@ async fn every_volume_create_publishes_one_notification_of_its_outcome() {
              {request_ids:?}"
         );
         request_ids.push(request_id.to_string());
+
+        // THE WITHDRAWAL: a volume that could not be created is taken back, which is a volume
+        // leaving the account and is published as that same CALL's delete outcome — so a
+        // consumer pairs the two by the request id and knows the failed volume is gone.
+        if withdrawn {
+            let withdrawal = only_event(case, &mine, DELETE_VOLUME_EVENT);
+            assert_eq!(
+                withdrawal["detail"]["result"].as_str(),
+                Some(DELETED),
+                "case {case:?}: expected the result {DELETED}, got {withdrawal}"
+            );
+            assert_eq!(
+                withdrawal["detail"]["cause"].as_str(),
+                Some(""),
+                "case {case:?}: the withdrawal itself failed at nothing, got {withdrawal}"
+            );
+            assert_eq!(
+                withdrawal["detail"]["request-id"].as_str(),
+                Some(request_id),
+                "case {case:?}: the withdrawal is what became of the create {request_id:?}, \
+                 got {withdrawal}"
+            );
+            assert_eq!(
+                withdrawal["resources"].as_array().map(Vec::len),
+                Some(1),
+                "case {case:?}: the withdrawal names the one volume that left, got {withdrawal}"
+            );
+        }
     }
 }
 
@@ -553,10 +625,11 @@ async fn a_replayed_client_token_publishes_no_second_notification() {
         "case {case:?}: that volume keeps its ARN, got {replayed_arn} after {volume_arn}"
     );
 
-    let (mine, others) = delivered_for(&router, case, &url, &volume_arn).await;
+    let mut spare: Vec<Value> = Vec::new();
+    let mine = delivered_for(&router, case, &url, &volume_arn, 1, &mut spare).await;
     assert!(
-        others.is_empty(),
-        "case {case:?}: only this volume's own notification is published, got {others:?}"
+        spare.is_empty(),
+        "case {case:?}: only this volume's own notification is published, got {spare:?}"
     );
     assert_eq!(
         mine.len(),

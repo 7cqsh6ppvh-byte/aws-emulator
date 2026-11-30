@@ -474,6 +474,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(key_id) => crate::state::volume_key_refusal(ctx, &region, key_id).await,
             None => None,
         };
+        // And HOW THAT KEY IS NAMED, asked of the same service, because a `KmsKeyId` may be a
+        // key id, a key ARN, an alias or an alias ARN and the failed outcome implicates the
+        // KEY rather than the reference the request happened to use
+        // ([`crate::state::volume_key_arn`]). Asked only where the key really refused: a key
+        // that served decided nothing, so the outcome names the volume alone.
+        let refused_key_arn = match (key_refusal.as_ref(), input.kms_key_id.as_deref()) {
+            (Some(_), Some(key_id)) => crate::state::volume_key_arn(ctx, &region, key_id).await,
+            _ => None,
+        };
 
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
@@ -700,6 +709,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         now,
                         &region,
                         key_refusal.as_ref(),
+                        refused_key_arn.as_deref(),
                     ),
                 )
             })
@@ -715,9 +725,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The create is ANSWERED with the `creating` volume above and its outcome —
         // available, or failed and why — is published for whatever watches volumes once that
-        // outcome falls due, exactly ONE event per volume this call created. A replayed
-        // `ClientToken` returned above without creating anything, so it publishes nothing:
-        // the event is the outcome of a create, not of a call.
+        // outcome falls due, ONE `createVolume` event per volume this call created, followed
+        // by the `deleteVolume` withdrawal where the outcome was a volume that could not come
+        // into being at all. A replayed `ClientToken` returned above without creating
+        // anything, so it publishes nothing: the event is the outcome of a create, not of a
+        // call.
         notification.publish_when_due(ctx.callback().clone());
 
         Ok(response)
