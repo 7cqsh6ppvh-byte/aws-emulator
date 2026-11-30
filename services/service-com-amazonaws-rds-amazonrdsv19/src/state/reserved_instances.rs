@@ -67,24 +67,65 @@ pub const RESERVED_CURRENCY_CODE: &str = "USD";
 /// hour of its term.
 pub const RECURRING_CHARGE_HOURLY: &str = "Hourly";
 
-/// The product descriptions the catalogue publishes — `ProductDescription` is "the database
-/// engine used by the offering", and these are the values the reserved-instance price list
-/// names an engine by: the engine's own name for the engines whose licence is the community
-/// one, and the `(li)` suffix for the editions whose licence is included in the price.
+/// The licence model whose cost the price of an offering COVERS, as
+/// `CreateDBInstanceMessage$LicenseModel` publishes it.
+const LICENSE_INCLUDED: &str = "license-included";
+
+/// What the product description of a licence-included engine ends with: the reserved
+/// catalogue marks an engine whose licence the offering's price covers with this suffix
+/// (`sqlserver-se(li)`), which is what tells such an offering from one that only buys
+/// capacity for a licence the account brings.
+const LICENSE_INCLUDED_SUFFIX: &str = "(li)";
+
+/// The product descriptions the catalogue publishes, in the order the offerings below are
+/// reported in.
 ///
-/// Reference data, and an explicitly PARTIAL subset of AWS's own list, for the same reason
-/// the DB instance classes below are: the real catalogue spans every engine and edition AWS
-/// offers in every Region, which moves with each launch. What the catalogue guarantees is
-/// that every description here is offered for every class, term and payment option, so a
-/// client can read one and purchase it.
-pub const RESERVED_PRODUCT_DESCRIPTIONS: [&str; 6] = [
-    "aurora mysql",
-    "aurora postgresql",
-    "mariadb",
-    "mysql",
-    "postgresql",
-    "sqlserver-se(li)",
-];
+/// `ProductDescription` is "the database engine used by the offering", so ONE description is
+/// ONE engine a DB instance can be ordered for — every engine of this service's engine
+/// catalogue ([`DB_INSTANCE_ENGINES`]), the custom-engine tokens included, since a
+/// reservation covers the capacity a DB instance runs on whichever engine that instance
+/// runs — spelled as that catalogue spells the engine, with the two facts the reserved
+/// catalogue adds to the token:
+///
+/// * an engine whose licence Amazon RDS INCLUDES in the price carries the
+///   [`LICENSE_INCLUDED_SUFFIX`], because such an offering buys the licence along with the
+///   capacity; an engine offered under a licence of each kind therefore publishes BOTH
+///   descriptions, the suffixed one and the bare token. Which licences an engine is offered
+///   under is the one table this crate reads a licence model from
+///   ([`crate::ops::describe_orderable_db_instance_options::license_models`]), so this
+///   report and the orderable options cannot disagree about an engine's licence;
+/// * the engine whose `Engine` token names the server PROGRAM (`postgres`) is described by
+///   the name of the database it runs ([`POSTGRES_COMPATIBLE_ENGINE_SUFFIX`]), the spelling
+///   every other PostgreSQL engine of the catalogue already carries.
+///
+/// Derived ONCE, like the catalogue it is a dimension of: no request creates an engine, so
+/// the descriptions are the same on every call and in every run.
+pub fn reserved_product_descriptions() -> &'static [String] {
+    static DESCRIPTIONS: OnceLock<Vec<String>> = OnceLock::new();
+    DESCRIPTIONS.get_or_init(|| {
+        let mut descriptions: Vec<String> = Vec::new();
+        for engine in DB_INSTANCE_ENGINES {
+            let token = if engine == POSTGRES_ENGINE {
+                POSTGRES_COMPATIBLE_ENGINE_SUFFIX
+            } else {
+                engine
+            };
+            for license in
+                crate::ops::describe_orderable_db_instance_options::license_models(engine)
+            {
+                let description = if *license == LICENSE_INCLUDED {
+                    format!("{token}{LICENSE_INCLUDED_SUFFIX}")
+                } else {
+                    token.to_string()
+                };
+                if !descriptions.contains(&description) {
+                    descriptions.push(description);
+                }
+            }
+        }
+        descriptions
+    })
+}
 
 /// The DB instance classes the catalogue publishes an offering for.
 ///
@@ -290,23 +331,25 @@ fn reserved_offering(
 ///
 /// Published BY the service rather than created by a caller, so it is reference data derived
 /// ONCE from the tables above: every DB instance class in [`RESERVED_DB_INSTANCE_CLASSES`],
-/// crossed with every product description in [`RESERVED_PRODUCT_DESCRIPTIONS`], every term in
+/// crossed with every product description in [`reserved_product_descriptions`], every term in
 /// [`RESERVED_TERMS`], every offering type in [`RESERVED_OFFERING_TYPES`] and both deployment
 /// shapes — bounded and complete, so a class a client can RUN a reservation for is one it can
 /// read every term and payment option of.
 ///
-/// The ORDER is the order of those tables, outermost first, which is the order a price list
-/// is read in: one class's descriptions, terms and payment options together, and the same
-/// order on every call, so a page boundary and the `Marker` that resumes it hold still.
+/// The ORDER is the order a price list is read in: one class's engines, and within one engine
+/// one DEPLOYMENT SHAPE's terms, each term followed by the payment options that term is
+/// offered under — so the rows a buyer chooses between, the payment options of one offering,
+/// are adjacent rather than a whole catalogue apart. It is the same order on every call, so a
+/// page boundary and the `Marker` that resumes it hold still.
 pub fn published_reserved_offerings() -> &'static [ReservedDBInstancesOffering] {
     static CATALOG: OnceLock<Vec<ReservedDBInstancesOffering>> = OnceLock::new();
     CATALOG.get_or_init(|| {
         let mut catalog = Vec::new();
         for class in RESERVED_DB_INSTANCE_CLASSES {
-            for description in RESERVED_PRODUCT_DESCRIPTIONS {
-                for duration in RESERVED_TERMS {
-                    for offering_type in RESERVED_OFFERING_TYPES {
-                        for multi_az in [false, true] {
+            for description in reserved_product_descriptions() {
+                for multi_az in [false, true] {
+                    for duration in RESERVED_TERMS {
+                        for offering_type in RESERVED_OFFERING_TYPES {
                             if let Some(offering) = reserved_offering(
                                 class,
                                 description,

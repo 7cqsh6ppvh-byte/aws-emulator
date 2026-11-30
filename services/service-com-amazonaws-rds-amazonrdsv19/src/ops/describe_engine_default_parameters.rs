@@ -1254,8 +1254,10 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "10",
         true,
         "",
-        "The time in seconds the server waits for a connect packet before responding with a \
-         bad handshake.",
+        // The engine's own published sentence for the variable, rather than a re-wording of
+        // it: the text a report carries is the published metadata of the parameter.
+        "The number of seconds that the mysqld server waits for a connect packet before \
+         responding with Bad handshake.",
     ),
     parameter(
         "default_password_lifetime",
@@ -1265,7 +1267,7 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "0",
         true,
         "5.7.4",
-        "This variable defines the global automatic password expiration policy.",
+        "Defines the global automatic password expiration policy.",
     ),
     parameter(
         "default_week_format",
@@ -1297,8 +1299,8 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "4",
         true,
         "",
-        "The number of digits by which to increase the scale of the result of division \
-         operations performed with the / operator.",
+        "Number of digits by which to increase the scale of the result of division \
+         operations.",
     ),
     parameter(
         "flush_time",
@@ -1331,7 +1333,12 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "0-3600",
         "5",
         true,
-        "8.0.13",
+        // Later than the release the engine itself introduced the variable in (8.0.13): a
+        // `MinimumEngineVersion` is "the earliest engine version to which the parameter can
+        // apply", and the parameters of the Group Replication plugin apply from the release
+        // the MANAGED engine carries that plugin from, which is the release reported — the
+        // same reading the binary-log recovery parameter of this table carries.
+        "8.0.35",
         "The period of time in seconds that a Group Replication group member waits before \
          expelling from the group a member suspected of having failed.",
     ),

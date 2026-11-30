@@ -430,8 +430,8 @@ const NAMED_ROWS: [Row; 6] = [
         "dynamic",
         "integer",
         "0-30",
-        "The number of digits by which to increase the scale of the result of division \
-         operations performed with the / operator.",
+        "Number of digits by which to increase the scale of the result of division \
+         operations.",
     ),
     (
         "host_cache_size",
