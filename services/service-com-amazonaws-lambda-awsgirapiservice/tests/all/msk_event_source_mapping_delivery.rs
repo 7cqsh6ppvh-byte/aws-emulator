@@ -144,14 +144,19 @@ pub(crate) fn emulator_on(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceR
 /// and `/` are encoded to keep it one path segment. Everything that is not an ASCII
 /// alphanumeric is encoded, which is the conservative set (RFC 3986 §2.1), written by the one
 /// percent-encoder this workspace declares.
-fn pct(value: &str) -> String {
+/// `pub(crate)` so the sibling suite over the SASL/IAM path
+/// ([`crate::msk_sasl_iam_event_source_mapping_delivery`]) reaches Amazon MSK the one way this
+/// crate's suites do, rather than carrying a second copy of the encoder and the signed call.
+pub(crate) fn pct(value: &str) -> String {
     percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
 /// One call of AMAZON MSK, the service that owns clusters and topics, signed for its own
 /// signing name — the one way this suite reaches it, so the topic a mapping consumes is one
 /// that service itself reports.
-async fn kafka_call(
+///
+/// `pub(crate)` for the reason [`pct`] is.
+pub(crate) async fn kafka_call(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -454,7 +459,9 @@ impl Producer {
 
 /// The instant a produced record is stamped with, in epoch milliseconds, which is the unit a
 /// Kafka record's timestamp carries.
-fn epoch_millis() -> i64 {
+///
+/// `pub(crate)` for the reason [`pct`] is.
+pub(crate) fn epoch_millis() -> i64 {
     i64::try_from(
         SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
