@@ -508,11 +508,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(quota_exceeded());
                 }
 
-                let mut profile_id = crate::state::new_resource_id("p");
+                let mut profile_id = crate::state::new_resource_id(crate::state::PROFILE_ID_PREFIX);
                 while state.profiles.contains_key(&profile_id)
                     || state.reserved_profile_ids.contains(&profile_id)
                 {
-                    profile_id = crate::state::new_resource_id("p");
+                    profile_id = crate::state::new_resource_id(crate::state::PROFILE_ID_PREFIX);
                 }
                 state.reserved_profile_ids.insert(profile_id.clone());
                 profile_id

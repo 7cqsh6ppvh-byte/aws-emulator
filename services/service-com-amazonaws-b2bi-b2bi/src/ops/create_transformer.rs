@@ -524,9 +524,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(store_full());
         }
 
-        let mut transformer_id = crate::state::new_resource_id("t");
+        let mut transformer_id =
+            crate::state::new_resource_id(crate::state::TRANSFORMER_ID_PREFIX);
         while state.transformers.contains_key(&transformer_id) {
-            transformer_id = crate::state::new_resource_id("t");
+            transformer_id = crate::state::new_resource_id(crate::state::TRANSFORMER_ID_PREFIX);
         }
         let region = crate::state::request_region(ctx.parts());
         let (created_at, modified_at) = crate::state::created_timestamps();

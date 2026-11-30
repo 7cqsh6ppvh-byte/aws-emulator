@@ -428,9 +428,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(store_full());
         }
 
-        let mut capability_id = crate::state::new_resource_id("ca");
+        let mut capability_id = crate::state::new_resource_id(crate::state::CAPABILITY_ID_PREFIX);
         while state.capabilities.contains_key(&capability_id) {
-            capability_id = crate::state::new_resource_id("ca");
+            capability_id = crate::state::new_resource_id(crate::state::CAPABILITY_ID_PREFIX);
         }
         let (created_at, modified_at) = crate::state::created_timestamps();
         let capability = crate::state::Capability {

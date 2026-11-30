@@ -534,7 +534,7 @@ async fn a_job_resolves_only_under_its_own_transformer() {
         ),
         (
             "a job under an unknown transformer",
-            "t-00000000000000000".to_string(),
+            "tr-00000000000000000".to_string(),
             job_id,
             NOT_FOUND_STATUS,
         ),
@@ -575,7 +575,7 @@ async fn starting_a_job_resolves_its_transformer_and_its_locations() {
     let cases: Vec<(&str, Value, u16, &str)> = vec![
         (
             "an unknown transformerId",
-            start_request("t-00000000000000000", "inbound/guard.edi"),
+            start_request("tr-00000000000000000", "inbound/guard.edi"),
             NOT_FOUND_STATUS,
             "ResourceNotFoundException",
         ),

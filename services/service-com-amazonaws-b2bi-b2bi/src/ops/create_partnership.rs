@@ -395,9 +395,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(store_full());
         }
 
-        let mut partnership_id = crate::state::new_resource_id("ps");
+        let mut partnership_id =
+            crate::state::new_resource_id(crate::state::PARTNERSHIP_ID_PREFIX);
         while state.partnerships.contains_key(&partnership_id) {
-            partnership_id = crate::state::new_resource_id("ps");
+            partnership_id = crate::state::new_resource_id(crate::state::PARTNERSHIP_ID_PREFIX);
         }
         let region = crate::state::request_region(ctx.parts());
         let (created_at, modified_at) = crate::state::created_timestamps();
@@ -414,7 +415,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             phone: input.phone,
             capabilities: input.capabilities,
             capability_options: input.capability_options,
-            trading_partner_id: crate::state::new_resource_id("tp"),
+            trading_partner_id: crate::state::new_resource_id(
+                crate::state::TRADING_PARTNER_ID_PREFIX,
+            ),
             request_digest: digest,
             created_at,
             modified_at,

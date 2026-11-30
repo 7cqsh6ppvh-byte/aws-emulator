@@ -534,7 +534,7 @@ async fn updating_an_unknown_transformer_is_refused_as_not_found() {
     let cases: Vec<(&str, String, Value)> = vec![
         (
             "a never-minted transformer id",
-            "t-0123456789abcdef0".to_string(),
+            "tr-0123456789abcdef0".to_string(),
             json!({ "status": "active" }),
         ),
         ("a one-character id", "t".to_string(), json!({ "status": "inactive" })),
@@ -552,7 +552,7 @@ async fn updating_an_unknown_transformer_is_refused_as_not_found() {
             // The missing resource is answered BEFORE the request's members are judged,
             // so a mixed-style update against an unknown id is still not-found.
             "an unknown id with a mixed-style configuration",
-            "t-fedcba98765432100".to_string(),
+            "tr-fedcba98765432100".to_string(),
             json!({ "fileFormat": legacy[1].1, "inputConversion": current[0].1 }),
         ),
         (

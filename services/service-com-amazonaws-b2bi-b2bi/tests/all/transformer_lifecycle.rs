@@ -18,7 +18,7 @@ use service_com_amazonaws_b2bi_b2bi::scaffolded::NOT_FOUND_STATUS;
 
 use crate::onboarding_loop::{
     b2bi_router, call, call_signed_for, error_code, given_transformer, is_generated_id, text,
-    ACCOUNT, SIGNING_REGION,
+    ACCOUNT, ID_HEX_DIGITS, SIGNING_REGION,
 };
 // The shape id this service's wire discriminates a `Tag` object by, stated once for the
 // whole test target in the suite that owns that rule.
@@ -197,8 +197,8 @@ async fn a_created_transformer_round_trips_every_persisted_member() {
 
         let transformer_id = text(&created, "transformerId");
         assert!(
-            is_generated_id(&transformer_id, "t"),
-            "case {case:?}: expected a system-assigned t-<17 hex> transformerId, got {transformer_id:?}"
+            is_generated_id(&transformer_id, "tr"),
+            "case {case:?}: expected a system-assigned tr-<17 hex> transformerId, got {transformer_id:?}"
         );
         assert!(
             minted.insert(transformer_id.clone()),
@@ -387,7 +387,7 @@ async fn mixing_the_deprecated_and_current_configuration_members_is_refused() {
         "a single-style create reusing the refused token must succeed, got {status} {created}"
     );
     assert!(
-        is_generated_id(&text(&created, "transformerId"), "t"),
+        is_generated_id(&text(&created, "transformerId"), "tr"),
         "the refused requests must not have left a transformer behind for that token, got {created}"
     );
 }
@@ -531,7 +531,7 @@ async fn getting_an_unknown_transformer_is_refused_as_not_found() {
 
     // (case, a transformerId satisfying the modelled len 1..64 / ^[a-zA-Z0-9_-]+$)
     let cases: Vec<(&str, String)> = vec![
-        ("a never-minted transformer id", "t-0123456789abcdef0".to_string()),
+        ("a never-minted transformer id", "tr-0123456789abcdef0".to_string()),
         ("a one-character id", "t".to_string()),
         ("an id of the maximum modelled length", "t".repeat(64)),
         ("an id with every permitted character class", "T-9_z".to_string()),
@@ -609,4 +609,249 @@ async fn creating_a_transformer_is_refused_once_the_store_is_at_the_residency_bo
         "the refusal must state the quota sentence {expected_message:?}, got {:?}",
         text(&response, "message")
     );
+}
+
+/// Every system-assigned id this service mints, with the FIXED text its template begins
+/// with.
+///
+/// Source: this service's own Smithy `@examples` for these members — `profileId`
+/// `p-60fbc37c87f04fce9`, `capabilityId` `ca-963a8121e4fc4e348`, `partnershipId`
+/// `ps-219fa02f5b4242af8`, `tradingPartnerId` `tp-2a17ca447f6f4a8a8`, `transformerId`
+/// `tr-9a893cf536df4658b`. Only the hex digits after the prefix are a per-call value.
+const ID_TEMPLATES: &[(&str, &str)] = &[
+    ("profileId", "p"),
+    ("capabilityId", "ca"),
+    ("partnershipId", "ps"),
+    ("tradingPartnerId", "tp"),
+    ("transformerId", "tr"),
+];
+
+/// The template prefix the member `member` carries, per [`ID_TEMPLATES`].
+fn id_prefix(member: &str) -> &'static str {
+    ID_TEMPLATES
+        .iter()
+        .find(|(name, _)| *name == member)
+        .map(|(_, prefix)| *prefix)
+        .unwrap_or_else(|| panic!("{member} is not one of this service's system-assigned ids"))
+}
+
+/// Assert that `id`, reported as `member`, is that member's template: the fixed prefix
+/// [`ID_TEMPLATES`] states, then exactly `ID_HEX_DIGITS` lowercase hex digits — and that it
+/// cannot be read as any OTHER resource kind's id, which is what lets a client dispatch on
+/// the prefix.
+fn assert_id_template(case: &str, member: &str, id: &str) {
+    let prefix = id_prefix(member);
+    assert!(
+        is_generated_id(id, prefix),
+        "case {case:?}: {member} must be {prefix:?} then {ID_HEX_DIGITS} hex digits, got {id:?}"
+    );
+    let suffix = id.split_once('-').map(|(_, rest)| rest).unwrap_or_default();
+    assert!(
+        !suffix.chars().any(|character| character.is_ascii_uppercase()),
+        "case {case:?}: the per-call part of {member} is LOWERCASE hex, got {id:?}"
+    );
+    for (other_member, other) in ID_TEMPLATES {
+        assert!(
+            *other == prefix || !is_generated_id(id, other),
+            "case {case:?}: {member} {id:?} must not also read as a {other_member} ({other}-) id"
+        );
+    }
+}
+
+/// One row of the id-template table: a create, the id it mints and everything that create
+/// derives from it.
+struct IdTemplateCase {
+    /// What this row is, for the assertion messages.
+    case: String,
+    /// The region the create is signed for, which its ARN has to name.
+    region: &'static str,
+    /// The create operation under test, and the request it is sent.
+    create: &'static str,
+    request: Value,
+    /// The response member carrying the minted id, which [`ID_TEMPLATES`] gives the
+    /// template of.
+    id_member: &'static str,
+    /// The response member carrying the ARN, and the resource segment it is built from.
+    arn_member: &'static str,
+    arn_segment: &'static str,
+    /// The reader that has to resolve the minted id.
+    read: &'static str,
+}
+
+/// RULE: every id this service assigns is its resource type's TEMPLATE — the type's own
+/// fixed prefix, then 17 lowercase hex digits that are the one per-call part — and that id
+/// is what the same response's ARN resource segment carries and what a later read resolves,
+/// so the prefix a client dispatches on is stable across calls and regions.
+///
+/// The rows span every resource type this service mints an id for (and so every prefix in
+/// [`ID_TEMPLATES`], including the `tradingPartnerId` a partnership mints beside its own
+/// id), each minted twice in two signing regions — so the hex suffix is all that is left to
+/// differ.
+#[tokio::test]
+async fn every_create_mints_its_resource_types_id_template() {
+    let router = b2bi_router();
+    crate::onboarding_loop::given_capability_buckets(&router).await;
+
+    // What the referencing rows name: a capability resolves its transformer, and a
+    // partnership resolves its profile and each of its capabilities. Their own ids are not
+    // among the rows below.
+    let host_transformer = given_transformer(&router, "id-template-host").await;
+    let host_profile = crate::onboarding_loop::given_profile(&router, "id-template-host").await;
+    let host_capability =
+        crate::onboarding_loop::given_capability(&router, "id-template-host-capability").await;
+
+    let mut rows: Vec<IdTemplateCase> = Vec::new();
+    for (index, region) in [SIGNING_REGION, "eu-central-1"].iter().enumerate() {
+        rows.push(IdTemplateCase {
+            case: format!("transformer #{index} in {region}"),
+            region,
+            create: "CreateTransformer",
+            request: json!({
+                "name": format!("id-template-transformer-{index}"),
+                "inputConversion": current_members()[0].1,
+            }),
+            id_member: "transformerId",
+            arn_member: "transformerArn",
+            arn_segment: "transformer",
+            read: "GetTransformer",
+        });
+        rows.push(IdTemplateCase {
+            case: format!("profile #{index} in {region}"),
+            region,
+            create: "CreateProfile",
+            request: json!({
+                "name": format!("id-template-profile-{index}"),
+                "phone": "555-555-0100",
+                "businessName": format!("Id Template {index} Corp"),
+                "logging": "DISABLED",
+            }),
+            id_member: "profileId",
+            arn_member: "profileArn",
+            arn_segment: "profile",
+            read: "GetProfile",
+        });
+        rows.push(IdTemplateCase {
+            case: format!("capability #{index} in {region}"),
+            region,
+            create: "CreateCapability",
+            request: json!({
+                "name": format!("id-template-capability-{index}"),
+                "type": "edi",
+                "configuration": crate::onboarding_loop::capability_configuration(
+                    &host_transformer,
+                    "X12_850",
+                    "VERSION_4010",
+                ),
+            }),
+            id_member: "capabilityId",
+            arn_member: "capabilityArn",
+            arn_segment: "capability",
+            read: "GetCapability",
+        });
+        rows.push(IdTemplateCase {
+            case: format!("partnership #{index} in {region}"),
+            region,
+            create: "CreatePartnership",
+            request: json!({
+                "profileId": host_profile,
+                "name": format!("id-template-partnership-{index}"),
+                "email": "partner@example.com",
+                "capabilities": [host_capability],
+            }),
+            id_member: "partnershipId",
+            arn_member: "partnershipArn",
+            arn_segment: "partnership",
+            read: "GetPartnership",
+        });
+    }
+
+    // (the member, the id it reported) for every id minted below, so the two creates of one
+    // resource type can be compared.
+    let mut minted: Vec<(&str, String)> = Vec::new();
+
+    for row in &rows {
+        let case = row.case.as_str();
+        let (status, created) =
+            call_signed_for(&router, row.region, row.create, row.request.clone()).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: {} must succeed, got {status} {created}",
+            row.create
+        );
+
+        let id = text(&created, row.id_member);
+        assert_id_template(case, row.id_member, &id);
+        assert_eq!(
+            text(&created, row.arn_member),
+            format!(
+                "arn:aws:b2bi:{}:{ACCOUNT}:{}/{id}",
+                row.region, row.arn_segment
+            ),
+            "case {case:?}: the ARN must carry the minted id in its {} segment",
+            row.arn_segment
+        );
+
+        // Round trip: the id the create minted is the key the reader resolves, and it
+        // reports the same id and ARN back.
+        let (status, fetched) = call_signed_for(
+            &router,
+            row.region,
+            row.read,
+            json!({ row.id_member: id }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: {} must resolve the id just minted, got {status} {fetched}",
+            row.read
+        );
+        assert_eq!(
+            text(&fetched, row.id_member),
+            id,
+            "case {case:?}: {} must report the minted id, got {:?}",
+            row.read,
+            text(&fetched, row.id_member)
+        );
+        assert_eq!(
+            text(&fetched, row.arn_member),
+            text(&created, row.arn_member),
+            "case {case:?}: {} must report the ARN the create built, got {:?}",
+            row.read,
+            text(&fetched, row.arn_member)
+        );
+        minted.push((row.id_member, id));
+
+        // A partnership mints a SECOND id beside its own, with its own template.
+        if row.id_member == "partnershipId" {
+            let trading_partner_id = text(&created, "tradingPartnerId");
+            assert_id_template(case, "tradingPartnerId", &trading_partner_id);
+            assert_eq!(
+                text(&fetched, "tradingPartnerId"),
+                trading_partner_id,
+                "case {case:?}: {} must report the minted tradingPartnerId, got {:?}",
+                row.read,
+                text(&fetched, "tradingPartnerId")
+            );
+            minted.push(("tradingPartnerId", trading_partner_id));
+        }
+    }
+
+    // Every template was exercised, and within one template only the suffix differs.
+    for (member, _) in ID_TEMPLATES {
+        let ids: Vec<&String> = minted
+            .iter()
+            .filter(|(name, _)| name == member)
+            .map(|(_, id)| id)
+            .collect();
+        assert!(
+            ids.len() >= 2,
+            "case {member:?}: the table must mint at least two of these ids, got {ids:?}"
+        );
+        let distinct: HashSet<&&String> = ids.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            ids.len(),
+            "case {member:?}: each call mints its own hex suffix, got {ids:?}"
+        );
+    }
 }

@@ -90,6 +90,30 @@ pub const TRANSFORMER_STATUS_ACTIVE: &str = "active";
 /// the modelled `len 1..64` / `^[a-zA-Z0-9_-]+$` constraint on every one of those ids.
 const ID_HEX_DIGITS: usize = 17;
 
+/// The fixed text a generated `profileId` begins with, from the `profileId` values in
+/// this service's own Smithy model examples (`p-<17 hex>`).
+///
+/// An id this service assigns is a TEMPLATE: the per-resource-type prefix below is its
+/// fixed part and only the [`ID_HEX_DIGITS`] hex digits differ per call, so each kind of
+/// id is minted through its own constant rather than a literal spelled at a call site.
+pub const PROFILE_ID_PREFIX: &str = "p";
+
+/// The fixed text a generated `capabilityId` begins with, from the `capabilityId` values
+/// in this service's own Smithy model examples (`ca-<17 hex>`).
+pub const CAPABILITY_ID_PREFIX: &str = "ca";
+
+/// The fixed text a generated `partnershipId` begins with, from the `partnershipId`
+/// values in this service's own Smithy model examples (`ps-<17 hex>`).
+pub const PARTNERSHIP_ID_PREFIX: &str = "ps";
+
+/// The fixed text a generated `tradingPartnerId` begins with, from the
+/// `tradingPartnerId` values in this service's own Smithy model examples (`tp-<17 hex>`).
+pub const TRADING_PARTNER_ID_PREFIX: &str = "tp";
+
+/// The fixed text a generated `transformerId` begins with, from the `transformerId`
+/// values in this service's own Smithy model examples (`tr-<17 hex>`).
+pub const TRANSFORMER_ID_PREFIX: &str = "tr";
+
 /// The page size a List operation uses when the caller names no `maxResults`: the top of
 /// the modelled `MaxResults` range (`range 1..100`).
 pub const MAX_PAGE_SIZE: usize = 100;
@@ -977,6 +1001,11 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 }
 
 /// A fresh, system-generated resource id of the form `<prefix>-<17 hex digits>`.
+///
+/// `prefix` is the resource type's own fixed text — [`PROFILE_ID_PREFIX`],
+/// [`CAPABILITY_ID_PREFIX`], [`PARTNERSHIP_ID_PREFIX`], [`TRADING_PARTNER_ID_PREFIX`] or
+/// [`TRANSFORMER_ID_PREFIX`] — so only the hex suffix differs between two ids of one
+/// kind.
 ///
 /// Unpredictable (a per-process-seeded hasher over a process-wide sequence number and
 /// the clock) so ids are not guessable, and `taken` is consulted by the caller to

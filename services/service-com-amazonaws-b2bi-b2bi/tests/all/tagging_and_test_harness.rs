@@ -484,8 +484,8 @@ async fn a_create_refused_for_mixing_member_styles_leaves_its_client_token_free(
             "case {case:?}: expected the token to be free after the refusal, got {status} {body}"
         );
         assert!(
-            is_generated_id(&text(&body, "transformerId"), "t"),
-            "case {case:?}: expected a generated t- id, got {body}"
+            is_generated_id(&text(&body, "transformerId"), "tr"),
+            "case {case:?}: expected a generated tr- id, got {body}"
         );
     }
 }
@@ -568,8 +568,8 @@ async fn one_client_token_yields_one_transformer_however_many_calls_race() {
         "case concurrent racers: exactly one transformer must be created, got {served:?}"
     );
     assert!(
-        is_generated_id(&first, "t"),
-        "case concurrent racers: expected a generated t- id, got {first:?}"
+        is_generated_id(&first, "tr"),
+        "case concurrent racers: expected a generated tr- id, got {first:?}"
     );
     let (status, listed) = call(&router, "ListTransformers", json!({})).await;
     assert_eq!(status, 200, "case concurrent racers: ListTransformers failed: {listed}");

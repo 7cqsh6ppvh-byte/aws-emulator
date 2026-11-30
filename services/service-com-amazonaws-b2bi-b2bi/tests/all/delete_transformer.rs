@@ -343,7 +343,7 @@ async fn deleting_an_unknown_transformer_is_refused_as_not_found() {
 
     // (case, a transformerId satisfying the modelled len 1..64 / ^[a-zA-Z0-9_-]+$)
     let cases: Vec<(&str, String)> = vec![
-        ("a never-minted transformer id", "t-0123456789abcdef0".to_string()),
+        ("a never-minted transformer id", "tr-0123456789abcdef0".to_string()),
         ("a one-character id", "t".to_string()),
         ("an id of the maximum modelled length", "t".repeat(64)),
         ("an id with every permitted character class", "T-9_z".to_string()),

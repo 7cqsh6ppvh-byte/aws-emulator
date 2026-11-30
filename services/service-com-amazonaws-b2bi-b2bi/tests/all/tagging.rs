@@ -451,8 +451,8 @@ async fn a_well_formed_arn_naming_nothing_stored_is_refused_as_an_invalid_input_
             format!("arn:aws:b2bi:{SIGNING_REGION}:{ACCOUNT}:partnership/ps-0123456789abcdef0"),
         ),
         (
-            "unknown resource type",
-            format!("arn:aws:b2bi:{SIGNING_REGION}:{ACCOUNT}:transformer/t-0123456789abcdef0"),
+            "unknown transformer id",
+            format!("arn:aws:b2bi:{SIGNING_REGION}:{ACCOUNT}:transformer/tr-0123456789abcdef0"),
         ),
         (
             "another service's ARN",

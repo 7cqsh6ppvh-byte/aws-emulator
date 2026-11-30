@@ -354,7 +354,7 @@ async fn updating_an_unknown_capability_is_refused_as_not_found() {
             "an unknown capability whose configuration also names an unknown transformer",
             "ca-fedcba98765432100".to_string(),
             json!({ "configuration": configuration_over(
-                "t-9999999999999999d",
+                "tr-9999999999999999d",
                 CAPABILITY_INPUT_BUCKET,
                 CAPABILITY_OUTPUT_BUCKET
             ) }),
@@ -439,7 +439,7 @@ async fn an_update_whose_configuration_does_not_resolve_is_refused_and_writes_no
     // Well-formed per the modelled `^[a-zA-Z0-9_-]+$` / `len 1..64` on `TransformerId`,
     // so what refuses them is the existence check and not input validation.
     let unknown_transformers: &[(&str, String)] = &[
-        ("a plausible generated id", "t-0123456789abcdef0".to_string()),
+        ("a plausible generated id", "tr-0123456789abcdef0".to_string()),
         ("a single character", "x".to_string()),
         ("underscores and dashes", "no_such-TRANSFORMER-42".to_string()),
         ("the longest id the model allows", "t".repeat(64)),
