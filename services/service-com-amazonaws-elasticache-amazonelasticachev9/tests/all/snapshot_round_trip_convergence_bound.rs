@@ -28,6 +28,11 @@
 //! Nothing here sleeps and nothing waits: each stage's owed change is made due through the
 //! store ([`crate::harness::release_pending_changes`]) and the reads that follow are counted,
 //! so the count this suite asserts is the emulator's and not the host's.
+//!
+//! [`Stage`] and [`reads_to_converge`] are `pub(crate)`: the OTHER recorded flow whose stages
+//! follow one another — a cache written to, snapshotted, torn down and restored
+//! ([`crate::snapshot_restore_round_trip_convergence_bound`]) — is bounded the same way, and
+//! drives its stages through this counter rather than carrying a second copy of it.
 
 use crate::harness::{params, release_pending_changes, Emulator, Reply};
 
@@ -45,7 +50,7 @@ const MAX_READS: usize = 4;
 
 /// What the read taken after a stage's owed change has fallen due must answer.
 #[derive(Debug, Clone, Copy)]
-enum Settled {
+pub(crate) enum Settled {
     /// The resource reports `value` under `path`.
     Reports {
         path: &'static str,
@@ -74,27 +79,27 @@ impl Settled {
 
 /// One stage of the flow: the call that starts it, the transient status its own answer
 /// carries, and what the reads that follow must come to report.
-struct Stage {
-    case: &'static str,
-    start: &'static str,
-    start_request: Vec<(String, String)>,
+pub(crate) struct Stage {
+    pub(crate) case: &'static str,
+    pub(crate) start: &'static str,
+    pub(crate) start_request: Vec<(String, String)>,
     /// Where the starting call's answer carries the resource's status, and the transient
     /// value it must report there.
-    transient_path: &'static str,
-    transient: &'static str,
+    pub(crate) transient_path: &'static str,
+    pub(crate) transient: &'static str,
     /// The read that follows, and the request it is made with.
-    read: &'static str,
-    read_request: Vec<(String, String)>,
-    settled: Settled,
+    pub(crate) read: &'static str,
+    pub(crate) read_request: Vec<(String, String)>,
+    pub(crate) settled: Settled,
     /// What the read that converged must also report, as (element suffix, value) pairs —
     /// what the stage produced rather than which status it reached.
-    reports: Vec<(&'static str, &'static str)>,
+    pub(crate) reports: Vec<(&'static str, &'static str)>,
     /// How many `NodeSnapshot`s that read must carry, for a stage about a snapshot.
-    node_snapshots: Option<usize>,
+    pub(crate) node_snapshots: Option<usize>,
 }
 
 /// Drive one stage and answer with how many READS it took to observe the settled state.
-async fn reads_to_converge(emulator: &Emulator, stage: &Stage) -> usize {
+pub(crate) async fn reads_to_converge(emulator: &Emulator, stage: &Stage) -> usize {
     let started = emulator.call(stage.start, &stage.start_request).await;
     assert_eq!(
         started.status, 200,

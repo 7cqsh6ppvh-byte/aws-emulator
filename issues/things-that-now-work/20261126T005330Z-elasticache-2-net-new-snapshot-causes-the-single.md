@@ -73,3 +73,42 @@ Cause 2 (elasticache.e2e-cluster-snapshot-restore-data-persists):
 13. CreateCacheCluster(<new-id>, Engine='redis', CacheNodeType='cache.t3.micro', NumCacheNodes=1, SnapshotName=<snap>, same subnet group and security group); poll for 'available'; RESP `GET <key>` must answer `$<value>`.
 14. Observe the flow instead killed at the per-check budget with no assertion reached, because each of the four waits costs the client a whole poll interval.
 15. Re-replay both check ids: elasticache.snapshot-of-a-single-node-cluster-copies-and-deletes and elasticache.e2e-cluster-snapshot-restore-data-persists must reach their own assertions (or an explicit state verdict) instead of being killed at the budget.
+
+## Resolution (both causes declined; the convergence rule they dispute is now pinned as a BOUND for the second flow too)
+
+Every call of both flows is answered, and every property either check would assert already holds.
+What both reports measure is the replayed client's poll cadence against the suite's wall-clock
+budget, not an answer of this emulator.
+
+The rule: a change the clock owes a record is materialised by the FIRST call that reads that
+record once the change has fallen due, while the call that STARTS the work answers with the
+transient status that phase carries; nothing sleeps for a span and no read advances a status. That
+is what the settling path already does
+(`src/state/store.rs`: `settled_cluster_mut`, `settled_snapshot_mut`, `purge_deleted_snapshots`,
+`purge_deleted_cache_clusters`, `settle_all`), and it is pinned read-for-read: each stage of a flow
+costs the client exactly ONE read past its due instant.
+
+Cause 1 — DECLINED. `tests/all/snapshot_round_trip_convergence_bound.rs` already drives the
+recorded copy-and-delete round trip and counts the reads: its six stages cost six reads, each
+stage's starting call answering the transient status and each following read the settled one, with
+the copy recording the ORIGINAL source cluster, carrying one `NodeSnapshot`, coexisting with its
+source and outliving it. The 60 s timeout is the client's arithmetic: its `_poll` reads once
+microseconds after each starting call — inside the transient window, which is what this service's
+state gates are about — and then sleeps its whole `interval_s=15`, so six stages cost 90 s of sleep
+against a 60 s per-check budget whatever the emulator answers.
+
+Cause 2 — DECLINED, and newly bounded. `tests/all/snapshot_restore_round_trip_convergence_bound.rs`
+drives the recorded durability round trip the same way: a single-node cluster placed in the
+account's VPC, a client writing five values of differing shape and size to the endpoint it
+published, the snapshot, the teardown to 404 `CacheClusterNotFound`, and
+`CreateCacheCluster(SnapshotName=…)` — four stages, four reads, and the restored node serving every
+captured key at the endpoint IT publishes while a key the snapshot never held is absent. The 60 s
+timeout is again client sleep: four waits at `interval_s=20` are 80 s.
+
+Beating either budget would need a transient span shorter than one request round trip, i.e.
+effectively zero — which is exactly the defect the open issue
+`20261114T131431Z-elasticache-transient-lifecycle-windows-are-not-observable-creating.md` files,
+with recorded AWS behaviour for five checks whose first read after a create, a modify or a delete
+must report `creating` / `modifying` / `deleting`, and the state gates (`InvalidCacheClusterState`,
+`InvalidSnapshotState`, `InvalidUserGroupState`) those windows carry. The model states no timing, so
+no budget is a modelled requirement; the modelled statuses are.
