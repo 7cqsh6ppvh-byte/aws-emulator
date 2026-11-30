@@ -80,16 +80,27 @@ impl Family {
     }
 
     /// The sentence THIS engine refuses a function it does not have with, for the function
-    /// `called` as the statement named it.
-    fn undefined_function(self, called: &str) -> String {
+    /// `called` as the statement named it, in the statement `call` that called it.
+    fn undefined_function(self, call: &str, called: &str) -> String {
         match self {
             // `ER_SP_DOES_NOT_EXIST`: MySQL qualifies the routine by the schema it looked for
             // it in, and carries its own error number and SQLSTATE.
             Self::MySql => format!(
                 "FUNCTION {DATABASE}.{called} does not exist; Error code: 1305; SQLState: 42000"
             ),
+            // PostgreSQL closes the sentence with WHERE the call it could not resolve is
+            // written: the 1-based character offset the function's name starts at in the
+            // submitted statement.
             Self::PostgreSql => {
-                format!("ERROR: function {called}() does not exist; SQLState: 42883")
+                let written_at = call
+                    .to_ascii_lowercase()
+                    .find(called)
+                    .map(|at| at + 1)
+                    .unwrap_or_else(|| panic!("{called} is not written in {call}"));
+                format!(
+                    "ERROR: function {called}() does not exist; Position: {written_at}; \
+                     SQLState: 42883"
+                )
             }
         }
     }
@@ -478,7 +489,7 @@ async fn a_clusters_engine_computes_its_own_clock_builtins_and_refuses_the_other
         let refused = refuses.refusal(&router, case, builtin.call).await;
         assert_eq!(
             refused,
-            refuses.family.undefined_function(builtin.name),
+            refuses.family.undefined_function(builtin.call, builtin.name),
             "case {case:?} on {}: expected the engine's own undefined-function sentence for \
              {}, got {refused:?}",
             refuses.family.engine(),
@@ -496,12 +507,11 @@ async fn a_clusters_engine_computes_its_own_clock_builtins_and_refuses_the_other
     // words, for the same reason: what the caller is told is the engine the cluster runs.
     for cluster in [&mysql, &postgres] {
         let case = "a function neither family documents";
-        let refused = cluster
-            .refusal(&router, case, &format!("SELECT {NO_SUCH_BUILTIN}()"))
-            .await;
+        let call = format!("SELECT {NO_SUCH_BUILTIN}()");
+        let refused = cluster.refusal(&router, case, &call).await;
         assert_eq!(
             refused,
-            cluster.family.undefined_function(NO_SUCH_BUILTIN),
+            cluster.family.undefined_function(&call, NO_SUCH_BUILTIN),
             "case {case:?} on {}: expected the engine's own undefined-function sentence, got \
              {refused:?}",
             cluster.family.engine()
@@ -561,7 +571,7 @@ async fn a_clusters_engine_computes_its_own_clock_builtins_and_refuses_the_other
         let refused = cluster.refusal(&router, case, call).await;
         assert_eq!(
             refused,
-            cluster.family.undefined_function(name),
+            cluster.family.undefined_function(call, name),
             "case {case:?} on {}: expected the engine's own undefined-function sentence, got \
              {refused:?}",
             cluster.family.engine()

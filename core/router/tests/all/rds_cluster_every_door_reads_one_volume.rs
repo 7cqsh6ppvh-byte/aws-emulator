@@ -365,8 +365,11 @@ fn a_second_cluster_with_the_same_database_name_holds_none_of_the_firsts_relatio
                 assert_eq!(
                     message,
                     format!(
-                        "ERROR: relation \"{TABLE}\" does not exist; SQLState: \
-                         {SQLSTATE_UNDEFINED_TABLE}"
+                        // Closed with WHERE the relation it could not resolve is written,
+                        // which that statement writes after `SELECT id FROM `.
+                        "ERROR: relation \"{TABLE}\" does not exist; Position: {}; SQLState: \
+                         {SQLSTATE_UNDEFINED_TABLE}",
+                        "SELECT id FROM ".len() + 1
                     ),
                     "case {NEIGHBOUR:?}: expected the engine's own undefined-relation sentence, \
                      got {}",

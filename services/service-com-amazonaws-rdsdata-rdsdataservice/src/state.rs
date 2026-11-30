@@ -2602,7 +2602,12 @@ impl Database {
         let primary_key_of = |table: &str| self.primary_key_of(table);
         let worded = match self.engine {
             EngineFamily::PostgreSql => {
-                postgres::postgresql_diagnostic(message, &primary_key_of, &plan.qualified)
+                postgres::postgresql_diagnostic(
+                    message,
+                    &primary_key_of,
+                    &plan.qualified,
+                    &plan.written,
+                )
             }
             EngineFamily::MySql => mysql::mysql_diagnostic(
                 message,

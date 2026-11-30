@@ -988,7 +988,14 @@ fn a_relation_neither_door_created_is_refused_in_postgresqls_own_words() {
                     let message = reported["message"].as_str().unwrap_or_default().to_string();
                     assert_eq!(
                         message,
-                        format!("ERROR: relation \"{relation}\" does not exist; SQLState: 42P01"),
+                        format!(
+                            // The Data API's diagnostic closes with WHERE the relation it
+                            // could not resolve is written, which that statement writes
+                            // after `SELECT * FROM `.
+                            "ERROR: relation \"{relation}\" does not exist; Position: {}; \
+                             SQLState: 42P01",
+                            "SELECT * FROM ".len() + 1
+                        ),
                         "case {case:?}: expected the same condition in the engine's words, got \
                          {}",
                         through_the_api.body

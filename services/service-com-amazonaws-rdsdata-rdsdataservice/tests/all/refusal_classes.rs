@@ -104,7 +104,9 @@ async fn an_error_the_database_raised_is_the_database_error_class() {
         .await;
 
     // (case, the statement, the diagnostic the refusal carries: the whole of it, as the
-    // database this API answers for words that condition)
+    // database this API answers for words that condition — a diagnostic about a NAME the
+    // statement writes closing with where that name is written, as
+    // `tests/all/engine_diagnostic_positions.rs` pins over the class)
     let rows: &[(&str, &str, &str)] = &[
         (
             "a key the primary key already holds",
@@ -127,17 +129,18 @@ async fn an_error_the_database_raised_is_the_database_error_class() {
         (
             "a table that does not exist",
             "INSERT INTO absent (id) VALUES (2)",
-            "ERROR: relation \"absent\" does not exist; SQLState: 42P01",
+            "ERROR: relation \"absent\" does not exist; Position: 13; SQLState: 42P01",
         ),
         (
             "a column that does not exist",
             "INSERT INTO ledger (id, absent) VALUES (2, 'x')",
-            "ERROR: column \"absent\" of relation \"ledger\" does not exist; SQLState: 42703",
+            "ERROR: column \"absent\" of relation \"ledger\" does not exist; Position: 25; \
+             SQLState: 42703",
         ),
         (
             "a column that does not exist in a query",
             "SELECT absent FROM ledger",
-            "ERROR: column \"absent\" does not exist; SQLState: 42703",
+            "ERROR: column \"absent\" does not exist; Position: 8; SQLState: 42703",
         ),
         (
             "a statement the engine cannot parse",

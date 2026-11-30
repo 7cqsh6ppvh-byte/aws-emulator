@@ -273,6 +273,17 @@ fn postgresql_error(message: &str, sqlstate: &str) -> String {
     format!("ERROR: {message}; SQLState: {sqlstate}")
 }
 
+/// The same, for a diagnostic that is about a PLACE in the submitted statement: PostgreSQL
+/// reports where the text it could not resolve starts as `Position: <1-based character
+/// offset>`, between the sentence and the SQLSTATE, and reports no such field for a
+/// condition it cannot place.
+fn postgresql_error_at(message: &str, position: Option<usize>, sqlstate: &str) -> String {
+    match position {
+        Some(position) => postgresql_error(&format!("{message}; Position: {position}"), sqlstate),
+        None => postgresql_error(message, sqlstate),
+    }
+}
+
 /// How PostgreSQL states that a statement reached a transaction a previous statement of
 /// it already failed in: "current transaction is aborted, commands ignored until end of
 /// transaction block", under the SQLSTATE of that condition (class 25, in-failed-SQL-
@@ -444,10 +455,18 @@ const SQLSTATE_INVALID_TEXT_REPRESENTATION: &str = "22P02";
 /// resolved is: PostgreSQL resolves `<qualifier>.<column>` against the relations those clauses
 /// make visible, so a qualifier none of them names is a missing `FROM`-clause entry for that
 /// qualifier and not a column of that name.
+///
+/// `written` is where the statement WRITES each of the names it refers to
+/// ([`written_names`]), which is what a diagnostic about a name NOTHING RESOLVED reports as
+/// its `Position`: PostgreSQL answers such a diagnostic with the place in the submitted
+/// statement the unresolved reference starts at, and a condition about the ROWS a statement
+/// touched (a key already held, a NULL in a column that admits none) is about no place in it
+/// and carries none.
 pub(super) fn postgresql_diagnostic(
     engine_message: &str,
     primary_key_of: &dyn Fn(&str) -> Vec<String>,
     qualified: &QualifiedNames,
+    written: &WrittenNames,
 ) -> Option<String> {
     Some(match condition_of(engine_message)? {
         Condition::UniqueViolation { table, columns } => {
@@ -468,22 +487,25 @@ pub(super) fn postgresql_diagnostic(
             ),
             SQLSTATE_NOT_NULL_VIOLATION,
         ),
-        Condition::UndefinedTable { table } => postgresql_error(
+        Condition::UndefinedTable { table } => postgresql_error_at(
             &format!("relation \"{table}\" does not exist"),
+            written.position_of(&table),
             SQLSTATE_UNDEFINED_TABLE,
         ),
         Condition::UndefinedColumn {
             table: None,
             column,
-        } => postgresql_error(
+        } => postgresql_error_at(
             &format!("column \"{column}\" does not exist"),
+            written.position_of(&column),
             SQLSTATE_UNDEFINED_COLUMN,
         ),
         Condition::UndefinedColumn {
             table: Some(table),
             column,
-        } => postgresql_error(
+        } => postgresql_error_at(
             &format!("column \"{column}\" of relation \"{table}\" does not exist"),
+            written.position_of(&column),
             SQLSTATE_UNDEFINED_COLUMN,
         ),
         // A reference the statement QUALIFIED: PostgreSQL resolves the qualifier against the
@@ -495,14 +517,20 @@ pub(super) fn postgresql_diagnostic(
         // "missing FROM-clause entry" says, under the SQLSTATE of an undefined table.
         Condition::UndefinedQualifiedColumn { qualifier, column } => {
             let relation = relation_part(&qualifier);
+            // Either answer is about the same reference, so either reports the place that
+            // reference starts at: the QUALIFIER's own first character, because the
+            // qualifier is where `<qualifier>.<column>` begins.
+            let position = written.position_of(&format!("{qualifier}{SCHEMA_SEPARATOR}{column}"));
             if qualified.in_scope(&qualifier) {
-                postgresql_error(
+                postgresql_error_at(
                     &format!("column {relation}.{column} does not exist"),
+                    position,
                     SQLSTATE_UNDEFINED_COLUMN,
                 )
             } else {
-                postgresql_error(
+                postgresql_error_at(
                     &format!("missing FROM-clause entry for table \"{relation}\""),
+                    position,
                     SQLSTATE_UNDEFINED_TABLE,
                 )
             }
@@ -511,11 +539,12 @@ pub(super) fn postgresql_diagnostic(
         // called. The name is folded to lower case, because an undelimited identifier is
         // folded there — "key words and unquoted identifiers are case insensitive … folded
         // to lower case" — and the engine's own answer carries it as the statement wrote it.
-        Condition::UndefinedFunction { function } => postgresql_error(
+        Condition::UndefinedFunction { function } => postgresql_error_at(
             &format!(
                 "function {}() does not exist",
                 function.to_ascii_lowercase()
             ),
+            written.position_of(&function),
             SQLSTATE_UNDEFINED_FUNCTION,
         ),
     })
@@ -745,6 +774,9 @@ pub struct Plan {
     /// decides the fault a reference the engine could not resolve is
     /// (`postgresql_diagnostic`).
     pub qualified: QualifiedNames,
+    /// Where this statement WRITES each of the names it refers to ([`written_names`]), which
+    /// is the place a diagnostic about a name the engine could not resolve reports.
+    pub written: WrittenNames,
     /// The sequence-carrying columns this statement declares, which the store
     /// remembers so a later read of them reports the type they were declared
     /// with.
@@ -1022,6 +1054,10 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
     // reference QUALIFIED by one of them reports: read from the statement as the caller wrote
     // it, before the rewrites below add relations of their own.
     let qualified = qualified_names(&statement);
+    // And where it writes each of the names it refers to, which is the place a diagnostic
+    // about one the engine could not resolve points at: read off the tokens of the statement
+    // AS SUBMITTED, because that is the text the caller is being pointed into.
+    let written = written_names(sql, &tokens, &statement);
     // A value the statement WRITES OUT as text has to be a value of the type it is
     // written as, which the database decides before it computes anything with it.
     require_valid_literals(&statement)?;
@@ -1071,6 +1107,7 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
         named_columns,
         sole_table,
         qualified,
+        written,
         sequence_columns,
         starting_sequence,
         follow_on,
@@ -1524,6 +1561,137 @@ fn placeholder_positions(sql: &str, tokens: &[TokenWithSpan]) -> HashMap<String,
         });
     }
     written_at
+}
+
+/// Where the NAMES one statement refers to are written in it.
+///
+/// What this is for: PostgreSQL reports a diagnostic about a name it could not resolve with
+/// the PLACE the reference to that name starts at (`Position: <1-based character offset>`),
+/// so the place every name is written at is read off the statement once and a diagnostic
+/// about one of them reads its own ([`postgresql_diagnostic`]).
+#[derive(Debug, Default)]
+pub struct WrittenNames {
+    /// Each reference the statement writes — a name, or a dotted path of them, as the
+    /// statement wrote it and compared without regard to case — and the 1-based CHARACTER
+    /// position it starts at.
+    at: HashMap<String, usize>,
+    /// The same for the bare WORDS OF THE GRAMMAR the statement writes, kept apart: a word
+    /// the grammar spells the same way as a name (`order`, `value`, `label`) is where that
+    /// name is written only if the statement writes the name nowhere else.
+    or_as_a_word: HashMap<String, usize>,
+    /// Whether a diagnostic about one of this statement's names carries a place at all
+    /// ([`locates_names`]).
+    locatable: bool,
+}
+
+impl WrittenNames {
+    /// Where the reference `name` — one name or a dotted path of them, as the engine's own
+    /// diagnostic names what it could not resolve — starts in the submitted statement.
+    ///
+    /// `None` for a statement whose diagnostics carry no place, and for a reference this
+    /// statement's text does not write: a name the engine reached through a rewrite or a
+    /// wildcard is written nowhere the caller could be pointed at.
+    pub(super) fn position_of(&self, name: &str) -> Option<usize> {
+        if !self.locatable {
+            return None;
+        }
+        let name = name.to_ascii_lowercase();
+        self.at
+            .get(&name)
+            .or_else(|| self.or_as_a_word.get(&name))
+            .copied()
+    }
+}
+
+/// Read where every name the statement refers to is written, off the TOKENS — which is
+/// where the position of anything in a statement comes from here ([`placeholder_positions`]
+/// reads a placeholder's the same way); nothing searches the statement's text for a name.
+///
+/// A reference is a name, or several joined by the qualifier separator (`<relation>.<column>`,
+/// `<schema>.<relation>.<column>`), and the place it starts at is its FIRST token's — which
+/// is the character PostgreSQL points at, delimiter included for a quoted name. A word the
+/// GRAMMAR spells the same way as a name is read as the weaker answer
+/// ([`WrittenNames::or_as_a_word`]), because the grammar's own words are not names the
+/// statement refers to.
+fn written_names(sql: &str, tokens: &[TokenWithSpan], statement: &Statement) -> WrittenNames {
+    let mut written = WrittenNames {
+        at: HashMap::new(),
+        or_as_a_word: HashMap::new(),
+        locatable: locates_names(statement),
+    };
+    if !written.locatable {
+        return written;
+    }
+    // One pass over the statement for the LINE offsets, then one pass over the tokens: the
+    // work is linear in the statement, however many names it writes.
+    let line_starts = line_start_offsets(sql);
+    let named: Vec<&TokenWithSpan> = tokens
+        .iter()
+        .filter(|token| !matches!(token.token, Token::Whitespace(_)))
+        .collect();
+    let mut index = 0;
+    while index < named.len() {
+        let Some(first) = name_token(named[index]) else {
+            index += 1;
+            continue;
+        };
+        let mut path = vec![first.value.clone()];
+        let mut after = index + 1;
+        while matches!(named.get(after).map(|token| &token.token), Some(Token::Period)) {
+            let Some(part) = named.get(after + 1).and_then(|token| name_token(token)) else {
+                break;
+            };
+            path.push(part.value.clone());
+            after += 2;
+        }
+        let position = character_position_in(
+            &line_starts,
+            named[index].span.start.line as usize,
+            named[index].span.start.column as usize,
+        );
+        let reference = path
+            .join(&SCHEMA_SEPARATOR.to_string())
+            .to_ascii_lowercase();
+        let spelled_as_a_name =
+            path.len() > 1 || first.quote_style.is_some() || first.keyword == Keyword::NoKeyword;
+        let written_at = match spelled_as_a_name {
+            true => &mut written.at,
+            false => &mut written.or_as_a_word,
+        };
+        // A reference the statement writes more than once is written FIRST where the
+        // database reports an error about it.
+        written_at.entry(reference).or_insert(position);
+        index = after;
+    }
+    written
+}
+
+/// The WORD a token is, and `None` for every token that is not one: a name is written as a
+/// word, delimited or bare.
+fn name_token(token: &TokenWithSpan) -> Option<&sqlparser::tokenizer::Word> {
+    match &token.token {
+        Token::Word(word) => Some(word),
+        _ => None,
+    }
+}
+
+/// Whether a diagnostic about a name THIS statement writes carries the place that name is
+/// written at.
+///
+/// PostgreSQL resolves the names of a statement that reads or changes ROWS — a query, an
+/// insert, an update, a delete — while it ANALYSES the statement it parsed, and reports what
+/// it could not resolve with the place the parse found it at. A statement that defines,
+/// alters or drops a stored object resolves its own names itself, without that place, and its
+/// refusal carries no position — so one is reported for the first class of statement and not
+/// for the second.
+fn locates_names(statement: &Statement) -> bool {
+    matches!(
+        statement,
+        Statement::Query(_)
+            | Statement::Insert(_)
+            | Statement::Update { .. }
+            | Statement::Delete(_)
+    )
 }
 
 /// The name a placeholder carries, WITHOUT the prefix that introduces it in the
@@ -1992,6 +2160,7 @@ fn definition_plan(sql: String, follow_on: Vec<String>, dropped_tables: Vec<Stri
         named_columns: Vec::new(),
         sole_table: None,
         qualified: QualifiedNames::default(),
+        written: WrittenNames::default(),
         sequence_columns: Vec::new(),
         starting_sequence: None,
         follow_on,

@@ -92,6 +92,9 @@ aws-sdk-secretsmanager = { version = "1", default-features = false, features = [
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so a new suite is picked up by being
+# there rather than by being listed.
+automod = { workspace = true }
 sha2 = { workspace = true }
 # The SAME SQL engine binding this crate's data plane runs on (see `[dependencies]`),
 # so `engine_release_floor` can read which engine release the workspace actually

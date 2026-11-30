@@ -695,12 +695,15 @@ async fn a_qualified_reference_is_resolved_against_the_relations_in_scope() {
     }
 
     /// One row: a statement carrying a reference the database cannot resolve, the sentence it
-    /// must be refused with and the SQLSTATE that sentence carries.
+    /// must be refused with, the SQLSTATE that sentence carries and the TEXT in the statement
+    /// the diagnostic's own `Position` must point at — the reference, as the statement writes
+    /// it.
     struct Row {
         case: &'static str,
         sql: &'static str,
         sentence: &'static str,
         sqlstate: &'static str,
+        points_at: &'static str,
     }
     let rows: &[Row] = &[
         Row {
@@ -708,89 +711,115 @@ async fn a_qualified_reference_is_resolved_against_the_relations_in_scope() {
             sql: "SELECT widgets.label FROM things",
             sentence: "missing FROM-clause entry for table \"widgets\"",
             sqlstate: SQLSTATE_UNDEFINED_TABLE,
+            points_at: "widgets.label",
         },
         Row {
             case: "a column qualified by a relation the database does not hold either",
             sql: "SELECT ghosts.label FROM things",
             sentence: "missing FROM-clause entry for table \"ghosts\"",
             sqlstate: SQLSTATE_UNDEFINED_TABLE,
+            points_at: "ghosts.label",
         },
         Row {
             case: "a qualifier an alias hides",
             sql: "SELECT things.label FROM things AS held",
             sentence: "missing FROM-clause entry for table \"things\"",
             sqlstate: SQLSTATE_UNDEFINED_TABLE,
+            points_at: "things.label",
         },
         Row {
             case: "a qualifier in the condition rather than the projection",
             sql: "SELECT label FROM things WHERE widgets.id = 1",
             sentence: "missing FROM-clause entry for table \"widgets\"",
             sqlstate: SQLSTATE_UNDEFINED_TABLE,
+            points_at: "widgets.id",
         },
         Row {
             case: "a qualifier in the ordering",
             sql: "SELECT label FROM things ORDER BY widgets.id",
             sentence: "missing FROM-clause entry for table \"widgets\"",
             sqlstate: SQLSTATE_UNDEFINED_TABLE,
+            points_at: "widgets.id",
         },
         Row {
             case: "a qualifier in an update's condition",
             sql: "UPDATE things SET label = 'x' WHERE widgets.id = 1",
             sentence: "missing FROM-clause entry for table \"widgets\"",
             sqlstate: SQLSTATE_UNDEFINED_TABLE,
+            points_at: "widgets.id",
         },
         Row {
             case: "a qualifier in a delete's condition",
             sql: "DELETE FROM things WHERE widgets.id = 1",
             sentence: "missing FROM-clause entry for table \"widgets\"",
             sqlstate: SQLSTATE_UNDEFINED_TABLE,
+            points_at: "widgets.id",
         },
         Row {
             case: "a relation of a schema the statement does not read",
             sql: "SELECT vault.things.label FROM things",
             sentence: "missing FROM-clause entry for table \"things\"",
             sqlstate: SQLSTATE_UNDEFINED_TABLE,
+            points_at: "vault.things.label",
         },
         Row {
             case: "a column the relation the statement READS does not declare",
             sql: "SELECT things.missing FROM things",
             sentence: "column things.missing does not exist",
             sqlstate: SQLSTATE_UNDEFINED_COLUMN,
+            points_at: "things.missing",
         },
         Row {
             case: "the same, qualified by the alias the statement gave it",
             sql: "SELECT held.missing FROM things AS held",
             sentence: "column held.missing does not exist",
             sqlstate: SQLSTATE_UNDEFINED_COLUMN,
+            points_at: "held.missing",
         },
         Row {
             case: "the same, on a relation of a schema the statement reads",
             sql: "SELECT vault.things.missing FROM vault.things",
             sentence: "column things.missing does not exist",
             sqlstate: SQLSTATE_UNDEFINED_COLUMN,
+            points_at: "vault.things.missing",
         },
         Row {
             case: "the same, named without the schema that holds the relation",
             sql: "SELECT things.missing FROM vault.things",
             sentence: "column things.missing does not exist",
             sqlstate: SQLSTATE_UNDEFINED_COLUMN,
+            points_at: "things.missing",
         },
         Row {
             case: "an unqualified column nothing declares",
             sql: "SELECT missing FROM things",
             sentence: "column \"missing\" does not exist",
             sqlstate: SQLSTATE_UNDEFINED_COLUMN,
+            points_at: "missing",
         },
     ];
     for row in rows {
         let message = cluster.refusal(&router, row.case, row.sql).await;
+        // PostgreSQL reports a reference it could not resolve with the place that reference
+        // starts at in the submitted statement, between the sentence and the SQLSTATE.
+        let written_at = row.sql.find(row.points_at).unwrap_or_else(|| {
+            panic!(
+                "case {:?}: {} is not written in {}",
+                row.case, row.points_at, row.sql
+            )
+        }) + 1;
         assert_eq!(
             message,
-            format!("ERROR: {}; SQLState: {}", row.sentence, row.sqlstate),
-            "case {:?}: expected the diagnostic {:?} under {}, got {message:?} from {}",
+            format!(
+                "ERROR: {}; Position: {written_at}; SQLState: {}",
+                row.sentence, row.sqlstate
+            ),
+            "case {:?}: expected the diagnostic {:?} under {}, pointing at {}, got {message:?} \
+             from {}",
             row.case,
             row.sentence,
             row.sqlstate,
+            row.points_at,
             row.sql
         );
     }

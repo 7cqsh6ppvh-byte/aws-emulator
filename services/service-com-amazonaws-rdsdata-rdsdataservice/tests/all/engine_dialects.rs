@@ -401,7 +401,9 @@ async fn a_statement_can_create_and_drop_a_database_of_the_cluster() {
         );
         assert_eq!(
             gone["message"],
-            json!("ERROR: relation \"orders\" does not exist; SQLState: 42P01"),
+            // `orders` is written 16 characters into that statement, which is where
+            // PostgreSQL says the relation it could not resolve is.
+            json!("ERROR: relation \"orders\" does not exist; Position: 16; SQLState: 42P01"),
             "case {case:?}: got {gone}"
         );
     }
@@ -807,28 +809,35 @@ async fn an_error_the_database_raised_is_worded_as_the_clusters_engine_words_it(
             case: "a relation the database does not hold",
             sql: "INSERT INTO absent (id) VALUES (4)",
             on_mysql: "Table 'appdb.absent' doesn't exist; Error code: 1146; SQLState: 42S02",
-            on_postgresql: "ERROR: relation \"absent\" does not exist; SQLState: 42P01",
+            // PostgreSQL closes the sentence with WHERE the name it could not resolve is
+            // written (`absent` starts 13 characters into that statement); MySQL's own
+            // diagnostic for the same condition carries no such field.
+            on_postgresql: "ERROR: relation \"absent\" does not exist; Position: 13; \
+                            SQLState: 42P01",
         },
         Diagnostic {
             case: "a column nothing declares, in a query",
             sql: "SELECT missing FROM ledger",
             on_mysql: "Unknown column 'missing' in 'field list'; Error code: 1054; \
                        SQLState: 42S22",
-            on_postgresql: "ERROR: column \"missing\" does not exist; SQLState: 42703",
+            on_postgresql: "ERROR: column \"missing\" does not exist; Position: 8; \
+                            SQLState: 42703",
         },
         Diagnostic {
             case: "a column nothing declares, compared in the condition",
             sql: "SELECT id FROM ledger WHERE missing = 1",
             on_mysql: "Unknown column 'missing' in 'where clause'; Error code: 1054; \
                        SQLState: 42S22",
-            on_postgresql: "ERROR: column \"missing\" does not exist; SQLState: 42703",
+            on_postgresql: "ERROR: column \"missing\" does not exist; Position: 29; \
+                            SQLState: 42703",
         },
         Diagnostic {
             case: "a column nothing declares, named in the ordering",
             sql: "SELECT id FROM ledger ORDER BY missing",
             on_mysql: "Unknown column 'missing' in 'order clause'; Error code: 1054; \
                        SQLState: 42S22",
-            on_postgresql: "ERROR: column \"missing\" does not exist; SQLState: 42703",
+            on_postgresql: "ERROR: column \"missing\" does not exist; Position: 32; \
+                            SQLState: 42703",
         },
     ];
 
