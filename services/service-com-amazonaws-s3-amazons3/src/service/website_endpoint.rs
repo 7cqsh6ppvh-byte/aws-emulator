@@ -13,12 +13,16 @@
 //! but a read. The REST endpoint is untouched by all of it: a missing key there is still
 //! `NoSuchKey`, whatever routing rules the bucket carries.
 //!
-//! WHICH requests are this surface's is read off the address ([`addressed_website`]): the
-//! host's first label is the bucket and the label after it begins with
-//! [`WEBSITE_ENDPOINT_LABEL`], which is what tells a website-endpoint address from the REST
-//! endpoint's virtual-hosted one. A client of this emulator reaches both on one port, so the
-//! HOST is the only thing that can tell them apart — exactly as it is for AWS, where the two
-//! endpoints differ in nothing else.
+//! WHICH requests are this surface's is read off the address ([`addressed_website`]), in the
+//! two forms AWS serves a site at. The VIRTUAL-HOSTED one: the host's first label is the
+//! bucket and the label after it begins with [`WEBSITE_ENDPOINT_LABEL`], which is what tells a
+//! website-endpoint address from the REST endpoint's virtual-hosted one. And the REGIONAL one
+//! ([`addressed_bucket_as_host`]): a request arriving at the Region's own website endpoint
+//! carries the site's domain as its WHOLE host and no website label at all, and "the bucket
+//! name must be the same as the domain name" there — which is what makes a record pointing a
+//! customer domain at that endpoint serve the bucket of that name. A client of this emulator
+//! reaches every surface on one port, so the HOST is the only thing that can tell them apart —
+//! exactly as it is for AWS, where the endpoints differ in nothing else.
 //!
 //! A website host is a name a client RESOLVES and then dials, and a client configured with
 //! this emulator's one endpoint resolves nothing else — so a bucket's website surface is ALSO
@@ -107,6 +111,114 @@ fn addressed_bucket_in_host(host: &str) -> Option<String> {
     super::names_a_bucket(&bucket).then_some(bucket)
 }
 
+/// The bucket `host` addresses at the REGION's own website endpoint, where the WHOLE host is
+/// the bucket's name and the host carries no website label at all.
+///
+/// A site published under a customer's own domain is reached that way: a record for the domain
+/// points at the Region's website endpoint, the request arrives there carrying the domain as
+/// its `Host`, and "the bucket name must be the same as the domain name" (Amazon S3 User Guide,
+/// *Configuring a static website using a custom domain*) — so the bucket served is the one
+/// whose NAME is the host. That selection is the whole reason the endpoint exists: nothing else
+/// about such a request says which bucket it is for.
+///
+/// A client of this emulator reaches every surface at one address, so the host is the only
+/// thing a request arriving there can be told apart by. These conditions narrow it to the class
+/// of host that can be nothing but a site's own domain:
+///
+/// * it is a NAME of more than one label — a name a DNS record can point at an endpoint — and
+///   not an address literal, which is this emulator's own endpoint and names no site;
+/// * it is no ENDPOINT host: neither a zone AWS publishes its own endpoints in
+///   ([`::service_common::data_plane_addressing::addresses_an_aws_endpoint`], which covers the
+///   website host form above and the REST endpoint's own virtual-hosted one) nor a name of the
+///   interface this emulator's listeners are bound on
+///   ([`::service_common::data_plane_addressing::names_the_loopback_interface`]);
+/// * it is a name a bucket can be addressed by ([`super::names_a_bucket`]);
+/// * and it is a name whose requests this account's own state says reach this endpoint
+///   (`reaches_the_endpoint`, which [`reaches_the_endpoint_in`] reads off the buckets held), so
+///   no host this service cannot answer about is claimed and one request still has one
+///   claimant.
+///
+/// The name is read case-insensitively, because a `Host` carries whatever case the client wrote
+/// and a name is the same name in any case (RFC 4343).
+fn addressed_bucket_as_host(
+    host: &str,
+    reaches_the_endpoint: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    // The port is not part of the name, and neither is any userinfo in front of it, nor the
+    // root label's dot a fully qualified name may be written with.
+    let named = ::service_common::data_plane_addressing::host_only(host.trim())
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if !named.contains('.') || named.parse::<::std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    if ::service_common::data_plane_addressing::addresses_an_aws_endpoint(&named)
+        || ::service_common::data_plane_addressing::names_the_loopback_interface(&named)
+    {
+        return None;
+    }
+    if !super::names_a_bucket(&named) {
+        return None;
+    }
+    reaches_the_endpoint(&named).then_some(named)
+}
+
+/// Whether requests carrying `host` as their whole `Host` reach the REGION's own website
+/// endpoint, read off the buckets `engine` holds.
+///
+/// The endpoint is reached by a DNS record, so what says a name reaches it is that this account
+/// publishes a SITE at a name of that domain: "the bucket name must be the same as the domain
+/// name" (Amazon S3 User Guide, *Configuring a static website using a custom domain*), so a
+/// bucket carrying a website configuration is named for the domain its site is served at, and
+/// the domain that name is a label UNDER is a domain whose names are pointed at this endpoint.
+/// Two readings, both of this service's own state:
+///
+/// * `host` names a bucket this emulator HOLDS — the bucket such a request selects; or
+/// * `host` lies in the DOMAIN a site of this account is published in
+///   ([`names_in_site_domain`]) — which is the name whose bucket does NOT exist, and the
+///   endpoint answers that with `NoSuchBucket` rather than leaving the request unplaced.
+///
+/// Read-only: the guard is taken, the buckets are read, and nothing is written. It holds no
+/// guard when it answers.
+pub(super) fn reaches_the_endpoint_in<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    host: &str,
+) -> bool {
+    let Some(state) = crate::state::service_state(engine) else {
+        return false;
+    };
+    let store = state.lock();
+    if store.bucket(host).is_some() {
+        return true;
+    }
+    // Answered into a value first: the iterator borrows the guard, which is released when this
+    // function answers.
+    let in_a_sites_domain = store
+        .buckets()
+        .any(|(name, bucket)| bucket.website().is_some() && names_in_site_domain(host, name));
+    in_a_sites_domain
+}
+
+/// Whether `host` lies in the DNS domain the site published at `site` is served in: the domain
+/// `site`'s own name is a label under.
+///
+/// A site's domain is where its sibling names live, and those are the names a client points at
+/// this endpoint beside the site's own (the apex and the `www` label of one domain are the
+/// documented pair). The domain is read off the site's name alone — `site` is a bucket named for
+/// the domain name it serves — and it has to be a domain rather than a public suffix: a name
+/// under a single-label domain says nothing about who publishes it, so no host reaches the
+/// endpoint through one.
+fn names_in_site_domain(host: &str, site: &str) -> bool {
+    let Some((_, domain)) = site.split_once('.') else {
+        return false;
+    };
+    if !domain.contains('.') {
+        return false;
+    }
+    let under = format!(".{}", domain.to_ascii_lowercase());
+    host.len() > under.len() && host.to_ascii_lowercase().ends_with(&under)
+}
+
 /// The segment that names THIS plane under the reserved data-plane marker, ahead of the
 /// bucket: `/_aws/s3-website/<bucket>`.
 ///
@@ -144,32 +256,55 @@ pub struct AddressedWebsite<'r> {
     pub prefix: String,
 }
 
-/// The website surface `parts` addresses, by either address, or `None` for a request addressed
-/// to anything else.
+/// The website surface `parts` addresses, by any of its addresses, or `None` for a request
+/// addressed to anything else. `reaches_the_endpoint` answers whether a bare-domain host reaches
+/// the Region's own website endpoint, which is what that form resolves its host against
+/// ([`addressed_bucket_as_host`], [`reaches_the_endpoint_in`]).
 #[must_use]
-pub fn addressed_website(parts: &::http::request::Parts) -> Option<AddressedWebsite<'_>> {
-    addressed_website_at(super::request_host(parts), parts.uri.path())
+pub fn addressed_website<'p>(
+    parts: &'p ::http::request::Parts,
+    reaches_the_endpoint: &dyn Fn(&str) -> bool,
+) -> Option<AddressedWebsite<'p>> {
+    addressed_website_at(
+        super::request_host(parts),
+        parts.uri.path(),
+        crate::state::request_is_anonymous(parts),
+        reaches_the_endpoint,
+    )
 }
 
 /// [`addressed_website`] for the runtime-API request the routing seam is handed, which carries
 /// its host and its path the same two ways ([`super::request_host_of`],
 /// [`super::wire::request_path`]).
 #[must_use]
-pub fn addressed_website_of(req: &RtRequest) -> Option<AddressedWebsite<'_>> {
+pub fn addressed_website_of<'r>(
+    req: &'r RtRequest,
+    reaches_the_endpoint: &dyn Fn(&str) -> bool,
+) -> Option<AddressedWebsite<'r>> {
     addressed_website_at(
         super::request_host_of(req),
         super::wire::request_path(req.uri()),
+        super::unsigned_request::presents_no_credential(req),
+        reaches_the_endpoint,
     )
 }
 
 /// The website surface a request addressed, from the host it named and the path it carried —
-/// the one reading both forms above share.
+/// the one reading all the forms above share.
 ///
 /// The PATH is read first and on any host, because the marker it carries is explicit: a
 /// request under this plane's prefix addresses the bucket that prefix names whatever host it
-/// reached the emulator at. Everything else is the website HOST reading, whose site is the
-/// whole path.
-fn addressed_website_at<'r>(host: Option<&str>, path: &'r str) -> Option<AddressedWebsite<'r>> {
+/// reached the emulator at. Then the website HOST readings, whose site is the whole path: the
+/// virtual-hosted one, and — for a request that presents no credential, which every request of
+/// a website endpoint is — the REGIONAL one, whose host IS the bucket's name
+/// ([`addressed_bucket_as_host`]). A request carrying a credential names the service it is for
+/// in that credential's own scope, so it is left to the REST surface it signed for.
+fn addressed_website_at<'r>(
+    host: Option<&str>,
+    path: &'r str,
+    anonymous: bool,
+    reaches_the_endpoint: &dyn Fn(&str) -> bool,
+) -> Option<AddressedWebsite<'r>> {
     if let Some((bucket, within)) = addressed_site_in_path(path) {
         return Some(AddressedWebsite {
             prefix: website_plane_prefix(bucket),
@@ -177,8 +312,19 @@ fn addressed_website_at<'r>(host: Option<&str>, path: &'r str) -> Option<Address
             path: within,
         });
     }
+    let host = host?;
+    if let Some(bucket) = addressed_bucket_in_host(host) {
+        return Some(AddressedWebsite {
+            bucket,
+            path,
+            prefix: String::new(),
+        });
+    }
+    if !anonymous {
+        return None;
+    }
     Some(AddressedWebsite {
-        bucket: addressed_bucket_in_host(host?)?,
+        bucket: addressed_bucket_as_host(host, reaches_the_endpoint)?,
         path,
         prefix: String::new(),
     })
@@ -277,7 +423,9 @@ impl<Eng: Send + Sync + 'static> WebsiteEndpoint<Eng> {
                 .get(crate::state::FORWARDED_FOR_HEADER)
                 .and_then(|value| value.to_str().ok()),
         );
-        let Some(addressed) = addressed_website(parts) else {
+        let Some(addressed) = addressed_website(parts, &|host| {
+            reaches_the_endpoint_in(&*self.engine, host)
+        }) else {
             // Nothing routes here without one of this surface's two addresses, so this cannot
             // be reached; a bare 404 is the honest answer to an address that names no bucket
             // at all.

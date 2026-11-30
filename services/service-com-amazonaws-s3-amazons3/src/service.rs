@@ -1858,6 +1858,23 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         addressed_bucket_in(&*self.engine, name).is_some()
     }
 
+    /// The WEBSITE surface `req` addresses ([`website_endpoint::addressed_website_of`]), or
+    /// `None` for a request addressed to anything else.
+    ///
+    /// The one place this service's routing seam asks that question, so the surface a request
+    /// is admitted on and the operation it is served by cannot disagree. Which bare-domain
+    /// hosts reach the Region's own website endpoint is read off this account's own buckets
+    /// ([`website_endpoint::reaches_the_endpoint_in`]). Read-only: the guard is taken, the
+    /// answer is read, and nothing is written.
+    fn addressed_website<'r>(
+        &self,
+        req: &'r RtRequest,
+    ) -> Option<website_endpoint::AddressedWebsite<'r>> {
+        website_endpoint::addressed_website_of(req, &|host| {
+            website_endpoint::reaches_the_endpoint_in(&*self.engine, host)
+        })
+    }
+
     /// The bucket a VIRTUAL-HOSTED-STYLE request REACHES through the first label of its host,
     /// when that label is an address of one ([`addressed_in_host`]) — the one place both
     /// routing seams below ask that question, so the route a request resolves and the address
@@ -2391,11 +2408,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the note can never be read as a previous request's.
         chunked_upload::remember(parts);
         // The WEBSITE ENDPOINT is this service's before anything about a credential is read:
-        // such a request is addressed to a bucket's website host, or to the website path this
+        // such a request is addressed to a bucket's website host, to the Region's own website
+        // endpoint (where the host IS the bucket's name), or to the website path this
         // emulator serves the same surface at on its own endpoint ([`website_endpoint`]),
         // which no other service of this emulator is reached under, and it is ANONYMOUS by
         // design — so no credential scope names a service for the router to resolve it by.
-        if website_endpoint::addressed_website(parts).is_some() {
+        if website_endpoint::addressed_website(parts, &|host| {
+            website_endpoint::reaches_the_endpoint_in(&*self.engine, host)
+        })
+        .is_some()
+        {
             return true;
         }
         // This service signs as `s3` — a signing name it SHARES with S3 Control, whose
@@ -2498,7 +2520,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // serves what a bucket grants to everyone, and refuses by that decision rather than by
         // the signature boundary — and a request on a bucket's website endpoint is on a surface
         // the model names no operation on at all. See [`unsigned_request`].
-        unsigned_request::remember(match website_endpoint::addressed_website_of(req) {
+        unsigned_request::remember(match self.addressed_website(req) {
             Some(_) => unsigned_request::Admission::WebsiteEndpoint,
             None if unsigned_request::presents_no_credential(req) => {
                 unsigned_request::Admission::Anonymous
@@ -2522,7 +2544,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // document, not a listing). Resolved FIRST, so nothing of the REST surface — the
         // bucket-name refusal, a session token, a subresource — is applied to a request that
         // never addressed it. See [`website_endpoint`].
-        if website_endpoint::addressed_website_of(req).is_some() {
+        if self.addressed_website(req).is_some() {
             return self.door.get(website_endpoint::WEBSITE_ENDPOINT);
         }
         // A request presenting its own QUERY CREDENTIAL is authenticated HERE, because no
