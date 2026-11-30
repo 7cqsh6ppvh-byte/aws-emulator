@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteQueuedMessages
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteQueuedMessages`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteQueuedMessages::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes one message from a stored wireless device's downlink queue, or the
+//! whole queue when the request addresses it by the wildcard message id. This is the ONLY
+//! file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -145,20 +139,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteQueuedMessages` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteQueuedMessagesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteQueuedMessages"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteQueuedMessagesError::from(
+                DeleteQueuedMessagesErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the iotwireless store is unavailable".to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        // The device kind a request may name is one of the modelled values; it narrows
+        // nothing further, because a `WirelessDeviceId` identifies one device whatever its
+        // type and the queue cleared is that device's own.
+        if let Some(device_type) = input.wireless_device_type.as_deref() {
+            if !crate::state::WIRELESS_DEVICE_TYPES.contains(&device_type) {
+                return Err(DeleteQueuedMessagesErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(format!(
+                            "WirelessDeviceType must be one of {:?}, got {device_type:?}",
+                            crate::state::WIRELESS_DEVICE_TYPES
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
+        let mut store = state.lock();
+        // The device whose queue is cleared is resolved against real state first, so a
+        // delete against an id the account does not hold is told so rather than silently
+        // doing nothing.
+        if !store.wireless_devices.contains_key(&input.id) {
+            return Err(
+                DeleteQueuedMessagesErrorModeled::ResourceNotFoundException(
+                    crate::state::downlink_queue_not_found(),
+                )
+                .into(),
+            );
+        }
+
+        // The wildcard message id addresses the WHOLE queue, as this operation's own model
+        // doc states, so it clears whatever is waiting and an already-empty queue is the
+        // same success. Any other value addresses ONE message, which is a resource in its
+        // own right: a delete that names a message the queue does not hold is refused like
+        // any other missing resource rather than reporting a removal that did not happen.
+        if input.message_id == crate::state::DOWNLINK_QUEUE_CLEAR_ALL {
+            store.clear_downlink_queue(&input.id);
+        } else if !store.remove_queued_message(&input.id, &input.message_id) {
+            return Err(
+                DeleteQueuedMessagesErrorModeled::ResourceNotFoundException(
+                    crate::state::downlink_queue_not_found(),
+                )
+                .into(),
+            );
+        }
+        Ok(DeleteQueuedMessagesOutput {})
     }
 }

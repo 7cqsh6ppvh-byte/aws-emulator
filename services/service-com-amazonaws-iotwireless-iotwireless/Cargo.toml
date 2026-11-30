@@ -38,6 +38,9 @@ emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }
+# Declares one `mod` per `tests/all/<name>.rs`, so a new suite needs no edit to the
+# integration-test root.
+automod = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListQueuedMessages
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListQueuedMessages`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListQueuedMessages::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: serves one page of the downlink queue a stored wireless device holds, oldest
+//! first, from the messages `SendDataToWirelessDevice` appended. This is the ONLY file to
+//! touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -155,20 +149,103 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListQueuedMessages` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListQueuedMessagesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListQueuedMessages"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListQueuedMessagesError::from(ListQueuedMessagesErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the iotwireless store is unavailable".to_string()),
+                },
+            ))
+        })?;
+
+        // The device kind is reported the same way every list of this service reports an
+        // unmodelled enum value: the one a request may name is one of the modelled values.
+        // It narrows nothing further: a `WirelessDeviceId` identifies one device whatever
+        // its type, and the queue read is that device's own.
+        if let Some(device_type) = input.wireless_device_type.as_deref() {
+            if !crate::state::WIRELESS_DEVICE_TYPES.contains(&device_type) {
+                return Err(ListQueuedMessagesErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(format!(
+                            "WirelessDeviceType must be one of {:?}, got {device_type:?}",
+                            crate::state::WIRELESS_DEVICE_TYPES
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // An empty `nextToken` query parameter is "no token", the same as omitting it;
+        // a non-empty one must be a token this service minted.
+        let resume_after = match input.next_token.as_deref().filter(|t| !t.is_empty()) {
+            None => None,
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(key) => Some(key),
+                None => {
+                    return Err(ListQueuedMessagesErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(
+                                "NextToken is not a token this service issued".to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            },
+        };
+
+        let store = state.lock();
+        // The device whose queue is read is resolved against real state, so an id the
+        // account does not hold is told so rather than served an empty queue.
+        if !store.wireless_devices.contains_key(&input.id) {
+            return Err(ListQueuedMessagesErrorModeled::ResourceNotFoundException(
+                crate::state::downlink_queue_not_found(),
+            )
+            .into());
+        }
+
+        // The queue is held oldest first, and each message's own order stamp is the resume
+        // key, so a page token names an exact position in that order however many messages
+        // ahead of it were deleted meanwhile. `MaxResults` is modelled with a default of 0
+        // and a range of 0..250, where 0 is "no caller-supplied page size" and the whole
+        // remaining queue is served.
+        let positions: Vec<(String, &crate::state::QueuedDownlinkMessage)> = store
+            .downlink_queue(&input.id)
+            .iter()
+            .map(|queued| {
+                (
+                    crate::state::downlink_queue_position(queued.sequence),
+                    queued,
+                )
+            })
+            .collect();
+        let (page, next_token) = crate::state::page_of(
+            positions.iter(),
+            resume_after.as_deref(),
+            input.max_results,
+            |(position, _)| position.as_str(),
+            |(_, queued)| queued_message(queued),
+        );
+
+        Ok(ListQueuedMessagesOutput {
+            next_token,
+            downlink_queue_messages_list: Some(page),
+        })
+    }
+}
+
+/// The `DownlinkQueueMessage` view of a queued message: the members the model gives this
+/// shape, each read off the record the send stored.
+///
+/// The frame itself (`PayloadData`) and a Sidewalk send's parameters are held by the queue
+/// but modelled on no member of this shape, so neither is reported.
+fn queued_message(queued: &crate::state::QueuedDownlinkMessage) -> DownlinkQueueMessage {
+    DownlinkQueueMessage {
+        message_id: Some(queued.message_id.clone()),
+        transmit_mode: Some(queued.transmit_mode),
+        received_at: crate::state::iso_date_time(queued.received_at),
+        lo_ra_wan: queued.lorawan.clone(),
     }
 }

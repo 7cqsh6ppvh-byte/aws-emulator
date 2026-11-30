@@ -167,6 +167,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A device the store no longer holds was not requested to join anything, so no
         // group keeps counting it as requested.
         store.forget_multicast_group_requests_for(&input.id);
+        // Nothing is waiting to go down to a device that no longer exists, so its downlink
+        // queue goes with it rather than outliving it.
+        store.clear_downlink_queue(&input.id);
         Ok(DeleteWirelessDeviceOutput {})
     }
 }

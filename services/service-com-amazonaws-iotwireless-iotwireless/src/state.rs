@@ -14,9 +14,10 @@ use crate::ops::types::{
     JoinEventConfiguration, LoRaWANDevice, LoRaWANDeviceProfile, LoRaWANFuotaTask, LoRaWANGateway,
     LoRaWANGetServiceProfileInfo, LoRaWANConnectionStatusEventNotificationConfigurations,
     LoRaWANJoinEventNotificationConfigurations, LoRaWANMulticast, LoRaWANServiceProfile,
-    MessageDeliveryStatusEventConfiguration, Positioning, ProximityEventConfiguration,
-    ResourceNotFoundException, SidewalkDevice, SidewalkEventNotificationConfigurations,
-    SidewalkPositioning, Tag, TraceContent, UpdateWirelessGatewayTaskCreate, ValidationException,
+    LoRaWANSendDataToDevice, MessageDeliveryStatusEventConfiguration, Positioning,
+    ProximityEventConfiguration, ResourceNotFoundException, SidewalkDevice,
+    SidewalkEventNotificationConfigurations, SidewalkPositioning, SidewalkSendDataToDevice, Tag,
+    TraceContent, UpdateWirelessGatewayTaskCreate, ValidationException, WirelessMetadata,
 };
 
 /// The session a multicast group or a FUOTA task schedules: the record, the lifecycle
@@ -26,6 +27,11 @@ use crate::ops::types::{
 mod sessions;
 /// The instants this service stamps a resource with, and the form it renders one in.
 mod instants;
+/// The downlink queue a wireless device holds: the message a send appends, the order the
+/// queue keeps, and the two ways a message leaves it. One concern, so the records below
+/// hold the device and that module holds what queueing a downlink for one is.
+mod downlink_queue;
+pub use downlink_queue::*;
 pub use instants::*;
 pub use sessions::*;
 
@@ -1967,6 +1973,21 @@ pub struct ComAmazonawsIotwirelessIotwirelessState {
     /// [`Self::set_resource_log_level`] / [`Self::clear_resource_log_level`], so nothing
     /// bypasses that ceiling or leaves an emptied type behind.
     resource_log_levels: BTreeMap<String, BTreeMap<String, String>>,
+    /// The messages waiting to go down to each wireless device, by `WirelessDeviceId`,
+    /// oldest first. One queue per device that has messages waiting, each bounded by
+    /// [`MAX_QUEUED_DOWNLINK_MESSAGES`] (the send refuses once full), so this map is bounded
+    /// by [`MAX_WIRELESS_DEVICES`] queues — a device's queue is dropped with the device, and
+    /// an emptied one leaves no entry behind.
+    ///
+    /// Private: read through [`Self::downlink_queue`] and write through
+    /// [`Self::enqueue_downlink_message`] / [`Self::remove_queued_message`] /
+    /// [`Self::clear_downlink_queue`], so nothing can leave an emptied queue behind or
+    /// append without an order stamp.
+    downlink_queues: BTreeMap<String, Vec<QueuedDownlinkMessage>>,
+    /// The order stamp the next queued message takes, counting up across every device, so
+    /// each queue is served in the order its sends arrived. Private for the same reason as
+    /// the queues themselves.
+    next_downlink_sequence: u64,
 }
 
 /// Record `token` in `tokens`, evicting the oldest recorded token first if that would
