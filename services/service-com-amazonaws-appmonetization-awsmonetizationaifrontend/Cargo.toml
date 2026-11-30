@@ -21,6 +21,13 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# Identifier minting and the fingerprint an idempotent create is replayed by: a
+# SHA-256 digest, rendered as hex.
+sha2 = { workspace = true }
+hex = { workspace = true }
+# `page_tokens`: the one authenticated continuation token this workspace issues, so
+# ListPlans can tell a token it minted from one a caller assembled.
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

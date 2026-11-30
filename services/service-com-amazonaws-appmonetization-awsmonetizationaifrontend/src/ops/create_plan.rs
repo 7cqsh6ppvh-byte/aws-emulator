@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreatePlan
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreatePlan`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Mints a plan on the app's draft offering and stores it, so every later read
+//! answers out of the store. Idempotent on `clientToken` the way `CreateApp` is.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreatePlan::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +168,96 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreatePlan` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreatePlanErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreatePlan"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreatePlanErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        let fingerprint = crate::state::create_plan_fingerprint(
+            &input.app_id,
+            &input.definition,
+            input.tags.as_ref(),
+        );
+        let region = crate::state::request_region(ctx);
+        let created_at = crate::state::now();
+
+        let mut store = state.lock();
+
+        // A repeat carrying the token of an earlier create answers with the plan that
+        // create made, read out of whichever offering still holds it — so the `stage`
+        // reported is where the plan is now, not where it was put.
+        let replayed = match store.replay(
+            crate::state::CREATE_PLAN,
+            input.client_token.as_deref(),
+            &fingerprint,
+        ) {
+            Err(conflict) => {
+                return Err(CreatePlanErrorModeled::IdempotencyConflictException(conflict).into())
+            }
+            Ok(crate::state::Replay::Replayed {
+                app_id,
+                plan_id: Some(plan_id),
+            }) => store.apps.get(&app_id).and_then(|app| {
+                app.draft
+                    .plans
+                    .get(&plan_id)
+                    .map(|plan| plan.plan(crate::state::Stage::Draft))
+                    .or_else(|| {
+                        app.published
+                            .plans
+                            .get(&plan_id)
+                            .map(|plan| plan.plan(crate::state::Stage::Published))
+                    })
+            }),
+            Ok(_) => None,
+        };
+        if let Some(plan) = replayed {
+            return Ok(CreatePlanOutput { plan });
+        }
+
+        let plan = {
+            let app = store
+                .app_mut(&input.app_id)
+                .map_err(CreatePlanErrorModeled::ResourceNotFoundException)?;
+            if app.draft.plans.len() >= crate::state::MAX_PLANS_PER_APP {
+                return Err(CreatePlanErrorModeled::ServiceQuotaExceededException(
+                    crate::state::plan_quota_exceeded(&input.app_id),
+                )
+                .into());
+            }
+
+            // "The plan's identifier is not supplied in the request; AWS App
+            // Monetization mints a server-generated planId and returns it on the
+            // created plan."
+            let plan_id = crate::state::mint_id();
+            let record = crate::state::PlanRecord {
+                arn: crate::state::plan_arn(&region, &app.app_id, &plan_id),
+                app_id: app.app_id.clone(),
+                plan_id: plan_id.clone(),
+                // The definition is stored as sent: it is what every later read of
+                // this plan reports.
+                definition: input.definition,
+                created_at,
+                updated_at: created_at,
+                tags: input.tags.unwrap_or_default(),
+            };
+            // "The new plan exists on the draft (DRAFT) offering until it is published
+            // with PublishDraft."
+            let plan = record.plan(crate::state::Stage::Draft);
+            app.draft.plans.insert(plan_id, record);
+            plan
+        };
+
+        store.record_create(
+            crate::state::CREATE_PLAN,
+            input.client_token.as_deref(),
+            &fingerprint,
+            &plan.app_id,
+            Some(&plan.plan_id),
+        );
+
+        Ok(CreatePlanOutput { plan })
     }
 }

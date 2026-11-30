@@ -1117,9 +1117,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-acm"
-version = "1.131.0"
+version = "1.132.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "067855affd28b211594f56d52cfe9018fd89e2db862458bcd0457ebf42acd8f0"
+checksum = "b68b05cca5a2b16a0dde1871fab342f68f074557c7db87a4dd1bdb400f3395d9"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1678,9 +1678,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-ec2"
-version = "1.284.0"
+version = "1.285.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d011f07724386c7a3169ddb62445a6167668966ffa24b483efbcafcb3be30597"
+checksum = "8b72eb6f58421be23a3f5c43cc8c33017cd018e84cf84b3f82e24ccc0ceb1948"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1750,9 +1750,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-efs"
-version = "1.127.0"
+version = "1.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81552a96272a297c3d96c683cdbefccbc3fd9561a9d2645f59fc88e14d8d07bc"
+checksum = "48c7e6d050e5cb9da424f4c091ac45680581960ba349116c9d31e9d060ce767f"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2193,9 +2193,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-redshift"
-version = "1.132.0"
+version = "1.133.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea1071f356ee309753f8ed14664ecb21adf279ab16bfe87fc5d4c457fc355949"
+checksum = "adea4c6124d7006ffaf1c4553cf186084af5fb2820176e09250d9189b9db4107"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2219,9 +2219,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-redshiftserverless"
-version = "1.133.0"
+version = "1.134.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f15fc619b19a5a9a859381188746f24e105e7b63ccb18ccd66c49de86fe5b533"
+checksum = "514a05caf4d465051c00a80e037214b18658ee4dab90ec803c08ce9b411282cf"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2290,9 +2290,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-s3"
-version = "1.162.0"
+version = "1.163.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ffd93a622eaef65d9dee213b1c8afb8b5d999aa2020fe1c9ba6a94ec5e973e4"
+checksum = "e9765cbe48081570df401ebc65cae8a9e32912fac5f4cf3c6bdb2547b8ecb62c"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -3295,9 +3295,9 @@ dependencies = [
 
 [[package]]
 name = "brotli-decompressor"
-version = "6.4.0"
+version = "6.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "664148598c930650998ef56df301329ffe7b4cdb02d49b2a3fca3bcaf2185bcb"
+checksum = "50986a054f56ca3e15382f3c09abee2bf494c00311b238daae118a06bc1c15f1"
 dependencies = [
  "alloc-no-stdlib",
  "alloc-stdlib",
@@ -6008,7 +6008,7 @@ dependencies = [
  "num-traits",
  "png 0.18.1",
  "tiff",
- "zune-core 0.5.3",
+ "zune-core 0.5.4",
  "zune-jpeg 0.5.15",
 ]
 
@@ -6161,9 +6161,9 @@ dependencies = [
 
 [[package]]
 name = "ipnet"
-version = "2.12.2"
+version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "is-macro"
@@ -8628,7 +8628,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -8670,9 +8670,9 @@ dependencies = [
 
 [[package]]
 name = "psl"
-version = "2.1.266"
+version = "2.1.267"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7f5c6a15f97e7cce4912311348122307cfa7c32b2449155b1fcad0fa914cdc2"
+checksum = "41badd9c120917987e15fc27477d50af1a0b906c856ac270ea7bcaf4f04fb0b1"
 dependencies = [
  "psl-types",
 ]
@@ -11294,6 +11294,7 @@ dependencies = [
  "hex",
  "http",
  "serde_json",
+ "service-common",
  "sha2 0.10.9",
  "tokio",
  "tracing",
@@ -26720,9 +26721,9 @@ checksum = "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a"
 
 [[package]]
 name = "zune-core"
-version = "0.5.3"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
+checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
 
 [[package]]
 name = "zune-jpeg"
@@ -26739,5 +26740,5 @@ version = "0.5.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
- "zune-core 0.5.3",
+ "zune-core 0.5.4",
 ]

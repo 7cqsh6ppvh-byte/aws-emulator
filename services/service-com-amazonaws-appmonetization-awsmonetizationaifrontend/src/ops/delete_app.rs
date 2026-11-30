@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteApp
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteApp`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Removes the app and everything it owns from the store, once its published
+//! offering configures nothing.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteApp::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +161,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteApp` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteAppErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteApp"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteAppErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        // The app can be named by id in the path and by ARN in the header, and
+        // "if you provide both, they must refer to the same app".
+        if input
+            .identifier
+            .as_deref()
+            .and_then(crate::state::app_id_in_arn)
+            .is_some_and(|named| named != input.app_id)
+        {
+            return Err(DeleteAppErrorModeled::ValidationException(
+                crate::state::identifier_names_another_app(),
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+
+        // "Deleting an app that no longer exists returns a ResourceNotFoundException."
+        let app = store
+            .app(&input.app_id)
+            .map_err(DeleteAppErrorModeled::ResourceNotFoundException)?;
+
+        // "If the app's published offering still has plans or metrics, the request
+        // fails with a ConflictException."
+        if !app.published.is_empty() {
+            return Err(DeleteAppErrorModeled::ConflictException(
+                crate::state::published_offering_in_use(&input.app_id),
+            )
+            .into());
+        }
+
+        // The record owns both offerings and the app's tags, so removing it removes
+        // the plans, the metrics and the tags with it.
+        let arn = app.arn.clone();
+        store.apps.remove(&input.app_id);
+        // An idempotency record cannot replay to a resource that is gone.
+        store.prune_idempotency();
+
+        Ok(DeleteAppOutput {
+            app_id: input.app_id,
+            status: crate::state::APP_STATUS_DELETED.to_string(),
+            arn: Some(arn),
+        })
     }
 }
