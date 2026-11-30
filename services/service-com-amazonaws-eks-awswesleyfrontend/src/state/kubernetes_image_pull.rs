@@ -6,16 +6,22 @@
 //! A container runs an image, and the image is fetched from its registry before the
 //! container starts — so what a pod whose image the registry will not serve reports
 //! is that pull failure, and a pod whose image it served reports the pull that
-//! succeeded. On Amazon EKS the kubelet makes that pull AS THE NODE'S IAM ROLE
-//! ("your nodes need permissions to pull images from Amazon ECR" — the node role of
-//! the node group the pod was scheduled onto), so an image held in this account's
-//! private Amazon ECR registry is decided by THAT service: the policies in force on
-//! the role, the repository's own policy, the reference itself and the image the
-//! repository holds ([`registry_pull::PullPlane`]). A reference naming a registry
-//! this emulator does not hold is nobody's here to answer, so nothing is decided
-//! about it and no pull event is recorded for it — and the AMAZON EKS ADD-ON
-//! REGISTRY is one of those ([`addresses_the_addon_registry`]): the account AWS
-//! publishes add-on images under is its own, not this one's.
+//! succeeded. TWO registries of this emulator answer a pull: this account's private
+//! Amazon ECR registry, which the kubelet pulls from AS THE NODE'S IAM ROLE ("your
+//! nodes need permissions to pull images from Amazon ECR" — the node role of the node
+//! group the pod was scheduled onto), so the policies in force on that role, the
+//! repository's own policy, the reference itself and the image the repository holds
+//! decide it ([`registry_pull::PullPlane`]); and the PUBLIC gallery this emulator
+//! serves, which needs no identity at all — a public registry serves an anonymous
+//! pull — and decides a reference into its own registry or into one of the
+//! repositories that gallery publishes itself
+//! ([`::service_com_amazonaws_ecrpublic_spencerfrontendservice::state::gallery_pull::serve_reference_pull`]).
+//! Each registry's own reading answers for it, so nothing here decides whose registry
+//! a reference names. A reference naming a registry this emulator does not hold is
+//! nobody's here to answer, so nothing is decided about it and no pull event is
+//! recorded for it — and the AMAZON EKS ADD-ON REGISTRY is one of those
+//! ([`addresses_the_addon_registry`]): the account AWS publishes add-on images under
+//! is its own, not this one's.
 //!
 //! The pull happens when the node TAKES the pod, which is the instant the pod's
 //! containers are owed their start ([`PodObject::concludes_at`]) — so it is
@@ -212,11 +218,50 @@ impl PullRegistries {
     }
 
     /// Whether the gallery this emulator serves was ASSIGNED `registry_alias`, which
-    /// is what makes a reference carrying it one that gallery has an answer for.
+    /// is what makes a reference carrying it one that gallery's own STORE answers for.
     fn serves_gallery_alias(&self, registry_alias: &str) -> bool {
         self.gallery
             .as_ref()
             .is_some_and(|state| state.lock().is_this_registry(registry_alias))
+    }
+
+    /// What the registries THIS EMULATOR holds make of the reference `image` of a pod
+    /// in `region`, pulled as `principal` at `at`: the manifest digest the registry
+    /// that holds the image resolved it to (`None` where that registry states none),
+    /// the sentence the registry that answers for it REFUSED it with, and `None` for a
+    /// reference no registry here answers for at all — which nothing is decided about
+    /// and no pull event is recorded for (see the module docs).
+    ///
+    /// Each registry's own reading decides its own references: Amazon ECR answers for
+    /// every account's private registry its reading of a reference names, and the
+    /// public gallery answers for its own registry and for the repositories that
+    /// gallery publishes itself. The private registry is asked FIRST, because it is
+    /// the registry whose published spelling a reference built on an address of this
+    /// emulator is rewritten into ([`reference_into_this_registry`], which leaves a
+    /// reference the gallery answers for alone).
+    fn serve_reference_pull(
+        &self,
+        image: &str,
+        region: &str,
+        principal: Option<PullPrincipal<'_>>,
+        at: SystemTime,
+    ) -> Option<Result<Option<String>, String>> {
+        use ::service_com_amazonaws_ecrpublic_spencerfrontendservice::state::gallery_pull;
+
+        let addressed = reference_into_this_registry(self, image, region);
+        if let Some(served) = self.private.serve_reference_pull(&addressed, principal, at) {
+            return Some(served.map_err(|refusal| match refusal {
+                PullRefusal::NotAuthorized { message, .. } | PullRefusal::NotFound { message } => {
+                    message
+                }
+            }));
+        }
+        // The gallery is asked for the reference AS WRITTEN: a rewrite into the private
+        // registry's published spelling is not the reference it reads.
+        let served = gallery_pull::serve_reference_pull(self.gallery.as_ref()?, image)?;
+        Some(served.map_err(|refusal| match refusal {
+            gallery_pull::GalleryPullRefusal::NotFound { message } => message,
+        }))
     }
 
     /// The PROGRAM the image `image` declares as its own, as the registry that serves
@@ -396,14 +441,12 @@ fn attempt(
             continue;
         }
         let principal = pull.node_role.as_deref().map(PullPrincipal::of_role);
-        let addressed = reference_into_this_registry(registries, image, &pull.region);
-        // Amazon ECR answers for every account's registry its own reading of a
-        // reference names, so WHOSE registry it is comes back from there rather than
-        // being decided here; `None` is a reference no registry this emulator holds
-        // answers for at all, which nothing is decided about.
-        let Some(served) = registries
-            .private
-            .serve_reference_pull(&addressed, principal, pull.at)
+        // Amazon ECR and this emulator's public gallery each answer for the registries
+        // they hold, so WHOSE registry a reference names comes back from there rather
+        // than being decided here; `None` is a reference no registry this emulator
+        // holds answers for at all, which nothing is decided about.
+        let Some(served) =
+            registries.serve_reference_pull(image, &pull.region, principal, pull.at)
         else {
             continue;
         };
@@ -427,11 +470,7 @@ fn attempt(
                     EVENT_TYPE_NORMAL,
                 ));
             }
-            Err(refusal) => {
-                let answered = match refusal {
-                    PullRefusal::NotAuthorized { message, .. }
-                    | PullRefusal::NotFound { message } => message,
-                };
+            Err(answered) => {
                 let message = failed_to_pull_message(image, &answered);
                 events.push(kubelet_event(
                     pull,

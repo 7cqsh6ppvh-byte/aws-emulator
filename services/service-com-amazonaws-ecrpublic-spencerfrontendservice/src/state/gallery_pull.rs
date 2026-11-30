@@ -23,14 +23,22 @@
 //! builds from the URI the API handed it resolves to the very repository that URI names, and
 //! so does one a container definition spells in AWS's own form.
 //!
-//! Only this registry's own alias is answered: an alias this registry was not assigned names
-//! some other public registry ([`ComAmazonawsEcrpublicSpencerfrontendserviceState::is_this_registry`]
+//! This registry's own STORE answers its own alias: an alias this registry was not assigned
+//! names some other public registry ([`ComAmazonawsEcrpublicSpencerfrontendserviceState::is_this_registry`]
 //! states the same thing for a request's `registryId`) — a registry of another account,
 //! published in the gallery AWS serves and held nowhere in this emulator. So a reference into
-//! one is not this gallery's to decide, and a caller about to start a container asks
-//! [`serves_registry_alias`] FIRST: what this gallery holds decides a reference into THIS
-//! gallery, while a reference into a registry this emulator does not hold is not answered at
-//! all — an absent store is not evidence that an image does not exist.
+//! one is not this STORE's to decide ([`serve_pull_in`] is asked for an alias
+//! [`serves_registry_alias`] confirms), while a reference into a registry this emulator does
+//! not hold is not answered at all — an absent store is not evidence that an image does not
+//! exist.
+//!
+//! The store is not everything this gallery holds, though: the gallery AWS serves publishes
+//! repositories of its OWN, and the releases of a few of them are held here as published facts
+//! rather than in a store ([`published_images`]). So the whole of what this gallery makes of a
+//! reference is one question ([`serve_reference_pull`]) — its own registry, then those
+//! published repositories, and `None` for everything left undecided — and that is the question
+//! a compute service about to start a container asks, so each of them decides a reference the
+//! same way.
 //!
 //! A READ: deciding a pull consults the store and writes nothing, so a container start cannot
 //! change what a later caller reads back from the gallery.
@@ -173,6 +181,20 @@ pub fn serve_pull<Eng: Send + Sync + 'static>(
     let Some(state) = service_state(engine) else {
         return Ok(None);
     };
+    serve_pull_in(&state, reference)
+}
+
+/// [`serve_pull`], decided from the store a caller already HOLDS.
+///
+/// A compute service standing in for a container runtime does not always hold the engine when
+/// the pull happens — a pull a workload's own clock owes is decided from the handles that
+/// service took earlier — and this is the SAME store the engine-borne entry point resolves,
+/// so a pull decided through either answers alike (the private registry's
+/// `registry_pull::PullPlane` keeps its handles for the same reason).
+pub fn serve_pull_in(
+    state: &::engine::ServiceState<ComAmazonawsEcrpublicSpencerfrontendserviceState>,
+    reference: &GalleryReference,
+) -> Result<Option<String>, GalleryPullRefusal> {
     let store = state.lock();
     if !store.is_this_registry(&reference.registry_alias) {
         // A registry alias this registry was not assigned names no repository OF THIS
@@ -181,10 +203,7 @@ pub fn serve_pull<Eng: Send + Sync + 'static>(
         // reference named. A caller that must not decide an image of another registry asks
         // [`serves_registry_alias`] before it asks for the pull.
         return Err(GalleryPullRefusal::NotFound {
-            message: store.repository_not_found_message(&format!(
-                "{}/{}",
-                reference.registry_alias, reference.repository_name
-            )),
+            message: store.repository_not_found_message(&foreign_repository_path(reference)),
         });
     }
     let Some(repository) = store.repositories.get(&reference.repository_name) else {
@@ -196,12 +215,77 @@ pub fn serve_pull<Eng: Send + Sync + 'static>(
         .resolve_identifier(&reference.identifier())
         .map(|image| Some(image.digest.clone()))
         .map_err(|problem| GalleryPullRefusal::NotFound {
-            message: format!(
-                "{}: {}",
-                problem.failure_reason(),
-                identifier_description(&reference.identifier())
-            ),
+            message: unresolved_identifier_message(problem, &reference.identifier()),
         })
+}
+
+/// What THIS EMULATOR'S gallery makes of the container reference `image`: the manifest digest
+/// the registry it addresses resolved it to, the refusal that registry words, and `None` for
+/// every reference no registry of this gallery answers for — one into a private registry, into
+/// another account's public registry, or a bare name of some other registry altogether.
+///
+/// TWO registries of this gallery answer a reference: the one this emulator holds the STORE of,
+/// under the alias it was assigned ([`serve_pull_in`]), and the repositories the gallery AWS
+/// serves publishes ITSELF, whose releases this emulator holds ([`published_images`]) — which
+/// is why a caller does not ask [`serves_registry_alias`] and then stop. A repository of the
+/// mirrored namespace whose releases are not held here is left undecided exactly as before: an
+/// absent store is not evidence that an image does not exist.
+///
+/// The ONE question a compute service about to start a container asks this gallery, so each
+/// service decides a reference the same way rather than keeping a reading of its own.
+///
+/// A READ: it consults the store and the published catalogue and writes nothing.
+pub fn serve_reference_pull(
+    state: &::engine::ServiceState<ComAmazonawsEcrpublicSpencerfrontendserviceState>,
+    image: &str,
+) -> Option<Result<Option<String>, GalleryPullRefusal>> {
+    let reference = parse_gallery_reference(image)?;
+    // Read, and the guard dropped, before anything else is asked: the arms below take the
+    // store again.
+    let holds_the_alias = state.lock().is_this_registry(&reference.registry_alias);
+    if holds_the_alias {
+        return Some(serve_pull_in(state, &reference));
+    }
+    Some(match published_images::published_image(&reference)? {
+        // A release the gallery publishes resolves to the manifest it publishes for it, and
+        // that manifest's digest is what the puller got.
+        published_images::PublishedImage::Published => {
+            Ok(published_images::published_image_digest(&reference))
+        }
+        published_images::PublishedImage::NotPublished => Err(GalleryPullRefusal::NotFound {
+            message: unresolved_identifier_message(
+                IdentifierProblem::ImageNotFound,
+                &reference.identifier(),
+            ),
+        }),
+        published_images::PublishedImage::NoSuchRepository => {
+            let message = state
+                .lock()
+                .repository_not_found_message(&foreign_repository_path(&reference));
+            Err(GalleryPullRefusal::NotFound { message })
+        }
+    })
+}
+
+/// The path a reference names in a registry that is NOT the one this emulator holds the store
+/// of: the alias it addresses and the repository under it, which is the whole name such a
+/// reference asked for.
+fn foreign_repository_path(reference: &GalleryReference) -> String {
+    format!("{}/{}", reference.registry_alias, reference.repository_name)
+}
+
+/// What this registry states for an identifier that resolves to no image of a repository the
+/// reference names: the reason the lookup gave and the identifier as it was asked for, which
+/// is the pair every read of this registry reports such a failure as.
+fn unresolved_identifier_message(
+    problem: IdentifierProblem,
+    identifier: &ImageIdentifier,
+) -> String {
+    format!(
+        "{}: {}",
+        problem.failure_reason(),
+        identifier_description(identifier)
+    )
 }
 
 #[cfg(test)]

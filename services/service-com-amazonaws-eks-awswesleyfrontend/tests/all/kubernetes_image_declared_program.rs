@@ -20,8 +20,11 @@
 //! The rows differ along what the rule generalises over: whether the manifest declares a
 //! command, arguments, both or neither; whether the image is one a registry of this
 //! emulator states a program for; which program that image declares (one the shared session
-//! performs and one it does not); and whether the release the reference names is one the
-//! registry publishes.
+//! performs and one it does not); and WHERE the reference that states no program points (a
+//! repository of the namespace that gallery mirrors whose releases this emulator does not
+//! hold, and a registry it holds nothing of at all). A release the gallery publishes no image
+//! of is refused at the PULL, before a program is in question, so that case belongs to the
+//! pull suites rather than here.
 //!
 //! The client is the raw, kubeconfig-built one `kubernetes_api.rs` dials with, and the node
 //! the pods are scheduled onto is the one `kubernetes_cluster_resources.rs` registers on a
@@ -137,9 +140,12 @@ const ROWS: &[Row] = &[
         phase: "Failed",
     },
     Row {
-        case: "no command, under a release that gallery publishes no image of",
-        pod: "image-unpublished",
-        image: "public.ecr.aws/docker/library/busybox:no-such-release",
+        // The namespace that gallery mirrors publishes this repository, and this emulator
+        // holds no image of it: the pull is not refused (an absent store is not evidence that
+        // an image does not exist), and nothing states the program its image declares.
+        case: "no command, on a mirrored repository this emulator holds no image of",
+        pod: "image-unheld",
+        image: "public.ecr.aws/docker/library/postgres:latest",
         command: None,
         args: None,
         ended: Ended::NeverStarted,
