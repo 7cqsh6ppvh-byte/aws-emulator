@@ -42,8 +42,7 @@ use ::serde_json::Value;
 
 use super::{
     not_found, session_log_group_name, template_document, ComAmazonawsDeadlineDeadlineState,
-    ENVIRONMENT_SCOPE_JOB, ENVIRONMENT_SCOPE_STEP, RESOURCE_TYPE_ENVIRONMENT, RESOURCE_TYPE_JOB,
-    RESOURCE_TYPE_STEP,
+    ENVIRONMENT_SCOPE_JOB, ENVIRONMENT_SCOPE_STEP, RESOURCE_TYPE_JOB, RESOURCE_TYPE_STEP,
 };
 use crate::ops::types::{
     Attachments, EnvironmentDetailsEntity, JobAttachmentDetailsEntity, JobAttachmentSettings,
@@ -63,6 +62,15 @@ pub const JOB_ENTITY_ERROR_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The `JobEntityErrorCode` for an entity whose own declaration cannot be read.
 pub const JOB_ENTITY_ERROR_VALIDATION: &str = "ValidationException";
+
+/// The resource kind a worker is told about for an `environmentDetails` identifier naming an
+/// environment its job does not run under.
+///
+/// This is the ENVIRONMENT OF A JOB, named by the scoped `EnvironmentId` the identifier
+/// carried (`smithy_query(query="shape", shape="EnvironmentId")`: `JOB:<jobId>:<name>` or
+/// `STEP:<stepId>:<name>`) — not the queue environment resource of the control plane, which
+/// this service names by its own token (see [`super::RESOURCE_TYPE_QUEUE_ENVIRONMENT`]).
+pub const RESOURCE_TYPE_ENVIRONMENT: &str = "environment";
 
 /// Why one identifier of a batch could not be answered with its entity.
 ///

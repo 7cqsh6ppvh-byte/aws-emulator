@@ -4,10 +4,10 @@
 //! path.
 //!
 //! RULE: the kind this service names in a 404 — in the `resourceType` member and in the
-//! sentence rendered from it — is the kind the addressed URI spells: the collection segment
-//! of the path, in the singular, exactly as that segment is written (lower case, and
-//! kebab-case where the segment is more than one word). It is never the camelCase of the
-//! input member that carries the id.
+//! sentence rendered from it — is, for every kind the service names after its collection
+//! segment, the kind the addressed URI spells: that segment, in the singular, exactly as it
+//! is written (lower case, and kebab-case where the segment is more than one word). It is
+//! never the camelCase of the input member that carries the id.
 //!
 //! The model documents `resourceType` only as "The type of the resource that couldn't be
 //! found" and enumerates no values (`smithy_query(query="shape",
@@ -24,13 +24,17 @@
 //! assertion — a token respelled in any style the path does not use fails here for every kind
 //! at once, whichever handler fills it in.
 //!
-//! The rows are one per resource kind an implemented read path of this service refuses, so
-//! the rule is asserted over the class and not over the one kind a divergence was seen on:
-//! single-word kinds, the two-word `storage-profile`, the nested `environment` and `session`,
+//! The rows are one per resource kind an implemented read path of this service refuses by the
+//! segment that addresses it, so the rule is asserted over the class and not over the one kind
+//! a divergence was seen on:
+//! single-word kinds, the two-word `storage-profile`, the nested `session`,
 //! and the two composite association kinds the model mints no id for (named, as this service
-//! names a composite, by the ids of their path). Every path is the modelled one
+//! names a composite, by the ids of their path). The one kind this service does NOT name after
+//! its segment — a queue environment, which it names `queue-env` and identifies by the two ids
+//! of its path — has its own suite, `crate::queue_environment_not_found_wording`. Every path is
+//! the modelled one
 //! (`smithy_query(query="operation", operation="GetFarm,GetQueue,GetFleet,GetJob,GetWorker,\
-//! GetBudget,GetLimit,GetStorageProfile,GetQueueEnvironment,GetSession,\
+//! GetBudget,GetLimit,GetStorageProfile,GetSession,\
 //! GetQueueFleetAssociation,GetQueueLimitAssociation")`), and the harness is the one the other
 //! suites drive this service with, so every call goes through routing, deserialization,
 //! constraint validation, the handler and serialization, exactly as the router does in
@@ -119,7 +123,6 @@ async fn rows(emulator: &Emulator) -> Vec<Row> {
     let absent_budget = absent("budget", 0x06);
     let absent_limit = absent("limit", 0x07);
     let absent_profile = absent("sp", 0x08);
-    let absent_environment = absent("queueenv", 0x09);
     let absent_session = absent("session", 0x0a);
 
     vec![
@@ -172,14 +175,6 @@ async fn rows(emulator: &Emulator) -> Vec<Row> {
             collection: format!("/2023-10-12/farms/{farm_id}/storage-profiles"),
             ids: vec![absent_profile.clone()],
             resource_id: absent_profile,
-        },
-        Row {
-            case: "a queue environment under a queue that is held",
-            collection: format!(
-                "/2023-10-12/farms/{farm_id}/queues/{queue_id}/environments"
-            ),
-            ids: vec![absent_environment.clone()],
-            resource_id: absent_environment,
         },
         Row {
             case: "a session under a job that is held",

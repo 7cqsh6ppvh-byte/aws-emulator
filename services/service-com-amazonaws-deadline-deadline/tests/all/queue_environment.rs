@@ -29,6 +29,9 @@ use serde_json::{json, Value};
 use crate::farm_queue_job::{
     absent_id, caller, error_code, id_of, is_resource_id, string_at, Emulator,
 };
+use crate::queue_environment_not_found_wording::{
+    queue_environment_resource_id, RESOURCE_TYPE_QUEUE_ENVIRONMENT,
+};
 use crate::resource_not_found_wording::not_found_message;
 
 /// The modeled maximum length of an environment template: `EnvironmentTemplate, len
@@ -683,16 +686,17 @@ async fn an_environment_is_reached_only_through_its_own_farm_and_queue() {
         );
     }
 
-    // And the same for a READ: every level of the path is reported as itself, and the
-    // environment's own id is what is missing when the farm and the queue are held.
-    let reads: Vec<(&str, &String, &String, &String, &str, &String)> = vec![
+    // And the same for a READ: every level of the path is reported as itself, and when the
+    // farm and the queue are held it is the queue environment that is missing — named as the
+    // composite this service names that kind by, from the ids of the request's own path.
+    let reads: Vec<(&str, &String, &String, &String, &str, String)> = vec![
         (
             "an unheld farm",
             &absent_farm,
             &queue_id,
             &environment_id,
             "farm",
-            &absent_farm,
+            absent_farm.clone(),
         ),
         (
             "an unheld queue",
@@ -700,31 +704,31 @@ async fn an_environment_is_reached_only_through_its_own_farm_and_queue() {
             &absent_queue,
             &environment_id,
             "queue",
-            &absent_queue,
+            absent_queue.clone(),
         ),
         (
             "an unheld environment",
             &farm_id,
             &queue_id,
             &absent_environment,
-            "environment",
-            &absent_environment,
+            RESOURCE_TYPE_QUEUE_ENVIRONMENT,
+            queue_environment_resource_id(&queue_id, &absent_environment),
         ),
         (
             "an environment of another queue of the same farm",
             &farm_id,
             &other_queue_id,
             &environment_id,
-            "environment",
-            &environment_id,
+            RESOURCE_TYPE_QUEUE_ENVIRONMENT,
+            queue_environment_resource_id(&other_queue_id, &environment_id),
         ),
         (
             "an environment of another farm's queue",
             &other_farm_id,
             &other_farm_queue,
             &environment_id,
-            "environment",
-            &environment_id,
+            RESOURCE_TYPE_QUEUE_ENVIRONMENT,
+            queue_environment_resource_id(&other_farm_queue, &environment_id),
         ),
     ];
 
@@ -743,7 +747,7 @@ async fn an_environment_is_reached_only_through_its_own_farm_and_queue() {
                 "ResourceNotFoundException".to_string(),
                 not_found_message(resource_type, resource_id),
                 (*resource_type).to_string(),
-                (*resource_id).clone(),
+                resource_id.clone(),
             ),
             "case {case:?}: expected the read's 404 to name what is missing, got {status} \
              with {body}"

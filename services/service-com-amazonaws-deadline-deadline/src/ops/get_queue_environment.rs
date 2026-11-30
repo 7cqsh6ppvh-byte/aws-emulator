@@ -185,7 +185,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.queue_environment_id,
         ) else {
             return Err(GetQueueEnvironmentErrorModeled::ResourceNotFoundException(
-                crate::state::queue_environment_not_found(&input.queue_environment_id),
+                crate::state::queue_environment_not_found(
+                    &input.queue_id,
+                    &input.queue_environment_id,
+                ),
             )
             .into());
         };

@@ -239,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateQueueEnvironmentErrorModeled::ServiceQuotaExceededException(
                     crate::state::quota_exceeded(
-                        crate::state::RESOURCE_TYPE_ENVIRONMENT,
+                        crate::state::RESOURCE_TYPE_QUEUE_ENVIRONMENT,
                         "You exceeded the number of queue environments this emulator stores \
                          for one queue. Delete an environment and try again.",
                     ),
@@ -252,7 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateQueueEnvironmentErrorModeled::ServiceQuotaExceededException(
                     crate::state::quota_exceeded(
-                        crate::state::RESOURCE_TYPE_ENVIRONMENT,
+                        crate::state::RESOURCE_TYPE_QUEUE_ENVIRONMENT,
                         "You exceeded the total template size this emulator stores. Delete a \
                          queue environment or a job and try again.",
                     ),

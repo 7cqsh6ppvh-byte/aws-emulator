@@ -2,21 +2,26 @@
 
 //! How this service words a resource it does not hold.
 //!
-//! RULE: a `ResourceNotFoundException` names the missing resource by the kind the API PATH
-//! spells — the kebab-case URI segment, singular (`/storage-profiles/` names a
-//! `storage-profile`) — in `resourceType`, carries the id the request named in `resourceId`,
-//! and words `message` as `Resource of type <resourceType> with id <resourceId> does not
+//! RULE: a `ResourceNotFoundException` names the missing resource by the kind this service
+//! names that kind — for most kinds the kebab-case URI segment of the path, singular
+//! (`/storage-profiles/` names a `storage-profile`), and for a kind the service spells its
+//! own way, that spelling (a queue environment is a `queue-env`) — in `resourceType`, carries
+//! the id the request named in `resourceId` (for a resource identified by more than one id of
+//! its path, those ids joined the way this service joins them), and words `message` as
+//! `Resource of type <resourceType> with id <resourceId> does not
 //! exist.`, trailing period included. The model documents `resourceType` only as "the type of
 //! the resource that couldn't be found" and enumerates no values
 //! (`smithy_query(query="shape", shape="ResourceNotFoundException")`: `httpError` 404, with
-//! `message`, `resourceId` and `resourceType` all `@required`), so the path is what spells
-//! the token: a client switching on it, or matching the sentence, must see the same text it
-//! sees against AWS.
+//! `message`, `resourceId` and `resourceType` all `@required`), so the token the service
+//! answers with is the contract: a client switching on it, or matching the sentence, must see
+//! the same text it sees against AWS.
 //!
 //! The table below is one row per resource kind this service refuses on an implemented read
 //! path, so the rule is asserted over the class rather than over the one kind a divergence
 //! was observed on; the composite queue-fleet association is a row too, since it is named by
-//! the three ids of its path rather than by one of its own.
+//! the three ids of its path rather than by one of its own, and so is the queue environment,
+//! named by the two of its own path (the kind's own suite is
+//! `crate::queue_environment_not_found_wording`).
 //!
 //! The harness (`Emulator`) and the fleet helper are the ones the other suites drive the
 //! service with, so every call goes through routing, deserialization, constraint validation,
@@ -26,6 +31,9 @@ use serde_json::{json, Value};
 
 use crate::farm_queue_job::{absent_id, error_code, string_at, Emulator};
 use crate::fleet::create_fleet;
+use crate::queue_environment_not_found_wording::{
+    queue_environment_resource_id, RESOURCE_TYPE_QUEUE_ENVIRONMENT,
+};
 use crate::queue_fleet_association::association_id;
 
 /// The sentence this service words a missing resource with, as the responses recorded from
@@ -128,13 +136,14 @@ async fn rows(emulator: &Emulator) -> Vec<NotFound> {
             resource_id: association_id(&farm_id, &queue_id, &fleet_id),
         },
         NotFound {
-            // Nested under its queue, so the token is the segment that names it there.
+            // Nested under its queue, and NOT named after the segment that nests it: this
+            // kind has a token of its own, and is identified by the two ids of its path.
             case: "a queue environment, at /environments/",
             path: format!(
                 "/2023-10-12/farms/{farm_id}/queues/{queue_id}/environments/{absent_environment}"
             ),
-            resource_type: "environment",
-            resource_id: absent_environment,
+            resource_type: RESOURCE_TYPE_QUEUE_ENVIRONMENT,
+            resource_id: queue_environment_resource_id(&queue_id, &absent_environment),
         },
         NotFound {
             // The parent level is refused by its own kind, not by the kind of the resource
@@ -175,8 +184,8 @@ async fn a_missing_resource_is_named_by_the_kind_its_path_spells() {
             "case {:?}: expected the 404 to name the missing kind and id, got {body}",
             row.case
         );
-        // Every token is the path's own spelling: lower-case, kebab-case where the segment
-        // is more than one word, and never a camelCase member name.
+        // Every token is the service's own spelling of the kind: lower-case, kebab-case where
+        // it is more than one word, and never a camelCase member name.
         assert!(
             row.resource_type
                 .chars()

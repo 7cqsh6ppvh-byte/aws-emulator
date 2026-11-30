@@ -15,9 +15,13 @@ use super::ComAmazonawsDeadlineDeadlineState;
 /// `resourceType` this service reports for a queue environment in
 /// `ResourceNotFoundException`.
 ///
-/// Spelled the way the API path spells that resource, like every other type this service
-/// refuses — the segment `/environments/` names it `environment`.
-pub const RESOURCE_TYPE_ENVIRONMENT: &str = "environment";
+/// NOT the `/environments/` segment of the path: a queue environment is one kind this
+/// service does not name after its collection segment, and the responses recorded from it
+/// spell the kind `queue-env`. The model documents the member only as "the type of the
+/// resource that couldn't be found" and enumerates no values
+/// (`smithy_query(query="shape", shape="ResourceNotFoundException")`), so the token the
+/// service answers with is the contract.
+pub const RESOURCE_TYPE_QUEUE_ENVIRONMENT: &str = "queue-env";
 
 /// How many environments one queue holds at once. See [`super::MAX_FARMS`] for why each
 /// level of this store carries a bound of its own.
@@ -58,12 +62,31 @@ impl ComAmazonawsDeadlineDeadlineState {
     }
 }
 
-/// The 404 this service answers for a queue environment it does not hold, named and worded
-/// the way [`super::not_found`] names and words every other missing resource.
+/// The id this service reports for a queue environment.
+///
+/// A queue environment is not reachable by its own id alone — the model reaches it only
+/// through its queue — so the service names it as a COMPOSITE resource, by the two ids of
+/// its path that identify it: the queue's and the environment's, each single-quoted and
+/// separated by ` / `, as [`super::queue_fleet_association_id`] names the other composite
+/// resource of this service by the ids of its own path.
+pub fn queue_environment_resource_id(queue_id: &str, queue_environment_id: &str) -> String {
+    format!("'{queue_id}' / '{queue_environment_id}'")
+}
+
+/// The 404 this service answers for a queue environment it does not hold: the composite
+/// resource [`queue_environment_resource_id`] names, in the one missing-resource sentence
+/// [`super::not_found`] words every refusal with.
+///
+/// Both ids come from the request, so a caller learns which queue the lookup was scoped to
+/// as well as which environment was not found there.
 pub fn queue_environment_not_found(
+    queue_id: &str,
     queue_environment_id: &str,
 ) -> crate::ops::types::ResourceNotFoundException {
-    super::not_found(RESOURCE_TYPE_ENVIRONMENT, queue_environment_id)
+    super::not_found(
+        RESOURCE_TYPE_QUEUE_ENVIRONMENT,
+        &queue_environment_resource_id(queue_id, queue_environment_id),
+    )
 }
 
 /// The 400 this service answers for an environment template that declares no name.

@@ -25,17 +25,15 @@
 use serde_json::{json, Value};
 
 use crate::farm_queue_job::{absent_id, error_code, string_at, Emulator};
+use crate::queue_environment_not_found_wording::{
+    queue_environment_resource_id, RESOURCE_TYPE_QUEUE_ENVIRONMENT,
+};
 use crate::resource_not_found_wording::not_found_message;
 
 /// The modeled maximum length of an environment template: `EnvironmentTemplate, len
 /// 1..15000`, from
 /// `smithy_query(query="operation", operation="CreateQueueEnvironment")`.
 const MAX_TEMPLATE_LENGTH: usize = 15000;
-
-/// `resourceType` a 404 reports for a queue environment: the kebab-case URI segment,
-/// singular — `/environments/` names an `environment`
-/// (see `crate::resource_not_found_wording`).
-const RESOURCE_TYPE_ENVIRONMENT: &str = "environment";
 
 /// How many bytes of template text this emulator holds across every stored resource,
 /// re-exported from the service's own state so this suite names the one budget rather than
@@ -239,9 +237,12 @@ async fn deleting_a_queue_environment_removes_it_and_repeats_as_an_empty_success
             ),
             (
                 "ResourceNotFoundException".to_string(),
-                RESOURCE_TYPE_ENVIRONMENT.to_string(),
-                queue_environment_id.clone(),
-                not_found_message(RESOURCE_TYPE_ENVIRONMENT, &queue_environment_id),
+                RESOURCE_TYPE_QUEUE_ENVIRONMENT.to_string(),
+                queue_environment_resource_id(&queue_id, &queue_environment_id),
+                not_found_message(
+                    RESOURCE_TYPE_QUEUE_ENVIRONMENT,
+                    &queue_environment_resource_id(&queue_id, &queue_environment_id),
+                ),
             ),
             "case {case:?}: expected the 404 to name the deleted environment, got {read}"
         );
