@@ -38,6 +38,12 @@ mod outbound_host;
 
 pub use outbound_host::{announced_outbound_host, is_outbound_host};
 
+/// A Voice Connector's TERMINATION settings — the sub-resource configuration the
+/// termination routes under a connector's own path write and report.
+mod termination;
+
+pub use termination::TerminationRecord;
+
 /// The Region a Voice Connector is created in when the request names none.
 ///
 /// From the model: `VoiceConnector$AwsRegion` documents "Default: us-east-1", and
@@ -285,6 +291,11 @@ pub struct VoiceConnectorRecord {
     pub network_type: String,
     pub created_timestamp: DateTime,
     pub updated_timestamp: DateTime,
+    /// The connector's TERMINATION settings, or `None` while none have been written: the
+    /// sub-resource `PutVoiceConnectorTermination` writes and `GetVoiceConnectorTermination`
+    /// reports. Held on the connector rather than in a map beside it, for the reason
+    /// [`termination`] gives, so a connector's delete takes its termination settings with it.
+    pub termination: Option<TerminationRecord>,
 }
 
 impl VoiceConnectorRecord {
@@ -323,6 +334,9 @@ impl VoiceConnectorRecord {
                 .unwrap_or_else(|| DEFAULT_NETWORK_TYPE.to_string()),
             created_timestamp: created,
             updated_timestamp: created,
+            // A created connector carries no termination settings: they exist once a write
+            // of its own puts them, which is what lets a read report whether it has any.
+            termination: None,
         }
     }
 
