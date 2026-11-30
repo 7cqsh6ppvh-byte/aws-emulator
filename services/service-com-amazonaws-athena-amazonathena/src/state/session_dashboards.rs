@@ -73,6 +73,63 @@ pub const RESOURCE_ARN_NOT_FOUND: &str = "ResourceARN is not found";
 /// names is absent.
 pub const RESOURCE_ARN_NOT_COMPLETE_OR_INVALID: &str = "ResourceARN is not complete or invalid";
 
+/// The member path a clause about the submitted `ResourceARN` names: the lowerCamel of the
+/// `ResourceARN` member `GetResourceDashboard` declares, which is how a constraint clause
+/// spells a top-level member
+/// (`aws_smithy_schema_server::constraints::path::member`).
+const RESOURCE_ARN_MEMBER: &str = "resourceARN";
+
+/// The character constraint the service applies to the `ResourceARN` a dashboard read names.
+///
+/// RECORDED rather than modelled: `AmazonResourceName` declares only `@length 1..1011`
+/// (`smithy_query(query="shape",shape="AmazonResourceName",model_path="services/service-com-amazonaws-athena-amazonathena/smithy-model/com-amazonaws-athena-amazonathena.json")`),
+/// and the service measures the value against this expression as well — the partition, the
+/// vendor, a Region, a twelve-digit account, one of the resource types Athena publishes
+/// ([`WORK_GROUP_RESOURCE_TYPE`] and its neighbours) and, optionally, the session segment
+/// that scopes the ARN to one session. It is published as written, anchors included
+/// ([`crate::service::input_validation::PATTERNS_PUBLISHED_AS_DECLARED`]).
+pub const RESOURCE_ARN_PATTERN: &str = concat!(
+    r"^arn:(aws[a-zA-Z0-9-]*):athena:[a-zA-Z0-9-]+:\d{12}:",
+    r"(workgroup|datacatalog|capacity-reservation|system-table)",
+    r"/[a-zA-Z0-9+=,.@_-]+(/session/s-[a-z0-9]+)?$",
+);
+
+/// [`RESOURCE_ARN_PATTERN`] compiled once, by the linear-time matcher this crate already
+/// matches a caller-supplied expression with. An expression that would not compile measures
+/// no value, exactly as the framework's own constraint walk treats one.
+static RESOURCE_ARN_EXPRESSION: ::std::sync::LazyLock<Option<::regex::Regex>> =
+    ::std::sync::LazyLock::new(|| ::regex::Regex::new(RESOURCE_ARN_PATTERN).ok());
+
+/// The refusal a dashboard read whose `ResourceARN` carries a value outside
+/// [`RESOURCE_ARN_PATTERN`] is answered with, and `None` for a value that expression admits.
+///
+/// A rule about the REQUEST rather than about this account, so the handler applies it BEFORE
+/// the value is read for a session reference and before anything is resolved against the
+/// store, and it is stated in the constraint envelope every other broken input requirement of
+/// this service is stated in ([`crate::service::input_validation::pattern_refusal`]) under the
+/// class a refusal the caller's own input caused carries ([`ERROR_CODE_INVALID_INPUT`]): the
+/// clause names the member and the expression and nothing of the value the request carried. A
+/// value the expression ADMITS that still spells out no session, or that resolves to no
+/// session of this account, keeps its own sentence
+/// ([`RESOURCE_ARN_NOT_COMPLETE_OR_INVALID`], [`RESOURCE_ARN_NOT_FOUND`]).
+pub fn resource_arn_pattern_refusal<E>(
+    resource_arn: &str,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    let expression = RESOURCE_ARN_EXPRESSION.as_ref()?;
+    if expression.is_match(resource_arn) {
+        return None;
+    }
+    let message = crate::service::input_validation::pattern_refusal(
+        RESOURCE_ARN_MEMBER,
+        RESOURCE_ARN_PATTERN,
+        resource_arn,
+    )?;
+    Some(crate::scaffolded::Scaffolded::invalid_request(
+        ERROR_CODE_INVALID_INPUT,
+        message,
+    ))
+}
+
 /// The session a `ResourceARN` addresses: its id, and the workgroup when the ARN scopes it
 /// to one.
 ///

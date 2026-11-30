@@ -749,7 +749,8 @@ impl SessionRegistry {
 }
 
 /// A fresh `SessionId`: a version-4 UUID in its hyphenated, lower-case form, well inside
-/// the modelled `SessionId` length (1..256). Minted from the maintained crate rather than
+/// the modelled `SessionId` length (1..256) and inside the charset this service measures a
+/// `SessionId` against ([`SESSION_ID_PATTERN`]). Minted from the maintained crate rather than
 /// laid out here.
 pub fn new_session_id() -> String {
     ::uuid::Uuid::new_v4().as_hyphenated().to_string()

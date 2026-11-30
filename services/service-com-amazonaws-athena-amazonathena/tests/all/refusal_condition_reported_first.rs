@@ -12,12 +12,11 @@
 //!   this account does not hold reports that condition whatever the state of the named
 //!   reservation, and only a put whose every assigned workgroup resolves can report the
 //!   reservation as missing.
-//! * `GetResourceDashboard` checks the FORM of its `ResourceARN` before it resolves
-//!   anything: a value out of which no session reference can be read at all — one that is not
-//!   a complete ARN (six colon-separated fields, the first literally `arn`, and the
-//!   partition, the vendor, the Region, the account and the resource all non-empty), or one
-//!   whose resource field does not spell out a session — is an input-shape failure, worded
-//!   apart from a value that does name a session and resolves none.
+//! * `GetResourceDashboard` reads its `ResourceARN` in three steps, and reports the FIRST
+//!   condition the value breaks: the character constraint the service publishes for the member,
+//!   then whether the value spells out a session reference at all — a resource field that
+//!   names a workgroup, a data catalog, a capacity reservation or a system table and no
+//!   session under it — then whether that reference resolves to a session this account holds.
 //! * `BatchGetPreparedStatement` answers a name the workgroup holds no statement under inside
 //!   `UnprocessedPreparedStatementNames`, under the class a missing statement name carries and
 //!   with the reason NAMING that statement — the only place a partial answer reports which of
@@ -29,13 +28,13 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    capacity_reservation_not_found, prepared_statement_name_not_found, DEFAULT_WORK_GROUP,
+    self, capacity_reservation_not_found, prepared_statement_name_not_found, DEFAULT_WORK_GROUP,
     ERROR_CODE_INVALID_INPUT, ERROR_CODE_STATEMENT_NAME_NOT_FOUND, PYSPARK_ENGINE_VERSION,
     RESOURCE_ARN_NOT_COMPLETE_OR_INVALID, RESOURCE_ARN_NOT_FOUND, WORK_GROUPS_NOT_FOUND,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{assert_refusal, call, create_work_group, router};
+use crate::harness::{assert_refusal, call, create_work_group, engine_and_router, router};
 
 /// The amount of provisioned capacity every reservation below asks for: a positive multiple
 /// of the block size, so no row says anything about the requested amount by accident.
@@ -344,26 +343,63 @@ async fn given_session(router: &MultiServiceRouter, work_group: &str) -> String 
         .to_string()
 }
 
-/// RULE: a `ResourceARN` out of which no session reference can be read is refused for its
-/// FORM, before anything is resolved, and told apart from one that names a session this
-/// account holds none of.
+/// Seed one session of `work_group` under the id `session_id`, so a test can address it by an
+/// ARN whose session segment is inside the character constraint the service publishes for the
+/// member ([`state::RESOURCE_ARN_PATTERN`]).
+fn given_seeded_session(
+    engine: &engine::InMemoryEngine,
+    work_group: &str,
+    session_id: &str,
+) {
+    let record = state::SessionRecord::started(
+        session_id.to_string(),
+        work_group.to_string(),
+        None,
+        ::std::time::SystemTime::now(),
+    );
+    let store = state::service_state(engine).expect("the Athena store is reachable");
+    store.lock().sessions.insert(record);
+}
+
+/// The sentence a value outside the character constraint the service applies to the member is
+/// refused with: AWS's validation envelope over one clause, naming the member and quoting the
+/// expression — written out here as the wire carries it, with the published expression as its
+/// one variable part.
+fn wire_resource_arn_pattern_refusal() -> String {
+    format!(
+        "1 validation error detected: Value at 'resourceARN' failed to satisfy constraint: \
+         Member must satisfy regular expression pattern: {}",
+        state::RESOURCE_ARN_PATTERN
+    )
+}
+
+/// RULE: a `ResourceARN` is read in three steps, and each condition keeps its own words — the
+/// character constraint the service publishes for the member, then whether the value spells
+/// out a session reference at all, then whether that reference resolves to a session this
+/// account holds.
 #[tokio::test]
-async fn an_incomplete_resource_arn_is_refused_for_its_form_not_as_a_missing_resource() {
-    let router = router();
+async fn a_resource_arn_is_refused_for_the_first_condition_it_breaks() {
+    let (engine, router) = engine_and_router();
     const SPARK_WORK_GROUP: &str = "spark-arn-forms";
     given_spark_work_group(&router, SPARK_WORK_GROUP).await;
     // A real session exists throughout, so each refusal below is about the value the request
-    // carried rather than about an account holding no sessions at all.
+    // carried rather than about an account holding no sessions at all. Its id is the one the
+    // service mints; the ARN that RESOLVES below addresses a session seeded under an id the
+    // published expression admits.
     let session_id = given_session(&router, SPARK_WORK_GROUP).await;
+    let addressable = "s-0f1e2d3c4b5a";
+    given_seeded_session(&engine, SPARK_WORK_GROUP, addressable);
     let account = account();
-    let held = format!("arn:aws:athena:{REGION}:{account}:session/{session_id}");
+    let held = format!(
+        "arn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/{addressable}"
+    );
 
-    // Rows differ along WHICH part of the form is missing: the separators, the leading
-    // literal, each field the form requires to be filled in, and the resource field's own
-    // segments — the type that says a session is named, the id, and nothing past it. Every
-    // value is inside the modelled `AmazonResourceName` (1 to 1011 characters), so the
-    // request reaches the handler rather than being refused at the boundary.
-    let incomplete = vec![
+    // Rows differ along WHICH part of the published expression the value breaks: the
+    // separators, the leading literal, each field the expression requires, the resource type
+    // it admits, and the shape of the session segment. Every value is inside the modelled
+    // `AmazonResourceName` (1 to 1011 characters), so the request reaches the handler rather
+    // than being refused at the boundary.
+    let outside_the_pattern = vec![
         ("no ARN at all", "not-an-arn".to_string()),
         ("the leading literal alone", "arn".to_string()),
         ("the partition field only", "arn:aws".to_string()),
@@ -378,23 +414,27 @@ async fn an_incomplete_resource_arn_is_refused_for_its_form_not_as_a_missing_res
         ),
         (
             "a leading literal that is not arn",
-            format!("urn:aws:athena:{REGION}:{account}:session/{session_id}"),
+            format!("urn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}"),
         ),
         (
             "an empty partition field",
-            format!("arn::athena:{REGION}:{account}:session/{session_id}"),
+            format!("arn::athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}"),
         ),
         (
-            "an empty vendor field",
-            format!("arn:aws::{REGION}:{account}:session/{session_id}"),
+            "another vendor",
+            format!("arn:aws:glue:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}"),
         ),
         (
             "an empty Region field",
-            format!("arn:aws:athena::{account}:session/{session_id}"),
+            format!("arn:aws:athena::{account}:workgroup/{SPARK_WORK_GROUP}"),
+        ),
+        (
+            "an account that is not twelve digits",
+            format!("arn:aws:athena:{REGION}:12345:workgroup/{SPARK_WORK_GROUP}"),
         ),
         (
             "an empty account field",
-            format!("arn:aws:athena:{REGION}::session/{session_id}"),
+            format!("arn:aws:athena:{REGION}::workgroup/{SPARK_WORK_GROUP}"),
         ),
         (
             "an empty resource field",
@@ -402,32 +442,93 @@ async fn an_incomplete_resource_arn_is_refused_for_its_form_not_as_a_missing_res
         ),
         ("the session id alone", session_id.clone()),
         (
-            "the resource type alone, with no session id",
-            format!("arn:aws:athena:{REGION}:{account}:session"),
+            "a resource type the expression does not admit",
+            format!("arn:aws:athena:{REGION}:{account}:session/{addressable}"),
         ),
         (
-            "an empty session id",
-            format!("arn:aws:athena:{REGION}:{account}:session/"),
+            "the colon form of the resource field",
+            format!(
+                "arn:aws:athena:{REGION}:{account}:workgroup:{SPARK_WORK_GROUP}:session:\
+                 {addressable}"
+            ),
         ),
         (
-            "a resource type that is not a session",
-            format!("arn:aws:athena:{REGION}:{account}:datacatalog/{session_id}"),
+            "a session segment the service mints no id in the form of",
+            format!(
+                "arn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/\
+                 {session_id}"
+            ),
         ),
+        (
+            "a session segment without the leading marker",
+            format!(
+                "arn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/0f1e2d"
+            ),
+        ),
+        (
+            "a session segment in upper case",
+            format!(
+                "arn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/S-0F1E"
+            ),
+        ),
+        (
+            "an empty session segment",
+            format!(
+                "arn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/"
+            ),
+        ),
+        (
+            "a segment past the session id",
+            format!(
+                "arn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/\
+                 {addressable}/live"
+            ),
+        ),
+        (
+            "an empty workgroup segment before the session",
+            format!("arn:aws:athena:{REGION}:{account}:workgroup//session/{addressable}"),
+        ),
+    ];
+
+    for (case, resource_arn) in outside_the_pattern {
+        let (status, body) = call(
+            &router,
+            "GetResourceDashboard",
+            &json!({ "ResourceARN": resource_arn }),
+        )
+        .await;
+        assert_refusal(
+            case,
+            status,
+            &body,
+            ERROR_CODE_INVALID_INPUT,
+            &wire_resource_arn_pattern_refusal(),
+        );
+    }
+
+    // A value the expression ADMITS that still spells out no session is the next condition,
+    // and reads another way: the rows are the resource types the expression admits with no
+    // session segment under them, so none of them names a session at all.
+    let no_session_reference = vec![
         (
             "a workgroup, which is not a session",
             format!("arn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}"),
         ),
         (
-            "a segment past the session id",
-            format!("arn:aws:athena:{REGION}:{account}:session/{session_id}/live"),
+            "a data catalog, which is not a session",
+            format!("arn:aws:athena:{REGION}:{account}:datacatalog/AwsDataCatalog"),
         ),
         (
-            "an empty workgroup segment before the session",
-            format!("arn:aws:athena:{REGION}:{account}:workgroup//session/{session_id}"),
+            "a capacity reservation, which is not a session",
+            format!("arn:aws:athena:{REGION}:{account}:capacity-reservation/reserved"),
+        ),
+        (
+            "a system table, which is not a session",
+            format!("arn:aws:athena:{REGION}:{account}:system-table/queries"),
         ),
     ];
 
-    for (case, resource_arn) in incomplete {
+    for (case, resource_arn) in no_session_reference {
         let (status, body) = call(
             &router,
             "GetResourceDashboard",
@@ -448,29 +549,34 @@ async fn an_incomplete_resource_arn_is_refused_for_its_form_not_as_a_missing_res
          got {RESOURCE_ARN_NOT_COMPLETE_OR_INVALID:?}"
     );
 
-    // A value that DOES spell out the ARN of a session and still resolves none is the other
-    // condition, and reads the other way: the rows differ along what makes it resolve nothing.
+    // A value that DOES spell out the ARN of a session and still resolves none is the last
+    // condition: the rows differ along what makes it resolve nothing.
     let unresolvable = vec![
         (
-            "another vendor's session ARN",
-            format!("arn:aws:glue:{REGION}:{account}:session/{session_id}"),
-        ),
-        (
             "another account's session ARN",
-            format!("arn:aws:athena:{REGION}:999999999999:session/{session_id}"),
+            format!(
+                "arn:aws:athena:{REGION}:999999999999:workgroup/{SPARK_WORK_GROUP}/session/\
+                 {addressable}"
+            ),
         ),
         (
             "another Region's session ARN",
-            format!("arn:aws:athena:eu-west-1:{account}:session/{session_id}"),
+            format!(
+                "arn:aws:athena:eu-west-1:{account}:workgroup/{SPARK_WORK_GROUP}/session/\
+                 {addressable}"
+            ),
         ),
         (
             "a session id nothing was started under",
-            format!("arn:aws:athena:{REGION}:{account}:session/{session_id}-no"),
+            format!(
+                "arn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/\
+                 s-nothingheldunderthis"
+            ),
         ),
         (
             "a session scoped to a workgroup it does not belong to",
             format!(
-                "arn:aws:athena:{REGION}:{account}:workgroup/absent/session/{session_id}"
+                "arn:aws:athena:{REGION}:{account}:workgroup/absent/session/{addressable}"
             ),
         ),
     ];
@@ -496,8 +602,8 @@ async fn an_incomplete_resource_arn_is_refused_for_its_form_not_as_a_missing_res
          {RESOURCE_ARN_NOT_FOUND:?}"
     );
 
-    // And the ARN that IS complete and DOES resolve still answers, so the check above refuses
-    // the form rather than the operation.
+    // And the ARN that satisfies all three still answers, so the checks above refuse the value
+    // rather than the operation.
     let (status, answered) = call(
         &router,
         "GetResourceDashboard",
@@ -511,7 +617,7 @@ async fn an_incomplete_resource_arn_is_refused_for_its_form_not_as_a_missing_res
     assert!(
         answered["Url"]
             .as_str()
-            .is_some_and(|url| url.contains(session_id.as_str())),
+            .is_some_and(|url| url.contains(addressable)),
         "case \"the session's own ARN\": expected this session's interface, got {answered:?}"
     );
 }

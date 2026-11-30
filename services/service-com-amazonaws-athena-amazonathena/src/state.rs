@@ -122,6 +122,10 @@ pub mod query_engine;
 /// The Python engine a notebook calculation runs on, and the bounds it is held to.
 pub mod calculation_engine;
 
+/// Where the SQL a calculation's own Spark session submits is planned and run.
+mod calculation_session_sql;
+pub use calculation_session_sql::*;
+
 /// What a submitted statement means to the AWS Glue Data Catalog, and how it is run.
 pub mod catalog_sql;
 
@@ -2931,14 +2935,6 @@ pub struct ComAmazonawsAthenaAmazonathenaState {
     /// for different purposes, and neither can be made to stand in for the other. Drawn
     /// from the system's randomness when the store is created and never reported.
     notebook_address_key: PageTokenKey,
-    /// The secret the authentication token a session's connection endpoint carries is
-    /// computed under, so a token this store did not mint names no session. Its own secret
-    /// rather than [`Self::notebook_address_key`], for the same reason that one is not
-    /// [`Self::page_token_key`]: a notebook's authenticator and the token a client connects
-    /// to a session with are handed out for different purposes, and neither can be made to
-    /// stand in for the other. Drawn from the system's randomness when the store is created
-    /// and never reported.
-    session_endpoint_key: PageTokenKey,
     /// What this account has left to spend of each METERED API's published call rate, per
     /// Region — [`request_quota::RequestRates`]. Written only by the rate gate in front of a
     /// metered operation, which is also the only thing that reads it.
@@ -2981,7 +2977,6 @@ impl Default for ComAmazonawsAthenaAmazonathenaState {
             system_tables: SystemTableConfigurationRegistry::default(),
             page_token_key: PageTokenKey::new(),
             notebook_address_key: PageTokenKey::new(),
-            session_endpoint_key: PageTokenKey::new(),
             request_rates: request_quota::RequestRates::default(),
             query_clock_pump_running: false,
             query_clock_pump_generation: 0,

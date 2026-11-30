@@ -88,6 +88,26 @@ pub fn engine_version_category(version: &str) -> &'static str {
     }
 }
 
+/// Whether a session of a workgroup that selected the engine version `version` RUNS
+/// CALCULATIONS.
+///
+/// A member of the Spark family is what a session runs on at all
+/// ([`engine_version_category`], [`is_spark_enabled`]), and the PySpark line
+/// ([`PYSPARK_ENGINE_VERSION_PREFIX`]) is the one Athena documents its notebooks and sessions
+/// running cells on — RECORDED behaviour: a session of a workgroup that selected the other
+/// Spark offer this catalog publishes ([`APACHE_SPARK_ENGINE_VERSION`]) reaches IDLE and still
+/// takes no calculation, and a submission into it is refused rather than minted. A workgroup
+/// that selected nothing runs the Auto option, which resolves into Athena's SQL line
+/// ([`resolved_engine_version`]) and runs no calculation either.
+///
+/// Read off the selected engine version alone, so the decision is the same whichever operation
+/// asks it, and a workgroup this account no longer holds — which selects nothing — runs none.
+pub fn runs_calculations(version: Option<&str>) -> bool {
+    version
+        .map(str::trim)
+        .is_some_and(|version| version.starts_with(PYSPARK_ENGINE_VERSION_PREFIX))
+}
+
 /// The catalog as the modelled `EngineVersion` entries a listing reports: one entry per
 /// offer, naming the value a request may select and the engine family it belongs to.
 ///

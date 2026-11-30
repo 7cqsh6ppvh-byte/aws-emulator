@@ -6,36 +6,39 @@
 //! session's user interface by the session's own ARN.
 //!
 //! THE RULE UNDER TEST: `GetResourceDashboard` resolves the session its `ResourceARN` names
-//! — an Athena ARN of this account, in the Region the call was addressed to, naming a
-//! `SessionId` this account holds a session under — and answers with the presigned address of
-//! the interface THAT session serves, the live one while its resources are running and the
-//! persistent one once they are gone; every ARN this account resolves no session from is
-//! refused with HTTP 400 `InvalidRequestException` carrying one sentence for the whole class.
+//! — a value inside the character constraint the service publishes for the member
+//! ([`state::RESOURCE_ARN_PATTERN`]): an Athena ARN of this account, in the Region the call was
+//! addressed to, scoping a `SessionId` this account holds a session under to the workgroup that
+//! session belongs to — and answers with the presigned address of the interface THAT session
+//! serves, the live one while its resources are running and the persistent one once they are
+//! gone; every ARN this account resolves no session from is refused with HTTP 400
+//! `InvalidRequestException` carrying one sentence for the whole class.
 //!
-//! The rows span what the rule generalises over: the ARN forms AWS writes a resource in (the
-//! slash and the colon separator, the session named alone and scoped to its workgroup,
-//! another partition), and every ARN that names a session this account resolves none of
-//! (another vendor, another account, another Region, an id nothing was started under, a
-//! session scoped to a workgroup it does not belong to, and a session whose workgroup has
-//! been deleted). A value out of which no session reference can be read at all is refused for
-//! its FORM instead, which `tests/all/refusal_condition_reported_first.rs` drives.
+//! The rows span what the rule generalises over: the partitions the published expression
+//! admits, and every ARN that names a session this account resolves none of (another account,
+//! another Region, an id nothing was started under, a session scoped to a workgroup it does not
+//! belong to, and a session whose workgroup has been deleted). A value outside that expression
+//! is refused as the constraint instead, and a value the expression admits that spells out no
+//! session at all is refused for its FORM — both of which
+//! `tests/all/refusal_condition_reported_first.rs` drives.
 //!
 //! Nothing here waits for a fixed span: the one test that needs a transition the clock owes
 //! POLLS the service for the state it is waiting on, under a deadline far above the span that
 //! transition is due after, so a loaded host cannot turn a slow transition into a failure.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::{MultiServiceRouter, MAX_SIGNED_URL_EXPIRY, UNSERVED_URL_BASE};
 
 use service_com_amazonaws_athena_amazonathena::state::{
-    ERROR_CODE_INVALID_INPUT, LIVE_UI_PATH, PERSISTENCE_UI_PATH, PYSPARK_ENGINE_VERSION,
-    RESOURCE_ARN_NOT_FOUND, SESSION_DASHBOARD_URL_VALIDITY, SESSION_STATE_TERMINATED,
+    self, SessionRecord, ERROR_CODE_INVALID_INPUT, LIVE_UI_PATH, PERSISTENCE_UI_PATH,
+    PYSPARK_ENGINE_VERSION, RESOURCE_ARN_NOT_FOUND, SESSION_DASHBOARD_URL_VALIDITY,
+    SESSION_STATE_TERMINATED,
 };
 
-use crate::harness::{assert_refusal, call, router};
+use crate::harness::{assert_refusal, call, engine_and_router};
 
 /// The operation under test.
 const OPERATION: &str = "GetResourceDashboard";
@@ -87,29 +90,23 @@ async fn given_spark_work_group(router: &MultiServiceRouter, name: &str) {
     );
 }
 
-/// Start one session in `work_group` and hand back its `SessionId`.
-async fn given_session(router: &MultiServiceRouter, work_group: &str) -> String {
-    let (status, started) = call(
-        router,
-        "StartSession",
-        &json!({
-            "WorkGroup": work_group,
-            "EngineConfiguration": {
-                "CoordinatorDpuSize": 1,
-                "MaxConcurrentDpus": 4,
-                "DefaultExecutorDpuSize": 1
-            }
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "StartSession in {work_group} must be accepted, got {status} with {started:?}"
+/// Seed one session of `work_group` under `session_id` and hand that id back, so a test can
+/// address it by an ARN whose session segment is inside the character constraint the service
+/// publishes for the member ([`state::RESOURCE_ARN_PATTERN`]).
+fn given_addressable_session(
+    engine: &engine::InMemoryEngine,
+    work_group: &str,
+    session_id: &str,
+) -> String {
+    let record = SessionRecord::started(
+        session_id.to_string(),
+        work_group.to_string(),
+        None,
+        SystemTime::now(),
     );
-    started["SessionId"]
-        .as_str()
-        .unwrap_or_else(|| panic!("StartSession must answer with a SessionId, got {started:?}"))
-        .to_string()
+    let store = state::service_state(engine).expect("the Athena store is reachable");
+    store.lock().sessions.insert(record);
+    session_id.to_string()
 }
 
 /// The account every ARN of this suite names: the one canonical account id this emulator
@@ -218,49 +215,42 @@ fn assert_presigned_against_this_emulator(case: &str, url: &str) {
     );
 }
 
-/// RULE: the dashboard is addressed by the session's own ARN, in every form AWS writes a
-/// resource ARN in, and the address answered is that session's interface presigned against
+/// RULE: the dashboard is addressed by the session's own ARN, in every partition the published
+/// expression admits, and the address answered is that session's interface presigned against
 /// this emulator.
 #[tokio::test]
 async fn a_sessions_arn_addresses_that_sessions_dashboard_in_every_arn_form() {
-    let router = router();
+    let (engine, router) = engine_and_router();
     given_spark_work_group(&router, SPARK_WORK_GROUP).await;
-    let session_id = given_session(&router, SPARK_WORK_GROUP).await;
+    let session_id = given_addressable_session(&engine, SPARK_WORK_GROUP, "s-1a2b3c4d5e6f");
     let account = account();
 
-    // The forms differ along what the rule generalises over: which separator divides the
-    // resource field (AWS writes a resource as `<type>/<id>` and as `<type>:<id>`), whether
-    // the ARN scopes the session to the workgroup it belongs to, and the partition, which
-    // this endpoint does not read. Every form spells out the Region and the account: a
-    // session is a regional resource of one account, so an ARN leaving either field empty is
-    // not a complete ARN of a session at all
+    // The forms differ along what the rule generalises over: the PARTITION, which this
+    // endpoint does not read. Every form spells out the Region, the twelve-digit account and
+    // the workgroup the session belongs to: that is the shape the published expression admits,
+    // and a value outside it is refused as that constraint
     // (`tests/all/refusal_condition_reported_first.rs`).
     let forms = [
         (
-            "the session named alone",
-            format!("arn:aws:athena:{REGION}:{account}:session/{session_id}"),
-        ),
-        (
-            "the colon form of that same resource",
-            format!("arn:aws:athena:{REGION}:{account}:session:{session_id}"),
-        ),
-        (
-            "scoped to the workgroup it belongs to",
+            "the commercial partition",
             format!(
                 "arn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/\
                  {session_id}"
             ),
         ),
         (
-            "the colon form of the workgroup-scoped resource",
+            "another partition",
             format!(
-                "arn:aws:athena:{REGION}:{account}:workgroup:{SPARK_WORK_GROUP}:session:\
+                "arn:aws-us-gov:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/\
                  {session_id}"
             ),
         ),
         (
-            "another partition",
-            format!("arn:aws-us-gov:athena:{REGION}:{account}:session/{session_id}"),
+            "a partition of its own naming",
+            format!(
+                "arn:aws-cn:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/\
+                 {session_id}"
+            ),
         ),
     ];
 
@@ -280,11 +270,11 @@ async fn a_sessions_arn_addresses_that_sessions_dashboard_in_every_arn_form() {
 /// dashboard read changes nothing a later caller sees.
 #[tokio::test]
 async fn the_interface_follows_the_sessions_state_and_the_read_changes_nothing() {
-    let router = router();
+    let (engine, router) = engine_and_router();
     given_spark_work_group(&router, SPARK_WORK_GROUP).await;
-    let session_id = given_session(&router, SPARK_WORK_GROUP).await;
+    let session_id = given_addressable_session(&engine, SPARK_WORK_GROUP, "s-2b3c4d5e6f70");
     let arn = format!(
-        "arn:aws:athena:{REGION}:{}:session/{session_id}",
+        "arn:aws:athena:{REGION}:{}:workgroup/{SPARK_WORK_GROUP}/session/{session_id}",
         account()
     );
 
@@ -366,34 +356,39 @@ async fn settled_in(router: &MultiServiceRouter, session_id: &str, wanted: &str)
 /// sentence for the whole class — whatever made it unresolvable.
 #[tokio::test]
 async fn an_arn_no_session_resolves_from_is_refused_as_an_invalid_request() {
-    let router = router();
+    let (engine, router) = engine_and_router();
     given_spark_work_group(&router, SPARK_WORK_GROUP).await;
     given_spark_work_group(&router, OTHER_WORK_GROUP).await;
     // A real session exists throughout, so each refusal below is about the ARN the request
     // carried rather than about an account holding no sessions at all.
-    let session_id = given_session(&router, SPARK_WORK_GROUP).await;
+    let session_id = given_addressable_session(&engine, SPARK_WORK_GROUP, "s-3c4d5e6f7081");
     let account = account();
-    let unknown = ::uuid::Uuid::new_v4().to_string();
 
-    // Every row here SPELLS OUT the ARN of a session and still resolves none: a value out of
-    // which no session reference can be read at all is a different condition, worded apart,
-    // and is driven in `tests/all/refusal_condition_reported_first.rs`.
+    // Every row here is inside the published expression and still resolves no session: a value
+    // OUTSIDE that expression is refused as the constraint, and one that spells out no session
+    // at all is refused for its form — both driven in
+    // `tests/all/refusal_condition_reported_first.rs`.
     let unresolvable = [
         (
-            "another vendor's ARN",
-            format!("arn:aws:glue:{REGION}:{account}:session/{session_id}"),
-        ),
-        (
             "another account's ARN",
-            format!("arn:aws:athena:{REGION}:999999999999:session/{session_id}"),
+            format!(
+                "arn:aws:athena:{REGION}:999999999999:workgroup/{SPARK_WORK_GROUP}/session/\
+                 {session_id}"
+            ),
         ),
         (
             "another Region's ARN",
-            format!("arn:aws:athena:eu-west-1:{account}:session/{session_id}"),
+            format!(
+                "arn:aws:athena:eu-west-1:{account}:workgroup/{SPARK_WORK_GROUP}/session/\
+                 {session_id}"
+            ),
         ),
         (
             "a session id nothing was started under",
-            format!("arn:aws:athena:{REGION}:{account}:session/{unknown}"),
+            format!(
+                "arn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/\
+                 s-00000000000f"
+            ),
         ),
         (
             "a session scoped to a workgroup it does not belong to",
@@ -424,7 +419,9 @@ async fn an_arn_no_session_resolves_from_is_refused_as_an_invalid_request() {
     let url = dashboard_url(
         &router,
         "the session's own ARN",
-        &format!("arn:aws:athena:{REGION}:{account}:session/{session_id}"),
+        &format!(
+            "arn:aws:athena:{REGION}:{account}:workgroup/{SPARK_WORK_GROUP}/session/{session_id}"
+        ),
     )
     .await;
     assert!(
@@ -437,11 +434,11 @@ async fn an_arn_no_session_resolves_from_is_refused_as_an_invalid_request() {
 /// — its workgroup having been deleted with its contents — resolves from its ARN no longer.
 #[tokio::test]
 async fn a_session_its_work_group_took_with_it_resolves_no_dashboard() {
-    let router = router();
+    let (engine, router) = engine_and_router();
     given_spark_work_group(&router, SPARK_WORK_GROUP).await;
-    let session_id = given_session(&router, SPARK_WORK_GROUP).await;
+    let session_id = given_addressable_session(&engine, SPARK_WORK_GROUP, "s-4d5e6f708192");
     let arn = format!(
-        "arn:aws:athena:{REGION}:{}:session/{session_id}",
+        "arn:aws:athena:{REGION}:{}:workgroup/{SPARK_WORK_GROUP}/session/{session_id}",
         account()
     );
 

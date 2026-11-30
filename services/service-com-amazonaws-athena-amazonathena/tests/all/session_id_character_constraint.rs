@@ -251,10 +251,13 @@ async fn a_well_formed_id_no_session_was_issued_under_keeps_the_authorization_re
 }
 
 /// RULE: the constraint admits every id this service issues, so a session a start really
-/// minted is served its connection endpoint — the charset gate refuses input, never the
-/// account's own sessions.
+/// minted is never refused as malformed — the charset gate refuses input, never the account's
+/// own sessions. What a session-addressed call then answers is its own business: the
+/// connection endpoint is refused to a caller of this API altogether
+/// (`tests/all/session_connection_endpoint.rs`), and the refusal it keeps is the reference
+/// sentence rather than the constraint clause.
 #[tokio::test]
-async fn the_session_a_start_issued_is_admitted_and_served() {
+async fn the_session_a_start_issued_is_admitted_and_not_refused_as_malformed() {
     let router = router();
     given_spark_work_group(&router).await;
 
@@ -317,18 +320,19 @@ async fn the_session_a_start_issued_is_admitted_and_served() {
         ::tokio::time::sleep(POLL_INTERVAL).await;
     }
 
-    let (status, granted) = call(
+    let (status, answered) = call(
         &router,
         "GetSessionEndpoint",
         &json!({ "SessionId": session_id }),
     )
     .await;
-    assert_eq!(
-        status, 200,
-        "the session a start issued must be served, got {status} with {granted:?}"
-    );
-    assert!(
-        granted["EndpointUrl"].as_str().is_some_and(|url| url.ends_with(&session_id)),
-        "the grant must name the session, got {granted:?}"
+    // The id is one this service issued, so what it is refused with is the reference sentence
+    // this API answers a session-endpoint request with — never the constraint clause.
+    assert_refusal(
+        "the session a start issued",
+        status,
+        &answered,
+        ERROR_CODE_UNAUTHORIZED,
+        SESSION_NOT_FOUND,
     );
 }

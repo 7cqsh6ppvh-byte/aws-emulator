@@ -10,10 +10,15 @@
 //!
 //! A calculation runs INSIDE a session, so a session this account holds none of runs none: it
 //! is refused in the one sentence every session-addressed request this service will not act
-//! on is refused with ([`crate::state::SESSION_NOT_FOUND`]). A session this account DOES hold
-//! takes a calculation only while it is able to accept one — "IDLE - The session is able to
-//! accept a calculation" — and one in any other state is refused in the sentence that NAMES
-//! that state ([`crate::state::session_not_accepting_calculations`]), which is a different
+//! on is refused with ([`crate::state::SESSION_NOT_FOUND`]) — the same sentence a session
+//! whose WORKGROUP selected an engine version Athena runs no calculation on is refused with
+//! ([`crate::state::runs_calculations`]: Athena takes cells on the PySpark line its notebooks
+//! and sessions run, and a session of a workgroup that selected another engine version takes
+//! none, so nothing is minted for such a submission). A session this account DOES hold on an
+//! engine that runs them takes a calculation only while it is able to accept one — "IDLE -
+//! The session is able to accept a calculation" — and one in any other state is refused in
+//! the sentence that NAMES that state
+//! ([`crate::state::session_not_accepting_calculations`]), which is a different
 //! answer: the caller holds the session and is told to start another. Whether that session
 //! was started in a notebook decides which notebook the calculation is a cell of and nothing
 //! else — a session started for programmatic access takes calculations exactly as a
@@ -23,14 +28,18 @@
 //! What the submission REPORTS is the state it reached: "CREATED - The calculation has been
 //! created and is ready to run". The code block is then RUN — evaluated by the Python engine
 //! this crate embeds, bounded and contained ([`crate::state::calculation_engine`]), as a cell
-//! of the session, whose own Spark session it finds bound — and what that run produced is
-//! recorded on the calculation and saved as objects under the session's working directory
-//! ([`crate::state::calculation_result_objects`]), which is what a later read reports as the
-//! calculation's result. A run this emulator's own bounds cut short records nothing: the cell
-//! is still work in flight and stays RUNNING until something cancels it. The states between
-//! the two are owed by the clock ([`crate::state::CalculationRecord::state_at`]), so a caller
-//! reading straight back sees the calculation still running, and the session the calculation
-//! was submitted into is left in the state it was in.
+//! of the session, whose own Spark session it finds bound and whose statements are planned and
+//! run against the account's Data Catalog ([`crate::state::calculation_session_sql`]) — and
+//! what that run produced is recorded on the calculation and saved as objects under the
+//! session's working directory ([`crate::state::calculation_result_objects`]), which is what a
+//! later read reports as the calculation's result. The submission does not WAIT for the run:
+//! it answers the state it created the calculation in and the run is carried on by a task of
+//! this process, so a client reads the outcome by polling for it. A run this emulator's own
+//! bounds cut short records nothing: the cell is still work in flight and stays RUNNING until
+//! something cancels it. The states between the two are owed by the clock
+//! ([`crate::state::CalculationRecord::state_at`]), so a caller reading straight back sees the
+//! calculation still running, and the session the calculation was submitted into is left in
+//! the state it was in.
 //!
 //! ## Shape of an operation
 //!
@@ -187,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The character constraint the service applies to a `SessionId`, measured before any
         // lock is taken and before the id is resolved against anything this account holds
@@ -226,7 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store is held for the SUBMISSION alone and released before the code block is
         // run: the run is a synchronous, CPU-bound evaluation on a thread of its own, and no
         // store of this service is held across it.
-        let (calculation_execution_id, state_reached, session_id, working_directory) = {
+        let (calculation_execution_id, state_reached, session_id, working_directory, execution_role) = {
             let mut store = state.lock();
 
             // "A unique case-sensitive string used to ensure the request to create the
@@ -281,6 +290,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::session_not_accepting_calculations(session.state_at(now)),
                 ));
             }
+            // And the ENGINE the session's workgroup selected has to be one Athena runs
+            // calculations on: the PySpark line its notebooks and sessions run cells on
+            // (`crate::state::runs_calculations`). A session of a workgroup that selected
+            // another engine version takes no calculation, so this submission mints none and
+            // leaves the session in the state it was in — refused in the one sentence this
+            // service states about a session-addressed request it will not act on.
+            let selected_engine_version = store
+                .work_groups
+                .get(&session.work_group)
+                .and_then(|work_group| work_group.configuration.engine_version.as_ref())
+                .and_then(|version| version.selected_engine_version.clone());
+            if !crate::state::runs_calculations(selected_engine_version.as_deref()) {
+                return Err(crate::state::session_not_authorized());
+            }
             // The code of a calculation is the code of a cell of the notebook the session's
             // engine serves, and WHICH notebook that is was decided by the start that bound
             // the session to one (`crate::state::NOTEBOOK_ID_CONFIG`). A session started for
@@ -299,6 +322,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // started under (`SessionConfiguration$WorkingDirectory`), read off the stored
             // session rather than off this request, which carries none.
             let working_directory = session.configuration.working_directory.clone();
+            // WHO the run's own reads and writes are made as: "the ARN of the execution role
+            // used to access user resources for Spark sessions", resolved onto the session
+            // when it was started (`SessionConfiguration$ExecutionRole`). A session that
+            // resolved none presents no identity of one, and a call the cell makes is then
+            // signed with the credential the framework hands this emulator's handlers.
+            let execution_role = session
+                .configuration
+                .execution_role
+                .clone()
+                .unwrap_or_default();
 
             // Athena hands back a calculation that has been created, and the states it walks
             // from there are owed by the clock
@@ -335,12 +368,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state_reached,
                 session_id,
                 working_directory,
+                execution_role,
             )
         };
 
-        // The calculation RUNS. The code block is the REQUEST's own, so every bound it is held
-        // to is this emulator's and none of them is reachable from the code — and they are
-        // named here, where that code reaches the engine:
+        // The calculation RUNS, and this submission does not wait for it: Athena answers a
+        // submission with the state it CREATED the calculation in and the cell runs on, which
+        // is what a client polling `GetCalculationExecutionStatus` for the outcome observes.
+        // So the rest of the run is carried by a TASK of this process, which records what the
+        // run answered at the instant it answers — the calculation stays RUNNING until then,
+        // the state the clock owes it.
+        //
+        // The code block is the REQUEST's own, so every bound it is held to is this emulator's
+        // and none of them is reachable from the code — and they are named here, where that
+        // code reaches the engine:
         //
         // * it is evaluated by the contained interpreter this workspace embeds, whose native
         //   surface registers no host filesystem, socket, process, native-library or
@@ -353,45 +394,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //   run (`CALCULATION_HOST_CEILING`);
         // * how many runs this process performs at once is bounded
         //   (`MAX_CONCURRENT_CALCULATION_RUNS`), each permit held by the run's own thread;
-        // * and the CALL is bounded here: a submission is held for at most
-        //   `CALCULATION_CALL_CEILING`, after which the calculation reports the failure of a
-        //   run nothing answered for and the request answers.
+        // * and the task itself is bounded: it waits at most `CALCULATION_CALL_CEILING` for
+        //   the run, after which the calculation reports the failure of a run nothing answered
+        //   for.
         //
-        // What the run produced is then recorded on the calculation and SAVED under the
-        // session's working directory, in that order — so the objects a read of a completed
-        // calculation names are already there when it first reports a terminal state, which is
-        // the order a client polling for one depends on.
-        let run = ::tokio::time::timeout(
-            crate::state::calculation_engine::CALCULATION_CALL_CEILING,
-            crate::state::calculation_engine::run(code_block, calculation_execution_id.clone()),
-        )
-        .await
-        .unwrap_or_else(|_| crate::state::calculation_engine::not_answered());
-        // A run a BOUND of this emulator cut short, or one nothing answered for, says nothing
-        // about what the code block came to: the cell is work still in flight, which is the
-        // state Athena leaves one in until it finishes or something cancels it, so NO outcome
-        // is recorded for it and no object is saved under the session's working directory. The
-        // calculation stays RUNNING until a stop of its own, or the termination of its session,
-        // settles it.
-        if !run.stopped {
+        // What the run reaches of the rest of this emulator is the seam built here, where this
+        // request's own context is: the engine the statements the cell submits are planned and
+        // run on — the account's own Data Catalog and the data behind it
+        // (`crate::state::calculation_session_sql`) — and the SDK a cell's own call travels
+        // over, signed as the session's execution role.
+        let region = crate::state::authorization::region_from_request(ctx.parts());
+        let engine = ::std::sync::Arc::clone(&self.engine);
+        let access =
+            ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::function_sdk_access(
+                &*self.engine,
+                ctx,
+                &region,
+                &execution_role,
+                &session_id,
+            )
+            .map(|access| {
+                access.running_statements_on(Some(::std::sync::Arc::new(
+                    crate::state::calculation_session_sql(
+                        ::std::sync::Arc::clone(&self.engine),
+                        &calculation_execution_id,
+                    ),
+                )))
+            });
+        let run_id = calculation_execution_id.clone();
+        let held = state.clone();
+        ::tokio::spawn(async move {
+            let run = ::tokio::time::timeout(
+                crate::state::calculation_engine::CALCULATION_CALL_CEILING,
+                crate::state::calculation_engine::run(code_block, run_id.clone(), access),
+            )
+            .await
+            .unwrap_or_else(|_| crate::state::calculation_engine::not_answered());
+            // A run a BOUND of this emulator cut short, or one nothing answered for, says
+            // nothing about what the code block came to: the cell is work still in flight,
+            // which is the state Athena leaves one in until it finishes or something cancels
+            // it, so NO outcome is recorded for it and no object is saved under the session's
+            // working directory. The calculation stays RUNNING until a stop of its own, or
+            // the termination of its session, settles it.
+            if run.stopped {
+                return;
+            }
+            // What the run produced is first RECORDED on the calculation and then SAVED under
+            // the session's working directory, in that order — so the objects a read of a
+            // completed calculation names are already there when it first reports a terminal
+            // state, which is the order a client polling for one depends on.
             let (objects, outcome) = crate::state::calculation_result_objects(
                 working_directory.as_deref(),
                 &session_id,
-                &calculation_execution_id,
+                &run_id,
                 &run,
             );
-            if let Some(held) = state
-                .lock()
-                .calculations
-                .calculation_mut(&calculation_execution_id)
-            {
-                held.report(outcome, ::std::time::SystemTime::now());
+            if let Some(record) = held.lock().calculations.calculation_mut(&run_id) {
+                record.report(outcome, ::std::time::SystemTime::now());
             }
             // The objects are stored under the destination bucket's own default encryption, as
             // a write that asks for none is, which is the one rule the object store applies to
             // every write another service makes into a bucket.
-            crate::state::query_results::write(&*self.engine, objects, &None);
-        }
+            crate::state::query_results::write(&*engine, objects, &None);
+        });
 
         Ok(StartCalculationExecutionOutput {
             calculation_execution_id: Some(calculation_execution_id),

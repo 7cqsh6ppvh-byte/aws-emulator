@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSessionEndpoint
-//! IMPLEMENTED: answers with the connection endpoint of the session the request names — an
-//! address of this emulator carrying that session's own path — and a fresh authentication
-//! token for it, out of the record `StartSession` persisted; a session id this account holds
-//! none under, and a session whose resources are not up, are refused.
+//! IMPLEMENTED: refuses every request for the connection endpoint of a session — the live
+//! interface of a Spark session is reached through Athena's own notebook flow and this API
+//! vends it to no caller presenting credentials of its own — after judging the request's own
+//! input: a `SessionId` outside the character constraint the service applies is stated as that
+//! constraint, a session id this account holds none under is refused as a reference this
+//! service will not act on, and a session whose resources are not up is refused for the state
+//! it is in.
 //!
 //! ## Shape of an operation
 //!
@@ -135,7 +138,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // No IAM decision here, for the reason `GetSession` states: an Athena action is
         // scoped by the WORKGROUP the request names, and a session-addressed request names
@@ -159,13 +162,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let now = ::std::time::SystemTime::now();
-        // A read of the session, and a MINT of the grant this call's caller asked for:
-        // "Gets a connection endpoint and authentication token for a given session Id" is
-        // what this operation does, and the token it answers with carries everything needed
-        // to resolve it, so nothing is written to the store below either. The session's
-        // state is DERIVED from the stored instants and the clock
-        // (`crate::state::SessionRecord::state_at`), so asking for an endpoint neither moves
-        // a session on nor holds it back.
+        // A READ: the session's state is DERIVED from the stored instants and the clock
+        // (`crate::state::SessionRecord::state_at`), and nothing below writes the store — so
+        // asking for an endpoint neither moves a session on nor holds it back.
         let store = state.lock();
 
         // The id names a session this account holds, or it names nothing this service will
@@ -188,28 +187,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // A fresh token per call, so a re-issue refreshes it rather than handing back the
-        // same value: the store's own authenticator over the session this endpoint names,
-        // which is the STORED session's id rather than the spelling the request carried.
-        let auth_token = store.session_endpoint_auth_token(&session.id);
-        let session_id = session.id.clone();
-        // Nothing below reads or writes the store: the address is the caller's answer.
-        drop(store);
-
-        Ok(GetSessionEndpointOutput {
-            // The address THIS emulator is reached at, with the session's own path under it:
-            // a client takes this value and connects to it, so it leads back here rather
-            // than to a host AWS publishes its own endpoints at.
-            endpoint_url: crate::state::session_endpoint_url(ctx.endpoint().as_str(), &session_id),
-            auth_token,
-            // When the token just minted stops working, which is what this member reports
-            // ("Expiration time of the auth token"), at the resolution every timestamp of
-            // this service is reported at.
-            auth_token_expiration_time: crate::state::reported_time(
-                now.checked_add(crate::state::SESSION_ENDPOINT_AUTH_TOKEN_LIFETIME)
-                    .unwrap_or(now),
-            ),
-        })
+        // A session whose resources ARE up still hands out no connection here. The live
+        // endpoint of a Spark session is reached through Athena's own notebook interface, and
+        // this API vends it to no caller presenting credentials of its own: RECORDED
+        // behaviour, consistently over repeated attempts on a session that is IDLE and
+        // running work, so it is not a readiness race. The refusal is the one sentence this
+        // service states about a session-addressed request it will not act on
+        // (`crate::state::session_not_authorized`), which is what Athena answers such a call
+        // with — stated AFTER the request's own input has been judged above, so a caller
+        // whose argument or whose session is the problem is still told that first.
+        Err(crate::state::session_not_authorized())
     }
 }
 

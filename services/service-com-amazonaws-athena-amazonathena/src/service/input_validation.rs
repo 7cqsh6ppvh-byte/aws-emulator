@@ -238,12 +238,16 @@ fn at_requested_capacity_bound(violation: Violation) -> Violation {
 /// keeps the pair of anchors around the whole value.
 ///
 /// Keyed by the EXPRESSION, because what is published belongs to the member's shape rather
-/// than to an operation: the character constraint the service applies to a `SessionId`
-/// ([`crate::state::SESSION_ID_PATTERN`]) is published with those anchors, while every
+/// than to an operation: the character constraints the service applies of its own — to a
+/// `SessionId` ([`crate::state::SESSION_ID_PATTERN`]) and to a dashboard read's `ResourceARN`
+/// ([`crate::state::RESOURCE_ARN_PATTERN`]) — are published with those anchors, while every
 /// expression this MODEL declares is published as the expression inside them — the two
 /// renderings a clause of this service can quote, and the only reference data either needs
 /// ([`service_common::validation::unanchored_unless_published_as_declared`]).
-pub const PATTERNS_PUBLISHED_AS_DECLARED: &[&str] = &[crate::state::SESSION_ID_PATTERN];
+pub const PATTERNS_PUBLISHED_AS_DECLARED: &[&str] = &[
+    crate::state::SESSION_ID_PATTERN,
+    crate::state::RESOURCE_ARN_PATTERN,
+];
 
 /// The expression a clause quotes for the constraint `pattern`, whichever layer measured the
 /// value against it.

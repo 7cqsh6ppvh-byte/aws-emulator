@@ -10,10 +10,13 @@
 //! interface THAT session serves ([`crate::state::SessionRecord::dashboard_url`]): the live
 //! one while its resources are running, the persistent one once they are gone.
 //!
-//! The submitted member is read in two steps, and each refusal is the modelled
+//! The submitted member is read in three steps, and each refusal is the modelled
 //! `InvalidRequestException` (HTTP 400) with the sentence for its own condition, naming the
-//! member and nothing of the value it carried: a value out of which no session reference can
-//! be read at all — not a complete ARN, or one whose resource field does not spell out a
+//! member and nothing of the value it carried: a value outside the character constraint the
+//! service applies to the member ([`crate::state::RESOURCE_ARN_PATTERN`]) is stated as that
+//! constraint, in the validation envelope every broken input requirement of this service is
+//! stated in; a value that constraint admits out of which no session reference can be read at
+//! all — not a complete ARN, or one whose resource field does not spell out a
 //! session — is an input-shape failure
 //! ([`crate::state::RESOURCE_ARN_NOT_COMPLETE_OR_INVALID`]), told apart from a value that
 //! does name a session this account resolves none of
@@ -130,7 +133,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The value's own FORM first, on the request alone and before the store is read at
+        // The character constraint the service applies to the submitted `ResourceARN`,
+        // measured on the request alone and before the value is read for a session reference
+        // (`crate::state::resource_arn_pattern_refusal`): a value outside that expression is
+        // the caller's own argument to repair, so it is stated as the constraint it broke
+        // rather than as a resource that is missing.
+        if let Some(refused) = crate::state::resource_arn_pattern_refusal(&input.resource_arn) {
+            return Err(refused);
+        }
+        // The value's own FORM next, on the request alone and before the store is read at
         // all: a value out of which no session reference can be read — not a complete ARN, or
         // one whose resource field does not spell out a session — names no session in any
         // account, so it is the REQUEST that is wrong rather than a session that is missing,

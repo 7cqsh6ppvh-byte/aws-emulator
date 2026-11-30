@@ -21,7 +21,10 @@
 //! * and the code block is a cell of the session it was submitted into, so it finds that
 //!   session's own engine already bound — `spark`, and `sc` for its context — exactly as a
 //!   cell of an interactive Spark session does
-//!   ([`::service_common::spark_runtime::SESSION_BOUND_EVENT_MEMBER`]).
+//!   ([`::service_common::spark_runtime::SESSION_BOUND_EVENT_MEMBER`]), and a STATEMENT that
+//!   session is asked to run is planned and run where a submitted statement of this service
+//!   is: against the account's own Data Catalog and the data behind it
+//!   ([`crate::state::calculation_session_sql`]).
 //!
 //! # Bounds
 //!
@@ -40,22 +43,33 @@ use std::time::{Duration, Instant};
 
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::package::PackageModule;
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::python;
+use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::AwsAccess;
 
 /// The longest ONE run of a submitted code block may last, in the RUN's own time.
 ///
 /// CHOSEN, not an AWS duration: a real calculation runs for as long as its session gives it,
-/// so this is the span one gets here, and a code block that runs past it fails the calculation
-/// on that bound rather than being left running. It is a span of the RUN's own time rather
-/// than of this host's — spent by the waits the code asks for and by one tick per traced event
-/// it delivers ([`CALCULATION_CLOCK_TICK`]) — so what a calculation comes to rest in is the
-/// same on an idle host and on a loaded one.
-pub const CALCULATION_RUN_CEILING: Duration = Duration::from_secs(5);
+/// so this is the span one gets here, and a code block still going past it is left as work in
+/// flight ([`Completion::stopped`]) rather than reported as the cell's own failure. It is a
+/// span of the RUN's own time rather than of this host's — spent by the waits the code asks
+/// for and by one tick per traced event it delivers ([`CALCULATION_CLOCK_TICK`]) — so what a
+/// calculation comes to rest in is the same on an idle host and on a loaded one, and generous
+/// beside the waits a notebook cell makes while it works.
+pub const CALCULATION_RUN_CEILING: Duration = Duration::from_secs(120);
 
 /// How far ONE reading of a calculation run's clock moves it: sized so the whole step budget
 /// ([`MAX_CALCULATION_STEPS`]) spends well under the span above, which leaves a code block
 /// that computes without end to be answered by that budget — a count of its OWN work — and
 /// leaves the span itself for the waits a code block asks for.
 pub const CALCULATION_CLOCK_TICK: Duration = Duration::from_nanos(2_500);
+
+/// How much of THIS HOST's own time the WORK of one run may take, which is what the host
+/// ceiling below is built from.
+///
+/// CHOSEN: the span above is the RUN's own time, most of which a waiting code block spends
+/// without costing this host anything, so the bound on the host is stated separately — a run
+/// that is really executing is answered by its step budget long before this, and this is the
+/// backstop for one the engine's own reading of its clock does not stop.
+const CALCULATION_HOST_RUN_SPAN: Duration = Duration::from_secs(30);
 
 /// How much of THIS HOST's own time ONE run may take, past which the engine stops it whatever
 /// its own clock reads.
@@ -68,7 +82,7 @@ pub const CALCULATION_CLOCK_TICK: Duration = Duration::from_nanos(2_500);
 /// reported on what it came to rather than on how fast this host read it.
 pub const CALCULATION_HOST_CEILING: Duration =
     ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::INIT_PHASE_LIMIT
-        .saturating_add(CALCULATION_RUN_CEILING)
+        .saturating_add(CALCULATION_HOST_RUN_SPAN)
         .saturating_mul(HOST_CEILING_OVER_THE_ENGINE_SPAN);
 
 /// How many times the engine's own spans the host ceiling allows for
@@ -211,13 +225,23 @@ pub fn calculation_budget() -> python::Budget {
 /// Run `code` as the one calculation `calculation_execution_id` is, and answer what it
 /// produced.
 ///
+/// `aws` is what the run reaches of the REST of this emulator: the engine the statements its
+/// cell submits are planned and run on — the account's own Data Catalog and the data behind it
+/// ([`crate::state::calculation_session_sql`]) — and the SDK seam a cell's own call travels
+/// over, signed as the session's execution role. A run given none submits a statement to
+/// nothing, which is what the seam reports back to the cell.
+///
 /// The interpreter is synchronous and CPU-bound, so the run happens on a thread with a stack of
 /// its own rather than on the async runtime, and no store of this service is held across it. A
 /// run nothing answered for — no permit inside the bounded wait, a thread that could not be
 /// started, or one still going past the host ceiling and its grace — is reported as a
 /// calculation that FAILED on this emulator rather than as one that produced something: the
 /// permit and the thread are the engine's to release, and its own bounds are unaffected.
-pub async fn run(code: String, calculation_execution_id: String) -> Completion {
+pub async fn run(
+    code: String,
+    calculation_execution_id: String,
+    aws: Option<AwsAccess>,
+) -> Completion {
     let started = Instant::now();
     let Ok(permit) = ::tokio::time::timeout(
         CALCULATION_PERMIT_WAIT,
@@ -274,10 +298,12 @@ pub async fn run(code: String, calculation_execution_id: String) -> Completion {
                     // made by no identity a pool vended credentials to.
                     cognito_identity: None,
                     budget: calculation_budget(),
-                    // A calculation makes no AWS SDK call through the engine's seam: what it
-                    // reads and writes of this emulator is what its own session's results
-                    // location holds, written by this service.
-                    aws: None,
+                    // What the run reaches of the rest of this emulator: the engine a
+                    // statement its cell submits is planned and run on, and the SDK seam a
+                    // call the cell makes itself travels over — signed as the session's own
+                    // execution role, which is the identity an Athena Spark session accesses
+                    // user resources as.
+                    aws: aws.as_ref(),
                     // A calculation is no Lambda durable execution's run, so it takes no step
                     // of one and checkpoints nothing onto one.
                     durable: None,
@@ -406,7 +432,7 @@ mod tests {
 
     /// Run `code` as one calculation, on the current test's runtime.
     async fn ran(code: &str) -> Completion {
-        run(code.to_string(), "calculation-under-test".to_string()).await
+        run(code.to_string(), "calculation-under-test".to_string(), None).await
     }
 
     /// RULE: the answer to a calculation is what its code COMPUTED, not anything read off the
