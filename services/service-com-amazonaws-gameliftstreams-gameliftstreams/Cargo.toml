@@ -37,6 +37,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # The generated name of an exported archive carries the UTC calendar stamp of the export,
 # which this renders.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The opaque `NextToken` a paginated read issues is the hex rendering of this service's
+# own token envelope, so a token carries no character a client would have to escape
+# before it sends it back in a query string.
+hex = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -46,7 +50,6 @@ emulator-core-build-support = { workspace = true }
 # is declared as a suite of it by this macro.
 automod = { workspace = true }
 sha2 = { workspace = true }
-hex = { workspace = true }
 # The content an application is created from lives in a bucket of this emulator's own
 # object store, so the suite that drives the application read path mounts Amazon S3
 # beside this service on ONE engine: the bytes `StorageBytes` reports are the bytes of

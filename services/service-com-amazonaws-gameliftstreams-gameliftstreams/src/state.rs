@@ -44,7 +44,7 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     AccessDeniedException, DefaultApplication, DisplayConfiguration, LocationConfiguration,
     LocationState, PerformanceStatsConfiguration, ReplicationStatus, ResourceNotFoundException,
-    RuntimeEnvironment, ValidationException,
+    RuntimeEnvironment, StreamSessionSummary, ValidationException,
 };
 
 /// This service's SigV4 signing name, and the `service` segment of its ARNs.
@@ -1593,6 +1593,41 @@ impl StreamSession {
         self.is_placed()
     }
 
+    /// This session as the `StreamSessionSummary` a paginated read reports.
+    ///
+    /// "Describes an Amazon GameLift Streams stream session. To retrieve additional
+    /// details for the stream session, call `GetStreamSession`"
+    /// (`StreamSessionSummary`): the summary carries the members the model declares on
+    /// it, read off the same record `GetStreamSession` reports in full, so a listed
+    /// session and a read one never disagree.
+    pub fn summary(&self) -> StreamSessionSummary {
+        StreamSessionSummary {
+            arn: Some(self.arn.clone()),
+            user_id: self.user_id.clone(),
+            status: Some(self.status.clone()),
+            status_reason: self.status_reason.clone(),
+            protocol: Some(self.protocol.clone()),
+            last_updated_at: Some(timestamp(self.last_updated_at)),
+            created_at: Some(timestamp(self.created_at)),
+            application_arn: Some(self.application_arn.clone()),
+            // Absent for a session whose files nobody asked for, exactly as the read
+            // path reports it.
+            export_files_metadata: self
+                .export
+                .as_ref()
+                .map(exported_files::FileExport::metadata),
+            location: Some(self.location.clone()),
+            role_arn: self.role_arn.clone(),
+        }
+    }
+
+    /// The `ExportFilesStatus` of this session's exported files, and `None` when
+    /// nobody asked for them — which is what makes a session whose files were never
+    /// exported match no `ExportFilesStatus` filter.
+    pub fn export_files_status(&self) -> Option<&str> {
+        self.export.as_ref().map(|export| export.status.as_str())
+    }
+
     /// Record one administrative terminal session this stream session handed out.
     ///
     /// The oldest grant is released when the record is at
@@ -2352,6 +2387,81 @@ pub fn page_of_ids(
         (page, next)
     } else {
         (page, None)
+    }
+}
+
+/// How many results a paginated read answers with when the request names no
+/// `MaxResults`: "The number of results to return. Use this parameter with
+/// `NextToken` to return results in sequential pages. Default value is 25"
+/// (`MaxResults` on every `List*` of this service).
+pub const DEFAULT_PAGE_SIZE: i32 = 25;
+
+/// How the model spells the pagination token member, so a refusal naming it cannot
+/// drift from the model's spelling.
+pub const NEXT_TOKEN_MEMBER: &str = "NextToken";
+
+/// The envelope a `NextToken` this service issues carries, so a token it did not
+/// issue — or one issued by a DIFFERENT paginated read — is recognisable rather than
+/// silently resumed from. The operation name travels inside it for that reason.
+const PAGE_TOKEN_PREFIX: &str = "gameliftstreams:v1:";
+
+/// A pagination token for `operation` that resumes after the id `resume_after`.
+///
+/// A `NextToken` is opaque to the caller (the model's `NextToken` shape declares no
+/// form at all), so the boundary travels inside an envelope rather than as itself —
+/// which is also what lets a token be told apart from a value the caller made up. The
+/// envelope is rendered as hex, so a token carries no character a client would have
+/// to escape before sending it back as a query parameter.
+pub fn encode_page_token(operation: &str, resume_after: &str) -> String {
+    ::hex::encode(format!("{PAGE_TOKEN_PREFIX}{operation}:{resume_after}"))
+}
+
+/// The id a `NextToken` resumes after, or `None` when the token is not one
+/// `operation` issued — which the caller answers with its modelled
+/// `ValidationException` ([`invalid_next_token`]).
+pub fn decode_page_token(operation: &str, token: &str) -> Option<String> {
+    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
+    decoded
+        .strip_prefix(&format!("{PAGE_TOKEN_PREFIX}{operation}:"))
+        .map(ToString::to_string)
+}
+
+/// One page of `operation`'s results over `ids`, resuming where the request's
+/// `NextToken` left off, together with the token that continues it.
+///
+/// `None` when `token` is not a token `operation` issued: a pagination token names a
+/// position inside ONE ordered set, so a value this service never handed out names
+/// no position and is refused rather than resumed from. Every paginated read of this
+/// service shares this pager, so the two cannot drift.
+pub fn page_of_ids_from_token(
+    operation: &str,
+    ids: Vec<String>,
+    token: Option<&str>,
+    page_size: usize,
+) -> Option<(Vec<String>, Option<String>)> {
+    let after = match token {
+        // An absent token asks for the first page; so does an empty one, which
+        // carries no position either.
+        None | Some("") => String::new(),
+        Some(token) => decode_page_token(operation, token)?,
+    };
+    let (page, next) = page_of_ids(ids, &after, page_size);
+    Some((
+        page,
+        next.map(|boundary| encode_page_token(operation, &boundary)),
+    ))
+}
+
+/// The refusal a `NextToken` this service did not issue carries: a pagination token
+/// names a position inside ONE operation's ordered set, so a value this operation
+/// never handed out is refused rather than resumed from. The text has no variable
+/// part — nothing about the token itself is echoed back.
+pub fn invalid_next_token() -> ValidationException {
+    ValidationException {
+        message: with_internal_id(format!(
+            "'{NEXT_TOKEN_MEMBER}' pagination value does not match a previously returned \
+             value from the same operation"
+        )),
     }
 }
 
