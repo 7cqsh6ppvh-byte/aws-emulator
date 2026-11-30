@@ -243,6 +243,11 @@ mod appsync_event_and_merged_apis;
 /// schema, its data sources, its resolvers, its pipeline functions and its API keys: created
 /// in AWS AppSync itself ([`appsync_resources`]).
 mod appsync_resources;
+/// The tag set an `AWS::AppSync::*` resource that already exists is to end up carrying,
+/// reconciled onto the live resource through that service's own `TagResource`/`UntagResource`
+/// — the ONE reading of that reconciliation for every taggable type of those two modules, since
+/// no AppSync call that CHANGES one of them carries a tag ([`appsync_tags`]).
+mod appsync_tags;
 /// The documents an `AWS::AppSync::*` declaration holds in Amazon S3 rather than in the
 /// template — a resolver's or a function's code, a schema's definition, a mapping template, a
 /// channel namespace's handlers — read from the object the declaration addresses and submitted

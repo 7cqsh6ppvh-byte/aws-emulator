@@ -1480,10 +1480,24 @@ impl Owner {
             // tags reconciled by an arm here yet ([`Provisioner::retag`]'s own default), so
             // nothing is asked about them.
             Self::AppConfigRollout(_) => Ok(()),
-            // The tags of a GraphQL API that already exists are reconciled by no arm here yet
-            // ([`Provisioner::retag`]'s own default), and no child of one is taggable at all, so
-            // nothing is asked about them.
-            Self::AppSyncResource(_) => Ok(()),
+            // The tags of a GraphQL API that already exists ARE reconciled: `CreateGraphqlApi`'s
+            // tag map applies to the API that call creates and to no API that already exists,
+            // and `UpdateGraphqlApi` carries no tags at all — so the set the API is to end up
+            // carrying is reconciled through that service's own `TagResource` and
+            // `UntagResource` ([`appsync_resources::retag`]). No child of an API is taggable at
+            // all, so nothing is asked about one.
+            Self::AppSyncResource(kind) => {
+                appsync_resources::retag(
+                    ctx,
+                    region,
+                    kind,
+                    resource,
+                    declared,
+                    propagated,
+                    applied_before,
+                )
+                .await
+            }
             // The tags of a load balancer, a target group, a listener or a rule that already
             // exists are reconciled by no arm here yet ([`Provisioner::retag`]'s own default),
             // so nothing is asked about them.
@@ -1494,10 +1508,26 @@ impl Owner {
             // Nor are the tags of a custom domain that already exists; a mapping is not
             // taggable at all.
             Self::AppSyncDomainName(_) => Ok(()),
-            // The tags of an Event API or a channel namespace that already exists are
-            // reconciled by no arm here yet ([`Provisioner::retag`]'s own default), and an
-            // association is not taggable at all, so nothing is asked about them.
-            Self::AppSyncEventOrMergedApi(_) => Ok(()),
+            // The tags of an Event API or a channel namespace that already exists ARE
+            // reconciled: each create's tag map applies to the resource it created and to no
+            // resource that already exists, and neither `UpdateApi` nor
+            // `UpdateChannelNamespace` carries a tag at all — so the set one is to end up
+            // carrying is reconciled through that service's own `TagResource` and
+            // `UntagResource`, against the ARN AppSync issued for it
+            // ([`appsync_event_and_merged_apis::retag`]). An association is not taggable at all,
+            // so nothing is asked about one.
+            Self::AppSyncEventOrMergedApi(kind) => {
+                appsync_event_and_merged_apis::retag(
+                    ctx,
+                    region,
+                    kind,
+                    resource,
+                    declared,
+                    propagated,
+                    applied_before,
+                )
+                .await
+            }
             // The tags of a namespace or a service that already exists are reconciled by no arm
             // here yet ([`Provisioner::retag`]'s own default), and an instance is not taggable
             // at all, so nothing is asked about them.

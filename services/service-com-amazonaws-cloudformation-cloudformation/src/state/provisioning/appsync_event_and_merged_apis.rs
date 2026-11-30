@@ -64,7 +64,7 @@
 //! before the create is made ([`super::appsync_s3_documents`]), so a namespace is created with
 //! the handlers it named either way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
@@ -602,6 +602,92 @@ pub(super) async fn update(
             ))))
         }
     }
+}
+
+/// Bring the tags of an Event API or a channel namespace that ALREADY EXISTS to the set this
+/// deployment gives it, through AWS AppSync's own tagging surface
+/// ([`super::appsync_tags::reconcile`]).
+///
+/// Each create's `tags` member applies to the resource that call creates and to no resource
+/// that already exists, and neither `UpdateApi` nor `UpdateChannelNamespace` carries a tag at
+/// all — so this is where the set one of them is to end up carrying is reconciled, against the
+/// ARN AppSync issued for it: the API's ARN, which its own record publishes, and the
+/// namespace's, which is what identifies that resource.
+///
+/// A SOURCE API ASSOCIATION is not taggable: the type publishes no `Tags` property and that
+/// service holds no tag map for a link, so nothing is asked about one.
+pub(super) async fn retag(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+    applied_before: &BTreeSet<String>,
+) -> Result<(), Refusal> {
+    let Some(arn) = tagged_arn(ctx, region, kind, resource).await? else {
+        return Ok(());
+    };
+    super::appsync_tags::reconcile(
+        ctx,
+        region,
+        &arn,
+        declared,
+        propagated,
+        applied_before,
+    )
+    .await
+}
+
+/// The ARN AppSync's tagging calls address one of these resources by, or `None` for one that
+/// carries no tag map at all.
+///
+/// A channel namespace IS identified by its ARN, which is what its create answered and what the
+/// stack recorded. An Event API is identified by the `apiId` AppSync minted, so the ARN is the
+/// one the record publishes as that resource's own attribute — or, for a record that carries
+/// none, the one that service reports for the API right now, never a value built here. An API
+/// AppSync no longer holds has no tag set to reconcile.
+async fn tagged_arn(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    resource: &StoredResource,
+) -> Result<Option<String>, Refusal> {
+    let recorded = match kind {
+        Kind::SourceApiAssociation => return Ok(None),
+        Kind::ChannelNamespace => resource
+            .attributes
+            .get("ChannelNamespaceArn")
+            .filter(|arn| !arn.is_empty())
+            .cloned()
+            .or_else(|| {
+                Some(resource.physical_resource_id.clone())
+                    .filter(|arn| !arn.is_empty())
+            }),
+        Kind::EventApi => resource
+            .attributes
+            .get("ApiArn")
+            .filter(|arn| !arn.is_empty())
+            .cloned(),
+    };
+    if let Some(arn) = recorded {
+        return Ok(Some(arn));
+    }
+    let answered = match call_appsync(
+        ctx,
+        region,
+        "GET",
+        &event_api_uri(&resource.physical_resource_id),
+        None,
+    )
+    .await
+    {
+        Ok(answered) => answered,
+        Err(refusal) if refusal.code == NOT_FOUND => return Ok(None),
+        Err(refusal) => return Err(refusal),
+    };
+    let api = answered.get(API_MEMBER).cloned().unwrap_or(Value::Null);
+    Ok(text_member(&api, "apiArn"))
 }
 
 /// Delete the resource a stack created, addressed exactly as its own read is.

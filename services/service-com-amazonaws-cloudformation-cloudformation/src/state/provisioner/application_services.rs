@@ -2461,7 +2461,7 @@ pub(crate) fn tags_as_map(tags: &[(String, String)]) -> Map<String, Value> {
 /// The ONE implementation of that reading, so two arms handed the same answer cannot compare it
 /// differently. A service whose tag read answers a LIST of `{Key, Value}` structures is read by
 /// [`declared_tags`] instead, which is the shape a declaration's own `Tags` property shares.
-pub(super) fn reported_tag_map(answered: &Value, member: &str) -> Vec<(String, String)> {
+pub(crate) fn reported_tag_map(answered: &Value, member: &str) -> Vec<(String, String)> {
     let Some(Value::Object(tags)) = answered.get(member) else {
         return Vec::new();
     };
@@ -2485,7 +2485,7 @@ pub(super) fn reported_tag_map(answered: &Value, member: &str) -> Vec<(String, S
 /// is written once here and every re-tagging arm ([`Provisioner::retag`]) asks it, which is
 /// also what makes those arms idempotent — a resource whose tags already agree with the set
 /// yields two empty halves and nothing is called about it.
-pub(super) fn tag_delta(
+pub(crate) fn tag_delta(
     held: &[(String, String)],
     desired: &[(String, String)],
 ) -> (Vec<(String, String)>, Vec<String>) {

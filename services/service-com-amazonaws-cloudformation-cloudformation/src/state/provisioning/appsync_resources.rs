@@ -92,7 +92,7 @@
 //! `FunctionConfiguration`'s `MetricsConfig` is the one property a type here publishes that no
 //! create models at all, so it is refused the same way ([`FUNCTION_PROPERTIES`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
@@ -1455,6 +1455,41 @@ fn type_name_of(resource: &StoredResource) -> String {
         .filter(|name| !name.is_empty())
         .cloned()
         .unwrap_or_else(|| last_segment(&resource.physical_resource_id).to_string())
+}
+
+/// Bring the tags of a GraphQL API that ALREADY EXISTS to the set this deployment gives it,
+/// through AWS AppSync's own tagging surface ([`super::appsync_tags::reconcile`]).
+///
+/// `CreateGraphqlApi`'s `tags` map applies to the API that call creates and to no API that
+/// already exists, and `UpdateGraphqlApi` carries no tags at all — so this is where the set an
+/// API is to end up carrying is reconciled, against the ARN AppSync issued for it, which is
+/// what identifies this resource.
+///
+/// No CHILD of an API is taggable: a schema, a data source, a resolver, a pipeline function, an
+/// API key, a cache and a schema type each publish no `Tags` property and that service holds no
+/// tag map for one, so nothing is asked about them.
+pub(super) async fn retag(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+    applied_before: &BTreeSet<String>,
+) -> Result<(), Refusal> {
+    if kind != Kind::GraphqlApi {
+        return Ok(());
+    }
+    // The API's own ARN: the one its record publishes as that resource's attribute, or the
+    // identity the stack recorded, which `CreateGraphqlApi` answered as that same ARN.
+    let arn = match resource.attributes.get("Arn") {
+        Some(arn) if !arn.is_empty() => arn.clone(),
+        _ => resource.physical_resource_id.clone(),
+    };
+    if arn.is_empty() {
+        return Ok(());
+    }
+    super::appsync_tags::reconcile(ctx, region, &arn, declared, propagated, applied_before).await
 }
 
 /// Delete the resource a stack created, addressed exactly as its own read is.
