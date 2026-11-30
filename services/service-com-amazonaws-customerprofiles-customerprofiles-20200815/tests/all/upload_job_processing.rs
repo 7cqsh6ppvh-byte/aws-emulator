@@ -456,10 +456,11 @@ async fn a_started_job_reports_the_processing_until_its_completion_falls_due() {
     );
 }
 
-/// A job nothing was uploaded for has no profile data to ingest, so its run fails
-/// validation and accounts for no record.
+/// A job nothing was uploaded for has no profile data to ingest, so the start is refused
+/// with the service's sentence for it and the job stays in `CREATED`; the identical start
+/// is served once the file has been written to the job's upload target.
 #[tokio::test]
-async fn a_job_with_no_uploaded_file_fails_validation() {
+async fn a_start_is_refused_for_a_job_with_no_uploaded_file() {
     let emulator = Emulator::new();
     emulator.create_domain("nofiledom", 30).await;
 
@@ -474,24 +475,36 @@ async fn a_job_with_no_uploaded_file_fails_validation() {
     )
     .await;
 
+    let expected = format!("Cannot Start import job. No file uploaded for import job {job_id}");
+    let (status, answer) = start_job(&emulator, "nofiledom", &job_id).await;
+    assert_eq!(
+        (status, error_code(&answer), error_message(&answer)),
+        (400, "BadRequestException", expected.as_str()),
+        "case \"a start with nothing uploaded\": expected 400 BadRequestException \
+         {expected:?}, got {status} {answer:?}"
+    );
+
+    let (_, refused) = emulator.get_upload_job("nofiledom", &job_id).await;
+    assert_eq!(
+        reported(&refused),
+        (CREATED, None, None, None, None),
+        "case \"a start with nothing uploaded\": a refused start leaves the job in \
+         {CREATED}, got {refused:?}"
+    );
+
+    // The precondition is the file, not the call: the same start is served once the file
+    // has been uploaded.
+    upload_file(&emulator, "nofiledom", &job_id, "email\nada@example.com\n").await;
     let (status, answer) = start_job(&emulator, "nofiledom", &job_id).await;
     assert_eq!(
         status, 200,
-        "case \"a start with nothing uploaded\": expected 200, got {status} {answer:?}"
+        "case \"a start after the upload\": expected 200, got {status} {answer:?}"
     );
-
     let settled = settled_job(&emulator, "nofiledom", &job_id).await;
     assert_eq!(
         reported(&settled),
-        (FAILED, Some(VALIDATION_FAILURE), None, None, None),
-        "case \"a start with nothing uploaded\": expected {FAILED} {VALIDATION_FAILURE} with \
-         no counter, got {settled:?}"
-    );
-    assert!(
-        settled
-            .get("ResultsSummary")
-            .is_some_and(Value::is_object),
-        "case \"a start with nothing uploaded\": the summary is part of every stored job, \
+        (SUCCEEDED, None, Some(1), Some(0), Some(0)),
+        "case \"a start after the upload\": expected {SUCCEEDED} with one created record, \
          got {settled:?}"
     );
 }
@@ -581,13 +594,13 @@ async fn a_job_is_startable_only_from_the_created_status() {
             "a job the stored domain does not hold",
             "statedom".to_string(),
             absent_job.clone(),
-            format!("The upload job {absent_job} does not exist in domain statedom"),
+            format!("Upload Job with Id {absent_job} not found"),
         ),
         (
             "a job id of the minimum modelled length",
             "statedom".to_string(),
             "j".to_string(),
-            "The upload job j does not exist in domain statedom".to_string(),
+            "Upload Job with Id j not found".to_string(),
         ),
     ];
     for (case, domain, job_id, message) in absent {

@@ -84,6 +84,13 @@ impl StoredSegmentStream {
         }
     }
 
+    /// Whether this association is still publishing segment membership events — the state
+    /// `RUNNING` describes, and the state a domain holds "only one associated stream at a
+    /// time" in.
+    pub fn is_publishing(&self) -> bool {
+        self.disassociated_at.is_none()
+    }
+
     /// Stop publishing through this association, as of `now`.
     ///
     /// `DisassociatedAt` is the instant the association STOPPED, so the first
@@ -103,11 +110,19 @@ pub fn segment_stream_not_found(domain_name: &str) -> String {
     format!("No segment event stream found for domain {domain_name}")
 }
 
+/// The `BadRequestException` message for an association asked of a domain whose stream is
+/// still publishing: `AssociateStreamForSegments` documents "a domain can have only one
+/// associated stream at a time", and the service words that refusal in one fixed sentence,
+/// interpolating neither the domain the request addressed nor either destination.
+pub fn segment_stream_already_active() -> String {
+    "Domain already has an active stream association".to_string()
+}
+
 /// The `Message` a disassociation confirms itself with: `DisassociateStreamForSegments`
 /// documents the member as "A confirmation message indicating the stream was disassociated
-/// successfully", which is the whole of it — one fixed sentence that interpolates nothing,
+/// successfully", and the service words it as one fixed sentence that interpolates nothing —
 /// neither the domain the request addressed nor the destination that stopped, both of which
 /// a caller reads back from `GetStreamForSegments`.
 pub fn segment_stream_disassociated() -> String {
-    "The stream was disassociated successfully".to_string()
+    "Stream disassociated successfully".to_string()
 }

@@ -154,12 +154,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .domain_mut(&region, &input.domain_name)
             .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
 
-        // "A domain can have only one associated stream at a time", and this is the only
-        // operation that sets it, so an association REPLACES whatever the domain held: the
-        // destination the request names is the one the readers report from here on, the
-        // association is publishing from this instant, and a disassociation the domain's
-        // previous stream had been through is no longer an instant this domain's
-        // association carries.
+        // "A domain can have only one associated stream at a time", so a domain whose
+        // association is still publishing has no room for another: the request is refused
+        // and the association the domain holds — its destination and the instant it was
+        // associated — is left exactly as it was. A stream that has been disassociated is
+        // publishing nothing, so the domain takes a new association from then on, and this
+        // being the only operation that sets one, that association REPLACES the stopped
+        // record.
+        if domain
+            .segment_stream
+            .as_ref()
+            .is_some_and(|stream| stream.is_publishing())
+        {
+            return Err(bad_request(crate::state::segment_stream_already_active()));
+        }
         domain.segment_stream = Some(crate::state::StoredSegmentStream::associated(
             input.destination_arn,
             input.destination_role_arn,
@@ -175,6 +183,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// A domain the request names is not stored.
 fn not_found(message: String) -> AssociateStreamForSegmentsError {
     AssociateStreamForSegmentsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The domain cannot take this association in the state it is in — HTTP 400, the error code
+/// a client branches on.
+fn bad_request(message: String) -> AssociateStreamForSegmentsError {
+    AssociateStreamForSegmentsErrorModeled::BadRequestException(BadRequestException {
         message: Some(message),
     })
     .into()

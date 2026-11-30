@@ -696,7 +696,7 @@ async fn the_upload_path_refuses_a_domain_or_job_that_is_not_stored() {
         ),
     ];
     for (case, domain, id) in jobs {
-        let expected = format!("The upload job {id} does not exist in domain {domain}");
+        let expected = format!("Upload Job with Id {id} not found");
         let (status, body) = emulator.get_upload_job_path(domain, &id).await;
         assert_eq!(
             (status, error_code(&body), error_message(&body)),

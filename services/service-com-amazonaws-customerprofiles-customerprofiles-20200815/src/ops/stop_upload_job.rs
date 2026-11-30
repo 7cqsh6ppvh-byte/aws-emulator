@@ -155,12 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .upload_jobs
             .get(&input.job_id)
             .map(|job| job.reported_status(now))
-            .ok_or_else(|| {
-                not_found(crate::state::upload_job_not_found(
-                    &input.job_id,
-                    &input.domain_name,
-                ))
-            })?;
+            .ok_or_else(|| not_found(crate::state::upload_job_not_found(&input.job_id)))?;
         // Only processing can be stopped: a job no call has started is not processing, and
         // one whose processing has finished has nothing left to stop.
         if status != crate::state::UPLOAD_JOB_IN_PROGRESS {

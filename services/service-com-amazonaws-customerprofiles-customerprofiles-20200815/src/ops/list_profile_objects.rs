@@ -157,15 +157,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
 
-        // The model bounds how many keys a filter names (one) but not how many values
-        // that key may carry, so the total is capped here and an oversized filter is
-        // refused BEFORE any object is read — the message names the member and the limit.
+        // A filter takes ONE value for its key name: `ObjectFilter$Values` carries no
+        // modelled maximum, and the service refuses a key handed any other number of
+        // values before it reads an object — the same restriction, and the same sentence,
+        // the profile search words it with for its own search keys
+        // (`crate::state::values_per_key_violation`).
         if let Some(filter) = &input.object_filter {
-            if filter.values.len() > crate::state::MAX_SEARCH_VALUES {
-                return Err(bad_request(format!(
-                    "An ObjectFilter may carry at most {} values; this request carried {}",
-                    crate::state::MAX_SEARCH_VALUES,
-                    filter.values.len()
+            if filter.values.len() != crate::state::VALUES_PER_SEARCH_KEY {
+                return Err(bad_request(crate::state::values_per_key_violation(
+                    &filter.key_name,
+                    filter.values.len(),
                 )));
             }
         }

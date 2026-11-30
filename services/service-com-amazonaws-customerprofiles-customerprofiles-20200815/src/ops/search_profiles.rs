@@ -180,7 +180,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the service refuses a key handed any other number of values before it looks
         // anything up, naming the key and the number the request carried for it. The rule
         // holds for the required `KeyName`/`Values` pair and for every
-        // `AdditionalSearchKeys` entry alike, so both are checked over one list.
+        // `AdditionalSearchKeys` entry alike, so both are checked over one list
+        // (`crate::state::VALUES_PER_SEARCH_KEY`).
         let additional = input.additional_search_keys.unwrap_or_default();
         let search_keys: Vec<(String, Vec<String>)> =
             ::std::iter::once((input.key_name, input.values))
@@ -192,12 +193,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect();
         if let Some((key_name, values)) = search_keys
             .iter()
-            .find(|(_, values)| values.len() != VALUES_PER_SEARCH_KEY)
+            .find(|(_, values)| values.len() != crate::state::VALUES_PER_SEARCH_KEY)
         {
             return Err(SearchProfilesErrorModeled::BadRequestException(BadRequestException {
-                message: Some(format!(
-                    "Expected {VALUES_PER_SEARCH_KEY} values for key name {key_name} but got {}",
-                    values.len()
+                message: Some(crate::state::values_per_key_violation(
+                    key_name,
+                    values.len(),
                 )),
             })
             .into());
@@ -306,13 +307,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The `LogicalOperator` that keeps only profiles every search key matches.
 const LOGICAL_OPERATOR_AND: &str = "AND";
-
-/// How many values one search key name takes.
-///
-/// `SearchProfilesRequest$Values` is a `requestValueList` with no modelled maximum
-/// (`smithy_query(query="operation", operation="SearchProfiles")`), so the one-value-per-key
-/// rule is the service's own and is enforced here, ahead of any lookup.
-const VALUES_PER_SEARCH_KEY: usize = 1;
 
 /// The request named a page this search cannot resume: a `NextToken` it did not issue.
 ///

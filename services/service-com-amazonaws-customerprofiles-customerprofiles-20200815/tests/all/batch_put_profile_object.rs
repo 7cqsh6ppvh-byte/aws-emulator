@@ -7,9 +7,10 @@
 //! store — and reports one entry per item, correlated by the item's `Id`: the key under
 //! `Successful`, or the HTTP status and sentence of the refusal that object would earn on
 //! its own under `Failed`. One item's refusal therefore neither stops the batch nor undoes
-//! what another item stored, while a domain or object type the store does not hold —
-//! neither being a property of one item — refuses the whole call with
-//! `ResourceNotFoundException` (404).
+//! what another item stored, and an object type the store does not hold is such a refusal
+//! for every item, while a domain the store does not hold — not a property of the items at
+//! all — refuses the whole call with `ResourceNotFoundException` (404), as `Items`
+//! repeating one `Id` do with `BadRequestException` (400).
 //!
 //! Every case goes through the real router, so what is asserted is the wire behaviour a
 //! client sees. The HTTP plumbing and the create helpers are this crate's one test
@@ -448,30 +449,31 @@ async fn the_same_object_in_a_batch_is_the_same_object() {
     );
 }
 
-/// A domain or object type the store does not hold is not a property of one item, so it
-/// refuses the whole call with `ResourceNotFoundException` (404) and persists nothing.
+/// A domain the store does not hold is not a property of one item, so it refuses the whole
+/// call with `ResourceNotFoundException` (404). An object type it does not hold is a
+/// refusal each ITEM earns instead: the call succeeds and every item is reported in
+/// `Failed` under its own `Id` with the 404 of the absent type. Neither persists anything.
 #[tokio::test]
-async fn an_absent_domain_or_object_type_refuses_the_whole_batch() {
+async fn an_absent_domain_refuses_the_batch_and_an_absent_object_type_fails_its_items() {
     let emulator = Emulator::new();
     let domain = "absentdom";
     let owner = seeded(&emulator, domain).await;
     let object = contact("d-1", json!({ "phone": SEEDED_PHONE }), json!({}));
 
-    // (case, domain, object type)
-    let rows: Vec<(&str, &str, &str)> = vec![
-        ("a domain that is not stored", "nosuchdomain", OBJECT_TYPE),
+    // (case, the domain name that is not stored)
+    let maximum_length = "d".repeat(64);
+    let domains: Vec<(&str, &str)> = vec![
+        ("a domain that is not stored", "nosuchdomain"),
         (
-            "an object type the domain does not hold",
-            domain,
-            "Never_Defined",
+            "a domain name of the maximum modelled length",
+            maximum_length.as_str(),
         ),
     ];
-
-    for (case, domain_name, object_type) in rows {
+    for (case, domain_name) in domains {
         let (status, body) = batch_put(
             &emulator,
             domain_name,
-            object_type,
+            OBJECT_TYPE,
             vec![item("first", &object)],
         )
         .await;
@@ -483,6 +485,45 @@ async fn an_absent_domain_or_object_type_refuses_the_whole_batch() {
             error_code(&body),
             "ResourceNotFoundException",
             "case {case:?}: expected ResourceNotFoundException, got {body:?}"
+        );
+    }
+
+    // (case, the object type name the domain does not hold)
+    let types: Vec<(&str, &str)> = vec![
+        ("a type no put defined", "Never_Defined"),
+        ("a type named like the one defined but in another case", "contact_record"),
+    ];
+    for (case, object_type) in types {
+        let (status, body) = batch_put(
+            &emulator,
+            domain,
+            object_type,
+            vec![item("first", &object), item("second", &object)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: an item-level failure is reported IN a successful response, \
+             got {status} {body:?}"
+        );
+        assert_eq!(
+            failed_codes(&body),
+            vec![("first".to_string(), 404), ("second".to_string(), 404)],
+            "case {case:?}: expected every item failed with HTTP 404, got {body:?}"
+        );
+        let expected = format!("The ObjectTypeName {object_type} is not found in the domain");
+        assert_eq!(
+            failed_messages(&body),
+            vec![
+                ("first".to_string(), expected.clone()),
+                ("second".to_string(), expected.clone()),
+            ],
+            "case {case:?}: expected {expected:?} for every item, got {body:?}"
+        );
+        assert_eq!(
+            successful(&body),
+            Vec::new(),
+            "case {case:?}: expected no item to land, got {body:?}"
         );
     }
 

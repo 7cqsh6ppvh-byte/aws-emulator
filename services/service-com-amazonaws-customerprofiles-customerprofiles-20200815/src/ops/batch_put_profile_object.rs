@@ -5,9 +5,13 @@
 //! them, in one call: every item is ingested exactly as `PutProfileObject` ingests one,
 //! and the response reports one entry per item — the item's `Id` with the unique key the
 //! service derived for its object under `Successful`, or that `Id` with the HTTP status
-//! and sentence of the refusal that object would earn on its own under `Failed`. A domain
-//! or object type the store does not hold refuses the whole call with
-//! `ResourceNotFoundException` (404), because neither is a property of one item.
+//! and sentence of the refusal that object would earn on its own under `Failed`. An object
+//! type the store does not hold is one such refusal, reported per item with its own 404,
+//! because nothing of that item could be ingested; a domain the store does not hold is not
+//! a property of the request's items at all, so it refuses the whole call with
+//! `ResourceNotFoundException` (404), and `Items` that repeat one `Id` — the handle the
+//! response correlates an item by — refuse it with `BadRequestException` (400) before any
+//! item is written.
 //!
 //! ## Shape of an operation
 //!
@@ -163,6 +167,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
 
+        // `Id` is "a unique identifier for this item in the batch request. Used to
+        // correlate items in the response", so a repeated one leaves the response
+        // ambiguous about which item each entry is about: the request is refused whole,
+        // before any item is written, naming the id that was repeated. The FIRST repeat in
+        // request order is named, so one request earns one sentence.
+        let mut seen: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+        if let Some(duplicate) = input
+            .items
+            .iter()
+            .find(|item| !seen.insert(item.id.as_str()))
+        {
+            return Err(bad_request(crate::state::duplicated_batch_item_id(
+                &duplicate.id,
+            )));
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         let domain = store
@@ -172,15 +192,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "BatchPutProfileObject needs an ObjectType, which can be created using
         // PutProfileObjectType": the definition is what says where each object's data
-        // belongs, and it is named once for the whole batch, so a type the domain does
-        // not hold leaves no item anything to ingest through.
-        let object_type = domain
-            .object_types
-            .get(&input.object_type_name)
-            .cloned()
-            .ok_or_else(|| {
-                not_found(crate::state::object_type_not_found(&input.object_type_name))
-            })?;
+        // belongs, so a type the domain does not hold leaves every item nothing to ingest
+        // through. That is a refusal each ITEM earns — the batch reports an item-level
+        // failure IN a successful response — so every item is reported under its own `Id`
+        // with the 404 of the absent object type, and nothing is written.
+        let object_type = match domain.object_types.get(&input.object_type_name).cloned() {
+            Some(object_type) => object_type,
+            None => {
+                let message =
+                    crate::state::ingested_object_type_not_found(&input.object_type_name);
+                return Ok(BatchPutProfileObjectOutput {
+                    successful: Some(Vec::new()),
+                    failed: Some(
+                        input
+                            .items
+                            .iter()
+                            .map(|item| BatchPutProfileObjectErrorItem {
+                                id: item.id.clone(),
+                                code: 404,
+                                message: Some(message.clone()),
+                            })
+                            .collect(),
+                    ),
+                });
+            }
+        };
 
         // Every item is ingested on its own, in the order the request listed them, so one
         // item's refusal neither stops the batch nor undoes what an earlier item stored:
@@ -221,6 +257,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// A domain or object type the request names is not stored.
 fn not_found(message: String) -> BatchPutProfileObjectError {
     BatchPutProfileObjectErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The request itself is invalid, whatever its items carry — HTTP 400, the error code a
+/// client branches on.
+fn bad_request(message: String) -> BatchPutProfileObjectError {
+    BatchPutProfileObjectErrorModeled::BadRequestException(BadRequestException {
         message: Some(message),
     })
     .into()

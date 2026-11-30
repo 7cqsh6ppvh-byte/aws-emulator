@@ -59,8 +59,8 @@ struct Row {
     fields: Value,
     /// The `UniqueKey` columns the job de-dupes by.
     unique_key: &'static str,
-    /// The file written to the job's upload target, or `None` for a job nothing was
-    /// uploaded for.
+    /// The file written to the job's upload target: a start needs one, so every row has a
+    /// file — which may carry no record.
     file: Option<&'static str>,
     /// `CreatedRecords`, `UpdatedRecords`, `FailedRecords` the stopped job must report, or
     /// `None` when the interrupted run accounted for no record at all.
@@ -73,8 +73,7 @@ struct Row {
 /// A stop ends the processing of a started job: the job reports the stopped state with the
 /// records the run had accounted for, and the completion the clock owed that run never
 /// falls due — over a table of jobs differing in the number of records their file carried,
-/// whether two records shared a unique key, whether a record could be processed at all, and
-/// whether anything was uploaded for the job.
+/// whether two records shared a unique key, and whether a record could be processed at all.
 #[tokio::test]
 async fn a_stop_ends_the_processing_and_the_job_reports_the_stopped_state() {
     let emulator = Emulator::new();
@@ -124,10 +123,10 @@ async fn a_stop_ends_the_processing_and_the_job_reports_the_stopped_state() {
             search: ("ada@example.com", 1),
         },
         Row {
-            case: "a job nothing was uploaded for had no record to account for",
+            case: "a job whose file carries no record had none to account for",
             fields: contacts.clone(),
             unique_key: "email",
-            file: None,
+            file: Some("email,first_name,last_name\n"),
             counters: None,
             search: ("ada@example.com", 0),
         },
@@ -332,13 +331,13 @@ async fn a_job_is_stoppable_only_while_its_processing_is_under_way() {
             "a job the stored domain does not hold",
             "stopstatedom".to_string(),
             absent_job.clone(),
-            format!("The upload job {absent_job} does not exist in domain stopstatedom"),
+            format!("Upload Job with Id {absent_job} not found"),
         ),
         (
             "a job id of the minimum modelled length",
             "stopstatedom".to_string(),
             "j".to_string(),
-            "The upload job j does not exist in domain stopstatedom".to_string(),
+            "Upload Job with Id j not found".to_string(),
         ),
     ];
     for (case, domain, job_id, message) in absent {

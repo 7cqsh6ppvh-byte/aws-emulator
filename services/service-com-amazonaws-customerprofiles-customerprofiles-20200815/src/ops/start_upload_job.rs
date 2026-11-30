@@ -151,20 +151,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         // The status the job reports NOW is what says whether it can be started: a job
         // whose processing has already fallen due reports the outcome of that run.
-        let status = domain
+        let job = domain
             .upload_jobs
             .get(&input.job_id)
-            .map(|job| job.reported_status(now))
-            .ok_or_else(|| {
-                not_found(crate::state::upload_job_not_found(
-                    &input.job_id,
-                    &input.domain_name,
-                ))
-            })?;
+            .ok_or_else(|| not_found(crate::state::upload_job_not_found(&input.job_id)))?;
+        let status = job.reported_status(now);
+        // "The metadata is created for the job with the provided field mapping and unique
+        // key" is all a create leaves: the records to import arrive separately, written to
+        // the target `GetUploadJobPath` hands out. A job nothing has been uploaded for has
+        // no input to import, so there is no run to commission for it.
+        let file_uploaded = job.uploaded_file.is_some();
         // Processing is started once: a job that has been started is already ingesting its
         // data or has finished with it, so there is no run to start.
         if status != crate::state::UPLOAD_JOB_CREATED {
             return Err(bad_request(crate::state::upload_job_not_startable()));
+        }
+        if !file_uploaded {
+            return Err(bad_request(crate::state::upload_job_file_missing(
+                &input.job_id,
+            )));
         }
 
         // The ingest the start commissions: the records of the job's file are written into

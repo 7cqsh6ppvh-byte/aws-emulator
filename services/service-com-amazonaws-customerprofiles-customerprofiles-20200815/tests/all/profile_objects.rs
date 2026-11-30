@@ -545,9 +545,22 @@ async fn an_unmatched_object_infers_a_profile_only_where_the_type_allows_one() {
     );
 
     // An object the type maps nothing out of gives nothing to infer a profile FROM, so
-    // even a type that allows one creates none.
-    let unmappable = json!({ "nothing": "the type maps no field onto this" });
-    let key = ingest(&emulator, "inferdom", "Inferring", &unmappable).await;
+    // even a type that allows one creates none. Its type's key identifies the object and
+    // names a field no `Target` maps onto a member of the standard profile model.
+    put_object_type(
+        &emulator,
+        "inferdom",
+        "Mapping_Nothing",
+        json!({
+            "Description": "a type whose fields map onto no profile member",
+            "AllowProfileCreation": true,
+            "Fields": { "ref": { "ContentType": "STRING", "Source": "_source.ref" } },
+            "Keys": { "_ref": [{ "StandardIdentifiers": ["UNIQUE"], "FieldNames": ["ref"] }] },
+        }),
+    )
+    .await;
+    let unmappable = json!({ "ref": "the type maps no member onto a profile" });
+    let key = ingest(&emulator, "inferdom", "Mapping_Nothing", &unmappable).await;
     assert!(
         !key.is_empty(),
         "case \"an object that maps nothing\": the ingest still derives a unique key"
@@ -648,10 +661,11 @@ async fn the_listing_pages_in_unique_key_order() {
     );
 }
 
-/// An `ObjectFilter` keeps the objects carrying one of its values for the key it names —
-/// over a table of one value, several, a value nothing carries, a key the type does not
+/// An `ObjectFilter` keeps the objects carrying its value for the key it names — over a
+/// table of a value the objects carry, a value nothing carries, a key the type does not
 /// define, and a key marked `LOOKUP_ONLY`, which "is not persisted to be used for
-/// searching" and so indexes nothing.
+/// searching" and so indexes nothing. A filter handed any number of values but one is
+/// refused, as a search key handed the same is.
 #[tokio::test]
 async fn an_object_filter_selects_by_the_index_values_a_key_carries() {
     let emulator = Emulator::new();
@@ -696,53 +710,80 @@ async fn an_object_filter_selects_by_the_index_values_a_key_carries() {
         );
     }
 
-    let rows: Vec<(&str, Value, usize)> = vec![
+    // (case, the filter, the status it earns, how many objects it keeps)
+    let rows: Vec<(&str, Value, u16, usize)> = vec![
         (
             "one value of the UNIQUE key",
             json!({ "KeyName": "_contactId", "Values": ["f-2"] }),
+            200,
             1,
         ),
         (
-            "two values of the UNIQUE key",
+            "two values of one key",
             json!({ "KeyName": "_contactId", "Values": ["f-1", "f-3"] }),
-            2,
+            400,
+            0,
+        ),
+        (
+            "no value at all",
+            json!({ "KeyName": "_contactId", "Values": [] }),
+            400,
+            0,
         ),
         (
             "the PROFILE key every object carries",
             json!({ "KeyName": "_phone", "Values": ["+15557770001"] }),
+            200,
             3,
         ),
         (
             "a value no object carries",
             json!({ "KeyName": "_contactId", "Values": ["f-9"] }),
+            200,
             0,
         ),
         (
             "a key the object type does not define",
             json!({ "KeyName": "_orderId", "Values": ["f-1"] }),
+            200,
             0,
         ),
         (
             "a LOOKUP_ONLY key, which indexes nothing",
             json!({ "KeyName": "lookupCity", "Values": ["Oslo"] }),
+            200,
             0,
         ),
     ];
 
-    for (case, filter, expected) in rows {
+    for (case, filter, expected_status, expected) in rows {
         let (status, body) = list(
             &emulator,
             "filterdom",
             "Filtered",
             &profile_id,
-            json!({ "ObjectFilter": filter }),
+            json!({ "ObjectFilter": filter.clone() }),
             "",
         )
         .await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200, got {status} {body:?}"
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} {body:?}"
         );
+        if expected_status != 200 {
+            let values = filter.get("Values").and_then(Value::as_array).expect("Values");
+            let expected_message = format!(
+                "Expected 1 values for key name {} but got {}",
+                filter.get("KeyName").and_then(Value::as_str).expect("KeyName"),
+                values.len()
+            );
+            assert_eq!(
+                (error_code(&body), error_message(&body)),
+                ("BadRequestException", expected_message.as_str()),
+                "case {case:?}: expected BadRequestException {expected_message:?}, got {body:?}"
+            );
+            continue;
+        }
         let items = body
             .get("Items")
             .and_then(Value::as_array)
@@ -1055,17 +1096,26 @@ async fn the_object_operations_refuse_invalid_input_and_absent_resources() {
         .await;
 
     // `Object` is `stringifiedJson`, len 1..256000: both published bounds, one past the
-    // maximum, and the JSON values that are not an object. The envelope `{"pad":"…"}` is
-    // ten characters, so the padding makes up the rest of each bound.
-    let at_the_maximum = format!(r#"{{"pad":"{}"}}"#, "p".repeat(256_000 - 10));
-    let past_the_maximum = format!(r#"{{"pad":"{}"}}"#, "p".repeat(256_000 - 9));
+    // maximum, and the JSON values that are not an object. A row that must be SERVED
+    // carries the key values the object type declares, so only the length under test
+    // decides it — under a key value no stored profile carries, so what it lands on is a
+    // profile of its own; the padding makes up the rest of each bound.
+    let skeleton = r#"{"contactId":"pad-1","customer":{"phone":"+15559990001"},"pad":""}"#;
+    let padded = |length: usize| {
+        skeleton.replace(
+            r#""pad":"""#,
+            &format!(r#""pad":"{}""#, "p".repeat(length - skeleton.len())),
+        )
+    };
+    let at_the_maximum = padded(256_000);
+    let past_the_maximum = padded(256_001);
     assert_eq!(
         (at_the_maximum.len(), past_the_maximum.len()),
         (256_000, 256_001),
         "the bound rows must sit exactly on the modelled maximum and one past it"
     );
     let rows: Vec<(&str, String, u16)> = vec![
-        ("an empty object", "{}".to_string(), 200),
+        ("an object carrying no key value", "{}".to_string(), 400),
         ("at the maximum length", at_the_maximum, 200),
         ("one past the maximum length", past_the_maximum, 400),
         ("below the minimum length", String::new(), 400),

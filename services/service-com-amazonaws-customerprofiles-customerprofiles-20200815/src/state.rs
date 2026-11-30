@@ -73,8 +73,8 @@ pub use event_streams::{
 pub mod segment_streams;
 
 pub use segment_streams::{
-    segment_stream_disassociated, segment_stream_not_found, StoredSegmentStream,
-    SEGMENT_STREAM_STATE_RUNNING, SEGMENT_STREAM_STATE_STOPPED,
+    segment_stream_already_active, segment_stream_disassociated, segment_stream_not_found,
+    StoredSegmentStream, SEGMENT_STREAM_STATE_RUNNING, SEGMENT_STREAM_STATE_STOPPED,
 };
 
 pub use segment_definitions::{
@@ -1824,12 +1824,6 @@ const ATTRIBUTES_CONTAINER: &str = "Attributes";
 /// from it: a character no modelled value of this service carries.
 const UNIQUE_VALUE_SEPARATOR: char = '\u{1f}';
 
-/// The predefined `SearchProfiles` keys a stored profile is indexed under, which are
-/// therefore the keys an ingest can look a profile up by. The same five
-/// [`standard_search_keys`] indexes a profile into.
-const PREDEFINED_PROFILE_KEYS: [&str; 5] =
-    [KEY_PROFILE_ID, KEY_ACCOUNT, KEY_EMAIL, KEY_PHONE, KEY_FULL_NAME];
-
 /// The values `PartyType` admits, as the model's enum spells them.
 const PARTY_TYPES: [&str; 3] = ["INDIVIDUAL", "BUSINESS", "OTHER"];
 
@@ -1858,6 +1852,15 @@ pub struct ProfileObjectIngest {
     /// Whether any of the object's data reached that profile. With none there is nothing
     /// to infer a profile FROM, so an object that maps nothing creates none.
     pub maps_profile_data: bool,
+    /// Whether the object is missing a key value its type says every object of that type
+    /// carries: "Each ProfileObject can have only 1 UNIQUE key but multiple PROFILE
+    /// keys", so a type that declares a key identifying the OBJECT (`UNIQUE`) and keys
+    /// tying it to a PROFILE (`PROFILE`, and `SECONDARY` which "will be used to search
+    /// for profiles after all other PROFILE keys have been searched") describes an object
+    /// that carries a value for the first and for at least one of the second. An object
+    /// carrying neither role's value is not an object of that type, and is refused
+    /// ([`IngestRefusal::KeyMissing`]).
+    pub required_key_missing: bool,
 }
 
 /// Read one ingested object through the definition of the object type it names.
@@ -1886,6 +1889,13 @@ pub fn read_profile_object(
     let mut keys: Vec<(&String, &Vec<ObjectTypeKey>)> = object_type.keys.iter().flatten().collect();
     keys.sort_by(|left, right| left.0.cmp(right.0));
     let mut searched_last: Vec<(String, String)> = Vec::new();
+    // The key ROLES the type declares, read off the definition rather than off the object,
+    // beside the roles the object turns out to carry a value for: the two together are
+    // what says whether this object is one of that type's objects at all.
+    let mut declares_unique_key = false;
+    let mut declares_profile_key = false;
+    let mut carries_unique_key = false;
+    let mut carries_profile_key = false;
     for (key_name, definitions) in &keys {
         for definition in definitions.iter() {
             let identifiers: Vec<&str> = definition
@@ -1894,6 +1904,11 @@ pub fn read_profile_object(
                 .flatten()
                 .map(String::as_str)
                 .collect();
+            let identifies_object = identifiers.contains(&IDENTIFIER_UNIQUE);
+            let ties_to_profile = identifiers.contains(&IDENTIFIER_PROFILE);
+            let secondary = identifiers.contains(&IDENTIFIER_SECONDARY);
+            declares_unique_key |= identifies_object;
+            declares_profile_key |= ties_to_profile || secondary;
             let mut values: Vec<(Option<&str>, String)> = Vec::new();
             for field_name in definition.field_names.iter().flatten() {
                 let field = object_type
@@ -1919,30 +1934,31 @@ pub fn read_profile_object(
             }
             // "Each ProfileObject can have only 1 UNIQUE key", so the first one defined
             // identifies the object.
-            if identifiers.contains(&IDENTIFIER_UNIQUE) && ingest.unique_value.is_none() {
-                ingest.unique_value = Some(
-                    values
-                        .iter()
-                        .map(|(_, value)| value.as_str())
-                        .collect::<Vec<&str>>()
-                        .join(&UNIQUE_VALUE_SEPARATOR.to_string()),
-                );
+            if identifies_object {
+                carries_unique_key = true;
+                if ingest.unique_value.is_none() {
+                    ingest.unique_value = Some(
+                        values
+                            .iter()
+                            .map(|(_, value)| value.as_str())
+                            .collect::<Vec<&str>>()
+                            .join(&UNIQUE_VALUE_SEPARATOR.to_string()),
+                    );
+                }
             }
 
-            let ties_to_profile = identifiers.contains(&IDENTIFIER_PROFILE);
-            let secondary = identifiers.contains(&IDENTIFIER_SECONDARY);
             if !ties_to_profile && !secondary {
                 continue;
             }
+            carries_profile_key = true;
             let mut probes: Vec<(String, String)> = Vec::new();
             for (target, value) in &values {
-                // A key NAMED after one of the predefined profile keys looks the profile
-                // up under that key directly; otherwise the field's `Target` says which
-                // member of the standard profile the value belongs to, and that member's
-                // predefined key is the one to look under.
-                if is_predefined_profile_key(key_name) {
-                    probes.push(((*key_name).clone(), value.clone()));
-                }
+                // The key looks the profile up under its OWN name, which is the name the
+                // value is indexed against the profile under when an object of this type is
+                // ingested; and the field's `Target` says which member of the standard
+                // profile the value belongs to, so that member's predefined key is probed
+                // too.
+                probes.push(((*key_name).clone(), value.clone()));
                 if let Some(search_key) = target.and_then(standard_search_key_for_target) {
                     probes.push((search_key.to_string(), value.clone()));
                 }
@@ -1955,6 +1971,10 @@ pub fn read_profile_object(
         }
     }
     ingest.probes.extend(searched_last);
+    // An object that carries nothing for a role its type declares is not one of that type's
+    // objects: the ingest of it is refused rather than stored keyless.
+    ingest.required_key_missing = (declares_unique_key && !carries_unique_key)
+        || (declares_profile_key && !carries_profile_key);
 
     // An object type that defines neither fields nor keys says nothing about where the
     // object's data belongs, so the object's own members do: a member named after a
@@ -2027,11 +2047,6 @@ fn scalar_text(value: &::serde_json::Value) -> Option<String> {
         ::serde_json::Value::Bool(flag) => Some(flag.to_string()),
         _ => None,
     }
-}
-
-/// Whether `key_name` is one of the predefined keys a profile is indexed under.
-fn is_predefined_profile_key(key_name: &str) -> bool {
-    PREDEFINED_PROFILE_KEYS.contains(&key_name)
 }
 
 /// The predefined `SearchProfiles` key the standard-profile member a `Target` names is
@@ -2176,6 +2191,11 @@ pub fn profile_object_unique_key(object_type_name: &str, identity: &str) -> Stri
 /// class: it interpolates nothing out of the request, whose `Object` is sensitive.
 const NOT_AN_OBJECT: &str = "Object must be a string serialized from a JSON object";
 
+/// The refusal for an object carrying none of the key values its type says every object of
+/// that type carries. Fixed text for the class: it names the two key roles and nothing of
+/// the request, whose `Object` is sensitive.
+const KEY_DOES_NOT_EXIST: &str = "The UNIQUE key or PROFILE key does not exist in the profile object";
+
 /// Why the ingest of ONE object was refused.
 ///
 /// Every class here is a bad request about that one object, so ingesting a single object
@@ -2185,6 +2205,10 @@ const NOT_AN_OBJECT: &str = "Object must be a string serialized from a JSON obje
 pub enum IngestRefusal {
     /// `Object` is not a string serialized from a JSON object.
     NotAnObject,
+    /// The object carries no value for a key role its object type declares — the key that
+    /// identifies the object (`UNIQUE`) or a key that ties it to a profile (`PROFILE`, or
+    /// the `SECONDARY` keys searched after those) — so it is not an object of that type.
+    KeyMissing,
     /// The domain already holds as many profiles as this emulator keeps for one
     /// ([`MAX_PROFILES_PER_DOMAIN`]), so no profile can be inferred for the object.
     ProfileCapReached,
@@ -2207,6 +2231,7 @@ impl IngestRefusal {
     pub fn message(self, domain_name: &str) -> String {
         match self {
             Self::NotAnObject => NOT_AN_OBJECT.to_string(),
+            Self::KeyMissing => KEY_DOES_NOT_EXIST.to_string(),
             Self::ProfileCapReached => format!(
                 "The maximum number of profiles for domain {domain_name} has been reached: {MAX_PROFILES_PER_DOMAIN}"
             ),
@@ -2243,14 +2268,21 @@ pub fn ingest_profile_object(
     // written, is what keeps an object carrying anything else from landing.
     let object: ::serde_json::Value =
         ::serde_json::from_str(object_text).map_err(|_| IngestRefusal::NotAnObject)?;
-    if !object.is_object() {
-        return Err(IngestRefusal::NotAnObject);
-    }
 
     // Read the object through that definition: the key values it carries, the value that
     // identifies it, the profiles it could belong to, and the standard profile its data
     // maps into.
     let ingest = read_profile_object(object_type, &object);
+    // The type's keys are what say which values an object of that type carries, so an
+    // object that carries none of a declared role's values is refused before anything is
+    // written — whatever JSON it was serialized from, since a value that is not an object
+    // carries no member any field names either.
+    if ingest.required_key_missing {
+        return Err(IngestRefusal::KeyMissing);
+    }
+    if !object.is_object() {
+        return Err(IngestRefusal::NotAnObject);
+    }
     let unique_key = profile_object_unique_key(
         object_type_name,
         &profile_object_identity(ingest.unique_value.as_deref(), &object),
@@ -2300,6 +2332,22 @@ pub fn ingest_profile_object(
         .map(|stored| stored.created_at);
     if created_at.is_none() && domain.profile_objects.len() >= MAX_PROFILE_OBJECTS_PER_DOMAIN {
         return Err(IngestRefusal::ObjectCapReached);
+    }
+
+    // "A LOOKUP_ONLY key is only used to match a profile but is not persisted to be used
+    // for searching of the profile": every OTHER key value the object carries IS persisted
+    // against the profile the object belongs to, so that profile is afterwards reachable by
+    // the key names its own object types declare — which is how a caller finds the profile
+    // an ingested object created or attached to. An object no profile claims has nothing to
+    // index the pair against.
+    //
+    // The cap on the key values one profile carries is the store's own, so a profile
+    // already holding that many keeps the keys it has and the object still lands.
+    if !profile_id.is_empty() {
+        for (key_name, values) in &ingest.index_values {
+            let values: Vec<String> = values.iter().cloned().collect();
+            let _ = domain.add_profile_key(&profile_id, key_name, &values);
+        }
     }
 
     domain.put_profile_object(StoredProfileObject {
@@ -2521,6 +2569,37 @@ pub fn object_type_not_found(object_type_name: &str) -> String {
     format!("ObjectType {object_type_name} not found")
 }
 
+/// How many values one key name takes, wherever a request names a key and the values to
+/// resolve it by: `SearchProfiles$Values` and `ObjectFilter$Values` are both
+/// `requestValueList`s with no modelled maximum, so the one-value-per-key rule is the
+/// service's own and is enforced ahead of any lookup.
+pub const VALUES_PER_SEARCH_KEY: usize = 1;
+
+/// The `BadRequestException` message for a key handed any other number of values, as the
+/// service words that refusal: the count it expects, the key name the request carried and
+/// the number of values it carried for it. Shared by the operations that resolve a key, so
+/// the same fault reads the same whichever of them was called.
+pub fn values_per_key_violation(key_name: &str, carried: usize) -> String {
+    format!("Expected {VALUES_PER_SEARCH_KEY} values for key name {key_name} but got {carried}")
+}
+
+/// The `BadRequestException` message for a batch whose `Items` carry one `Id` twice, as
+/// the service words that refusal: the fixed sentence naming the fault, whose only
+/// variable part is the repeated `Id` taken from the request.
+pub fn duplicated_batch_item_id(id: &str) -> String {
+    format!("Id {id} is duplicated in request")
+}
+
+/// The message the INGEST operations word an object type the domain has not defined with:
+/// `PutProfileObject` and `BatchPutProfileObject` name the input MEMBER that carried it and
+/// say the domain is what it was looked for in, rather than the resource kind and "not
+/// found" the object-type surface above reports. Its only variable part is the
+/// `ObjectTypeName` the request carried. Shared by both, so the same undefined name reads
+/// the same whether one object or a batch of them was ingested.
+pub fn ingested_object_type_not_found(object_type_name: &str) -> String {
+    format!("The ObjectTypeName {object_type_name} is not found in the domain")
+}
+
 /// The matching configuration a request carries, as the domain stores and reports it.
 /// `MatchingResponse` has no clock-derived member, so the stored value is the whole
 /// answer. Shared by the operations that configure a domain, so a configuration reads
@@ -2599,12 +2678,20 @@ pub fn upload_job_domain_not_found(domain_name: &str) -> String {
 }
 
 /// The `ResourceNotFoundException` message for an upload job the domain the request
-/// addressed does not hold: the resource kind, the `JobId` the request's URI label carried
-/// and the domain it was looked for in — the two variable parts of the sentence. Shared by
-/// every operation addressing one upload job, so the same absent id reads the same
-/// whichever of them was called.
-pub fn upload_job_not_found(job_id: &str, domain_name: &str) -> String {
-    format!("The upload job {job_id} does not exist in domain {domain_name}")
+/// addressed does not hold, as the service words that refusal: a fixed sentence naming the
+/// resource kind as the API spells it, whose ONLY variable part is the `JobId` the
+/// request's URI label carried — the domain the job was looked for in is NOT part of it,
+/// even though the request carries that name. Shared by every operation addressing one
+/// upload job, so the same absent id reads the same whichever of them was called.
+pub fn upload_job_not_found(job_id: &str) -> String {
+    format!("Upload Job with Id {job_id} not found")
+}
+
+/// The `BadRequestException` message for a `StartUploadJob` call naming a job nothing has
+/// been uploaded for: the import has no input, so it cannot be started. The sentence's only
+/// variable part is the `JobId` the request's URI label carried.
+pub fn upload_job_file_missing(job_id: &str) -> String {
+    format!("Cannot Start import job. No file uploaded for import job {job_id}")
 }
 
 /// The `BadRequestException` message for a `StartUploadJob` call naming a job that is not

@@ -12,8 +12,11 @@
 //! (404). A disassociation stops the stored association rather than dropping it, so the
 //! same read then answers `STOPPED`, still names its destination, and carries a
 //! `DisassociatedAt` no earlier than its `AssociatedAt`; a repeated one answers the same.
-//! A further association replaces the record. Reading changes nothing, and a domain that is
-//! not stored is 404 for every one of the three.
+//! "A domain can have only one associated stream at a time", so a second association while
+//! the stored one is still publishing is refused with `BadRequestException` (400) and the
+//! record is left as it was, while an association made once the stream is stopped replaces
+//! it. Reading changes nothing, and a domain that is not stored is 404 for every one of the
+//! three.
 //!
 //! Every case goes through the real router, so what is asserted is the wire behaviour a
 //! client sees. The HTTP plumbing and the create helpers are this crate's one test
@@ -304,6 +307,95 @@ async fn an_associated_segment_stream_reads_back_and_a_disassociation_stops_it()
              than the previous one {associated_at:?}"
         );
     }
+}
+
+/// RULE: "a domain can have only one associated stream at a time", so an association asked
+/// of a domain whose stream is still publishing is refused and the record is left exactly as
+/// it was; once the stream has been stopped the same association is taken.
+///
+/// The rows differ along what the second association carries: another destination and role,
+/// the very ones the live association holds, and one of them changed.
+#[tokio::test]
+async fn a_second_association_is_refused_while_the_stream_is_publishing() {
+    let emulator = Emulator::new();
+    let domain = "onestreamdom";
+    emulator.create_domain(domain, 90).await;
+
+    let destination = "arn:aws:kinesis:us-east-1:000000000000:stream/live";
+    let role = "arn:aws:iam::000000000000:role/live";
+    let (status, body) = associate(&emulator, domain, association(destination, role)).await;
+    assert_eq!(
+        status, 200,
+        "expected the first association to answer 200, got {status} {body:?}"
+    );
+    let (_, live) = get(&emulator, domain).await;
+
+    // (case, the destination and role the second association carries)
+    let rows: Vec<(&str, &str, &str)> = vec![
+        (
+            "another destination and role",
+            "arn:aws:kinesis:us-east-1:000000000000:stream/other",
+            "arn:aws:iam::000000000000:role/other",
+        ),
+        ("the very destination and role already live", destination, role),
+        (
+            "the live destination under another role",
+            destination,
+            "arn:aws:iam::000000000000:role/another",
+        ),
+    ];
+
+    for (case, other_destination, other_role) in rows {
+        let (status, body) =
+            associate(&emulator, domain, association(other_destination, other_role)).await;
+        assert_eq!(
+            (status, error_code(&body), error_message(&body)),
+            (
+                400,
+                "BadRequestException",
+                "Domain already has an active stream association"
+            ),
+            "case {case:?}: expected 400 BadRequestException naming the active association, \
+             got {status} {body:?}"
+        );
+        let (status, after) = get(&emulator, domain).await;
+        assert_eq!(
+            (status, &after),
+            (200, &live),
+            "case {case:?}: a refused association leaves the live one untouched"
+        );
+    }
+
+    // A stopped stream is publishing nothing, so the domain takes a new association. The
+    // disassociation confirms itself in the service's own fixed sentence.
+    let (status, body) = disassociate(&emulator, domain).await;
+    assert_eq!(
+        (status, body.get("Message").and_then(Value::as_str)),
+        (200, Some("Stream disassociated successfully")),
+        "expected the disassociation to confirm itself, got {status} {body:?}"
+    );
+    let replacement = "arn:aws:kinesis:us-east-1:000000000000:stream/after-stop";
+    let replacement_role = "arn:aws:iam::000000000000:role/after-stop";
+    let (status, body) = associate(
+        &emulator,
+        domain,
+        association(replacement, replacement_role),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected an association after the stop to answer 200, got {status} {body:?}"
+    );
+    let (status, replaced) = get(&emulator, domain).await;
+    assert_eq!(
+        (
+            status,
+            replaced.get("DestinationArn").and_then(Value::as_str),
+            replaced.get("State").and_then(Value::as_str)
+        ),
+        (200, Some(replacement), Some(SEGMENT_STREAM_STATE_RUNNING)),
+        "expected the stopped record replaced by the new association, got {replaced:?}"
+    );
 }
 
 /// RULE: the association belongs to the domain it was made under, so one domain's stream is

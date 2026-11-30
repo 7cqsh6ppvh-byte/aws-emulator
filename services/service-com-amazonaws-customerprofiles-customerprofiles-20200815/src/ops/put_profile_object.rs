@@ -175,7 +175,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&input.object_type_name)
             .cloned()
             .ok_or_else(|| {
-                not_found(crate::state::object_type_not_found(&input.object_type_name))
+                not_found(crate::state::ingested_object_type_not_found(
+                    &input.object_type_name,
+                ))
             })?;
 
         // One object per request, through the one ingest path every operation that takes
