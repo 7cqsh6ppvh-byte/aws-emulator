@@ -12,9 +12,10 @@
 //! Deleting an address no rule subscribes to is a success that deletes nothing (this
 //! operation models no not-found error), which makes the delete idempotent.
 //!
-//! Like every other operation of this service, it is served by a regional endpoint: the
-//! rules it unsubscribes are those of the region the request was signed for, so a rule of
-//! another region keeps its own subscription — and with it the registry entry.
+//! A target is an ACCOUNT-wide resource, not a regional one: the associations this call
+//! resolves — both the ones that refuse it and the ones `ForceUnsubscribeAll` drops — are
+//! those of every notification rule in the account, whichever region each rule lives in,
+//! so the registry entry leaves with the last of them.
 //!
 //! ---
 //!
@@ -143,11 +144,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state as st;
-
-        let region = st::request_region(ctx.parts());
 
         let Some(state) = st::service_state(&*self.engine) else {
             // This service's store is the shared `InMemoryEngine`. Mounted on any other
@@ -159,9 +158,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
-        // Every rule of THIS region subscribing to the address, resolved once. The
-        // region scoping lives in `state.rs`, beside the registry it indexes.
-        let subscribed = store.rules_subscribed_to(&region, &input.target_address);
+        // Every rule of the ACCOUNT subscribing to the address, resolved once. The
+        // registry that answers it is keyed by address alone, and it lives in `state.rs`.
+        let subscribed = store.rules_subscribed_to(&input.target_address);
 
         if !subscribed.is_empty() && !input.force_unsubscribe_all {
             return Err(invalid(target_still_in_use(subscribed.len())));
@@ -171,7 +170,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // target at the same moment.
         let modified_at = st::now_timestamp();
         for arn in &subscribed {
-            if let Some(rule) = store.rule_in_region_mut(&region, arn) {
+            if let Some(rule) = store.rule_mut(arn) {
                 rule.targets
                     .retain(|target| target.target_address != input.target_address);
                 rule.last_modified_timestamp = modified_at;

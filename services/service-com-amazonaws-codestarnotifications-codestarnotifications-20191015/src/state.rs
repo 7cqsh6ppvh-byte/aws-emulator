@@ -259,21 +259,27 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
         self.forget_idempotent_subscriptions(rule_arn, address);
     }
 
-    /// The ARNs of the rules of THIS REGION that subscribe to `address`.
+    /// The ARNs of the rules of the ACCOUNT that subscribe to `address`, in a stable
+    /// order, whatever region each of them lives in.
     ///
-    /// The registry entry itself is account-wide, so it cannot answer this: a target of
-    /// one region is addressed through that region's endpoint only, like every rule.
-    pub fn rules_subscribed_to(&self, region: &str, address: &str) -> Vec<String> {
-        self.rules
+    /// A target is an account-wide resource — the registry is keyed by address alone, and
+    /// an address's associations are held "with every notification rule in your Amazon Web
+    /// Services account" — so the subscribers of one address are exactly the rules the
+    /// registry entry names, with no region among them to narrow by.
+    pub fn rules_subscribed_to(&self, address: &str) -> Vec<String> {
+        let Some(entry) = self.targets.get(address) else {
+            return Vec::new();
+        };
+        let mut arns: Vec<String> = entry
+            .subscriptions
             .values()
-            .filter(|rule| rule.region == region)
-            .filter(|rule| {
-                rule.targets
-                    .iter()
-                    .any(|target| target.target_address == address)
-            })
-            .map(|rule| rule.arn.clone())
-            .collect()
+            .flat_map(|subscription| subscription.rules.iter())
+            .filter(|arn| self.rules.contains_key(arn.as_str()))
+            .cloned()
+            .collect();
+        arns.sort();
+        arns.dedup();
+        arns
     }
 
     /// The rule `arn` names, if this REGION holds it. A rule is addressed through a
@@ -290,6 +296,13 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
         arn: &str,
     ) -> Option<&mut NotificationRule> {
         self.rules.get_mut(arn).filter(|rule| rule.region == region)
+    }
+
+    /// The rule `arn` names wherever the account holds it, for the one write that is NOT
+    /// scoped to a region: dropping an address's associations with every notification rule
+    /// of the account (`DeleteTarget`'s `ForceUnsubscribeAll`).
+    pub fn rule_mut(&mut self, arn: &str) -> Option<&mut NotificationRule> {
+        self.rules.get_mut(arn)
     }
 
     /// How many rules this region already holds, for [`MAX_RULES_PER_REGION`].

@@ -6,14 +6,14 @@
 //! Each suite asserts a RULE over a TABLE of inputs rather than one recorded request:
 //!
 //! * `ForceUnsubscribeAll` authorises dropping the associations, so a forced delete
-//!   removes the address from EVERY rule of the region that carries it, leaves every
+//!   removes the address from EVERY rule of the ACCOUNT that carries it, leaves every
 //!   other address of those rules standing, and drops the target from `ListTargets`;
 //! * without that authorisation an address a rule still subscribes to is not deleted:
 //!   the call is refused with the modelled `ValidationException` and nothing changes;
 //! * an address no rule subscribes to is a success that deletes nothing, whatever
 //!   `ForceUnsubscribeAll` says, so the delete is idempotent;
-//! * a delete is served by a regional endpoint, so it touches only the rules of its own
-//!   region.
+//! * a target is an account-wide resource, so the rules a delete resolves are those of
+//!   the whole account, however many regions hold them.
 //!
 //! The harness (`Emulator`, `error_code`, `string`, …) is the one
 //! `notification_rule_lifecycle` already builds: one shared engine behind the same
@@ -102,8 +102,8 @@ async fn listed_addresses(emulator: &Emulator, case: &str, region: &str) -> Vec<
 }
 
 /// RULE: a delete that carries the authorisation to drop the associations removes the
-/// address from every rule of the region that subscribes to it, leaves every other
-/// address those rules carry standing, and drops the target from the region's registry.
+/// address from every rule of the account that subscribes to it, leaves every other
+/// address those rules carry standing, and drops the target from the registry.
 ///
 /// The rows differ in how many rules share the address and in the type it was subscribed
 /// with — the dimensions the rule generalises over.
@@ -266,11 +266,11 @@ async fn an_address_in_use_is_not_deleted_without_the_force_member() {
     }
 }
 
-/// RULE: an address no rule of the region subscribes to is a success that deletes
+/// RULE: an address no rule of the account subscribes to is a success that deletes
 /// nothing, whatever `ForceUnsubscribeAll` says.
 ///
 /// The rows differ in why the address is unsubscribed (never seen, released by an
-/// `Unsubscribe`, held only by another region) and in the value of the force member.
+/// `Unsubscribe`) and in the value of the force member.
 #[tokio::test]
 async fn deleting_an_unsubscribed_address_succeeds_and_deletes_nothing() {
     for force in [None, Some(false), Some(true)] {
@@ -278,7 +278,6 @@ async fn deleting_an_unsubscribed_address_succeeds_and_deletes_nothing() {
         let region = "us-east-1";
         let kept = address_for(region, "kept", TARGET_TYPES[0]);
         let released = address_for(region, "released", TARGET_TYPES[1]);
-        let elsewhere = address_for("eu-west-1", "other-region", TARGET_TYPES[0]);
 
         let case = format!("ForceUnsubscribeAll={force:?}");
         let arn = create_rule(
@@ -290,14 +289,6 @@ async fn deleting_an_unsubscribed_address_succeeds_and_deletes_nothing() {
                 (TARGET_TYPES[0], kept.clone()),
                 (TARGET_TYPES[1], released.clone()),
             ],
-        )
-        .await;
-        create_rule(
-            &emulator,
-            &case,
-            "eu-west-1",
-            "elsewhere",
-            &[(TARGET_TYPES[0], elsewhere.clone())],
         )
         .await;
         let (status, unsubscribed) = emulator
@@ -313,7 +304,7 @@ async fn deleting_an_unsubscribed_address_succeeds_and_deletes_nothing() {
         );
 
         let never_seen = address_for(region, "never-subscribed", TARGET_TYPES[2]);
-        for address in [&never_seen, &released, &elsewhere] {
+        for address in [&never_seen, &released] {
             let mut request = json!({ "TargetAddress": address });
             if let Some(value) = force {
                 request["ForceUnsubscribeAll"] = json!(value);
@@ -338,44 +329,55 @@ async fn deleting_an_unsubscribed_address_succeeds_and_deletes_nothing() {
             vec![kept.clone()],
             "case {case:?}: the registry must keep that target, got {listed:?}"
         );
-        let elsewhere_listed = listed_addresses(&emulator, &case, "eu-west-1").await;
-        assert_eq!(
-            elsewhere_listed,
-            vec![elsewhere.clone()],
-            "case {case:?}: another region's target must be untouched, got {elsewhere_listed:?}"
-        );
     }
 }
 
-/// RULE: a delete is served by a regional endpoint, so it drops only the subscriptions of
-/// its own region's rules — a rule of another region subscribed to the SAME address keeps
-/// its target, and so does that region's registry.
-#[tokio::test]
-async fn a_delete_touches_only_the_rules_of_its_own_region() {
-    let emulator = Emulator::new();
-    // One address subscribed in three regions, so the rows differ in which region the
-    // delete is signed for and which ones must be left alone.
-    let shared = "arn:aws:sns:us-east-1:123456789012:cross-region-topic".to_string();
-    let regions = ["us-east-1", "eu-west-1", "ap-south-1"];
-    let mut rules: Vec<(&str, String)> = Vec::new();
-    for region in regions {
+/// The regions these cross-region suites subscribe one address in. Any region is a valid
+/// credential scope for this service, so the set is arbitrary; what matters is that the
+/// delete is signed for one of them while rules of the others hold the same address.
+const REGIONS: [&str; 3] = ["us-east-1", "eu-west-1", "ap-south-1"];
+
+/// Subscribe `shared` to one rule per region of `REGIONS` and return `(region, ARN)` for
+/// each, so a suite can assert what every region reports after one delete.
+async fn seed_one_rule_per_region(
+    emulator: &Emulator,
+    case: &str,
+    shared: &str,
+) -> Vec<(&'static str, String)> {
+    let mut rules: Vec<(&'static str, String)> = Vec::new();
+    for region in REGIONS {
         let arn = create_rule(
-            &emulator,
-            "cross region",
+            emulator,
+            case,
             region,
             "cross-region-holder",
-            &[(TARGET_TYPES[0], shared.clone())],
+            &[(TARGET_TYPES[0], shared.to_string())],
         )
         .await;
         rules.push((region, arn));
     }
+    rules
+}
 
-    let mut deleted_in: Vec<&str> = Vec::new();
-    for (region, _) in rules.clone() {
-        let case = format!("delete in {region}");
+/// RULE: a target is an account-wide resource, so a forced delete drops the address's
+/// associations with every notification rule of the ACCOUNT — a rule of another region
+/// subscribed to the SAME address loses it too, and the registry entry leaves with the
+/// last subscription, so no region's `ListTargets` reports it any more.
+///
+/// The rows differ in the region the delete is signed for — including one that holds a
+/// subscribing rule and, as the last row, one that holds no rule at all — the dimension
+/// the account-wide scope generalises over.
+#[tokio::test]
+async fn a_forced_delete_drops_the_associations_of_every_region_of_the_account() {
+    for signing_region in [REGIONS[0], REGIONS[1], REGIONS[2], "ca-central-1"] {
+        let case = format!("delete signed for {signing_region}");
+        let emulator = Emulator::new();
+        let shared = "arn:aws:sns:us-east-1:123456789012:cross-region-topic".to_string();
+        let rules = seed_one_rule_per_region(&emulator, &case, &shared).await;
+
         let (status, deleted) = emulator
             .post_in(
-                region,
+                signing_region,
                 "/deleteTarget",
                 &json!({ "TargetAddress": shared, "ForceUnsubscribeAll": true }),
             )
@@ -384,24 +386,77 @@ async fn a_delete_touches_only_the_rules_of_its_own_region() {
             status, 200,
             "case {case:?}: a forced delete must succeed, got {status} with {deleted}"
         );
-        deleted_in.push(region);
 
-        for (other, arn) in &rules {
-            let expected: Vec<String> = if deleted_in.contains(other) {
-                Vec::new()
-            } else {
-                vec![shared.clone()]
-            };
-            let remaining = rule_addresses(&emulator, &case, other, arn).await;
+        for (region, arn) in &rules {
+            let remaining = rule_addresses(&emulator, &case, region, arn).await;
             assert_eq!(
-                remaining, expected,
-                "case {case:?}: region {other} must report {expected:?}, got {remaining:?}"
+                remaining,
+                Vec::<String>::new(),
+                "case {case:?}: rule {arn} of {region} must have lost the address, got \
+                 {remaining:?}"
             );
-            let listed = listed_addresses(&emulator, &case, other).await;
+            let listed = listed_addresses(&emulator, &case, region).await;
             assert_eq!(
-                listed, expected,
-                "case {case:?}: region {other}'s registry must report {expected:?}, got {listed:?}"
+                listed,
+                Vec::<String>::new(),
+                "case {case:?}: {region}'s registry must no longer report the target, got \
+                 {listed:?}"
             );
+        }
+    }
+}
+
+/// RULE: the associations that refuse an unauthorised delete are the account's too, so an
+/// address only rules of OTHER regions subscribe to is refused rather than answered with a
+/// success that deletes nothing, and the refusal counts every subscribing rule of the
+/// account.
+///
+/// The rows differ in the region the delete is signed for (one holding a subscriber, one
+/// holding none) and in whether the request omits `ForceUnsubscribeAll` or states its
+/// documented default.
+#[tokio::test]
+async fn an_address_in_use_in_another_region_is_refused_without_the_force_member() {
+    for signing_region in [REGIONS[0], "ca-central-1"] {
+        for force_member in [None, Some(false)] {
+            let case = format!("delete signed for {signing_region}, force {force_member:?}");
+            let emulator = Emulator::new();
+            let shared = "arn:aws:sns:us-east-1:123456789012:cross-region-topic".to_string();
+            let rules = seed_one_rule_per_region(&emulator, &case, &shared).await;
+
+            let mut request = json!({ "TargetAddress": shared });
+            if let Some(force) = force_member {
+                request["ForceUnsubscribeAll"] = json!(force);
+            }
+            let (status, refused) = emulator
+                .post_in(signing_region, "/deleteTarget", &request)
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: an address the account still uses must be refused, got \
+                 {status} with {refused}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "ValidationException",
+                "case {case:?}: got {refused}"
+            );
+            let message = message(&refused);
+            assert!(
+                message.contains(&format!("{} notification rules", rules.len())),
+                "case {case:?}: the refusal must count every subscribing rule of the \
+                 account, got {refused}"
+            );
+
+            // Nothing moved: every region's rule still carries the address.
+            for (region, arn) in &rules {
+                let remaining = rule_addresses(&emulator, &case, region, arn).await;
+                assert_eq!(
+                    remaining,
+                    vec![shared.clone()],
+                    "case {case:?}: a refused delete must leave rule {arn} of {region} \
+                     untouched, got {remaining:?}"
+                );
+            }
         }
     }
 }
