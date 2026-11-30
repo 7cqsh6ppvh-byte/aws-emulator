@@ -2,10 +2,10 @@
 
 //! @op ListWebFunctions
 //!
-//! One page of the stored web functions, in `functionName` order, optionally
-//! narrowed by the documented `state` filter. A read: the only write it makes is
-//! materialising the `Pending -> Active` transitions the clock had already made
-//! due.
+//! One page of the account's web functions IN THE REGION the call was signed for,
+//! in `functionName` order, optionally narrowed by the documented `state` filter.
+//! A read: the only write it makes is materialising the `Pending -> Active`
+//! transitions the clock had already made due.
 //!
 //! ## Shape of an operation
 //!
@@ -154,7 +154,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // A web function is a REGIONAL resource — it belongs to the Region its own
+        // stored ARN names — so this listing reports the account's functions in the
+        // Region the call was signed for, over the same Region view of the store the
+        // account-settings count is taken over
+        // (`crate::state::ComAmazonawsLambdawebLambdawebState::functions_in_region`).
+        let region = crate::state::request_region(ctx.parts());
+
         // The only filter name the service supports is `state`, and each of its values
         // must name a `FunctionState`; a function matches when its state is among the
         // values of every filter supplied.
@@ -179,12 +185,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which were due whether or not anybody listed.
         state.materialise_due_transitions(::std::time::SystemTime::now());
 
-        // `functions` is a `BTreeMap` keyed by `functionName`, so `values()` walks
-        // the stored functions in name order — one stable order for the page and for
-        // the cursor minted from it.
+        // `functions` is a `BTreeMap` keyed by `functionName`, so the Region's view
+        // of it walks that Region's functions in name order — one stable order for
+        // the page and for the cursor minted from it.
         let matching: Vec<&crate::state::WebFunction> = state
-            .functions
-            .values()
+            .functions_in_region(&region)
             .filter(|function| {
                 wanted_states
                     .iter()
