@@ -361,17 +361,25 @@ async fn an_ambiguous_word_is_reported_with_a_lower_confidence_than_an_unambiguo
          position settles, to be reported below full confidence, got {ambiguous}"
     );
 
-    // Two words nothing contests the reading of: "the" is a determiner and nothing
-    // else, and "that" is also a pronoun and a subordinating conjunction but stands
-    // for the noun its clause modifies, which settles it. Neither leaves a competing
-    // reading of its own token open, so both are reported at full confidence.
-    for word in ["The", "that"] {
-        let settled = score_of(word);
-        assert_eq!(
-            settled, 1.0,
-            "case \"ambiguity\": expected {word:?}, whose reading nothing leaves open, \
-             to be reported at full confidence, got {settled}"
-        );
+    // Two words whose class is settled: "the" is a determiner and nothing else, so no
+    // second reading of it takes a share of the confidence and it is reported at full
+    // confidence; "that" is also a pronoun and a subordinating conjunction but stands
+    // for the noun its clause modifies, which settles it against readings the word
+    // really carries, so it is reported a hair below 1 and far above the word no
+    // position settles.
+    let determiner = score_of("The");
+    assert_eq!(
+        determiner, 1.0,
+        "case \"ambiguity\": expected \"The\", which one word class claims and nothing \
+         competes for, to be reported at full confidence, got {determiner}"
+    );
+    let relativizer = score_of("that");
+    assert!(
+        relativizer < 1.0 && relativizer > 0.999,
+        "case \"ambiguity\": expected \"that\", whose other readings the position rules \
+         out, to be reported inside (0.999, 1), got {relativizer}"
+    );
+    for (word, settled) in [("The", determiner), ("that", relativizer)] {
         assert!(
             ambiguous < settled,
             "case \"ambiguity\": expected \"after\" to score below {word:?}, got \

@@ -109,12 +109,15 @@ pub(crate) const TAGGABLE_LANGUAGES: &[&str] = &["en"];
 // word for, an inflection, a derivational suffix, a syntactic context — weighs each
 // by the cue that speaks for it, and reports the DISTRIBUTION that induces. The tag
 // is the reading holding the most weight and `PartOfSpeech.Score` is that reading's
-// share of the whole, so the confidence follows the token's own evidence: a token
-// whose evidence leaves ONE reading is reported at full confidence, as is one whose
-// class the position it stands in settles, since neither leaves a competing reading of
-// that token open; two word classes claiming one word leave the most frequent reading
-// holding only its share, and a position that merely PREFERS one of two readings the
-// word genuinely keeps leaves the other the share it allows it.
+// share of the whole, so the confidence follows the token's own evidence: a token whose
+// evidence leaves ONE reading has nothing to take a share of its confidence and is
+// reported at full confidence; a token whose class the position it stands in settles
+// keeps the hair of confidence the reading that position displaced still holds, since
+// the word carries that reading wherever else it stands; two word classes claiming one
+// word leave the most frequent reading holding only its share, and a position that
+// merely PREFERS one of two readings the word genuinely keeps leaves the other the
+// share it allows it. So no two tokens whose evidence differs are reported alike, and
+// the confidence says which identifications rest on the position the token stands in.
 //
 // The weights below are the model's parameters: one per KIND of evidence, applied
 // identically to every token of every document, so no request can select them.
@@ -156,26 +159,33 @@ const CUE_OPEN_CLASS: f64 = 0.2;
 /// overturn one.
 const CUE_CONTEXT: f64 = 1.0;
 
-/// The SHARE a reading keeps of its own weight in a position that RULES IT OUT: none
-/// of it.
+/// The SHARE a reading keeps of its own weight in a position that RULES IT OUT: a
+/// hundred-thousandth of it.
 ///
 /// The word still carries the reading — that is what the lexicon says and what another
 /// position gives it back — but this position does not leave it open: the word after a
 /// determiner is the noun that phrase is headed by, the form of `be` in front of a
 /// participle accompanies it, a word inside a name is part of the name. A reading the
-/// position excludes is therefore not a competing reading of THIS token, and takes no
-/// share of the confidence reported for it.
+/// position excludes is therefore next to no competitor for THIS token; it is not none
+/// at all, because the word does carry it and what rules it out is a rule this tagger
+/// reads the position by rather than a property of the word.
 ///
 /// It is what calibrates a resolved token's reported confidence, and it is what
 /// `PartOfSpeech.Score` — "the confidence that Amazon Comprehend has that the part of
 /// speech was correctly identified" — describes: a token whose class its own evidence
-/// and its position settle between them is an identification nothing contests, so it is
-/// reported at FULL confidence rather than a hair below one, which is how a settled
-/// token is reported. A share left to an excluded reading instead reports every settled
-/// token a few hundred-thousandths short of 1 — a value that says the analysis was in
-/// doubt where it was not, and that recurs across unrelated tokens whose evidence
-/// happened to be shaped alike, so a caller filtering on confidence can tell nothing
-/// from it.
+/// and its position settle between them is reported a hair below 1, by the share the
+/// reading that position displaced keeps, while a token whose own evidence left ONE
+/// reading — no second word class claims the word, so no position has anything to
+/// overturn — is reported AT 1, there being no other reading of it to hold a share.
+/// Leaving an excluded reading nothing instead collapses both onto the single literal
+/// 1: every settled token of every document comes back identical, the confidence stops
+/// following the token's own evidence, and a caller filtering on it can no longer tell
+/// an identification its position decided from one nothing could contest.
+///
+/// The size is what keeps the three apart on the scale a confidence is read on: a
+/// displaced reading of this weight leaves a settled token orders of magnitude above
+/// any threshold a caller gates a decision on, and orders of magnitude closer to 1
+/// than a token whose second reading the position only prefers against.
 ///
 /// A position that only PREFERS one of two readings the word genuinely keeps — a gerund
 /// read as part of the nominal compound it stands in, which is still a verb form —
@@ -183,13 +193,13 @@ const CUE_CONTEXT: f64 = 1.0;
 /// [`CONTEXT_OUTWEIGHED`] leaves it, so such a token is reported with a visibly lower
 /// confidence than one whose class is settled, which is the difference a caller
 /// filtering on confidence reads.
-const CONTEXT_CONTRADICTED: f64 = 0.0;
+const CONTEXT_CONTRADICTED: f64 = 1e-5;
 
 /// The SHARE a reading keeps of its own weight when the position PREFERS another one
 /// without excluding it.
 ///
-/// Between nothing at all ([`CONTEXT_CONTRADICTED`]) and the whole weight, and that is
-/// the point: the word really can be read the other way here — a gerund heading a
+/// Between the hair a position's excluded reading keeps ([`CONTEXT_CONTRADICTED`]) and
+/// the whole weight, and that is the point: the word really can be read the other way here — a gerund heading a
 /// nominal compound is
 /// a verbal noun, a participle describing the noun behind it is a verb form — so the
 /// displaced reading keeps far more than one a position rules out, and the token is
@@ -605,8 +615,8 @@ impl Readings {
     /// For a position that admits one reading and excludes the rest: a word inside a
     /// name, a relativizer standing for the noun its clause modifies. Every reading the
     /// position speaks against is contradicted at once, so the token comes back with the
-    /// confidence a settled analysis has rather than with the share its displaced
-    /// readings leave it.
+    /// confidence a settled analysis has — a hair below 1 — rather than with the share
+    /// its displaced readings would hold had the position left them open.
     fn settle(&mut self, tag: &'static str, weight: f64) {
         self.outweigh(tag, weight, CONTEXT_CONTRADICTED);
     }
@@ -633,11 +643,12 @@ impl Readings {
 
     /// The reading holding the most weight, and its share of the whole.
     ///
-    /// The share is strictly positive, and it is 1 exactly when no competing reading of
-    /// the token is left open — a word a single word class claims, or one whose class
-    /// its position settles, which is the analysis no other reading takes a share of.
-    /// A token two readings the evidence leaves open is reported below it, by the share
-    /// the one not reported holds.
+    /// The share is strictly positive, and it is 1 exactly when the token carries ONE
+    /// reading and nothing competes for it — a word a single word class claims, a token
+    /// its Unicode categories decide — which is the analysis no other reading takes a
+    /// share of. Every token that carries a second reading is reported below 1, by the
+    /// share that reading holds: the hair [`CONTEXT_CONTRADICTED`] leaves one the
+    /// position rules out, and visibly more where both readings stay open.
     fn reported(&self) -> (&'static str, f32) {
         let mut best: Option<(&'static str, f64)> = None;
         let mut total = 0.0;

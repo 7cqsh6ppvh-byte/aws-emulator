@@ -690,26 +690,42 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
          got {auxiliary_tag:?} both times"
     );
 
-    // Full confidence exactly where nothing contests the reading. A token whose class
-    // its own evidence and the position it stands in settle between them leaves no
-    // competing reading of that token open — whether the class comes from its evidence
-    // alone (a determiner one word class claims) or from the position (a form of `be`
-    // read as its clause's main verb, and the same form read as the auxiliary of a
-    // passive) — so it is reported at the certainty the recorded responses report such
-    // a token with, rather than a hair below it at a value that recurs across
-    // unrelated tokens.
+    // Full confidence exactly where the token's own evidence left ONE reading: a
+    // determiner one word class claims has no second reading for a position to
+    // overturn, so nothing takes a share of the confidence reported for it.
     let (_, determiner) = reading(COPULA_CASE, "The");
-    for (case, word, score) in [
-        (COPULA_CASE, "The", determiner),
-        (COPULA_CASE, "was", main_verb_score),
-        (PASSIVE_CASE, "was", auxiliary_score),
-    ] {
-        assert_eq!(
-            score, 1.0,
-            "case {case:?}: expected {word:?}, whose reading nothing leaves open, to be \
-             reported at full confidence, got {score}"
-        );
-    }
+    assert_eq!(
+        determiner, 1.0,
+        "case {COPULA_CASE:?}: expected \"The\", which one word class claims and \
+         nothing competes for, to be reported at full confidence, got {determiner}"
+    );
+
+    // A HAIR below it where the position decided the class AGAINST a reading the word
+    // really carries: a form of `be` standing in front of a predicate that carries no
+    // verb of its own is read as its clause's main verb, against the auxiliary reading
+    // the lexicon claims the form for. The word keeps that reading wherever else it
+    // stands — read as the auxiliary of a passive it is the same form with the same
+    // class, which is where the lexicon's reading and the position agree and nothing is
+    // displaced — so the confidence says which of the two the identification rested on,
+    // instead of coming back as the one literal every settled token of every document
+    // would share.
+    assert!(
+        main_verb_score < 1.0 && main_verb_score > CONTESTED_CONFIDENCE_CEILING,
+        "case {COPULA_CASE:?}: expected \"was\", whose auxiliary reading the position \
+         rules out, to be reported inside ({CONTESTED_CONFIDENCE_CEILING}, 1), got \
+         {main_verb_score}"
+    );
+    assert_eq!(
+        auxiliary_score, 1.0,
+        "case {PASSIVE_CASE:?}: expected \"was\", whose own word class is the reading \
+         the position leaves it, to be reported at full confidence, got \
+         {auxiliary_score}"
+    );
+    assert!(
+        main_verb_score < auxiliary_score,
+        "expected the reading a position had to overturn to be reported below the one \
+         it confirms, got {main_verb_score} against {auxiliary_score}"
+    );
 
     // Below it exactly where a reading stays live: the position a gerund heading a
     // nominal compound stands in PREFERS the nominal reading without excluding the
@@ -733,40 +749,49 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
          rather than being reported as a doubtful reading, got {gerund_score}"
     );
 
-    // Over EVERY token of the table, not only the rows named above: a confidence is
-    // either the certainty a token nothing contests carries, or visibly below it. The
-    // band just under 1 is where a share left to a reading the position RULES OUT lands
-    // — a value belonging to the rule table rather than to the token, which is what
-    // recurs across unrelated tokens of unrelated documents — so no token may be
-    // reported in it, and the table must hold tokens of both kinds.
-    let mut settled = 0usize;
+    // Over EVERY token of the table, not only the rows named above: a confidence is the
+    // certainty a token carrying one reading holds, the hair below it a token whose
+    // position displaced a reading of the word keeps, or visibly below both where a
+    // reading of the word stays live. The table must hold tokens of the first and the
+    // last kind, so the three bands cannot collapse onto one — and the settled tokens
+    // must not collapse onto one literal either, which is what a confidence read off
+    // the rule that settled them rather than off the token's own evidence does.
+    let mut settled: Vec<f64> = Vec::new();
     let mut contested = 0usize;
     for (case, text, _, score) in tagged
         .iter()
         .filter(|(_, text, _, _)| text.chars().any(char::is_alphabetic))
     {
         assert!(
-            *score == 1.0 || *score < CONTESTED_CONFIDENCE_CEILING,
-            "case {case:?}: expected {text:?} to be reported at full confidence or \
-             visibly below it, got {score}"
+            *score > 0.0 && *score <= 1.0,
+            "case {case:?}: expected {text:?} to be reported inside (0, 1], got {score}"
         );
-        if *score == 1.0 {
-            settled += 1;
+        if *score > CONTESTED_CONFIDENCE_CEILING {
+            settled.push(*score);
         } else {
             contested += 1;
         }
     }
     assert!(
-        settled > 0 && contested > 0,
-        "expected the table to hold both tokens nothing contests and tokens a reading \
-         stays live on, got {settled} at full confidence and {contested} below it"
+        !settled.is_empty() && contested > 0,
+        "expected the table to hold both tokens whose class is settled and tokens a \
+         reading stays live on, got {} settled and {contested} below \
+         {CONTESTED_CONFIDENCE_CEILING}",
+        settled.len()
+    );
+    let spread = distinct(settled.iter().copied());
+    assert!(
+        spread > 1,
+        "expected the settled tokens to be reported from their own evidence — at 1 \
+         where the word carries one reading and below it where the position displaced \
+         one — got {spread} distinct value(s) across {settled:?}"
     );
 }
 
 /// The confidence a token one of whose readings stays LIVE is reported below.
 ///
 /// Not a rounding below 1: the share a live reading holds is a share of the question,
-/// so it shows in the third decimal place at the latest. A token reported between this
-/// and 1 would be one whose analysis is settled but whose confidence says otherwise,
-/// which is what a residual left to an excluded reading produces.
+/// so it shows in the third decimal place at the latest. A token whose class its
+/// position settled is reported ABOVE this and below 1 — the reading that position
+/// displaced keeps only a hair of the confidence — which is what tells the two apart.
 const CONTESTED_CONFIDENCE_CEILING: f64 = 0.999;

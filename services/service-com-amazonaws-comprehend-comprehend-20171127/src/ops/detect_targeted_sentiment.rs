@@ -34,8 +34,11 @@
 //! What is GROUPED rather than placed: a document mentions one entity in more than one
 //! way, and every such mention belongs to that entity's group instead of opening a
 //! group of its own — the same surface form again, and a pronoun referring back to it.
-//! See [`group_mentions`]; a group's `GroupScore` is the confidence of the link that
-//! placed each mention in it.
+//! See [`group_mentions`]; a mention's `GroupScore` is the confidence of the link that
+//! placed it in its group, and the mention that OPENED a group others joined — the one
+//! no link placed — carries the confidence of the group's own claim, which is the
+//! weakest of those links. A group of one claims nothing and is reported as a
+//! certainty.
 //!
 //! What is not placed at all: a noun phrase that REFERS to nothing. The predicate a
 //! copula states of its subject ascribes a category to it rather than naming a further
@@ -244,14 +247,19 @@ const ANTECEDENT_DISTANCE_DECAY: f64 = 0.5;
 /// grouping of two mentions is reported as certain.
 const READING_DIFFERENT_ENTITIES: f64 = 0.04;
 
-/// The `GroupScore` of a mention that opened its own group.
+/// The `GroupScore` of a mention whose group claims NOTHING.
 ///
 /// `GroupScore` is "the confidence that all the entities mentioned in the group relate
-/// to the same entity". A group of one relates its mention to nothing else, so there
-/// is no grouping claim that could be wrong: the confidence is a certainty, and it
-/// stays one for every further mention whose surface form the group already holds only
-/// because that agreement is itself tallied ([`EVIDENCE_PER_SHARED_FORM_CHAR`]).
-const GROUP_OF_ONE: f32 = 1.0;
+/// to the same entity". A group of one relates its mention to nothing else, so no
+/// grouping claim is made that could be wrong and the confidence is a certainty.
+///
+/// A mention that opened a group others JOINED is not that case: the group then does
+/// claim that several mentions name one entity, and the mention that opened it is
+/// reported with the confidence of that claim rather than with this certainty — see
+/// [`group_mentions`], which is where the claim is weighed. So a reported `GroupScore`
+/// of 1 says there is no coreference link behind the mention, and every mention of a
+/// group that rests on one is reported with what that link's own evidence leaves.
+const GROUP_CLAIMS_NOTHING: f32 = 1.0;
 
 // The confidences below are tallied with the service's ONE reading tally
 // (`crate::ops::detect_entities::Reading`): a confidence is the supported reading's
@@ -1314,11 +1322,15 @@ fn most_recent(groups: &[Group], accept: impl Fn(&Group) -> bool) -> Option<usiz
 /// Group the mentions that name one entity, and give every mention the `GroupScore`
 /// of the link that placed it: the confidence that link's OWN evidence leaves — the
 /// characters two forms share, the words they differ on, the sentences between a
-/// pronoun and its antecedent — or [`GROUP_OF_ONE`] for a mention that opened its own
-/// group.
+/// pronoun and its antecedent.
+///
+/// A mention that opened a group joined by no other is reported with
+/// [`GROUP_CLAIMS_NOTHING`]; one that opened a group others DID join is reported with
+/// the confidence of the group's own claim, which is the weakest of the links holding
+/// it together (below).
 fn group_mentions(mentions: &[Mention]) -> (Vec<Group>, Vec<f32>) {
     let mut groups: Vec<Group> = Vec::new();
-    let mut group_scores = vec![GROUP_OF_ONE; mentions.len()];
+    let mut group_scores = vec![GROUP_CLAIMS_NOTHING; mentions.len()];
 
     for (order, mention) in mentions.iter().enumerate() {
         let canonical = normalise(&mention.text);
@@ -1368,6 +1380,27 @@ fn group_mentions(mentions: &[Mention]) -> (Vec<Group>, Vec<f32>) {
                 last_order: order,
                 last_sentence: mention.sentence,
             }),
+        }
+    }
+
+    // The mention that OPENED a group others joined is the one mention of it no link
+    // placed, so what it is reported with is the group's own claim: that every mention
+    // in the group names one entity. That claim rests on the links that put the others
+    // there and is only as good as the WEAKEST of them — a group one doubtful link holds
+    // together is a doubtful group — so the opening mention carries that link's
+    // confidence rather than the certainty a group claiming nothing keeps. Every other
+    // mention keeps the confidence of the link that placed IT, which is the claim a
+    // caller reading that mention is being told about.
+    for group in &groups {
+        let Some((opened, joined)) = group.mentions.split_first() else {
+            continue;
+        };
+        if let Some(weakest) = joined
+            .iter()
+            .map(|order| group_scores[*order])
+            .min_by(|left, right| left.total_cmp(right))
+        {
+            group_scores[*opened] = weakest;
         }
     }
 

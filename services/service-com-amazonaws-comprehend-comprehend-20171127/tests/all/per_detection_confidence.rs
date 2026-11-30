@@ -24,9 +24,11 @@
 //!    so the participle one grades in a copula's predicate is that predicate's
 //!    ADJECTIVE and the copula is then the clause's own VERB — while the same
 //!    participle ungraded is the predicate's passive verb and the copula its auxiliary.
-//!    A token whose class its evidence and its position settle between them leaves no
-//!    competing reading open and is reported at full confidence; one whose other
-//!    reading stays live is reported below it.
+//!    A token one word class claims has no second reading to take a share of its
+//!    confidence and is reported at full confidence; one whose class the POSITION it
+//!    stands in settled is reported a hair below, by the share the reading that
+//!    position displaced keeps; and one whose other reading stays live is reported
+//!    visibly below both.
 //!
 //! The rows differ along what the rules generalise over: language, document length and
 //! clarity, phrase length and the construction a phrase stands in, polarity and how
@@ -487,7 +489,7 @@ async fn a_participle_a_degree_adverb_grades_is_the_predicates_adjective() {
     }
 }
 
-/// `(case, document, the tokens whose reading nothing leaves open, the tokens whose
+/// `(case, document, the tokens whose class the analysis settles, the tokens whose
 /// other reading stays live)`.
 type ConfidenceRow = (
     &'static str,
@@ -496,11 +498,21 @@ type ConfidenceRow = (
     &'static [&'static str],
 );
 
+/// How close to 1 a token whose class the analysis SETTLED is reported.
+///
+/// A token one word class claims is reported at 1 exactly — no second reading of it
+/// exists to take a share of the confidence — and one whose class the position it
+/// stands in settled against a reading the word does carry is reported a hair below,
+/// by the share that displaced reading keeps. Both are settled, and both land above
+/// this; a token whose second reading stays live lands visibly below it.
+const SETTLED_FLOOR: f64 = 0.999;
+
 const CONFIDENCE_DOCUMENTS: &[ConfidenceRow] = &[
     (
         // Every word of it is claimed by one class, or stands where its position
-        // settles which class it is: the whole document is reported at full
-        // confidence, as the recorded responses report such a document.
+        // settles which class it is: the whole document is reported as settled, at 1
+        // where the word's own evidence left one reading and a hair below it where the
+        // position decided between two readings the word carries.
         "a document every word of which the analysis settles",
         "The flight was delayed and the staff were rude.",
         &[
@@ -527,7 +539,7 @@ const CONFIDENCE_DOCUMENTS: &[ConfidenceRow] = &[
 ];
 
 #[tokio::test]
-async fn a_token_nothing_contests_is_reported_at_full_confidence_and_one_contested_below() {
+async fn a_settled_token_is_reported_next_to_full_confidence_and_a_contested_one_below() {
     let comprehend = Comprehend::new();
     let texts: Vec<&str> = CONFIDENCE_DOCUMENTS
         .iter()
@@ -546,34 +558,41 @@ async fn a_token_nothing_contests_is_reported_at_full_confidence_and_one_contest
         };
         for word in *settled {
             let score = score_of(word);
-            assert_eq!(
-                score, 1.0,
-                "case {case:?}: expected {word:?}, whose reading nothing leaves open, \
-                 to be reported at full confidence, got {score} in {tokens:?}"
+            assert!(
+                score > SETTLED_FLOOR && score <= 1.0,
+                "case {case:?}: expected {word:?}, whose class the analysis settles, to \
+                 be reported inside ({SETTLED_FLOOR}, 1], got {score} in {tokens:?}"
             );
         }
         for word in *live {
             let score = score_of(word);
             assert!(
-                score > 0.0 && score < 1.0,
+                score > 0.0 && score < SETTLED_FLOOR,
                 "case {case:?}: expected {word:?}, whose other reading stays live, to \
-                 be reported strictly inside (0, 1), got {score} in {tokens:?}"
+                 be reported visibly below a settled token, i.e. inside (0, \
+                 {SETTLED_FLOOR}), got {score} in {tokens:?}"
             );
         }
         // Over EVERY word of the document rather than the named ones alone: a token the
         // row does not name as contested carries no reading the analysis left open, so
-        // it is reported at full confidence and not a rounding below it.
+        // it is reported as settled rather than as a doubtful reading.
         for (text, _, score) in tokens
             .iter()
             .filter(|(text, _, _)| text.chars().any(char::is_alphabetic))
             .filter(|(text, _, _)| !live.contains(&text.as_str()))
         {
-            assert_eq!(
-                *score, 1.0,
+            assert!(
+                *score > SETTLED_FLOOR && *score <= 1.0,
                 "case {case:?}: expected {text:?}, which the row does not name as \
-                 contested, to be reported at full confidence, got {score} in \
-                 {tokens:?}"
+                 contested, to be reported as settled, got {score} in {tokens:?}"
             );
         }
+        // And a settled token is not reported from a per-rule constant: the document
+        // holds at least one token at 1 — one reading, nothing to take a share of it.
+        assert!(
+            tokens.iter().any(|(_, _, score)| *score == 1.0),
+            "case {case:?}: expected the tokens one word class claims to be reported at \
+             full confidence, got {tokens:?}"
+        );
     }
 }
