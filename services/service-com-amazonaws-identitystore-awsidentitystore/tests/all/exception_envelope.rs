@@ -392,8 +392,9 @@ async fn every_other_error_class_keeps_the_status_its_shape_models() {
          got {status} {code} with {body}"
     );
 
-    // An operation nothing has implemented yet is still the scaffold's 501, not a modelled
-    // client fault: the status of a class is not decided by the operation that answered.
+    // The operation this service last carried a scaffold for is implemented, so no
+    // operation of it answers the scaffold's 501 any more: the statuses this service
+    // renders are the modelled ones above and the not-found class's.
     let (status, code, body) = call(
         &router,
         "DescribeIdentityStore",
@@ -401,10 +402,10 @@ async fn every_other_error_class_keeps_the_status_its_shape_models() {
     )
     .await;
     assert_eq!(
-        (status, code.ends_with("NotImplemented")),
-        (501, true),
-        "expected the scaffold signal to stay 501 NotImplemented, got {status} {code} \
-         with {body}"
+        (status, code.as_str()),
+        (200, ""),
+        "expected an implemented operation to answer its modelled success rather than the \
+         scaffold's 501, got {status} {code} with {body}"
     );
 }
 

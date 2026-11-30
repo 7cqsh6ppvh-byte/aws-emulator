@@ -535,11 +535,26 @@ pub fn release_unique_name(index: &mut HashMap<String, String>, name: &str, hold
     }
 }
 
-/// One identity store: its identity plus the users, groups and memberships it holds.
+/// The network configuration a store is under: a submodule because it is a property of
+/// the identity STORE itself rather than of what the store holds, and because the write
+/// that sets it and the read that reports it name it with two different modelled shapes.
+mod network_configuration;
+pub use network_configuration::*;
+
+/// One identity store: its identity, the configuration it is under, plus the users,
+/// groups and memberships it holds.
 #[derive(Debug, Default)]
 pub struct IdentityStoreData {
     pub identity_store_id: String,
     pub identity_store_arn: String,
+    /// The network configuration this store is under, as `UpdateIdentityStore` set it and
+    /// `DescribeIdentityStore` reports it.
+    ///
+    /// Every identity store IS under one, so this is not optional: a store nothing has
+    /// configured is under the unrestricted default
+    /// ([`NetworkConfigurationRecord::vpce_access_required`]), which is what a read of it
+    /// reports.
+    pub network_configuration: NetworkConfigurationRecord,
     /// Users by `UserId`.
     pub users: HashMap<String, User>,
     /// `UserName` -> `UserId`. Backs `CreateUser`'s uniqueness claim and, in a later
@@ -1304,6 +1319,22 @@ pub fn reserved_identity_name_message() -> String {
 pub fn store_unavailable() -> InternalServerException {
     InternalServerException {
         message: Some("the identity store is unavailable".to_string()),
+        request_id: Some(new_request_id()),
+        ..Default::default()
+    }
+}
+
+/// The modelled `InternalServerException` a write to the identity STORE answers when this
+/// emulator has no room to record one more store ([`MAX_IDENTITY_STORES`]).
+///
+/// An operation that creates a RESOURCE reports that bound through the
+/// `ServiceQuotaExceededException` it models; a write to the store itself models no such
+/// error, and the bound is this emulator's own holding capacity rather than anything the
+/// caller sent, so it is reported as the server-side condition it is — carrying the same
+/// sentence [`quota_exceeded`] states, so which bound was reached is still said in words.
+pub fn store_record_unavailable(quota: ServiceQuotaExceededException) -> InternalServerException {
+    InternalServerException {
+        message: quota.message,
         request_id: Some(new_request_id()),
         ..Default::default()
     }

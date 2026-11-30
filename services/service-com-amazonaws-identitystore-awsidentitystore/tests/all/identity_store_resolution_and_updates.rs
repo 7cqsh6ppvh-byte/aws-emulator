@@ -17,11 +17,16 @@
 //!    of the LAST write, which is the create until something changes the resource;
 //! 4. an update refuses an `AttributePath` the service does not let it change — the
 //!    resource's own identifiers and service-generated values among them — with the
-//!    modelled 400 `ValidationException`, leaving the resource exactly as it was.
+//!    modelled 400 `ValidationException`, leaving the resource exactly as it was;
+//! 5. an identity store is UNDER a network configuration: `UpdateIdentityStore` replaces
+//!    the whole of it with exactly the values the request specifies, clearing the ones it
+//!    omits, and `DescribeIdentityStore` reports what was last set — a store nobody has
+//!    configured being under the unrestricted one.
 //!
 //! Each suite is a TABLE whose rows differ along what its rule generalises over: the
 //! form of the store id and what it addresses, which operation is addressed, which
-//! attribute path is requested and what kind of value it carries.
+//! attribute path is requested and what kind of value it carries, and which network
+//! values a configuration specifies.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -214,8 +219,20 @@ async fn every_well_formed_identity_store_id_is_served_and_only_another_accounts
         // row's name is its case with the spaces hyphenated.
         let slug = case.replace(' ', "-");
         // Every operation that takes an `IdentityStoreId` and is implemented: the three
-        // creates, the two describes, the two updates, the delete and the list.
-        let requests: [(&str, Value); 9] = [
+        // creates, the two describes, the two updates, the delete, the list, and the two
+        // that address the identity STORE itself.
+        let requests: [(&str, Value); 11] = [
+            (
+                "DescribeIdentityStore",
+                json!({ "IdentityStoreId": identity_store_id }),
+            ),
+            (
+                "UpdateIdentityStore",
+                json!({
+                    "IdentityStoreId": identity_store_id,
+                    "NetworkConfiguration": { "VpceAccessRequired": false },
+                }),
+            ),
             (
                 "CreateGroup",
                 json!({ "IdentityStoreId": identity_store_id, "DisplayName": format!("g-{slug}") }),
@@ -303,6 +320,10 @@ async fn every_well_formed_identity_store_id_is_served_and_only_another_accounts
                 // `DeleteGroupMembership` is `@idempotent`: a membership id no store
                 // holds is removed nowhere and answered with the empty success.
                 ("DeleteGroupMembership", _) => &[200],
+                // A read of the identity STORE, and a write to the store itself, are
+                // answered by every store this emulator serves: the store is what they
+                // name, and nothing else of the request has to exist.
+                ("DescribeIdentityStore" | "UpdateIdentityStore", _) => &[200],
                 // The seed store holds the resources the other requests name: the
                 // membership create repeats a pair it already holds (409).
                 ("CreateGroupMembership", Addressed::SeedStore) => &[200, 409],
@@ -1127,4 +1148,378 @@ async fn an_update_honours_the_revision_precondition_and_the_uniqueness_claim() 
         "an unknown user",
     )
     .await;
+}
+
+// ---------------------------------------------------------------------------
+// Rule 5: the network configuration the identity store ITSELF is under.
+// ---------------------------------------------------------------------------
+
+/// The ARN of the store `identity_store_id` names, the one form the modelled
+/// `IdentityStoreArn` pattern admits
+/// (`arn:aws[a-z-]*:identitystore::\d{12}:identitystore/<id>`, from
+/// `smithy_query(query="shape",shape="IdentityStoreArn")`).
+fn store_arn(identity_store_id: &str) -> String {
+    format!(
+        "arn:aws:identitystore::{}:identitystore/{identity_store_id}",
+        account_id()
+    )
+}
+
+/// The longer of the two `vpc-` forms the modelled `VpcArn` pattern admits: `vpc-`
+/// followed by 17 hexadecimal digits (`smithy_query(query="shape",shape="VpcArn")`; the
+/// shorter form is 8).
+const LONG_VPC_ID: &str = "vpc-0123456789abcdef0";
+
+/// The published bounds every network list of a configuration shares: `length 1..50`,
+/// unique items (`smithy_query(query="shape",shape="VpcArnList")` and
+/// `shape="IpCidrList"`).
+const NETWORK_LIST_MIN: usize = 1;
+const NETWORK_LIST_MAX: usize = 50;
+
+/// `count` distinct IPv4 CIDR ranges, for a row that fills a network list to one of its
+/// published bounds.
+fn source_ip_ranges(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|n| format!("10.{}.{}.0/24", n / 256, n % 256))
+        .collect()
+}
+
+/// `DescribeIdentityStore` for the store `identifier` names.
+async fn describe_identity_store(
+    router: &MultiServiceRouter,
+    identifier: &str,
+    case: &str,
+) -> Value {
+    ok(
+        router,
+        "DescribeIdentityStore",
+        json!({ "IdentityStoreId": identifier }),
+        case,
+    )
+    .await
+}
+
+/// `UpdateIdentityStore` putting the store `identifier` names under `configuration`,
+/// asserting it reports the store it configured.
+async fn configure_identity_store(
+    router: &MultiServiceRouter,
+    identifier: &str,
+    configuration: Value,
+    reported_id: &str,
+    case: &str,
+) {
+    let updated = ok(
+        router,
+        "UpdateIdentityStore",
+        json!({ "IdentityStoreId": identifier, "NetworkConfiguration": configuration }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        (
+            string(&updated, "IdentityStoreId", case),
+            string(&updated, "IdentityStoreArn", case),
+        ),
+        (reported_id.to_string(), store_arn(reported_id)),
+        "case {case:?}: expected the update to report the store it configured, got {updated}"
+    );
+}
+
+/// Rule 5: a configuration an update specifies REPLACES the whole of the store's network
+/// configuration, and a describe reports exactly it.
+///
+/// Rows are whole configurations, each applied to the store the row before it configured,
+/// so every row also proves that what the previous one set — and this one leaves out — was
+/// cleared rather than carried over. They differ along whether a VPC endpoint is required,
+/// which of the three lists are present, how many entries each holds and which form an
+/// entry takes: a bare VPC id of either admitted length, a VPC ARN, an IPv4 range, a
+/// single address, an IPv6 range.
+#[tokio::test]
+async fn an_update_replaces_the_whole_network_configuration_and_a_describe_reports_it() {
+    let router = emulator();
+    let rows: [(&str, Value); 9] = [
+        (
+            "only the VPC endpoint requirement",
+            json!({ "VpceAccessRequired": true }),
+        ),
+        (
+            "one VPC, by its bare id",
+            json!({
+                "VpceAccessRequired": true,
+                "ApiRestrictSourceVpcs": ["vpc-0123abcd"],
+            }),
+        ),
+        (
+            "two VPCs, one written as an ARN and one as the longer id",
+            json!({
+                "VpceAccessRequired": true,
+                "ApiRestrictSourceVpcs": [
+                    format!("arn:aws:ec2:us-east-1:{}:vpc/vpc-0123abcd", account_id()),
+                    LONG_VPC_ID,
+                ],
+            }),
+        ),
+        (
+            "IPv4 ranges and a single address allowed to the API",
+            json!({
+                "VpceAccessRequired": false,
+                "ApiAllowSourceIps": ["10.0.0.0/8", "192.168.1.1"],
+            }),
+        ),
+        (
+            // The example the model itself gives: SCIM from the public internet while the
+            // API operations stay behind a required VPC endpoint
+            // (`smithy_query(query="doc",shape="NetworkConfiguration",
+            // member="ScimAllowSourceIps")`).
+            "SCIM from anywhere behind a required VPC endpoint",
+            json!({
+                "VpceAccessRequired": true,
+                "ScimAllowSourceIps": ["0.0.0.0/0"],
+            }),
+        ),
+        (
+            "IPv6 ranges",
+            json!({
+                "VpceAccessRequired": false,
+                "ApiAllowSourceIps": ["2001:db8::/32"],
+                "ScimAllowSourceIps": ["::1"],
+            }),
+        ),
+        (
+            "every list at once",
+            json!({
+                "VpceAccessRequired": true,
+                "ApiRestrictSourceVpcs": ["vpc-0123abcd", LONG_VPC_ID],
+                "ApiAllowSourceIps": ["10.1.0.0/16"],
+                "ScimAllowSourceIps": ["10.2.0.0/16", "2001:db8::/32"],
+            }),
+        ),
+        (
+            "the longest lists the published bound admits",
+            json!({
+                "VpceAccessRequired": true,
+                "ApiAllowSourceIps": source_ip_ranges(NETWORK_LIST_MAX),
+                "ScimAllowSourceIps": source_ip_ranges(NETWORK_LIST_MAX),
+            }),
+        ),
+        (
+            "no restriction at all",
+            json!({ "VpceAccessRequired": false }),
+        ),
+    ];
+
+    for (case, configuration) in rows {
+        configure_identity_store(&router, STORE, configuration.clone(), STORE, case).await;
+        let described = describe_identity_store(&router, STORE, case).await;
+        assert_eq!(
+            described["NetworkConfiguration"], configuration,
+            "case {case:?}: expected the store to be under exactly the configuration the \
+             request specified, got {described}"
+        );
+        assert_eq!(
+            (
+                string(&described, "IdentityStoreId", case),
+                string(&described, "IdentityStoreArn", case),
+            ),
+            (STORE.to_string(), store_arn(STORE)),
+            "case {case:?}: expected the describe to report the store it read, got {described}"
+        );
+    }
+}
+
+/// A store nobody has configured is under the unrestricted configuration, a configuration
+/// belongs to the ONE store it was set on, and an update that specifies none asks for no
+/// change.
+///
+/// Rows span the forms the modelled `IdentityStoreId` admits for a store — the id this
+/// emulator advertises, another store's bare id, and that same store written as its ARN —
+/// because every form names the store it reduces to.
+#[tokio::test]
+async fn an_unconfigured_store_is_unrestricted_and_an_update_specifying_nothing_changes_it() {
+    let router = emulator();
+    // No VPC endpoint required and no list configured: the lists are absent members,
+    // because the model declares each of them `length 1..` and so carries no empty one.
+    let unrestricted = json!({ "VpceAccessRequired": false });
+    let other_store = "d-00000000ff";
+
+    for (case, identifier, reported) in [
+        ("the advertised store", STORE.to_string(), STORE),
+        (
+            "a store nothing has written to",
+            other_store.to_string(),
+            other_store,
+        ),
+        ("that store written as its ARN", store_arn(other_store), other_store),
+    ] {
+        let described = describe_identity_store(&router, &identifier, case).await;
+        assert_eq!(
+            described["NetworkConfiguration"], unrestricted,
+            "case {case:?}: expected an unconfigured store to be unrestricted, got {described}"
+        );
+        assert_eq!(
+            (
+                string(&described, "IdentityStoreId", case),
+                string(&described, "IdentityStoreArn", case),
+            ),
+            (reported.to_string(), store_arn(reported)),
+            "case {case:?}: expected the describe to report the store the identifier \
+             names, got {described}"
+        );
+    }
+
+    // An update specifying no configuration leaves the store under the one it is under —
+    // before anything configures it, and after a configuration is set.
+    let case = "no configuration, before anything is set";
+    ok(
+        &router,
+        "UpdateIdentityStore",
+        json!({ "IdentityStoreId": STORE }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        describe_identity_store(&router, STORE, case).await["NetworkConfiguration"],
+        unrestricted,
+        "case {case:?}: expected a request that specifies no configuration to change none"
+    );
+
+    let configuration = json!({
+        "VpceAccessRequired": true,
+        "ApiAllowSourceIps": ["10.0.0.0/8"],
+    });
+    configure_identity_store(&router, STORE, configuration.clone(), STORE, "set").await;
+    let case = "no configuration, after one is set";
+    ok(
+        &router,
+        "UpdateIdentityStore",
+        json!({ "IdentityStoreId": STORE }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        describe_identity_store(&router, STORE, case).await["NetworkConfiguration"],
+        configuration,
+        "case {case:?}: expected a request that specifies no configuration to change none"
+    );
+
+    // The configuration is the STORE's: another store is still the unrestricted one.
+    let case = "another store is unconfigured";
+    assert_eq!(
+        describe_identity_store(&router, other_store, case).await["NetworkConfiguration"],
+        unrestricted,
+        "case {case:?}: expected configuring one store to leave every other store alone"
+    );
+}
+
+/// A configuration outside the constraints the model publishes is refused with the
+/// modelled 400 `ValidationException`, and the store stays under the configuration it was
+/// already under.
+///
+/// Rows walk both published bounds of a network list, the values just outside them, the
+/// uniqueness the lists declare, each element pattern, and the member the shape requires
+/// of every configuration.
+#[tokio::test]
+async fn a_configuration_outside_the_published_constraints_is_refused_and_changes_nothing() {
+    let router = emulator();
+    // The configuration the store is held at, so a refusal is observable as the absence
+    // of a change.
+    let held = json!({
+        "VpceAccessRequired": true,
+        "ApiRestrictSourceVpcs": ["vpc-0123abcd"],
+    });
+    configure_identity_store(&router, STORE, held.clone(), STORE, "held").await;
+
+    let rows: [(&str, Value, bool); 8] = [
+        (
+            "one range, the published minimum",
+            json!({
+                "VpceAccessRequired": false,
+                "ApiAllowSourceIps": source_ip_ranges(NETWORK_LIST_MIN),
+            }),
+            true,
+        ),
+        (
+            "the published maximum of ranges",
+            json!({
+                "VpceAccessRequired": false,
+                "ApiAllowSourceIps": source_ip_ranges(NETWORK_LIST_MAX),
+            }),
+            true,
+        ),
+        (
+            "an empty list",
+            json!({ "VpceAccessRequired": false, "ApiAllowSourceIps": [] }),
+            false,
+        ),
+        (
+            "one past the published maximum",
+            json!({
+                "VpceAccessRequired": false,
+                "ApiAllowSourceIps": source_ip_ranges(NETWORK_LIST_MAX + 1),
+            }),
+            false,
+        ),
+        (
+            "the same range twice",
+            json!({
+                "VpceAccessRequired": false,
+                "ApiAllowSourceIps": ["10.0.0.0/8", "10.0.0.0/8"],
+            }),
+            false,
+        ),
+        (
+            "a prefix length no IPv4 range has",
+            json!({ "VpceAccessRequired": false, "ApiAllowSourceIps": ["10.0.0.0/33"] }),
+            false,
+        ),
+        (
+            "a VPC id that is not one",
+            json!({
+                "VpceAccessRequired": false,
+                "ApiRestrictSourceVpcs": ["vpc-zzzzzzzz"],
+            }),
+            false,
+        ),
+        (
+            // "This value must be set to either true or false when you provide
+            // NetworkConfiguration in a request"
+            // (`smithy_query(query="doc",shape="NetworkConfiguration",
+            // member="VpceAccessRequired")`).
+            "a configuration that says nothing about the VPC endpoint requirement",
+            json!({ "ApiAllowSourceIps": ["10.0.0.0/8"] }),
+            false,
+        ),
+    ];
+
+    for (case, configuration, accepted) in rows {
+        let request =
+            json!({ "IdentityStoreId": STORE, "NetworkConfiguration": configuration.clone() });
+        if accepted {
+            ok(&router, "UpdateIdentityStore", request, case).await;
+            assert_eq!(
+                describe_identity_store(&router, STORE, case).await["NetworkConfiguration"],
+                configuration,
+                "case {case:?}: expected a configuration inside every published bound to \
+                 be applied"
+            );
+            // Back to the held configuration, so the next row is measured against it.
+            configure_identity_store(&router, STORE, held.clone(), STORE, case).await;
+            continue;
+        }
+        refused(
+            &router,
+            "UpdateIdentityStore",
+            request,
+            400,
+            "ValidationException",
+            case,
+        )
+        .await;
+        assert_eq!(
+            describe_identity_store(&router, STORE, case).await["NetworkConfiguration"],
+            held,
+            "case {case:?}: expected the refused configuration to leave the store under \
+             the one it was already under"
+        );
+    }
 }
