@@ -15,21 +15,31 @@
 //! submitted value, with `fieldList` blaming that same path with the requirement half of
 //! that clause — whichever member and whichever expression it is.
 //!
-//! Two modelled patterns reach this service by hand, for reasons that are the
+//! THREE modelled patterns reach this service by hand, for reasons that are the
 //! framework's rather than the model's: `EmailContactName`'s `[\w-.~]+`, whose character
-//! class the walk's regex engine refuses, and `TagKey`'s `^(?!aws:).{1,128}$`, a map-key
-//! constraint the walk does not visit and a look-ahead it cannot compile. The table below
-//! spans BOTH, and every member each travels through: `CreateEmailContact$name`,
-//! `CreateEmailContact$tags`, `TagResource$tags` and `UntagResource$tagKeys`.
+//! class the walk's regex engine refuses; `TagKey`'s `^(?!aws:).{1,128}$`, a map-key
+//! constraint the walk does not visit and a look-ahead it cannot compile; and
+//! `EmailContactAddress`'s `^(.+)@(.+)$`, which that engine compiles but reads with a `.`
+//! excluding a line FEED alone, where the modelled ECMA-262 `.` excludes every line
+//! terminator — so a value whose only offence is one of the other three terminators
+//! satisfies the compiled expression and reaches the handler. The table below spans all
+//! THREE, and every member each travels through: `CreateEmailContact$name`,
+//! `CreateEmailContact$emailAddress`, `CreateEmailContact$tags`, `TagResource$tags` and
+//! `UntagResource$tagKeys` — the span [`HAND_APPLIED_SITES`] states from this service's
+//! own pattern constants, which
+//! [`the_table_spans_every_pattern_this_service_applies_by_hand`] holds the table to, so
+//! a pattern this crate starts or stops applying by hand cannot leave the span stale.
 //!
 //! The expectation is TRANSCRIBED: the envelope, `at '<path>'` and the expression this
 //! service publishes for the member are pinned as literal text, so the suite states AWS's
 //! wording independently of the code that renders it.
 
+use std::collections::BTreeSet;
+
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_notificationscontacts_notificationscontacts::ops::types::UNTAG_RESOURCE_INPUT_SCHEMA;
 use service_com_amazonaws_notificationscontacts_notificationscontacts::state::{
-    EMAIL_CONTACT_NAME_PATTERN, MAX_TAG_KEY_LEN, TAG_KEY_PATTERN,
+    EMAIL_CONTACT_ADDRESS_PATTERN, EMAIL_CONTACT_NAME_PATTERN, MAX_TAG_KEY_LEN, TAG_KEY_PATTERN,
 };
 
 use crate::email_contacts::{create, emulator, error_code, Emulator};
@@ -50,13 +60,53 @@ const PUBLISHED_TAG_KEY_PATTERN: &str = r"(?!aws:).{1,128}";
 /// anchor — so what this service publishes for it is that expression itself.
 const PUBLISHED_NAME_PATTERN: &str = r"[\w-.~]+";
 
+/// The same for [`EMAIL_CONTACT_ADDRESS_PATTERN`], also written with both anchors.
+const PUBLISHED_ADDRESS_PATTERN: &str = r"(.+)@(.+)";
+
 /// The prefix `TagKey`'s leading `(?!aws:)` look-ahead excludes.
 const RESERVED_PREFIX: &str = "aws:";
+
+/// Every SITE a modelled `@pattern` of this service is applied at by hand: the input
+/// member a value travels through, written `<Operation>$<member>`, and the modelled
+/// expression that member's target declares — named by this service's own constant, so a
+/// pattern this crate starts or stops applying by hand shows up here rather than in
+/// prose.
+///
+/// This is the span the suite claims to be exhaustive over, and
+/// [`the_table_spans_every_pattern_this_service_applies_by_hand`] holds the table to it.
+const HAND_APPLIED_SITES: [(&str, &str); 5] = [
+    ("CreateEmailContact$name", EMAIL_CONTACT_NAME_PATTERN),
+    (
+        "CreateEmailContact$emailAddress",
+        EMAIL_CONTACT_ADDRESS_PATTERN,
+    ),
+    ("CreateEmailContact$tags", TAG_KEY_PATTERN),
+    ("TagResource$tags", TAG_KEY_PATTERN),
+    ("UntagResource$tagKeys", TAG_KEY_PATTERN),
+];
+
+/// The expression a refusal ADVERTISES for a member whose modelled `@pattern` is
+/// `modelled`: the transcribed published form of each pattern this service applies by
+/// hand. A modelled expression with no published form here is one this suite does not
+/// state the wording of, which is the drift the coverage test exists to catch.
+fn published_expression(modelled: &str) -> &'static str {
+    match modelled {
+        TAG_KEY_PATTERN => PUBLISHED_TAG_KEY_PATTERN,
+        EMAIL_CONTACT_NAME_PATTERN => PUBLISHED_NAME_PATTERN,
+        EMAIL_CONTACT_ADDRESS_PATTERN => PUBLISHED_ADDRESS_PATTERN,
+        other => panic!(
+            "this suite states the published form of every pattern applied by hand, and \
+             none for {other:?}"
+        ),
+    }
+}
 
 /// How the offending value reaches the service.
 enum Request {
     /// `CreateEmailContact` carrying this `name`.
     Name(String),
+    /// `CreateEmailContact` carrying this `emailAddress`.
+    Address(String),
     /// `CreateEmailContact` carrying a tag map with these keys.
     CreateTags(Vec<String>),
     /// `TagResource` carrying a tag map with these keys.
@@ -69,6 +119,8 @@ enum Request {
 struct Case {
     /// What this row varies, named in every assertion.
     what: &'static str,
+    /// The [`HAND_APPLIED_SITES`] entry this row drives.
+    site: &'static str,
     request: Request,
     /// The one value of the request outside the pattern, which the refusal must NOT
     /// state.
@@ -84,12 +136,13 @@ fn keys(names: &[&str]) -> Vec<String> {
 }
 
 /// Every row is one request refused by a pattern this service applies by hand, the rows
-/// differing along what the rule generalises over: which of the two patterns is broken,
+/// differing along what the rule generalises over: which of the THREE patterns is broken,
 /// which member the value travels through (a map key, a list element, a plain string),
 /// which part of the expression the value breaks (the reserved prefix, each side of the
-/// 1..128 bound, a line terminator, a character outside the name class), how many
-/// offending values the request carries, and WHERE the offending one sits among the legal
-/// ones — which is what decides the position a list path names.
+/// 1..128 bound, a line terminator, a character outside the name class), WHICH line
+/// terminator it is and where in the value it sits, how many offending values the request
+/// carries, and WHERE the offending one sits among the legal ones — which is what decides
+/// the position a list path names.
 fn refusal_table() -> Vec<Case> {
     let over_long = "k".repeat(MAX_TAG_KEY_LEN + 1);
     vec![
@@ -97,6 +150,7 @@ fn refusal_table() -> Vec<Case> {
         // the centralized walk visits no map key and so has no position to name there.
         Case {
             what: "a reserved tag key on TagResource",
+            site: "TagResource$tags",
             request: Request::TagResourceTags(keys(&["aws:owner"])),
             value: "aws:owner".to_string(),
             path: "tags".to_string(),
@@ -104,6 +158,7 @@ fn refusal_table() -> Vec<Case> {
         },
         Case {
             what: "the reserved prefix alone on TagResource",
+            site: "TagResource$tags",
             request: Request::TagResourceTags(keys(&[RESERVED_PREFIX])),
             value: RESERVED_PREFIX.to_string(),
             path: "tags".to_string(),
@@ -111,6 +166,7 @@ fn refusal_table() -> Vec<Case> {
         },
         Case {
             what: "the empty tag key on TagResource",
+            site: "TagResource$tags",
             request: Request::TagResourceTags(keys(&[""])),
             value: String::new(),
             path: "tags".to_string(),
@@ -118,6 +174,7 @@ fn refusal_table() -> Vec<Case> {
         },
         Case {
             what: "a tag key one character past the maximum on TagResource",
+            site: "TagResource$tags",
             request: Request::TagResourceTags(vec![over_long.clone()]),
             value: over_long.clone(),
             path: "tags".to_string(),
@@ -125,6 +182,7 @@ fn refusal_table() -> Vec<Case> {
         },
         Case {
             what: "a reserved tag key beside two legal ones on TagResource",
+            site: "TagResource$tags",
             request: Request::TagResourceTags(keys(&["team", "aws:owner", "env"])),
             value: "aws:owner".to_string(),
             path: "tags".to_string(),
@@ -132,6 +190,7 @@ fn refusal_table() -> Vec<Case> {
         },
         Case {
             what: "two refused tag keys on TagResource, the lexicographically first blamed",
+            site: "TagResource$tags",
             request: Request::TagResourceTags(keys(&["aws:owner", ""])),
             value: String::new(),
             path: "tags".to_string(),
@@ -141,6 +200,7 @@ fn refusal_table() -> Vec<Case> {
         // resource the map travels with.
         Case {
             what: "a tag key carrying a line terminator on CreateEmailContact",
+            site: "CreateEmailContact$tags",
             request: Request::CreateTags(keys(&["line\u{2028}break"])),
             value: "line\u{2028}break".to_string(),
             path: "tags".to_string(),
@@ -148,6 +208,7 @@ fn refusal_table() -> Vec<Case> {
         },
         Case {
             what: "a reserved tag key beside a legal one on CreateEmailContact",
+            site: "CreateEmailContact$tags",
             request: Request::CreateTags(keys(&["team", "aws:cost"])),
             value: "aws:cost".to_string(),
             path: "tags".to_string(),
@@ -157,6 +218,7 @@ fn refusal_table() -> Vec<Case> {
         // position and the step into the collection, so the path moves with the position.
         Case {
             what: "a reserved element alone on UntagResource",
+            site: "UntagResource$tagKeys",
             request: Request::UntagTagKeys(keys(&["aws:owner"])),
             value: "aws:owner".to_string(),
             path: "tagKeys.1.member".to_string(),
@@ -164,6 +226,7 @@ fn refusal_table() -> Vec<Case> {
         },
         Case {
             what: "a reserved element after a legal one on UntagResource",
+            site: "UntagResource$tagKeys",
             request: Request::UntagTagKeys(keys(&["team", "aws:owner"])),
             value: "aws:owner".to_string(),
             path: "tagKeys.2.member".to_string(),
@@ -171,6 +234,7 @@ fn refusal_table() -> Vec<Case> {
         },
         Case {
             what: "an over-long element third on UntagResource",
+            site: "UntagResource$tagKeys",
             request: Request::UntagTagKeys(vec![
                 "team".to_string(),
                 "env".to_string(),
@@ -182,6 +246,7 @@ fn refusal_table() -> Vec<Case> {
         },
         Case {
             what: "two refused elements on UntagResource, the first one blamed",
+            site: "UntagResource$tagKeys",
             request: Request::UntagTagKeys(keys(&["aws:owner", "line\nbreak"])),
             value: "aws:owner".to_string(),
             path: "tagKeys.1.member".to_string(),
@@ -190,6 +255,7 @@ fn refusal_table() -> Vec<Case> {
         // `EmailContactName` through a plain string member: the member names itself.
         Case {
             what: "a name carrying a space on CreateEmailContact",
+            site: "CreateEmailContact$name",
             request: Request::Name("team alpha".to_string()),
             value: "team alpha".to_string(),
             path: "name".to_string(),
@@ -197,6 +263,7 @@ fn refusal_table() -> Vec<Case> {
         },
         Case {
             what: "a name carrying a slash on CreateEmailContact",
+            site: "CreateEmailContact$name",
             request: Request::Name("a/b".to_string()),
             value: "a/b".to_string(),
             path: "name".to_string(),
@@ -204,10 +271,51 @@ fn refusal_table() -> Vec<Case> {
         },
         Case {
             what: "a name of non-ascii letters on CreateEmailContact",
+            site: "CreateEmailContact$name",
             request: Request::Name("équipe".to_string()),
             value: "équipe".to_string(),
             path: "name".to_string(),
             pattern: PUBLISHED_NAME_PATTERN,
+        },
+        // `EmailContactAddress` through a third plain string member, which likewise names
+        // itself. The values that reach the HANDLER here are the ones the walk's own
+        // engine ADMITS and the modelled expression excludes: a carriage return, a line
+        // separator or a paragraph separator, which that engine's `.` matches and the
+        // modelled ECMA-262 `.` does not. Every row sits inside the member's own 6..254
+        // `@length`, so only the pattern can refuse it. The values the walk itself
+        // refuses — a line feed, a missing separator, a separator with nothing on one
+        // side — are the sibling suite `email_contact_address_pattern`'s rows.
+        Case {
+            what: "an address carrying a carriage return in its local part",
+            site: "CreateEmailContact$emailAddress",
+            request: Request::Address("on\rcall@example.com".to_string()),
+            value: "on\rcall@example.com".to_string(),
+            path: "emailAddress".to_string(),
+            pattern: PUBLISHED_ADDRESS_PATTERN,
+        },
+        Case {
+            what: "an address opening with a carriage return",
+            site: "CreateEmailContact$emailAddress",
+            request: Request::Address("\roncall@example.com".to_string()),
+            value: "\roncall@example.com".to_string(),
+            path: "emailAddress".to_string(),
+            pattern: PUBLISHED_ADDRESS_PATTERN,
+        },
+        Case {
+            what: "an address carrying the line separator U+2028 in its domain",
+            site: "CreateEmailContact$emailAddress",
+            request: Request::Address("oncall@exa\u{2028}mple.com".to_string()),
+            value: "oncall@exa\u{2028}mple.com".to_string(),
+            path: "emailAddress".to_string(),
+            pattern: PUBLISHED_ADDRESS_PATTERN,
+        },
+        Case {
+            what: "an address ending in the paragraph separator U+2029",
+            site: "CreateEmailContact$emailAddress",
+            request: Request::Address("oncall@example.com\u{2029}".to_string()),
+            value: "oncall@example.com\u{2029}".to_string(),
+            path: "emailAddress".to_string(),
+            pattern: PUBLISHED_ADDRESS_PATTERN,
         },
     ]
 }
@@ -236,6 +344,16 @@ async fn refused(em: &Emulator, index: usize, request: &Request) -> (u16, Value)
                 &json!({
                     "name": name,
                     "emailAddress": format!("contact-{index}@example.com"),
+                }),
+            )
+            .await
+        }
+        Request::Address(address) => {
+            create(
+                em,
+                &json!({
+                    "name": format!("contact-{index}"),
+                    "emailAddress": address,
                 }),
             )
             .await
@@ -492,12 +610,65 @@ fn each_published_expression_is_the_modelled_one_without_its_anchors() {
             EMAIL_CONTACT_NAME_PATTERN,
             PUBLISHED_NAME_PATTERN,
         ),
+        (
+            "the address expression, anchored at both ends",
+            EMAIL_CONTACT_ADDRESS_PATTERN,
+            PUBLISHED_ADDRESS_PATTERN,
+        ),
     ] {
         let head = modelled.strip_prefix('^').unwrap_or(modelled);
         let stripped = head.strip_suffix('$').unwrap_or(head);
         assert_eq!(
             stripped, published,
             "case {case:?}: expected {stripped:?}, got {published:?}"
+        );
+    }
+}
+
+/// The table above spans EVERY pattern this service applies by hand and every input member
+/// each travels through — the span [`HAND_APPLIED_SITES`] states from this service's own
+/// pattern constants — so the suite that owns how such a refusal is WORDED cannot claim a
+/// narrower set than the crate applies, and a site added to or dropped from that set fails
+/// here instead of leaving the claim stale.
+#[test]
+fn the_table_spans_every_pattern_this_service_applies_by_hand() {
+    let table = refusal_table();
+    let claimed: BTreeSet<&str> = HAND_APPLIED_SITES.iter().map(|(site, _)| *site).collect();
+    let covered: BTreeSet<&str> = table.iter().map(|case| case.site).collect();
+    assert_eq!(
+        covered, claimed,
+        "case \"every member site a pattern is applied by hand at\": the table must drive \
+         each of {claimed:?}, got {covered:?}"
+    );
+
+    // Every modelled expression applied by hand is advertised by at least one row, and
+    // each row advertises the one published for the pattern of the site it drives.
+    let patterns: BTreeSet<&str> = HAND_APPLIED_SITES
+        .iter()
+        .map(|(_, modelled)| published_expression(modelled))
+        .collect();
+    let advertised: BTreeSet<&str> = table.iter().map(|case| case.pattern).collect();
+    assert_eq!(
+        advertised, patterns,
+        "case \"every pattern applied by hand\": the table must advertise each of \
+         {patterns:?}, got {advertised:?}"
+    );
+    for case in &table {
+        let (_, modelled) = HAND_APPLIED_SITES
+            .iter()
+            .find(|(site, _)| *site == case.site)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the row's site {:?} must be one a pattern is applied by hand at",
+                    case.what, case.site
+                )
+            });
+        assert_eq!(
+            case.pattern,
+            published_expression(modelled),
+            "case {:?}: the row must advertise the expression published for {:?}",
+            case.what,
+            case.site
         );
     }
 }
