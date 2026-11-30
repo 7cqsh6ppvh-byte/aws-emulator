@@ -9,16 +9,14 @@
 //! so it does not depend on what the item holds at the path, on whether the path holds
 //! anything at all, or on which operation carried the expression.
 //!
-//! The domain a clause names is the one that ADMITS the operand's type when either of the
-//! two does, and otherwise the domain the refusing operator held the operand to: a number
-//! is a value operand of `ADD` and of nothing else, so a `DELETE` given one states the
-//! ADD-operand domain, while a type neither action admits states the domain of the action
-//! that refused it. The two vocabularies travel with the domain: the ADD-operand clause
-//! spells the type as the documented `AttributeValue` type name in UPPER CASE, one word
-//! per part of it, and the DELETE-operand clause spells that documented name as written
+//! Which type set a clause names follows the operand's TYPE and not the operator: a
+//! `DELETE` given a NUMBER or a STRING names the ADD-operand set, while a `DELETE` given
+//! any other type outside its domain — a binary scalar, a list, a map, a boolean, a null —
+//! names the DELETE-operand set, and `ADD` names its own set for every type it refuses.
+//! The type is spelled in ONE vocabulary whichever set the clause names: the documented
+//! `AttributeValue` type name in UPPER CASE, one word per part of it
 //! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValue")`: "An
-//! attribute of type String Set" for `SS` is `STRING_SET` or `String Set`, `B` is `BINARY`
-//! or `Binary`, `L` is `LIST` or `List`).
+//! attribute of type String Set" for `SS` is `STRING_SET`, `B` is `BINARY`, `L` is `LIST`).
 //!
 //! The two domains come from the model's own doc for that member
 //! (`smithy_query(query="doc", shape="com.amazonaws.dynamodb#UpdateItemInput",
@@ -69,95 +67,93 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
     router
 }
 
-/// One operand type: a value of that type, beside the two names the two value-operand
-/// clauses spell it with.
+/// One operand type: a value of that type, beside the name the value-operand clause spells
+/// it with.
 struct OperandType {
-    /// The name the ADD-operand clause gives it: the documented type name in UPPER CASE.
+    /// The name a value-operand clause gives it: the documented type name in UPPER CASE.
     upper_case: &'static str,
-    /// The name the DELETE-operand clause gives it: that documented name as written.
-    documented: &'static str,
     value: Value,
 }
 
 /// Every `AttributeValue` type, as a value of that type: the closure the operand rules
 /// are tested over, from the union's own member list
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValue")`), each
-/// beside the two type NAMES the operand-type clauses spell it with.
+/// beside the type NAME an operand-type clause spells it with.
 fn every_attribute_type() -> Vec<OperandType> {
     vec![
         OperandType {
             upper_case: "STRING",
-            documented: "String",
             value: json!({"S": "text"}),
         },
         OperandType {
             upper_case: "NUMBER",
-            documented: "Number",
             value: json!({"N": "1"}),
         },
         OperandType {
             upper_case: "BINARY",
-            documented: "Binary",
             value: json!({"B": "AQI="}),
         },
         OperandType {
             upper_case: "STRING_SET",
-            documented: "String Set",
             value: json!({"SS": ["c"]}),
         },
         OperandType {
             upper_case: "NUMBER_SET",
-            documented: "Number Set",
             value: json!({"NS": ["3"]}),
         },
         OperandType {
             upper_case: "BINARY_SET",
-            documented: "Binary Set",
             value: json!({"BS": ["AwQ="]}),
         },
         OperandType {
             upper_case: "MAP",
-            documented: "Map",
             value: json!({"M": {"inner": {"S": "v"}}}),
         },
         OperandType {
             upper_case: "LIST",
-            documented: "List",
             value: json!({"L": [{"S": "v"}]}),
         },
         OperandType {
             upper_case: "NULL",
-            documented: "Null",
             value: json!({"NULL": true}),
         },
         OperandType {
             upper_case: "BOOL",
-            documented: "Boolean",
             value: json!({"BOOL": true}),
         },
     ]
 }
 
-/// The NAME DynamoDB publishes for the domain of the types that may be an `ADD` operand.
+/// The NAME DynamoDB publishes for the domain of the types that may be an `ADD` operand,
+/// which is the set a clause names for an operand whose type names it whichever operator
+/// refused it.
 const ADD_TYPE_SET: &str = "ALLOWED_FOR_ADD_OPERAND";
 
-/// The NAME it publishes for the domain of the types that may be a `DELETE` operand.
+/// The NAME it publishes for the domain of the types that may be a `DELETE` operand, which
+/// is the set a `DELETE` clause names for every other type outside that domain.
 const DELETE_TYPE_SET: &str = "ALLOWED_FOR_DELETE_OPERAND";
 
+/// The types whose refusal names [`ADD_TYPE_SET`] whichever operator refused them, as the
+/// recorded refusals state it: a NUMBER — the one type `ADD` takes and `DELETE` does not —
+/// and a STRING.
+const NAMES_THE_ADD_TYPE_SET: &[&str] = &["NUMBER", "STRING", "STRING_SET", "NUMBER_SET",
+                                          "BINARY_SET"];
+
 /// The CLAUSE AWS states for an operand outside `operator`'s domain, without the envelope
-/// the operation counts it in: it names the domain that admits the operand's type when one
-/// does — the ADD-operand domain, the only one that admits a type the other refuses — and
-/// otherwise the domain `operator` itself requires, spelling the type in that domain's
-/// vocabulary.
+/// the operation counts it in: it names the operator that refused the operand, the
+/// operand's own type in the value-operand vocabulary, and the type set that operand's own
+/// type names — the ADD-operand set for the types above, and otherwise the set the refusing
+/// operator's domain is published under.
 fn expected_clause(operator: &str, operand: &OperandType) -> String {
-    let (operand_type, type_set) = if operator == "ADD" || admitted_by_add(operand) {
-        (operand.upper_case, ADD_TYPE_SET)
+    let type_set = if NAMES_THE_ADD_TYPE_SET.contains(&operand.upper_case) || operator == "ADD" {
+        ADD_TYPE_SET
     } else {
-        (operand.documented, DELETE_TYPE_SET)
+        DELETE_TYPE_SET
     };
     format!(
         "Incorrect operand type for operator or function; operator: {operator}, operand type: \
-         {operand_type}, typeSet: {type_set}"
+         {}, typeSet: {type_set}",
+        operand.upper_case
     )
 }
 
@@ -168,14 +164,6 @@ fn expected_message(operator: &str, operand: &OperandType) -> String {
         "1 validation error detected: Invalid UpdateExpression: {}",
         expected_clause(operator, operand)
     )
-}
-
-/// Whether the ADD-operand domain admits this type: "The ADD action only supports Number
-/// and set data types".
-fn admitted_by_add(operand: &OperandType) -> bool {
-    operators().into_iter().any(|candidate| {
-        candidate.keyword == "ADD" && candidate.accepts.contains(&operand.upper_case)
-    })
 }
 
 /// AWS's fixed sentence for the OTHER operand defect: an operand of a type the operator

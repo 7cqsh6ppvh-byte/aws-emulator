@@ -43,17 +43,30 @@ pub fn epoch_millis(t: SystemTime) -> i64 {
     }
 }
 
-/// Milliseconds since the Unix epoch for a wire timestamp.
+/// Milliseconds since the Unix epoch for a wire timestamp, at the NEAREST
+/// millisecond.
 ///
-/// Exact: the `DateTime` seconds and sub-second nanos are combined as integers,
-/// so a request's range bound lands in the same integer space the archive's own
-/// timestamps are compared in.
+/// The archive stamps a fragment at millisecond resolution, and so does a
+/// timestamp a caller sends: these protocols carry a timestamp as epoch SECONDS
+/// with a fractional part, and a decimal fraction of a second is not a binary
+/// fraction — `…296.484` is held as `…296.48399996…`, so taking the sub-second
+/// nanos as they stand and dividing them down would land one millisecond BEFORE
+/// the instant the caller named, and every bound, every covering test and every
+/// instant reported back from it would be off by that millisecond. Rounding to
+/// the nearest millisecond is what recovers the value that was sent: the error a
+/// double carries over the instants this API spans is orders of magnitude under
+/// half a millisecond, so the nearest millisecond is the one the caller wrote.
+///
+/// A sub-second part that rounds up to a full second carries into the seconds,
+/// because `secs * 1000 + 1000` is the next second in this same integer space.
 #[must_use]
 pub fn date_time_millis(value: &::aws_smithy_types::DateTime) -> i64 {
+    const HALF_MILLI_NANOS: i64 = 500_000;
+    let nanos = i64::from(value.subsec_nanos());
     value
         .secs()
         .saturating_mul(1000)
-        .saturating_add(i64::from(value.subsec_nanos() / 1_000_000))
+        .saturating_add((nanos + HALF_MILLI_NANOS) / 1_000_000)
 }
 
 /// The instant `millis` milliseconds from the Unix epoch names, and the epoch

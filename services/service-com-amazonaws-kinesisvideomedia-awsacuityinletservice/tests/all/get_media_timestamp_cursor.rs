@@ -426,6 +426,79 @@ async fn a_timestamp_selector_starts_at_the_first_chunk_carrying_the_requested_i
     }
 }
 
+/// RULE: the instant a timestamp selector names is read at MILLISECOND resolution — the
+/// resolution this log stamps a fragment at — so the cursor lands on the fragment stamped
+/// with the instant the request named, whatever that instant's sub-second part. These
+/// protocols carry a timestamp as epoch SECONDS with a fractional part, and a decimal
+/// fraction of a second is not a binary fraction (`…9.484` arrives as `…9.48399996…`), so
+/// a sub-second part taken as it arrives would resolve the cursor a millisecond early and
+/// start the session one fragment too soon.
+///
+/// The rows differ along the sub-second part of the requested instant — four neighbouring
+/// milliseconds, none of them a fraction a double holds exactly — over fragments one
+/// millisecond apart, and over both timestamp selectors.
+#[tokio::test]
+async fn a_requested_instant_resolves_the_cursor_at_the_millisecond_it_names() {
+    // One fragment per millisecond, at sub-second offsets no binary double holds exactly,
+    // so each row has to distinguish its own millisecond from its neighbour's.
+    const STAMPS: &[u64] = &[9_483, 9_484, 9_485, 9_999];
+
+    for (index, wanted) in STAMPS.iter().copied().enumerate() {
+        for selector_type in ["PRODUCER_TIMESTAMP", "SERVER_TIMESTAMP"] {
+            let case = format!("the instant {wanted} ms after the base [{selector_type}]");
+            let harness = Harness::new();
+            let stream_name = format!("ts-millis-{index}-{selector_type}");
+            harness.create_stream(&stream_name).await;
+
+            // The field the selector does NOT read carries distinct stamps far after every
+            // requested instant, so a read of the wrong field cannot pass.
+            let stamps: Vec<(u64, u64)> = STAMPS
+                .iter()
+                .enumerate()
+                .map(|(fragment, offset)| {
+                    let own = BASE_MILLIS + offset;
+                    let decoy = BASE_MILLIS + DECOY_OFFSET_MILLIS + (fragment as u64) * 1_000;
+                    if selector_type == "PRODUCER_TIMESTAMP" {
+                        (own, decoy)
+                    } else {
+                        (decoy, own)
+                    }
+                })
+                .collect();
+            let chunks = harness.seed(&stream_name, &stamps);
+
+            let response = harness
+                .get_media(
+                    &stream_name,
+                    serde_json::json!({
+                        "StartSelectorType": selector_type,
+                        "StartTimestamp": as_epoch_seconds(BASE_MILLIS + wanted),
+                    }),
+                )
+                .await;
+            assert_eq!(
+                response.status().as_u16(),
+                200,
+                "case {case:?}: expected 200, got {} ({})",
+                response.status().as_u16(),
+                error_code(&response)
+            );
+
+            let expected_media: Vec<Vec<u8>> = chunks[index..].to_vec();
+            let got = delivered(&case, response.body(), &expected_media);
+            let numbers: Vec<String> = got.iter().map(|(number, _, _)| number.clone()).collect();
+            let want: Vec<String> = (index..STAMPS.len())
+                .map(|fragment| (fragment + 1).to_string())
+                .collect();
+            assert_eq!(
+                numbers, want,
+                "case {case:?}: the session must start at the fragment stamped with the \
+                 instant named, expected fragments {want:?}, got {numbers:?}"
+            );
+        }
+    }
+}
+
 /// RULE, through the real ingest plane: one `/putMedia` session stamps every fragment it
 /// takes with ONE server instant, so a `SERVER_TIMESTAMP` read at that instant delivers
 /// the whole session rather than its newest fragment alone.

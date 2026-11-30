@@ -13,20 +13,22 @@
 //!    whole-value Smithy pattern wraps it in. So every refusal below reads
 //!    `1 validation error detected: Value '<value>' at '<member>' failed to satisfy
 //!    constraint: Member must satisfy regular expression pattern: <expression>`, where
-//!    `<expression>` is the model's pattern with that outer pair dropped and nothing else
+//!    `<expression>` is the member's pattern with that outer pair dropped and nothing else
 //!    changed. The rule is a property of the RENDERING, not of one member, so it is
 //!    checked on the `Resource` label of all three tag operations AND on a second member
 //!    of a different operation (`CreateFunction`'s `Role`).
 //!
 //! 2. **The accepted set.** The pattern is the acceptance predicate for the label, so
-//!    every Lambda resource ARN it admits — a function, optionally qualified, a
+//!    every Lambda resource ARN it admits — a function, optionally qualified, a layer, a
 //!    code-signing configuration, an event source mapping, a capacity provider and a
 //!    network connector — reaches the operation's handler and is answered from state,
-//!    while anything outside it is refused at the boundary. The alternation is the model's
-//!    own and nothing else: the upstream model this crate ships carries no `layer:`
-//!    alternative (`smithy_query(query="shape", shape="TaggableResource")`), so a layer ARN
-//!    is outside the accepted set and refused at the boundary like any other resource type
-//!    the alternation does not name.
+//!    while anything outside it is refused at the boundary. The alternation is the
+//!    member's own, as the three tag operations' inputs declare it
+//!    (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`): it
+//!    carries the `layer:` alternative AWS's own refusals quote, so a layer ARN is inside
+//!    the accepted set and a value that is no documented ARN form at all — including an
+//!    ARN whose layer name carries a character outside the alternative's class — is
+//!    refused at the boundary.
 //!
 //! The rows differ along what the rules generalise over: the resource TYPE the ARN names,
 //! the PARTITION and region it carries, the FORM of the resource id (the whole character
@@ -66,10 +68,11 @@ const ACCOUNT: &str = "000000000000";
 /// A well-formed execution role ARN, satisfying the model's `RoleArn` pattern.
 const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
 
-/// The `Resource` requirement as AWS states it: the model's `TaggableResource` pattern
-/// (`smithy_query(query="shape", shape="TaggableResource")`) with the anchors the
-/// whole-value expression is wrapped in dropped, and nothing else changed.
-const RESOURCE_EXPRESSION: &str = r"arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1}:\d{12}:(function:[a-zA-Z0-9-_]+(:(\$LATEST|[a-zA-Z0-9-_]+))?|code-signing-config:csc-[a-z0-9]{17}|event-source-mapping:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(capacity-provider|network-connector):[a-zA-Z0-9-_]{1,64})";
+/// The `Resource` requirement as AWS states it: the member's own `TaggableResource`
+/// pattern, as the three tag operations' inputs declare it
+/// (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`), with the
+/// anchors the whole-value expression is wrapped in dropped, and nothing else changed.
+const RESOURCE_EXPRESSION: &str = r"arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1}:\d{12}:(function:[a-zA-Z0-9-_]+(:(\$LATEST|[a-zA-Z0-9-_]+))?|layer:([a-zA-Z0-9-_]+)|code-signing-config:csc-[a-z0-9]{17}|event-source-mapping:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(capacity-provider|network-connector):[a-zA-Z0-9-_]{1,64})";
 
 /// `CreateFunction`'s `Role` requirement, stated the same way: the model's `RoleArn`
 /// pattern (`smithy_query(query="shape", shape="RoleArn")`,
@@ -295,12 +298,8 @@ fn malformed_resources() -> Vec<MalformedResource> {
             resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:alias:blue"),
         },
         MalformedResource {
-            // The alternation names no `layer:` resource type at all, so every form of a
-            // layer ARN is outside it.
-            name: "a layer ARN",
-            resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:my-layer"),
-        },
-        MalformedResource {
+            // `layer:([a-zA-Z0-9-_]+)` admits ONE segment after the type, so a layer
+            // VERSION ARN is outside the alternative.
             name: "a layer version ARN",
             resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:my-layer:1"),
         },
@@ -467,6 +466,15 @@ fn admitted_resources(existing_function: &str) -> Vec<AdmittedResource> {
             // another partition is admitted too.
             name: "a function in the GovCloud partition",
             resource: format!("arn:aws-us-gov:lambda:us-gov-west-1:{ACCOUNT}:function:gov-fn"),
+            list_status: 404,
+            list_code: Some("ResourceNotFoundException"),
+        },
+        AdmittedResource {
+            // `layer:([a-zA-Z0-9-_]+)` — a layer is a taggable Lambda resource, and this
+            // store holds no layer records, so a well-formed layer ARN reaches the handler
+            // and is answered as a resource this account does not hold.
+            name: "a layer",
+            resource: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:my-layer"),
             list_status: 404,
             list_code: Some("ResourceNotFoundException"),
         },

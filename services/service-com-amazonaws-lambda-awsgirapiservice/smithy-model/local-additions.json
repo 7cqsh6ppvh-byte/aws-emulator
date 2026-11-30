@@ -1,0 +1,138 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.lambda#TaggableResource": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 10000 },
+        "smithy.api#pattern": "^arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:(function:[a-zA-Z0-9-_]+(:(\\$LATEST|[a-zA-Z0-9-_]+))?|layer:([a-zA-Z0-9-_]+)|code-signing-config:csc-[a-z0-9]{17}|event-source-mapping:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(capacity-provider|network-connector):[a-zA-Z0-9-_]{1,64})$"
+      }
+    },
+    "com.amazonaws.lambda#TagKey": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 },
+        "smithy.api#pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+      }
+    },
+    "com.amazonaws.lambda#TagValue": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 256 },
+        "smithy.api#pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+      }
+    },
+    "com.amazonaws.lambda#Tags": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.lambda#TagKey" },
+      "value": { "target": "com.amazonaws.lambda#TagValue" }
+    },
+    "com.amazonaws.lambda#TagKeyList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.lambda#TagKey",
+        "traits": { "smithy.api#xmlName": "Key" }
+      }
+    },
+    "com.amazonaws.lambda#ListTagsRequest": {
+      "type": "structure",
+      "members": {
+        "Resource": {
+          "target": "com.amazonaws.lambda#TaggableResource",
+          "traits": {
+            "smithy.api#documentation": "<p>The resource's Amazon Resource Name (ARN). Note: Lambda does not support adding tags to function aliases or versions.</p>",
+            "smithy.api#httpLabel": {},
+            "smithy.api#required": {}
+          }
+        }
+      },
+      "traits": {
+        "smithy.api#input": {}
+      }
+    },
+    "com.amazonaws.lambda#ListTags": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.lambda#ListTagsRequest" },
+      "output": { "target": "com.amazonaws.lambda#ListTagsResponse" },
+      "traits": {
+        "smithy.api#http": {
+          "method": "GET",
+          "uri": "/2017-03-31/tags/{Resource}",
+          "code": 200
+        },
+        "smithy.api#readonly": {}
+      }
+    },
+    "com.amazonaws.lambda#TagResourceRequest": {
+      "type": "structure",
+      "members": {
+        "Resource": {
+          "target": "com.amazonaws.lambda#TaggableResource",
+          "traits": {
+            "smithy.api#documentation": "<p>The resource's Amazon Resource Name (ARN).</p>",
+            "smithy.api#httpLabel": {},
+            "smithy.api#required": {}
+          }
+        },
+        "Tags": {
+          "target": "com.amazonaws.lambda#Tags",
+          "traits": {
+            "smithy.api#documentation": "<p>A list of tags to apply to the resource.</p>",
+            "smithy.api#required": {}
+          }
+        }
+      },
+      "traits": {
+        "smithy.api#input": {}
+      }
+    },
+    "com.amazonaws.lambda#TagResource": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.lambda#TagResourceRequest" },
+      "output": { "target": "smithy.api#Unit" },
+      "traits": {
+        "smithy.api#http": {
+          "method": "POST",
+          "uri": "/2017-03-31/tags/{Resource}",
+          "code": 204
+        }
+      }
+    },
+    "com.amazonaws.lambda#UntagResourceRequest": {
+      "type": "structure",
+      "members": {
+        "Resource": {
+          "target": "com.amazonaws.lambda#TaggableResource",
+          "traits": {
+            "smithy.api#documentation": "<p>The resource's Amazon Resource Name (ARN).</p>",
+            "smithy.api#httpLabel": {},
+            "smithy.api#required": {}
+          }
+        },
+        "TagKeys": {
+          "target": "com.amazonaws.lambda#TagKeyList",
+          "traits": {
+            "smithy.api#documentation": "<p>A list of tag keys to remove from the resource.</p>",
+            "smithy.api#httpQuery": "tagKeys",
+            "smithy.api#required": {}
+          }
+        }
+      },
+      "traits": {
+        "smithy.api#input": {}
+      }
+    },
+    "com.amazonaws.lambda#UntagResource": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.lambda#UntagResourceRequest" },
+      "output": { "target": "smithy.api#Unit" },
+      "traits": {
+        "smithy.api#http": {
+          "method": "DELETE",
+          "uri": "/2017-03-31/tags/{Resource}",
+          "code": 204
+        }
+      }
+    }
+  }
+}

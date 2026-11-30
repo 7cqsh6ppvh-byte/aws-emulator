@@ -365,6 +365,31 @@ fn stated_instant(value: &::aws_smithy_types::DateTime) -> String {
         .unwrap_or_else(|_| value.secs().to_string())
 }
 
+/// Half a millisecond, in nanoseconds: what [`wire_timestamp_millis`] adds before it
+/// divides, which is what makes that division round to the nearest millisecond.
+const HALF_MILLISECOND_NANOS: i64 = 500_000;
+
+/// A timestamp a request carried, in epoch milliseconds at the NEAREST millisecond, or
+/// `None` for one the platform's millisecond space cannot hold.
+///
+/// Millisecond is the resolution this archive stamps a fragment at, and the resolution a
+/// caller's timestamp has to be read at to name one: these protocols carry a timestamp as
+/// epoch SECONDS with a fractional part, and a decimal fraction of a second is not a
+/// binary fraction (`…9.484` arrives as `…9.48399996…`), so taking the sub-second nanos as
+/// they stand and dividing them down would place a cursor one millisecond BEFORE the
+/// instant the caller named. The sibling read plane reads the same wire form at the same
+/// resolution
+/// ([`::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state::date_time_millis`]),
+/// so one archive is queried in one integer space.
+///
+/// A sub-second part that rounds up to a full second carries into the seconds, because
+/// `secs * 1000 + 1000` is the next second in that same space.
+fn wire_timestamp_millis(value: &::aws_smithy_types::DateTime) -> Option<i64> {
+    value.secs().checked_mul(1000).and_then(|millis| {
+        millis.checked_add((i64::from(value.subsec_nanos()) + HALF_MILLISECOND_NANOS) / 1_000_000)
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Chunk framing: the Matroska `Tags` element Kinesis Video Streams adds to each
 // chunk it returns.
@@ -714,17 +739,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // arithmetic on it would either panic on the request path (inside the state
         // guard, had it been taken) or silently wrap into a different cursor.
         let start_timestamp_millis = match selector.start_timestamp.as_ref() {
-            Some(timestamp) => Some(
-                timestamp
-                    .secs()
-                    .checked_mul(1000)
-                    .and_then(|millis| {
-                        millis.checked_add(i64::from(timestamp.subsec_nanos() / 1_000_000))
-                    })
-                    .ok_or_else(|| {
-                        invalid_argument("StartSelector.StartTimestamp is out of range.")
-                    })?,
-            ),
+            Some(timestamp) => Some(wire_timestamp_millis(timestamp).ok_or_else(|| {
+                invalid_argument("StartSelector.StartTimestamp is out of range.")
+            })?),
             None => None,
         };
 

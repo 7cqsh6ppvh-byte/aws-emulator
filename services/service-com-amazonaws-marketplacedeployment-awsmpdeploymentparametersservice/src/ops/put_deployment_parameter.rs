@@ -73,8 +73,8 @@
 //! RESOLVES and never one the write establishes: a request whose
 //! (catalog, productId, agreementId) the store does not hold is the modelled
 //! `ResourceNotFoundException` (HTTP 404) naming the segment that did not resolve
-//! — the AGREEMENT the write is targeted by, which is what grants it, before the
-//! product the URI path addresses inside it
+//! — the PRODUCT the request's URI path addresses, which is the resource the route
+//! names, before the agreement its body names inside that catalog
 //! ([`crate::state::ComAmazonawsMarketplacedeploymentAwsmpdeploymentparametersserviceState::unresolved_target`]),
 //! with nothing written. The targets themselves get into the store out of band of
 //! any request, from the fixture set a fresh store holds
@@ -484,8 +484,8 @@ impl Plan {
 ///    product or an agreement. So the target is a precondition this operation
 ///    RESOLVES: a request whose triple the store does not hold is the modelled
 ///    `ResourceNotFoundException` (HTTP 404), blamed on the segment that did not
-///    resolve — the agreement the operation is targeted by, which its BODY names,
-///    first, then the product the URI PATH addresses inside that agreement
+///    resolve — the product the URI PATH addresses, first, then the agreement the
+///    request's BODY names inside that catalog
 ///    (`crate::state::ComAmazonawsMarketplacedeploymentAwsmpdeploymentparametersserviceState::unresolved_target`
 ///    owns that order) — and nothing is written for it.
 ///

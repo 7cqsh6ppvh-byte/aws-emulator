@@ -774,16 +774,21 @@ impl ComAmazonawsMarketplacedeploymentAwsmpdeploymentparametersserviceState {
     /// Which segment of the target `(catalog, productId, agreementId)` this
     /// account does not hold, or `None` when the whole target resolves.
     ///
-    /// ONE order, for every request: the AGREEMENT the write is targeted by is
-    /// resolved FIRST, and the product it covers second. `PutDeploymentParameter`
-    /// "creates or updates a deployment parameter and is targeted by catalog and
-    /// agreementId" (`smithy_query(query="doc",shape="PutDeploymentParameter")`),
-    /// so the agreement the request's body names is the resource that grants the
-    /// write and the one a 404 blames whenever this account does not hold it in
-    /// the catalog — the case a request naming neither a held agreement nor a
-    /// held product falls in. `productId`, the resource the URI path addresses
-    /// inside the resolved agreement, is reported only once that agreement
-    /// resolves and does not cover the product.
+    /// ONE order, for every request: the resource the request's URI PATH addresses
+    /// is resolved FIRST — `catalog` and `productId` are this operation's two
+    /// `@httpLabel` members
+    /// (`POST /catalogs/{catalog}/products/{productId}/deployment-parameters`,
+    /// `smithy_query(query="operation",operation="PutDeploymentParameter")`) — and
+    /// the agreement the request's BODY names second. So `ProductId` is the segment
+    /// a 404 blames whenever this catalog holds no such product, which is the case
+    /// a request naming neither a held product nor a held agreement falls in, and
+    /// `AgreementId` is blamed once the product resolves and the agreement the body
+    /// names is not one this account holds covering it.
+    ///
+    /// That is the order every other operation of this service resolves the same
+    /// path by ([`Self::holds_product`] is what `StartDeploymentConfigurationJob`,
+    /// `GetDeploymentConfiguration` and `GetDeploymentConfigurationJob` answer their
+    /// own `productId` not-found from), so one path spells out one order.
     ///
     /// Nothing else about a request bears on the segment reported: the order is
     /// the same whatever else the body carries (tags, an idempotency token, an
@@ -796,11 +801,11 @@ impl ComAmazonawsMarketplacedeploymentAwsmpdeploymentparametersserviceState {
         product_id: &str,
         agreement_id: &str,
     ) -> Option<&'static str> {
-        if !self.holds_agreement(catalog, agreement_id) {
-            return Some("AgreementId");
+        if !self.holds_product(catalog, product_id) {
+            return Some("ProductId");
         }
         if !self.holds_target(catalog, product_id, agreement_id) {
-            return Some("ProductId");
+            return Some("AgreementId");
         }
         None
     }

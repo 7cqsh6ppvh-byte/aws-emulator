@@ -3,17 +3,18 @@
 //! WHICH segment of a deployment-parameter write's target is blamed when the
 //! target does not resolve.
 //!
-//! The rule under test: a write resolves the AGREEMENT it is targeted by before
-//! the product that agreement covers, and the refusal names the first of the two
-//! that does not resolve — the second is never reached.
-//! `PutDeploymentParameter` "creates or updates a deployment parameter and is
-//! targeted by catalog and agreementId"
-//! (`smithy_query(query="doc",shape="PutDeploymentParameter")`), so the agreement
-//! the request's body names is the resource that grants the write. The blamed
-//! member is therefore `AgreementId` whenever this account does not hold that
-//! agreement in the catalog — including a request naming neither a held agreement
-//! nor a held product — and `ProductId` only once the agreement resolves and does
-//! not cover the product the URI path addresses.
+//! The rule under test: a write resolves the resource its URI PATH addresses
+//! before the agreement its BODY names, and the refusal names the first of the two
+//! that does not resolve — the second is never reached. `catalog` and `productId`
+//! are the operation's two `@httpLabel` members
+//! (`POST /catalogs/{catalog}/products/{productId}/deployment-parameters`,
+//! `smithy_query(query="operation",operation="PutDeploymentParameter")`), so the
+//! product the route addresses is the resource resolved first, exactly as every
+//! other operation of this service resolves it. The blamed member is therefore
+//! `ProductId` whenever this catalog holds no such product — including a request
+//! naming neither a held product nor a held agreement — and `AgreementId` only once
+//! the product resolves and the agreement the body names is not one this account
+//! holds covering it.
 //!
 //! One order, for every request: nothing about the blamed member follows from
 //! what else a request carries (tags, an idempotency token, an expiry), only from
@@ -34,6 +35,11 @@
 //! variable part is the PascalCase name of that segment. No value from the
 //! request — no id, no ARN — appears in it.
 //!
+//! The last case pins the order as a property of this service's PATH rather than of
+//! one operation: every operation bound under
+//! `/catalogs/{catalog}/products/{productId}/…` resolves the product that path
+//! addresses before anything its own body or its deeper path segments name.
+//!
 //! Every case drives the real wire path through the harness the
 //! `deployment_parameters` suite owns.
 
@@ -44,8 +50,9 @@ use service_com_amazonaws_marketplacedeployment_awsmpdeploymentparametersservice
 use service_com_amazonaws_marketplacedeployment_awsmpdeploymentparametersservice::state::MAX_TAGS_PER_RESOURCE;
 
 use crate::deployment_parameters::{
-    emulator, error_code, holds_agreement, holds_product, holds_target, message, provision, put,
-    recorded_targets, rfc3339, stored_parameters, CATALOG, PARAMETER_NAME_MAX_LEN, SECRET_MAX_LEN,
+    data_as_a_service, emulator, error_code, get_configuration, holds_agreement, holds_product,
+    holds_target, message, provision, put, recorded_targets, rfc3339, start_job,
+    stored_parameters, CATALOG, DELIVERY_OPTION, PARAMETER_NAME_MAX_LEN, SECRET_MAX_LEN,
 };
 
 /// The modelled error and status an unresolved target carries.
@@ -101,47 +108,16 @@ fn table() -> Vec<Row> {
     let long_agreement = "g".repeat(64);
     let long_product = "d".repeat(64);
     vec![
-        // This account holds no such agreement in the catalog, so the agreement is
-        // the segment blamed — whatever the product the path addresses is.
+        // This catalog holds no such product, so the product the path addresses is
+        // the segment blamed — whatever the agreement the body names is.
         Row {
             case: "neither the agreement nor the product is held",
             product_id: "prod-unknown".to_string(),
             agreement_id: "agmt-unknown".to_string(),
-            blamed: Some("AgreementId"),
+            blamed: Some("ProductId"),
         },
         Row {
-            case: "an agreement nothing holds, over a product the account does cover",
-            product_id: "prod-held-1".to_string(),
-            agreement_id: "agmt-unknown".to_string(),
-            blamed: Some("AgreementId"),
-        },
-        Row {
-            case: "an agreement differing from a held one only in case",
-            product_id: "prod-held-1".to_string(),
-            agreement_id: "AGMT-HELD-1".to_string(),
-            blamed: Some("AgreementId"),
-        },
-        Row {
-            case: "segments held in another catalog only",
-            product_id: ELSEWHERE_PRODUCT.to_string(),
-            agreement_id: ELSEWHERE_AGREEMENT.to_string(),
-            blamed: Some("AgreementId"),
-        },
-        Row {
-            case: "a one-character agreement nothing holds, over a one-character held product",
-            product_id: "p".to_string(),
-            agreement_id: "b".to_string(),
-            blamed: Some("AgreementId"),
-        },
-        Row {
-            case: "a 64-character agreement nothing holds, over a 64-character held product",
-            product_id: long_product.clone(),
-            agreement_id: "h".repeat(64),
-            blamed: Some("AgreementId"),
-        },
-        // The agreement resolves: now the product it covers is what does not.
-        Row {
-            case: "a held agreement, over a product nothing covers",
+            case: "a product nothing covers, under a held agreement",
             product_id: "prod-unknown".to_string(),
             agreement_id: "agmt-held-1".to_string(),
             blamed: Some("ProductId"),
@@ -153,34 +129,65 @@ fn table() -> Vec<Row> {
             blamed: Some("ProductId"),
         },
         Row {
-            case: "a held agreement that covers another product only",
-            product_id: "prod-held-1".to_string(),
-            agreement_id: "agmt_held/2-x".to_string(),
+            case: "segments held in another catalog only",
+            product_id: ELSEWHERE_PRODUCT.to_string(),
+            agreement_id: ELSEWHERE_AGREEMENT.to_string(),
             blamed: Some("ProductId"),
         },
         Row {
-            case: "a one-character held agreement, over a product it does not cover",
+            case: "a one-character product nothing covers, under a one-character held agreement",
             product_id: "q".to_string(),
             agreement_id: "a".to_string(),
             blamed: Some("ProductId"),
         },
         Row {
-            case: "a 64-character held agreement, over a product nothing covers",
-            product_id: "prod-unknown".to_string(),
+            case: "a 64-character product nothing covers, under a 64-character held agreement",
+            product_id: "z".repeat(64),
             agreement_id: long_agreement.clone(),
             blamed: Some("ProductId"),
+        },
+        // The product resolves: now the agreement the body names is what does not.
+        Row {
+            case: "a held product, under an agreement nothing holds",
+            product_id: "prod-held-1".to_string(),
+            agreement_id: "agmt-unknown".to_string(),
+            blamed: Some("AgreementId"),
+        },
+        Row {
+            case: "an agreement differing from a held one only in case",
+            product_id: "prod-held-1".to_string(),
+            agreement_id: "AGMT-HELD-1".to_string(),
+            blamed: Some("AgreementId"),
+        },
+        Row {
+            case: "a held agreement that covers another product only",
+            product_id: "prod-held-1".to_string(),
+            agreement_id: "agmt_held/2-x".to_string(),
+            blamed: Some("AgreementId"),
+        },
+        Row {
+            case: "a one-character held product, under a one-character agreement nothing holds",
+            product_id: "p".to_string(),
+            agreement_id: "b".to_string(),
+            blamed: Some("AgreementId"),
+        },
+        Row {
+            case: "a 64-character held product, under a 64-character agreement nothing holds",
+            product_id: long_product.clone(),
+            agreement_id: "h".repeat(64),
+            blamed: Some("AgreementId"),
         },
         Row {
             case: "a held agreement that misses a 64-character held product",
             product_id: long_product.clone(),
             agreement_id: "a".to_string(),
-            blamed: Some("ProductId"),
+            blamed: Some("AgreementId"),
         },
         Row {
-            case: "a held agreement, over a product two OTHER held agreements cover",
+            case: "a product two OTHER held agreements cover, under one that does not",
             product_id: "prod/shared/7".to_string(),
             agreement_id: "a".to_string(),
-            blamed: Some("ProductId"),
+            blamed: Some("AgreementId"),
         },
         // The controls: every segment resolves, so the write is served.
         Row {
@@ -269,7 +276,7 @@ fn body(agreement_id: &str, shape: &Shape) -> Value {
 }
 
 #[tokio::test]
-async fn the_refusal_blames_the_agreement_the_body_names_before_the_product_the_path_addresses() {
+async fn the_refusal_blames_the_product_the_path_addresses_before_the_agreement_the_body_names() {
     let (router, engine) = emulator();
     for (agreement_id, product_ids) in held_agreements() {
         let products: Vec<&str> = product_ids.iter().map(String::as_str).collect();
@@ -294,15 +301,15 @@ async fn the_refusal_blames_the_agreement_the_body_names_before_the_product_the_
              expects to be served, got holds_target {}",
             holds_target(&engine, CATALOG, &row.product_id, &row.agreement_id)
         );
-        // The row's own precondition: a row that expects `AgreementId` names an
-        // agreement this account does not hold in the catalog, and every other row
-        // names one it does hold.
+        // The row's own precondition: a row that expects `ProductId` names a
+        // product this catalog does not hold, and every other row names one it
+        // does hold.
         assert_eq!(
-            holds_agreement(&engine, CATALOG, &row.agreement_id),
-            row.blamed != Some("AgreementId"),
-            "case {case:?}: the row must name an agreement the account holds exactly when it \
-             expects another segment to be blamed, got holds_agreement {}",
-            holds_agreement(&engine, CATALOG, &row.agreement_id)
+            holds_product(&engine, CATALOG, &row.product_id),
+            row.blamed != Some("ProductId"),
+            "case {case:?}: the row must name a product the catalog holds exactly when it \
+             expects another segment to be blamed, got holds_product {}",
+            holds_product(&engine, CATALOG, &row.product_id)
         );
 
         if row.blamed.is_none() {
@@ -378,8 +385,8 @@ async fn the_refusal_blames_the_agreement_the_body_names_before_the_product_the_
 #[tokio::test]
 async fn the_blamed_segment_follows_what_the_account_holds_and_nothing_else() {
     // The same request, answered four ways as the store gains the segments it
-    // names: the agreement the body names first, then the product that agreement
-    // covers. Nothing about the request changes between the calls, so the blamed
+    // names: the product the path addresses first, then the agreement that covers
+    // it. Nothing about the request changes between the calls, so the blamed
     // segment is a fact of what the account holds.
     let (router, engine) = emulator();
     let body = json!({
@@ -394,13 +401,13 @@ async fn the_blamed_segment_follows_what_the_account_holds_and_nothing_else() {
     );
     assert_eq!(
         message(&answer),
-        not_found_sentence("AgreementId"),
-        "with the agreement held by nobody the refusal must blame the agreement, got {answer:?}"
+        not_found_sentence("ProductId"),
+        "with the product held by nobody the refusal must blame the product, got {answer:?}"
     );
 
     // The agreement the body names is held now, but it covers ANOTHER product: the
-    // agreement resolves, so the product the path addresses inside it is what does
-    // not.
+    // product the path addresses is still not one this catalog holds, so it stays
+    // the blamed segment.
     provision(&engine, CATALOG, "agmt-staged", &["prod-elsewhere"]);
     assert!(
         holds_agreement(&engine, CATALOG, "agmt-staged"),
@@ -413,19 +420,19 @@ async fn the_blamed_segment_follows_what_the_account_holds_and_nothing_else() {
     let (status, answer) = put(&router, CATALOG, "prod-staged", &body).await;
     assert_eq!(
         status, NOT_FOUND_STATUS,
-        "the agreement does not cover the product, so the write must be refused, \
+        "the catalog holds no such product, so the write must be refused, \
          got {status} {answer:?}"
     );
     assert_eq!(
         message(&answer),
         not_found_sentence("ProductId"),
-        "with the agreement resolved the refusal must blame the product it does not cover, \
-         got {answer:?}"
+        "an agreement that covers another product does not make the path's product one \
+         this catalog holds, got {answer:?}"
     );
 
-    // The product is covered now, but by ANOTHER agreement: the write is targeted
-    // by the agreement its body names, and that one still does not cover the
-    // product, so the product stays the blamed segment.
+    // The product is covered now, but by ANOTHER agreement: the product the path
+    // addresses resolves, and the agreement the body names is not one holding it,
+    // so the agreement becomes the blamed segment.
     provision(&engine, CATALOG, "agmt-other", &["prod-staged"]);
     assert!(
         holds_product(&engine, CATALOG, "prod-staged"),
@@ -439,7 +446,7 @@ async fn the_blamed_segment_follows_what_the_account_holds_and_nothing_else() {
     );
     assert_eq!(
         message(&answer),
-        not_found_sentence("ProductId"),
+        not_found_sentence("AgreementId"),
         "a product another agreement covers is still not a product of the one the body names, \
          got {answer:?}"
     );
@@ -472,16 +479,16 @@ const HELD_PRODUCT: &str = "prod-blame-1";
 const MISSING_AGREEMENT: &str = "agmt-blame-none";
 const MISSING_PRODUCT: &str = "prod-blame-none";
 
-/// The four target states a write can be in, as rows of [`Row`]: the agreement
-/// the body names held by nobody (whatever the product is), the agreement held but
-/// not covering the product the path addresses, and the resolved target.
+/// The four target states a write can be in, as rows of [`Row`]: the product the
+/// path addresses held by nobody (whatever the agreement is), the product held but
+/// not by the agreement the body names, and the resolved target.
 fn target_states() -> Vec<Row> {
     vec![
         Row {
             case: "neither segment is held",
             product_id: MISSING_PRODUCT.to_string(),
             agreement_id: MISSING_AGREEMENT.to_string(),
-            blamed: Some("AgreementId"),
+            blamed: Some("ProductId"),
         },
         Row {
             case: "a held agreement that covers another product",
@@ -743,8 +750,8 @@ async fn the_form_of_the_identifiers_does_not_change_the_blamed_member() {
     };
 
     for (case, product_id, agreement_id) in unheld_identifier_forms() {
-        // Neither segment is held, in any form: this account holds no such
-        // agreement in the catalog, so the agreement is the segment blamed.
+        // Neither segment is held, in any form: this catalog holds no such
+        // product, so the product is the segment blamed.
         assert!(
             !holds_product(&engine, CATALOG, &product_id)
                 && !holds_agreement(&engine, CATALOG, &agreement_id),
@@ -756,24 +763,24 @@ async fn the_form_of_the_identifiers_does_not_change_the_blamed_member() {
             (
                 NOT_FOUND_STATUS,
                 NOT_FOUND_CODE.to_string(),
-                not_found_sentence("AgreementId")
+                not_found_sentence("ProductId")
             ),
-            "case {case:?}: an agreement nothing holds must be the segment blamed, \
+            "case {case:?}: a product this catalog does not hold must be the segment blamed, \
              got {status} {answer:?}"
         );
 
-        // The same product form, now under the agreement the account DOES hold:
-        // that agreement resolves and covers another product, so the product the
-        // path addresses is the segment blamed — whatever it is spelled like.
-        let (status, answer) = put(&router, CATALOG, &product_id, &body(HELD_AGREEMENT)).await;
+        // The same agreement form, now over the product the account DOES hold:
+        // that product resolves and the agreement named holds nothing, so the
+        // agreement is the segment blamed — whatever it is spelled like.
+        let (status, answer) = put(&router, CATALOG, HELD_PRODUCT, &body(&agreement_id)).await;
         assert_eq!(
             refusal(status, &answer),
             (
                 NOT_FOUND_STATUS,
                 NOT_FOUND_CODE.to_string(),
-                not_found_sentence("ProductId")
+                not_found_sentence("AgreementId")
             ),
-            "case {case:?}: with the agreement held, the product {product_id:?} must be \
+            "case {case:?}: with the product held, the agreement {agreement_id:?} must be \
              the segment blamed, got {status} {answer:?}"
         );
     }
@@ -813,9 +820,9 @@ async fn one_unresolved_target_is_answered_on_the_same_member_on_every_call() {
             (
                 NOT_FOUND_STATUS,
                 NOT_FOUND_CODE.to_string(),
-                not_found_sentence("AgreementId")
+                not_found_sentence("ProductId")
             ),
-            "round {round}: expected the AgreementId refusal, got {status} {answer:?}"
+            "round {round}: expected the ProductId refusal, got {status} {answer:?}"
         );
 
         // Another target, resolved: served, and in place after the first round.
@@ -825,18 +832,18 @@ async fn one_unresolved_target_is_answered_on_the_same_member_on_every_call() {
             "round {round}: the resolved target must be written, got {status} {answer:?}"
         );
 
-        // And a third target, whose agreement resolves and whose product it does
-        // not cover: answered on the other member in the same run, so one answer is
-        // not the service's only answer.
-        let (status, answer) = put(&router, CATALOG, MISSING_PRODUCT, &resolved).await;
+        // And a third target, whose product resolves and whose agreement does not:
+        // answered on the other member in the same run, so one answer is not the
+        // service's only answer.
+        let (status, answer) = put(&router, CATALOG, HELD_PRODUCT, &unresolved).await;
         assert_eq!(
             refusal(status, &answer),
             (
                 NOT_FOUND_STATUS,
                 NOT_FOUND_CODE.to_string(),
-                not_found_sentence("ProductId")
+                not_found_sentence("AgreementId")
             ),
-            "round {round}: expected the ProductId refusal, got {status} {answer:?}"
+            "round {round}: expected the AgreementId refusal, got {status} {answer:?}"
         );
     }
 
@@ -865,8 +872,8 @@ fn too_many_tags_sentence() -> String {
 }
 
 #[tokio::test]
-async fn a_tag_set_past_the_limit_is_refused_for_its_size_before_the_agreement_is_resolved() {
-    // A write whose agreement this account does not hold is the AgreementId 404 —
+async fn a_tag_set_past_the_limit_is_refused_for_its_size_before_the_target_is_resolved() {
+    // A write whose product this catalog does not hold is the ProductId 404 —
     // and the number of tags it carries is judged one layer earlier, so the same
     // unresolved write carrying a set past the per-resource limit is the tagging
     // front end's HTTP 400 instead. The rows span that bound in both directions:
@@ -925,7 +932,7 @@ async fn a_tag_set_past_the_limit_is_refused_for_its_size_before_the_agreement_i
             (
                 NOT_FOUND_STATUS,
                 NOT_FOUND_CODE.to_string(),
-                not_found_sentence("AgreementId"),
+                not_found_sentence("ProductId"),
             )
         };
         assert_eq!(
@@ -934,6 +941,90 @@ async fn a_tag_set_past_the_limit_is_refused_for_its_size_before_the_agreement_i
             "case {case:?}: expected {expected:?}, got {status} {answer:?}"
         );
     }
+
+    assert_eq!(
+        stored_parameters(&engine),
+        0,
+        "every call above was refused, so the store must hold no parameter"
+    );
+}
+
+#[tokio::test]
+async fn every_operation_under_the_product_path_resolves_that_product_first() {
+    // The order is a property of the PATH, not of one operation: every operation
+    // bound under `/catalogs/{catalog}/products/{productId}/…` resolves the product
+    // that path addresses before anything a body or a deeper segment names. So a
+    // product this catalog does not hold is `ProductId` on all of them, and the
+    // write's own body-named agreement is only reached once the product resolves.
+    let (router, engine) = emulator();
+    provision(&engine, CATALOG, HELD_AGREEMENT, &[HELD_PRODUCT]);
+    assert!(
+        holds_product(&engine, CATALOG, HELD_PRODUCT)
+            && !holds_product(&engine, CATALOG, MISSING_PRODUCT),
+        "the stage must hold exactly one of the two products"
+    );
+
+    let write_body = json!({
+        "agreementId": MISSING_AGREEMENT,
+        "deploymentParameter": { "name": "DbPassword", "secretString": "s" },
+    });
+
+    // The write: the unheld product is blamed on the product, and the SAME body
+    // over the held product is blamed on the agreement it names.
+    for (case, product_id, blamed) in [
+        (
+            "a write over a product this catalog does not hold",
+            MISSING_PRODUCT,
+            "ProductId",
+        ),
+        ("the same write over a held product", HELD_PRODUCT, "AgreementId"),
+    ] {
+        let (status, answer) = put(&router, CATALOG, product_id, &write_body).await;
+        assert_eq!(
+            refusal(status, &answer),
+            (
+                NOT_FOUND_STATUS,
+                NOT_FOUND_CODE.to_string(),
+                not_found_sentence(blamed)
+            ),
+            "case {case:?}: expected the {blamed} refusal, got {status} {answer:?}"
+        );
+    }
+
+    // The two sibling operations bound under the same path, over the same unheld
+    // product: each resolves that product first and blames the same member, so the
+    // order is one rule for the path rather than one choice per operation.
+    let (status, answer) = start_job(
+        &router,
+        CATALOG,
+        MISSING_PRODUCT,
+        DELIVERY_OPTION,
+        &json!({ "configuration": data_as_a_service("https://example.test/fulfil") }),
+    )
+    .await;
+    assert_eq!(
+        refusal(status, &answer),
+        (
+            NOT_FOUND_STATUS,
+            NOT_FOUND_CODE.to_string(),
+            not_found_sentence("ProductId")
+        ),
+        "case \"a configuration job started over an unheld product\": expected the ProductId \
+         refusal, got {status} {answer:?}"
+    );
+
+    let (status, answer) =
+        get_configuration(&router, CATALOG, MISSING_PRODUCT, DELIVERY_OPTION).await;
+    assert_eq!(
+        refusal(status, &answer),
+        (
+            NOT_FOUND_STATUS,
+            NOT_FOUND_CODE.to_string(),
+            not_found_sentence("ProductId")
+        ),
+        "case \"a configuration read over an unheld product\": expected the ProductId refusal, \
+         got {status} {answer:?}"
+    );
 
     assert_eq!(
         stored_parameters(&engine),

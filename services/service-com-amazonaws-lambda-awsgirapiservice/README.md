@@ -14,7 +14,9 @@ cargo test  -p service-com-amazonaws-lambda-awsgirapiservice
 service-com-amazonaws-lambda-awsgirapiservice/
 ├── build.rs              # calls emulator_core_build_support::generate(...)
 ├── smithy-model/
-│   └── com-amazonaws-lambda-awsgirapiservice.json      # the Smithy model — drives routing + wire shapes
+│   ├── com-amazonaws-lambda-awsgirapiservice.json      # the Smithy model — drives routing + wire shapes
+│   ├── local-additions.json  # overlay model for the one member whose enforced constraint the snapshot states narrower
+│   └── LOCAL-ADDITIONS.md    # what that overlay states, and why
 ├── OPERATIONS.md         # every operation's contract, re-rendered from the model
 ├── tests/
 │   └── state_roundtrip.rs  # compiled example of the state API
