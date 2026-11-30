@@ -50,7 +50,8 @@
 //! * the instances it may be sent to: a registered instance takes traffic only while this
 //!   load balancer's health checks report it `InService`, and — while
 //!   `CrossZoneLoadBalancing` is off — only while it is in the zone the node that took the
-//!   request is in ([`eligible_instances`]);
+//!   request is in ([`eligible_instances`]), the node this emulator's ONE published address
+//!   stands for being one the load balancer's name would really carry ([`node_zone`]);
 //! * WHICH of them: the one the client's `AWSELB` pin names where the listener's policies
 //!   pin a session to an instance ([`super::stickiness`]), and otherwise one DRAWN per
 //!   request, which is what spreads a cookie-less client's requests across them.
@@ -364,23 +365,26 @@ fn listener_addressed<'r>(
 ///   requests to a registered instance;
 /// * placement — `CrossZoneLoadBalancing$Enabled` is what says whether a load balancer NODE
 ///   spreads requests beyond its own Availability Zone. This emulator publishes ONE address
-///   for a load balancer, so a request reaches the one node, which is the node in the first
-///   of the zones the load balancer is in; with the attribute off, only the in-service
-///   instances EC2 reports in that zone receive requests, and with it on, every in-service
-///   instance does, whichever zone it is in.
+///   for a load balancer, so a request reaches the one node that address stands for
+///   ([`node_zone`]); with the attribute off, only the in-service instances EC2 reports in
+///   that node's zone receive requests, and with it on, every in-service instance does,
+///   whichever zone it is in.
 fn eligible_instances(
     record: &LoadBalancer,
     zones: &::std::collections::BTreeMap<String, String>,
 ) -> Vec<String> {
-    let node_zone = record.zones().into_iter().next();
-    record
+    let in_service: Vec<&String> = record
         .instances
         .iter()
         .filter(|instance_id| record.instance_health(instance_id).state == STATE_IN_SERVICE)
+        .collect();
+    if record.attributes.cross_zone_load_balancing_enabled {
+        return in_service.into_iter().cloned().collect();
+    }
+    let node_zone = node_zone(record, zones, &in_service);
+    in_service
+        .into_iter()
         .filter(|instance_id| {
-            if record.attributes.cross_zone_load_balancing_enabled {
-                return true;
-            }
             match (&node_zone, zones.get(instance_id.as_str())) {
                 // The node's zone and the instance's, both known: the node serves its own.
                 (Some(node_zone), Some(instance_zone)) => node_zone == instance_zone,
@@ -391,6 +395,38 @@ fn eligible_instances(
         })
         .cloned()
         .collect()
+}
+
+/// The Availability Zone of the NODE a request reaches at the one address this emulator
+/// publishes for a load balancer: the first zone the load balancer is in that HAS an
+/// in-service registered instance, and otherwise the first zone it is in at all.
+///
+/// A load balancer has a node per enabled zone and its NAME carries the node addresses a
+/// client may send traffic to: Elastic Load Balancing withdraws from that name the node of a
+/// zone whose registered instances are not in service, so an address a client resolves never
+/// names a node that has nothing in its own zone to serve the request with. This emulator
+/// publishes ONE address for a load balancer, so that address stands for a node the name
+/// would really carry — which is why the node is read off where the in-service instances are
+/// rather than fixed to one zone for the load balancer's whole life.
+///
+/// With no zone holding an in-service instance there is no serving node to stand for, and the
+/// load balancer's first zone is the node that answers — the one with no capacity to serve the
+/// request ([`NO_IN_SERVICE_INSTANCE_STATUS`]).
+fn node_zone(
+    record: &LoadBalancer,
+    zones: &::std::collections::BTreeMap<String, String>,
+    in_service: &[&String],
+) -> Option<String> {
+    let placed = record.zones();
+    placed
+        .iter()
+        .find(|zone| {
+            in_service
+                .iter()
+                .any(|instance_id| zones.get(instance_id.as_str()) == Some(*zone))
+        })
+        .or_else(|| placed.first())
+        .cloned()
 }
 
 /// What this plane answers one request with: which registered instance the load balancer

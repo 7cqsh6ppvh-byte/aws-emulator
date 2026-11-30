@@ -325,6 +325,75 @@ pub(crate) async fn settle_ec2_transition() {
     ::tokio::time::sleep(TRANSITION_DELAY + Duration::from_millis(200)).await;
 }
 
+/// One answer a client read off a connection it DIALLED: the status line's status, the body
+/// after the headers, and the `Set-Cookie` field the answer carried.
+///
+/// Here, once, because every suite that dials a load balancer's own socket reads the same
+/// three things off it ([`dial_http`]).
+pub(crate) struct Dialled {
+    pub(crate) status: u16,
+    pub(crate) body: String,
+    pub(crate) set_cookie: Option<String>,
+}
+
+/// DIAL the socket `authority` answers at and speak ONE HTTP/1.1 request on it, carrying
+/// `host` as the request's `Host` — the address the load balancer published — and the `Cookie`
+/// field a client that holds a pin carries back. No AWS credential: this is the request a
+/// client that holds nothing but `DNSName` sends.
+///
+/// The address dialled is THIS MACHINE's own: the port is read off `authority` and the host is
+/// the loopback literal, which is the only interface a core-owned listener binds. The answer
+/// closes the connection (`Connection: close`), so it is read to end of stream rather than
+/// framed here.
+pub(crate) async fn dial_http(
+    authority: &str,
+    host: &str,
+    target: &str,
+    cookie: Option<&str>,
+) -> Dialled {
+    use ::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let port = authority
+        .parse::<std::net::SocketAddr>()
+        .unwrap_or_else(|error| panic!("case dial {authority:?}: not an address: {error}"))
+        .port();
+    let mut stream = ::tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap_or_else(|error| panic!("case dial {authority:?}: cannot connect: {error}"));
+    let mut request = format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    if let Some(cookie) = cookie {
+        request.push_str(&format!("Cookie: {cookie}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .unwrap_or_else(|error| panic!("case dial {authority:?}: cannot write: {error}"));
+    let mut answered = Vec::new();
+    stream
+        .read_to_end(&mut answered)
+        .await
+        .unwrap_or_else(|error| panic!("case dial {authority:?}: cannot read: {error}"));
+    let text = String::from_utf8_lossy(&answered).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let body = body.to_string();
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("case dial {authority:?}: no status line in {text:?}"));
+    let set_cookie = lines
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+        .map(|(_, value)| value.trim().to_string());
+    Dialled {
+        status,
+        body,
+        set_cookie,
+    }
+}
+
 /// One wire answer: the HTTP status, the `Content-Type` it was answered with, and the XML
 /// body.
 pub(crate) struct Wire {

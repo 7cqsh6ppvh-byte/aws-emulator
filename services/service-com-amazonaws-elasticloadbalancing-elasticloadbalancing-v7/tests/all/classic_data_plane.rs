@@ -52,7 +52,6 @@
 //! for ([`age_registrations`]), exactly as this crate's health suites place them.
 
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use service_com_amazonaws_elasticloadbalancing_elasticloadbalancing_v7::service::stickiness::{
@@ -901,13 +900,19 @@ async fn a_cross_zone_node_relays_the_backends_of_both_zones_at_the_published_na
     }
 }
 
-/// RULE 2, the placement half again: with cross-zone load balancing off, a load balancer
-/// whose only in-service instance is in ANOTHER zone has nothing the node may send the
-/// request to.
+/// RULE 2, the placement half again: with cross-zone load balancing off, the node a request
+/// reaches at the published address is one the load balancer's NAME would really carry —
+/// Elastic Load Balancing withdraws from that name the node of a zone with no in-service
+/// instance — so a load balancer whose only in-service instance is in ANOTHER zone is reached
+/// at that zone's node, and "no capacity" is what it answers once NO zone it is in has an
+/// instance it may send the request to.
 #[tokio::test]
-async fn a_node_with_no_instance_in_its_own_zone_answers_no_capacity() {
+async fn the_node_at_the_published_address_is_one_of_a_zone_that_has_an_in_service_instance() {
     const NAME: &str = "other-zone-only-elb";
-    let (fixture, _engine) = fixture(NAME, false).await;
+    let (fixture, engine) = fixture(NAME, false).await;
+    // The pin names the instance the load balancer selected, which is how the zone the node
+    // that took the request is in is read off the answer.
+    attach_lb_cookie_policy(&fixture.router, REGION, NAME, "zone-pin", Some("300")).await;
     let deregistered = call(
         &fixture.router,
         REGION,
@@ -923,11 +928,46 @@ async fn a_node_with_no_instance_in_its_own_zone_answers_no_capacity() {
         "case deregistering the node-zone backend: expected 200, got {}",
         deregistered.body
     );
+
+    // The first zone has nothing in service now, so the node the published address stands
+    // for is the one in the zone that has: the request is sent to that zone's instance.
     let answered = fixture.get().await;
     assert_eq!(
-        answered.status, NO_INSTANCE,
-        "case only the other zone's backend registered: expected {NO_INSTANCE}, got {}",
+        answered.status, INSTANCE_UNREACHABLE,
+        "case only the other zone's backend registered: expected {INSTANCE_UNREACHABLE}, got \
+         {}",
         answered.status
+    );
+    assert_eq!(
+        answered.minted_token(),
+        Some(fixture.token(&fixture.in_other_zone)),
+        "case only the other zone's backend registered: the other zone's node must take the \
+         request, got {:?}",
+        answered.set_cookie
+    );
+
+    // And once the checks of that backend have failed its load balancer's unhealthy
+    // threshold too, no zone the load balancer is in has an instance it may send the request
+    // to: the node answers the status it answers for having no capacity.
+    move_instance(
+        &fixture.router,
+        REGION,
+        "the other zone's backend",
+        "StopInstances",
+        &fixture.in_other_zone,
+    )
+    .await;
+    age_registrations(
+        &engine,
+        REGION,
+        NAME,
+        HEALTH_CHECK_SPAN.saturating_mul(u32::try_from(UNHEALTHY_THRESHOLD).expect("a threshold")),
+    );
+    let no_capacity = fixture.get().await;
+    assert_eq!(
+        no_capacity.status, NO_INSTANCE,
+        "case no zone with an in-service instance: expected {NO_INSTANCE}, got {}",
+        no_capacity.status
     );
 }
 
@@ -1273,55 +1313,16 @@ async fn a_client_that_dials_the_published_address_reaches_that_load_balancer() 
 
 /// Dial one load balancer's own socket over TCP and speak one HTTP/1.1 request on it,
 /// carrying `host` — the address that load balancer published — as the request's `Host`,
-/// exactly as a client that holds nothing but `DNSName` does. The connection is closed by the
-/// answer (`Connection: close`), so the response is read to end of stream rather than framed
-/// here.
+/// exactly as a client that holds nothing but `DNSName` does.
 ///
-/// The address dialled is this machine's own: the port is read off the `authority` the socket
-/// answers at and the host is the loopback literal, which is the only interface a core-owned
-/// listener binds.
+/// The connection itself is the harness's one dial ([`super::wire::dial_http`]), so every
+/// suite of this crate that reads an answer off a dialled socket reads it the same way.
 async fn dial(authority: &str, host: &str, target: &str, cookie: Option<&str>) -> Answered {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    let port = authority
-        .parse::<SocketAddr>()
-        .unwrap_or_else(|error| panic!("case dial {authority:?}: not an address: {error}"))
-        .port();
-    let mut stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-        .await
-        .unwrap_or_else(|error| panic!("case dial {authority:?}: cannot connect: {error}"));
-    let mut request =
-        format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
-    if let Some(cookie) = cookie {
-        request.push_str(&format!("Cookie: {cookie}\r\n"));
-    }
-    request.push_str("\r\n");
-    stream
-        .write_all(request.as_bytes())
-        .await
-        .unwrap_or_else(|error| panic!("case dial {authority:?}: cannot write: {error}"));
-    let mut answered = Vec::new();
-    stream
-        .read_to_end(&mut answered)
-        .await
-        .unwrap_or_else(|error| panic!("case dial {authority:?}: cannot read: {error}"));
-    let text = String::from_utf8_lossy(&answered).into_owned();
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
-    let body = body.to_string();
-    let mut lines = head.split("\r\n");
-    let status = lines
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
-        .unwrap_or_else(|| panic!("case dial {authority:?}: no status line in {text:?}"));
-    let set_cookie = lines
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
-        .map(|(_, value)| value.trim().to_string());
+    let answered = super::wire::dial_http(authority, host, target, cookie).await;
     Answered {
-        status,
-        body,
-        set_cookie,
+        status: answered.status,
+        body: answered.body,
+        set_cookie: answered.set_cookie,
     }
 }
 
