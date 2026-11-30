@@ -370,7 +370,16 @@ pub(crate) async fn describe(harness: &Harness, cluster_id: &str) -> Value {
 
 /// The cluster `cluster_id` once it has reached one of `states`, looked for until the deadline
 /// passes rather than waited out.
-async fn cluster_in(harness: &Harness, case: &str, cluster_id: &str, states: &[&str]) -> Value {
+///
+/// `pub(crate)` so a suite that waits for a settlement of its own — the block-public-access
+/// guardrail's ([`crate::block_public_access_enforcement`]) — looks for the condition through
+/// this one helper rather than a copy of it.
+pub(crate) async fn cluster_in(
+    harness: &Harness,
+    case: &str,
+    cluster_id: &str,
+    states: &[&str],
+) -> Value {
     let deadline = Instant::now() + WAIT_DEADLINE;
     loop {
         let cluster = describe(harness, cluster_id).await;

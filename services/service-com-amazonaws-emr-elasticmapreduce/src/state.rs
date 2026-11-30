@@ -230,6 +230,11 @@ pub use managed_security_groups::*;
 mod node_security_groups;
 pub use node_security_groups::*;
 
+/// The account guardrail those same groups are held to — block public access, applied to every
+/// cluster this account launches — split out and re-exported the same way.
+mod public_access_block;
+pub use public_access_block::*;
+
 /// The capacity a cluster that shut itself down gives back to the service that owns instances
 /// — the mirror of the launch — split out and re-exported the same way.
 mod released_instances;

@@ -6,6 +6,13 @@
 //! shared engine, and answers with that cluster's id and ARN. Every later request reads
 //! the record this handler wrote.
 //!
+//! The references the launch names in OTHER services, and the account's own block public
+//! access guardrail, are resolved once the launch has been accepted
+//! ([`crate::state::launch_validation_failure`],
+//! [`crate::state::public_access_block_failure`]): either one that answers against the launch
+//! is a failure of the CLUSTER rather than a refusal of this call, settled by the clock, and
+//! such a cluster is provisioned nothing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -715,7 +722,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // never made while this service's guard is held. What the block answers with is what
         // the rest of this handler needs: the cluster's id and ARN, and what its
         // collections ask Amazon EC2 for.
-        let (id, arn, planned, configured_placement_roles) = {
+        let (id, arn, planned, configured_placement_roles, public_access, cluster_groups) = {
         let mut store = state.lock();
 
         // The account holds a bounded number of clusters: a cluster record is kept after
@@ -950,8 +957,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .collect()
             })
             .unwrap_or_default();
+        // The account's own block public access configuration, and the security groups THIS
+        // cluster is wired to, read off the record just stored: the guardrail that
+        // configuration states is applied to the groups the cluster really launches behind
+        // ([`crate::state::public_access_block_failure`]), below, once this guard is released.
+        let public_access = store.block_public_access.configuration.clone();
+        let cluster_groups = store
+            .clusters
+            .get(&id)
+            .map(crate::state::cluster_security_groups)
+            .unwrap_or_default();
         drop(store);
-        (id, arn, planned, configured_placement_roles)
+        (
+            id,
+            arn,
+            planned,
+            configured_placement_roles,
+            public_access,
+            cluster_groups,
+        )
         };
 
         // "Represents an Amazon EC2 instance provisioned as part of cluster"
@@ -988,6 +1012,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .await
             }
             None => None,
+        };
+        // And the account's guardrail is applied to the same cluster, for the same reason and
+        // through the same path: "when `BlockPublicSecurityGroupRules` is set to `true`, Amazon
+        // EMR prevents cluster creation if one of the cluster's security groups has a rule that
+        // allows inbound traffic from 0.0.0.0/0 or ::/0 on a port, unless the port is specified
+        // as an exception using `PermittedPublicSecurityGroupRuleRanges`"
+        // (`BlockPublicAccessConfiguration` doc). The ingress on those groups is read in the
+        // service that OWNS security group rules
+        // ([`crate::state::public_access_block_failure`]), so a cluster this guardrail prevents
+        // is one Amazon EC2 reported a public rule for — and it is prevented the way every
+        // other failure of a launch's own validation is, having provisioned nothing.
+        let validation_failure = match validation_failure {
+            held @ Some(_) => held,
+            None => {
+                crate::state::public_access_block_failure(
+                    ctx,
+                    &region,
+                    &public_access,
+                    &cluster_groups,
+                )
+                .await
+            }
         };
         match validation_failure {
             Some(message) => {
