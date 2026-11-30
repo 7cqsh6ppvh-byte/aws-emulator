@@ -47,6 +47,11 @@ aws-sdk-ssm = { version = "1", default-features = false }
 # which role it is running as (`aws_sts_cli`) among them — built once here for every such
 # service, with the same features left out for the same reason.
 aws-sdk-sts = { version = "1", default-features = false }
+# `avro_container`: the Apache Avro object-container HEADER a caller-supplied container
+# declares its codec and its entry schema in is read with the format's OWN decoder, so
+# whether a read of that container can be bounded is decided by the implementation of the
+# format rather than by bytes taken apart here.
+apache-avro = { version = "0.17", default-features = false }
 # `trail_log_files`: a CloudTrail log file IS a gzip stream, so it is written with the
 # maintained DEFLATE implementation this workspace already compresses with rather than by
 # laying out the framing here.

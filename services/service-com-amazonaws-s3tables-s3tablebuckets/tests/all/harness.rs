@@ -93,6 +93,38 @@ impl Reply {
     }
 }
 
+/// One response of the emulator, reduced to what a client branches on: the
+/// status, the error code the envelope names and the body. The ONE reading of a
+/// response the harness does, so every helper reports a reply the same way.
+fn reply_of(response: http::Response<bytes::Bytes>) -> Reply {
+    let status = response.status().as_u16();
+    let error_code = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .rsplit('#')
+                .next()
+                .unwrap_or(value)
+                .split(':')
+                .next()
+                .unwrap_or(value)
+                .to_string()
+        });
+    let bytes = response.into_body();
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    Reply {
+        status,
+        error_code,
+        body,
+    }
+}
+
 /// Which path a request arrives on: a client's own, or the in-process callback
 /// one emulated service reaches another through. The two differ by nothing but
 /// the framework's stamp, which is what a handler reads to tell them apart.
@@ -267,32 +299,7 @@ impl Emulator {
             .expect("a well-formed request");
 
         let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        let error_code = response
-            .headers()
-            .get("x-amzn-errortype")
-            .and_then(|value| value.to_str().ok())
-            .map(|value| {
-                value
-                    .rsplit('#')
-                    .next()
-                    .unwrap_or(value)
-                    .split(':')
-                    .next()
-                    .unwrap_or(value)
-                    .to_string()
-            });
-        let bytes = response.into_body();
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-        Reply {
-            status,
-            error_code,
-            body,
-        }
+        reply_of(response)
     }
 
     pub async fn create_table_bucket(&self, region: &str, request: &Value) -> Reply {
@@ -1299,6 +1306,134 @@ impl Emulator {
             Some(request),
         )
         .await
+    }
+
+    /// `PutStorageLensConfiguration`: the configuration's id is the one path
+    /// label and the document travels in the body.
+    pub async fn put_storage_lens_configuration(
+        &self,
+        region: &str,
+        storage_lens_id: &str,
+        request: &Value,
+    ) -> Reply {
+        self.call(
+            "PUT",
+            &format!("/storagelens/{}", encode(storage_lens_id)),
+            region,
+            Some(request),
+        )
+        .await
+    }
+
+    /// `GetStorageLensConfiguration`, addressed by the configuration's id.
+    pub async fn get_storage_lens_configuration(
+        &self,
+        region: &str,
+        storage_lens_id: &str,
+    ) -> Reply {
+        self.call(
+            "GET",
+            &format!("/storagelens/{}", encode(storage_lens_id)),
+            region,
+            None,
+        )
+        .await
+    }
+
+    /// `DeleteStorageLensConfiguration`, addressed by the configuration's id.
+    pub async fn delete_storage_lens_configuration(
+        &self,
+        region: &str,
+        storage_lens_id: &str,
+    ) -> Reply {
+        self.call(
+            "DELETE",
+            &format!("/storagelens/{}", encode(storage_lens_id)),
+            region,
+            None,
+        )
+        .await
+    }
+
+    /// `ListStorageLensConfigurations`, with whichever query members the case
+    /// names (`nextToken`).
+    pub async fn list_storage_lens_configurations(
+        &self,
+        region: &str,
+        query: &[(&str, String)],
+    ) -> Reply {
+        self.call(
+            "GET",
+            &format!("/storagelens{}", query_string(query)),
+            region,
+            None,
+        )
+        .await
+    }
+
+    /// `GetChannel`, addressed by the table's ARN and the channel's id, both
+    /// query members.
+    pub async fn get_channel(&self, region: &str, query: &[(&str, String)]) -> Reply {
+        self.call(
+            "GET",
+            &format!("/tables/channel{}", query_string(query)),
+            region,
+            None,
+        )
+        .await
+    }
+
+    /// `PutRows`: the rows are the request's own body (`@httpPayload`), the
+    /// encoding travels in the `x-amz-payload-format` header, and the table and
+    /// the channel are query members.
+    pub async fn put_rows(
+        &self,
+        region: &str,
+        query: &[(&str, String)],
+        payload_format: &str,
+        payload: Vec<u8>,
+    ) -> Reply {
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential={PRESENTED_AKID}/20260101/{region}/s3tables/aws4_request, \
+             SignedHeaders=host;x-amz-date, Signature=0000"
+        );
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!(
+                "https://s3tables.{region}.amazonaws.com/tables/rows{}",
+                query_string(query)
+            ))
+            .header("authorization", authorization)
+            .header("content-type", "application/octet-stream")
+            .header("x-amz-payload-format", payload_format)
+            .body(bytes::Bytes::from(payload))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        reply_of(response)
+    }
+
+    /// One KMS operation, over the wire the way [`Self::create_kms_key`] reaches
+    /// that service: `awsJson1_1`, `POST /` with `X-Amz-Target:
+    /// TrentService.<op>`.
+    pub async fn kms(&self, region: &str, operation: &str, body: &Value) -> Reply {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!("https://kms.{region}.amazonaws.com/"))
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("TrentService.{operation}"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential={PRESENTED_AKID}/20260101/{region}/kms/\
+                     aws4_request, SignedHeaders=host;x-amz-target, Signature=0000"
+                ),
+            )
+            .body(bytes::Bytes::from(
+                serde_json::to_vec(body).expect("a request body serializes"),
+            ))
+            .expect("a well-formed KMS request");
+        let response = self.router.dispatch(request).await;
+        reply_of(response)
     }
 }
 

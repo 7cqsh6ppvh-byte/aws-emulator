@@ -364,6 +364,11 @@ pub mod anonymous_route_claim;
 /// cannot otherwise see.
 pub mod arc_managed_resources;
 pub mod arn;
+/// The ONE reading of whether an Apache Avro object CONTAINER a caller supplied can be read
+/// under a bound — its blocks stored as they stand and its entries naming no collection — for
+/// every service that reads one, since neither shape's decoded size is bounded by the bytes
+/// the caller sent.
+pub mod avro_container;
 /// The condition keys the session tags one mint ATTACHES publish about that mint — the
 /// `aws:RequestTag/<key>` family and `aws:TagKeys` — for every service that mints a tagged
 /// session.

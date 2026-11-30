@@ -700,6 +700,9 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             // The migration of the table is not complete until
             // `CompleteTableMigration` is called for it.
             migration_completed_at: None,
+            // A fresh table streams nothing: the first `PutRows` write is what
+            // opens its channel.
+            channel: None,
             tags,
         };
 

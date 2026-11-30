@@ -483,6 +483,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             create_table::CreateTable,
             create_table_bucket::CreateTableBucket,
             delete_namespace::DeleteNamespace,
+            delete_storage_lens_configuration::DeleteStorageLensConfiguration,
             delete_table::DeleteTable,
             delete_table_bucket::DeleteTableBucket,
             delete_table_bucket_encryption::DeleteTableBucketEncryption,
@@ -493,6 +494,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             delete_table_replication::DeleteTableReplication,
             disassociate_table_replication::DisassociateTableReplication,
             get_namespace::GetNamespace,
+            get_channel::GetChannel,
+            get_storage_lens_configuration::GetStorageLensConfiguration,
             get_table::GetTable,
             get_table_bucket::GetTableBucket,
             get_table_bucket_encryption::GetTableBucketEncryption,
@@ -514,11 +517,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             get_table_replication_status::GetTableReplicationStatus,
             get_table_storage_class::GetTableStorageClass,
             list_namespaces::ListNamespaces,
+            list_storage_lens_configurations::ListStorageLensConfigurations,
             list_table_buckets::ListTableBuckets,
             list_table_migrations::ListTableMigrations,
             list_tables::ListTables,
             list_tags_for_resource::ListTagsForResource,
             put_table_bucket_encryption::PutTableBucketEncryption,
+            put_rows::PutRows,
+            put_storage_lens_configuration::PutStorageLensConfiguration,
             put_table_bucket_logging::PutTableBucketLogging,
             put_table_bucket_maintenance_configuration::PutTableBucketMaintenanceConfiguration,
             put_table_bucket_metrics_configuration::PutTableBucketMetricsConfiguration,
@@ -768,8 +774,8 @@ mod tests {
             );
         }
         assert_eq!(
-            served, 58,
-            "case \"the served surface\": expected the 58 operations this crate has a handler \
+            served, 64,
+            "case \"the served surface\": expected the 64 operations this crate has a handler \
              for, got {served}"
         );
     }

@@ -19,6 +19,7 @@ pub mod create_namespace_types;
 pub mod create_table_bucket_types;
 pub mod create_table_types;
 pub mod delete_namespace_types;
+pub mod delete_storage_lens_configuration_types;
 pub mod delete_table_bucket_encryption_types;
 pub mod delete_table_bucket_metrics_configuration_types;
 pub mod delete_table_bucket_policy_types;
@@ -28,7 +29,9 @@ pub mod delete_table_policy_types;
 pub mod delete_table_replication_types;
 pub mod delete_table_types;
 pub mod disassociate_table_replication_types;
+pub mod get_channel_types;
 pub mod get_namespace_types;
+pub mod get_storage_lens_configuration_types;
 pub mod get_table_bucket_encryption_types;
 pub mod get_table_bucket_logging_types;
 pub mod get_table_bucket_maintenance_configuration_types;
@@ -50,10 +53,13 @@ pub mod get_table_replication_types;
 pub mod get_table_storage_class_types;
 pub mod get_table_types;
 pub mod list_namespaces_types;
+pub mod list_storage_lens_configurations_types;
 pub mod list_table_buckets_types;
 pub mod list_table_migrations_types;
 pub mod list_tables_types;
 pub mod list_tags_for_resource_types;
+pub mod put_rows_types;
+pub mod put_storage_lens_configuration_types;
 pub mod put_table_bucket_encryption_types;
 pub mod put_table_bucket_logging_types;
 pub mod put_table_bucket_maintenance_configuration_types;
@@ -85,6 +91,8 @@ pub use create_table_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_namespace_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_storage_lens_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_table_bucket_encryption_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_table_bucket_metrics_configuration_types::*;
@@ -103,7 +111,11 @@ pub use delete_table_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_table_replication_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_channel_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_namespace_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_storage_lens_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_table_bucket_encryption_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -147,6 +159,8 @@ pub use get_table_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_namespaces_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_storage_lens_configurations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_table_buckets_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_table_migrations_types::*;
@@ -154,6 +168,10 @@ pub use list_table_migrations_types::*;
 pub use list_tables_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tags_for_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_rows_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_storage_lens_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_table_bucket_encryption_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

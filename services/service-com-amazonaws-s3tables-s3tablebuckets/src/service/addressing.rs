@@ -21,8 +21,9 @@ use ::service_common::management_events::{recorded_member_name, recorded_shape, 
 
 /// The members no addressing decision reads a resource out of, and which are
 /// left out of the document: the values a write CARRIES — a policy document, a
-/// table's Iceberg metadata, a tag map, a configuration value. None of them
-/// names the resource the request acts on, and a caller controls their size.
+/// table's Iceberg metadata, a tag map, a configuration value, the rows of a
+/// streamed write. None of them names the resource the request acts on, and a
+/// caller controls their size.
 const PAYLOAD_MEMBERS: &[&str] = &[
     "resourcePolicy",
     "metadata",
@@ -32,6 +33,8 @@ const PAYLOAD_MEMBERS: &[&str] = &[
     "configuration",
     "encryptionConfiguration",
     "storageClassConfiguration",
+    "storageLensConfiguration",
+    "payload",
 ];
 
 /// The input members of this model that address a resource by ARN

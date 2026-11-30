@@ -53,11 +53,69 @@ pub struct AccessDeniedException {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.s3tables#StorageLensConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct StorageLensConfiguration {
+    pub id: String,
+    pub advanced_metrics_categories: Vec<String>,
+    pub include: Option<StorageLensScope>,
+    pub exclude: Option<StorageLensScope>,
+    pub data_export: Option<StorageLensDataExport>,
+    pub is_enabled: bool,
+    pub aws_org: Option<StorageLensAwsOrg>,
+    pub storage_lens_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3tables#StorageLensScope")]
+#[derive(Debug, Clone, Default)]
+pub struct StorageLensScope {
+    pub table_buckets: Option<Vec<String>>,
+    pub regions: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3tables#StorageLensDataExport")]
+#[derive(Debug, Clone, Default)]
+pub struct StorageLensDataExport {
+    pub cloud_watch_metrics: Option<StorageLensConfigurationItem>,
+    pub s3_bucket_destination: Option<S3BucketDestination>,
+    pub storage_lens_table_destination: Option<StorageLensTableDestination>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3tables#StorageLensConfigurationItem")]
+#[derive(Debug, Clone, Default)]
+pub struct StorageLensConfigurationItem {
+    pub is_enabled: bool,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3tables#S3BucketDestination")]
+#[derive(Debug, Clone, Default)]
+pub struct S3BucketDestination {
+    pub format: String,
+    pub output_schema_version: String,
+    pub account_id: String,
+    pub arn: String,
+    pub prefix: Option<String>,
+    pub encryption: Option<EncryptionConfiguration>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.s3tables#EncryptionConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct EncryptionConfiguration {
     pub sse_algorithm: String,
     pub kms_key_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3tables#StorageLensTableDestination")]
+#[derive(Debug, Clone, Default)]
+pub struct StorageLensTableDestination {
+    pub is_enabled: bool,
+    pub encryption: Option<EncryptionConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3tables#StorageLensAwsOrg")]
+#[derive(Debug, Clone, Default)]
+pub struct StorageLensAwsOrg {
+    pub arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3tables#TableBucketLoggingStatus")]
@@ -286,6 +344,18 @@ pub struct MigrationReportPrefixes {
     pub object_migration_report: Option<String>,
 }
 
+/// The values `ChannelErrorCode` accepts on the wire.
+pub const CHANNEL_ERROR_CODE_VALUES: &[&str] = &["kms_access_denied", "kms_key_disabled", "kms_key_not_found"];
+
+
+/// The values `ChannelState` accepts on the wire.
+pub const CHANNEL_STATE_VALUES: &[&str] = &["active", "failing"];
+
+
+/// The values `ChecksumAlgorithm` accepts on the wire.
+pub const CHECKSUM_ALGORITHM_VALUES: &[&str] = &["CRC32", "CRC32C", "CRC64NVME", "SHA1", "SHA256"];
+
+
 /// The values `CompressionCodec` accepts on the wire.
 pub const COMPRESSION_CODEC_VALUES: &[&str] = &["gzip", "snappy", "uncompressed", "zstd"];
 
@@ -350,6 +420,10 @@ pub const OPEN_TABLE_FORMAT_VALUES: &[&str] = &["ICEBERG"];
 pub const PARTITION_DATE_SOURCE_VALUES: &[&str] = &["DeliveryTime", "EventTime"];
 
 
+/// The values `PayloadFormat` accepts on the wire.
+pub const PAYLOAD_FORMAT_VALUES: &[&str] = &["AVRO", "JSON"];
+
+
 /// The values `ReplicationStatus` accepts on the wire.
 pub const REPLICATION_STATUS_VALUES: &[&str] = &["completed", "failed", "pending"];
 
@@ -364,6 +438,18 @@ pub const SCHEMA_V2_FIELD_TYPE_VALUES: &[&str] = &["struct"];
 
 /// The values `StorageClass` accepts on the wire.
 pub const STORAGE_CLASS_VALUES: &[&str] = &["INTELLIGENT_TIERING", "STANDARD"];
+
+
+/// The values `StorageLensMetricsCategoryType` accepts on the wire.
+pub const STORAGE_LENS_METRICS_CATEGORY_TYPE_VALUES: &[&str] = &["ActivityMetrics", "MaintenanceMetrics", "StorageMetrics"];
+
+
+/// The values `StorageLensOutputFormat` accepts on the wire.
+pub const STORAGE_LENS_OUTPUT_FORMAT_VALUES: &[&str] = &["CSV", "Parquet"];
+
+
+/// The values `StorageLensOutputSchemaVersion` accepts on the wire.
+pub const STORAGE_LENS_OUTPUT_SCHEMA_VERSION_VALUES: &[&str] = &["V_1"];
 
 
 /// The values `TableBucketMaintenanceType` accepts on the wire.

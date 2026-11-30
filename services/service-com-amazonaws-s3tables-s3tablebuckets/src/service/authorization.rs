@@ -105,6 +105,10 @@ fn addressed<Eng: Send + Sync + 'static>(
                 .get(&arn)
                 .and_then(|bucket| bucket.policy.clone()),
             Some(crate::state::TaggableResourceKind::Table) => policy_of_bucket_holding(&arn),
+            // A Storage Lens configuration is not held in a table bucket, so no
+            // resource-based policy of this service is in force on it; it is
+            // still what the request addressed.
+            Some(crate::state::TaggableResourceKind::StorageLensConfiguration) => None,
             // An ARN of neither kind names no resource this service holds a
             // document for; it is still what the request addressed.
             None => None,

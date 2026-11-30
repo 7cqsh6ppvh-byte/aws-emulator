@@ -66,10 +66,11 @@ const MAX_UNION_DEPTH: usize = 8;
 /// commit and a manifest entry per data file, a few hundred bytes each.
 const MAX_CONTAINER_BYTES: usize = 1024 * 1024;
 
-/// How deep one value of a container, or the schema document declaring it, nests before this
-/// reader refuses to walk it, and how many nodes of either it walks: two more CHOSEN bounds.
-/// Well above an Iceberg manifest entry, whose three levels (the entry, its data file, and
-/// that file's partition) the document declaring them writes a few members deep each.
+/// How deep one value of a container nests before this reader refuses to walk it, and how
+/// many nodes of one it walks: two more CHOSEN bounds. Well above an Iceberg manifest entry,
+/// whose three levels (the entry, its data file, and that file's partition) hold a few
+/// members each. (The schema DOCUMENT declaring such an entry is walked under the shared
+/// reading's own bounds, [`::service_common::avro_container::bounded_read`].)
 const MAX_CONTAINER_DEPTH: usize = 32;
 /// See [`MAX_CONTAINER_DEPTH`].
 const MAX_CONTAINER_NODES: usize = 4096;
@@ -405,231 +406,53 @@ fn container_entries(
     Ok(entries)
 }
 
-/// The Avro object-container HEADER, as the Avro specification declares its schema: the magic
-/// bytes, the metadata map every container carries its codec and its schema in, and the sync
-/// marker. It is read with the format's OWN decoder against this schema, so nothing here
-/// takes the container's bytes apart by hand.
-const CONTAINER_HEADER_SCHEMA: &str = r#"{
-  "type": "record",
-  "name": "org.apache.avro.file.Header",
-  "fields": [
-    { "name": "magic", "type": { "type": "fixed", "name": "Magic", "size": 4 } },
-    { "name": "meta", "type": { "type": "map", "values": "bytes" } },
-    { "name": "sync", "type": { "type": "fixed", "name": "Sync", "size": 16 } }
-  ]
-}"#;
-
-/// The header member a container declares the codec its blocks are coded with in.
-const CODEC_METADATA: &str = "avro.codec";
-
-/// The header member a container declares the schema of its entries in.
-const SCHEMA_METADATA: &str = "avro.schema";
-
-/// The codec of a container whose blocks are stored AS THEY STAND, which is the one read
-/// here and the one the writers of such a table in this emulator write.
-const NULL_CODEC: &str = "null";
-
-/// The type names of the Avro COLLECTIONS: the two whose values a container declares a COUNT
-/// of rather than carrying each of them, which is what makes the decoded size of one entry
-/// independent of the bytes that entry was stored as. A schema document writes either as an
-/// object naming the type, which is the one place this is read from.
-const COLLECTION_TYPES: &[&str] = &["array", "map"];
-
 /// Whether the container `body` is one a read of it can be bounded: its blocks stored as they
 /// stand, and its entries declared by a schema naming no collection.
 ///
-/// Both halves are about the same thing — what reading ONE entry may hold. A COMPRESSED block
-/// is decompressed whole, by the format's own reader, before one entry of it is handed back,
-/// and what it expands to is not bounded by the bytes it was stored as. A COLLECTION is
-/// encoded as a declared count followed by its items, and an item of some types is encoded in
-/// no bytes at all, so a container of a few hundred bytes can declare a very large number of
-/// values to build. Neither is bounded by the stored object this read was charged for, which
-/// is the one bound a caller-written object has — so a container that is either is refused
-/// rather than read. What is left expands by no more than the constant factor a decoded value
-/// costs over its own encoding, and every entry built out of it is charged for what it
-/// retains, so the bytes this query may hold bound the read.
-///
-/// The header is read with the format's OWN decoder against the schema the Avro
-/// specification declares for it ([`CONTAINER_HEADER_SCHEMA`]), and the schema the header
-/// carries is the JSON document it is written as — so nothing here takes a container apart by
-/// hand.
+/// Both halves are about the same thing — what reading ONE entry may hold — and both are
+/// decided by the container's own header, which is why the question belongs to the FORMAT and
+/// not to this reader: it is asked through the workspace's one reading of it
+/// ([`::service_common::avro_container::bounded_read`], whose module states why each shape is
+/// unbounded), and only the SENTENCE each refusal carries is this service's own.
 fn readable(body: &[u8], at: &str) -> Result<(), Failure> {
-    use ::apache_avro::types::Value;
+    use ::service_common::avro_container::UnboundedContainer;
 
-    let schema = ::apache_avro::Schema::parse_str(CONTAINER_HEADER_SCHEMA)
-        .map_err(|reason| cannot_open_split(at, &reason.to_string()))?;
-    let mut reading = body;
-    let header = ::apache_avro::from_avro_datum(&schema, &mut reading, None)
-        .map_err(|reason| cannot_open_split(at, &reason.to_string()))?;
-    let Value::Record(members) = header else {
-        return Err(cannot_open_split(at, "it declares no container header"));
-    };
-    let metadata = members
-        .iter()
-        .find(|(member, _)| member == "meta")
-        .and_then(|(_, value)| match value {
-            Value::Map(metadata) => Some(metadata),
-            _ => None,
-        });
-    let declared = |name: &str| {
-        metadata
-            .and_then(|metadata| metadata.get(name))
-            .and_then(|value| match value {
-                Value::Bytes(text) => Some(String::from_utf8_lossy(text).to_string()),
-                _ => None,
-            })
-    };
-    // A container declaring NO codec is one stored as it stands, which is what the format
-    // reads a header carrying no such member as.
-    match declared(CODEC_METADATA) {
-        None => {}
-        Some(codec) if codec.trim() == NULL_CODEC => {}
-        Some(codec) => {
-            return Err(Failure::emulator(format!(
-                "the Iceberg metadata object {at} holds its entries compressed with the \
-                 {codec} codec, which this emulator's query engine does not decompress"
-            )))
-        }
-    }
-    // A container declaring no schema at all is one the format's own reader refuses, which it
-    // reports when it opens the container below.
-    let Some(entries) = declared(SCHEMA_METADATA) else {
-        return Ok(());
-    };
-    let entries: ::serde_json::Value = ::serde_json::from_str(&entries)
-        .map_err(|reason| cannot_open_split(at, &reason.to_string()))?;
-    collection_free(&entries, at)
-}
-
-/// Whether the schema document `declared` names no collection and no type of its OWN, and
-/// nests no deeper and holds no more nodes than this reader walks.
-///
-/// A document may DECLARE a named type and then reference that name again, which the format
-/// reads as the same type: a record one of whose fields is typed by the record itself is three
-/// lines long and decodes to a value as deep as the entry's own bytes carry union tags for, so
-/// how far the format's decoder recurses over ONE entry would be the container's to choose
-/// rather than this reader's — and the bound on the value it builds ([`retained_bytes`]) is
-/// reached only once that value is built. So such a reference is refused with the collections,
-/// before the decoder is handed the container at all.
-///
-/// Iterative, with a node budget and a depth bound: how far a walk of a caller-written
-/// document goes is this reader's own business and never the document's.
-fn collection_free(declared: &::serde_json::Value, at: &str) -> Result<(), Failure> {
-    let collection = |name: &str| COLLECTION_TYPES.contains(&name);
     let refused = |named: &str| {
         Failure::emulator(format!(
             "the Iceberg metadata object {at} declares its entries with the {named} type, \
              whose values this emulator's query engine does not read"
         ))
     };
-    let nodes = schema_nodes(declared, &refused)?;
-    // What the document declares a NAME for, which is what tells a reference to a type of its
-    // own from a reference to one of the format's own types. A declaration's name is matched
-    // by the LAST part of it ([`simple_name`]): the format resolves a reference by the type's
-    // full name, which carries the namespace the declaration states or inherits, so a
-    // reference written either way reaches the same type and either way is refused.
-    let mut names: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
-    for node in &nodes {
-        let Some(members) = node.as_object() else {
-            continue;
-        };
-        let Some(kind) = members.get("type").and_then(::serde_json::Value::as_str) else {
-            continue;
-        };
-        if collection(kind) {
-            return Err(refused(kind));
-        }
-        if NAMED_TYPES.contains(&kind) {
-            if let Some(name) = members.get("name").and_then(::serde_json::Value::as_str) {
-                names.insert(simple_name(name));
-            }
-        }
+    match ::service_common::avro_container::bounded_read(body) {
+        Ok(()) => Ok(()),
+        Err(UnboundedContainer::Unreadable(reason)) => Err(cannot_open_split(at, &reason)),
+        Err(UnboundedContainer::Codec(codec)) => Err(Failure::emulator(format!(
+            "the Iceberg metadata object {at} holds its entries compressed with the \
+             {codec} codec, which this emulator's query engine does not decompress"
+        ))),
+        Err(UnboundedContainer::Collection(named)) => Err(refused(&named)),
+        Err(UnboundedContainer::DocumentsOwnType) => Err(refused(DOCUMENTS_OWN_TYPE)),
+        Err(UnboundedContainer::TooInvolved) => Err(refused(INVOLVED_DOCUMENT)),
     }
-    // A TYPE REFERENCE is a string: the `type` of a declaration, or one branch of a union,
-    // which is the array a schema document writes a union as.
-    let references = |named: &str| names.contains(simple_name(named));
-    for node in &nodes {
-        let referenced = match node {
-            ::serde_json::Value::Object(members) => {
-                members.get("type").and_then(::serde_json::Value::as_str)
-            }
-            ::serde_json::Value::Array(branches) => branches
-                .iter()
-                .find_map(|branch| branch.as_str().filter(|named| references(named))),
-            _ => None,
-        };
-        if referenced.is_some_and(references) {
-            return Err(refused(DOCUMENTS_OWN_TYPE));
-        }
-    }
-    Ok(())
 }
 
-/// The LAST part of a type name the format resolves by its full name: the name itself where it
-/// states no namespace, and the name inside the namespace where it does.
-///
-/// A declaration states its namespace beside its name or inherits one from the declaration
-/// enclosing it, and a reference may be written as either the full name or, inside that same
-/// namespace, the name alone — so what two of them have in common, whichever way each is
-/// written, is this last part. Comparing it refuses a reference a namespace would otherwise
-/// hide, and never admits one.
-fn simple_name(named: &str) -> &str {
-    named.rsplit('.').next().unwrap_or(named)
-}
-
-/// The type names a schema document DECLARES rather than references: the three the Avro
-/// specification gives a name of their own.
-const NAMED_TYPES: &[&str] = &["record", "enum", "fixed"];
-
-/// How a refusal names a type the document declared itself; see [`collection_free`].
+/// How a refusal names a type the document declared itself, whose values nest as deep as the
+/// container states rather than as deep as this reader walks
+/// ([`::service_common::avro_container::bounded_read`]).
 const DOCUMENTS_OWN_TYPE: &str = "a type it declares itself, whose values nest as deep as the \
                                   container states and not as deep as this reader walks, as a";
 
-/// How a refusal names a document this reader will not walk at all; see [`collection_free`].
+/// How a refusal names a document this reader will not walk at all; see [`readable`].
 const INVOLVED_DOCUMENT: &str = "more involved than this reader walks, with a";
-
-/// Every node of the schema document `declared`, or the refusal for one that nests deeper or
-/// holds more nodes than this reader walks.
-///
-/// ONE bounded walk, so every reading of the document below it is over at most
-/// [`MAX_CONTAINER_NODES`] nodes however many the document states.
-fn schema_nodes<'d>(
-    declared: &'d ::serde_json::Value,
-    refused: &impl Fn(&str) -> Failure,
-) -> Result<Vec<&'d ::serde_json::Value>, Failure> {
-    let mut held: Vec<&::serde_json::Value> = Vec::new();
-    let mut walking: Vec<(&::serde_json::Value, usize)> = vec![(declared, 0)];
-    while let Some((node, depth)) = walking.pop() {
-        if held.len() >= MAX_CONTAINER_NODES || depth > MAX_CONTAINER_DEPTH {
-            return Err(refused(INVOLVED_DOCUMENT));
-        }
-        held.push(node);
-        let deeper = depth.saturating_add(1);
-        match node {
-            ::serde_json::Value::Object(members) => {
-                for (_, value) in members {
-                    walking.push((value, deeper));
-                }
-            }
-            // A JSON array in a schema document is a UNION of the schemas it holds.
-            ::serde_json::Value::Array(branches) => {
-                for value in branches {
-                    walking.push((value, deeper));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(held)
-}
 
 /// How many bytes one decoded entry RETAINS, near enough to charge a read for it: every
 /// node's own width, the names its records and maps carry, and the text and bytes its values
 /// hold. `None` for a value that nests deeper, or holds more nodes, than this reader walks —
 /// a value this read refuses rather than charging for part of.
 ///
-/// Iterative and bounded, for the same reason [`collection_free`] is: the walk is this
-/// reader's, not the container's.
+/// Iterative and bounded, for the same reason the shared reading of a container's own header
+/// ([`::service_common::avro_container::bounded_read`]) is: the walk is this reader's, not the
+/// container's.
 fn retained_bytes(entry: &::apache_avro::types::Value) -> Option<usize> {
     use ::apache_avro::types::Value;
 

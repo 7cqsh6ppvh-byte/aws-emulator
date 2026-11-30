@@ -32,6 +32,11 @@ uuid = "1"
 # that value is a PATH SEGMENT of every later catalog request, so its `:` and `/` travel
 # escaped, and the escaping is this crate's rather than a hand-rolled table.
 percent-encoding = "2"
+# Reads the Apache Avro Object Container File a streamed write carries when its
+# `payloadFormat` is AVRO: the rows of such a payload are counted and checked against
+# the table's columns by the Avro implementation itself rather than by a hand-rolled
+# reader of the container format.
+apache-avro = { version = "0.17", default-features = false }
 # `date_time_json`: the workspace's ONE rendering of a `restJson1` timestamp whose model
 # declares the `date-time` form, which every timestamp member of this model does.
 # `iam_authorization`: the shared evaluation of a principal's policy documents against an
@@ -47,6 +52,9 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [dev-dependencies]
+# Writes the Apache Avro Object Container File a `PutRows` case streams, with the
+# same implementation the handler reads it back with.
+apache-avro = { version = "0.17", default-features = false }
 # The bounded, seeded generator behind the generated maintenance-configuration
 # rows in `tests/all/table_maintenance_put_round_trip.rs`.
 rand = "0.9"

@@ -66,6 +66,16 @@ pub use tagging::*;
 mod migrations;
 pub use migrations::*;
 
+/// The channel a table streams rows through: what it buffers, when the buffer
+/// commits to the table, and what blocks a commit.
+mod channels;
+pub use channels::*;
+
+/// The Amazon S3 Storage Lens for Tables configurations of this account: the
+/// record a put persists and the ARN this service mints for one.
+mod storage_lens;
+pub use storage_lens::*;
+
 /// The region a table bucket's ARN carries when the request carries no
 /// parseable SigV4 credential scope to name one.
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -1192,6 +1202,12 @@ pub struct Table {
     /// is what a second complete, and a sync after one, are refused against
     /// ([`migrations`]).
     pub migration_completed_at: Option<SystemTime>,
+    /// The channel rows are streamed into this table through, `None` until the
+    /// first `PutRows` write opens it: "the default channel is created the first
+    /// time that `PutRows` writes to the table", which is why a read of the
+    /// channel of a table nothing has written to is refused rather than answered
+    /// with an empty one ([`channels`]).
+    pub channel: Option<Channel>,
     pub tags: BTreeMap<String, String>,
 }
 
@@ -1238,6 +1254,12 @@ pub struct ComAmazonawsS3tablesS3tablebucketsState {
     /// Every live table, keyed by its `tableARN`: the index the `tableArn`
     /// addressing mode resolves through.
     pub tables_by_arn: BTreeMap<String, TableLocation>,
+    /// Every Storage Lens configuration this account holds, keyed by the ARN
+    /// this service minted for it — which carries its home Region — so an id is
+    /// unique per Region, as the configuration's home Region being fixed
+    /// requires, and a listing has one stable order to page over
+    /// ([`storage_lens`]).
+    pub storage_lens: BTreeMap<String, StorageLensConfigurationRecord>,
     /// Every migration this account has started, keyed by its `migrationId`.
     /// A migration outlives the call that started it and is the resource
     /// `GetTableMigration` and `ListTableMigrations` report

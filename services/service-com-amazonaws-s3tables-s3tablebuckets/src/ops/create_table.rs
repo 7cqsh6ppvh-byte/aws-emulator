@@ -995,6 +995,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // No migration created this table, so there is no migration of it
             // to complete.
             migration_completed_at: None,
+            // A fresh table streams nothing: the first `PutRows` write is what
+            // opens its channel.
+            channel: None,
             tags,
         };
 

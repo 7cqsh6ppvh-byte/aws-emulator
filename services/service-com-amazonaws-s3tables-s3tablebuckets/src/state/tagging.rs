@@ -8,13 +8,14 @@
 //!
 //! The tagging operations address a resource by ARN rather than by the
 //! coordinates the rest of this service uses (`ResourceArn`, whose pattern is
-//! `^arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:bucket/.+$`), and
-//! `TagResource` documents what such an ARN may name: "The tagged resource can
-//! be a table bucket or a table." Both forms are therefore resolved HERE, out of
-//! the same records the rest of the control plane reads and writes, so a tag
-//! never lands on a resource identity the store no longer holds — a deleted
-//! table's ARN is still well formed, and resolving it is the only way to tell it
-//! from a live one.
+//! `^arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:(bucket|storage-lens)/.+$`),
+//! and `TagResource` documents what such an ARN may name: "for tables, table
+//! buckets, and S3 Storage Lens for Tables configurations, you must have the
+//! `s3tables:TagResource` permission to use this operation". All three forms are
+//! therefore resolved HERE, out of the same records the rest of the control plane
+//! reads and writes, so a tag never lands on a resource identity the store no
+//! longer holds — a deleted table's ARN is still well formed, and resolving it is
+//! the only way to tell it from a live one.
 //!
 //! The tag KEY rules live here for the same reason: `TagKey` is modelled only by
 //! its `@length(1, 128)`, so the reserved prefix and the character set are rules
@@ -190,23 +191,31 @@ pub fn tag_count_refusal(
 }
 
 /// Which resource of this service a `resourceArn` names, read off the FORM of
-/// the ARN: the two the tagging operations document, a table bucket and a table.
+/// the ARN: the three the tagging operations document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaggableResourceKind {
     /// `…:bucket/<name>` — a table bucket.
     TableBucket,
     /// `…:bucket/<name>/table/<table id>` — a table, as [`table_arn`] builds one.
     Table,
+    /// `…:storage-lens/<id>` — a Storage Lens for Tables configuration, as
+    /// [`storage_lens_arn`] builds one.
+    StorageLensConfiguration,
 }
 
 /// The resource form `resource_arn` names, or `None` when the value addresses no
 /// resource class this service tags.
 ///
 /// The modelled pattern is already enforced at the boundary, so what reaches
-/// here carries the `:bucket/` segment and at least one character after it; what
-/// it does NOT say is which of the two taggable forms those characters make up,
-/// which is what this reads.
+/// here carries a `:bucket/` or a `:storage-lens/` segment and at least one
+/// character after it; what it does NOT say is which of the three taggable forms
+/// those characters make up, which is what this reads.
 pub fn taggable_resource_kind(resource_arn: &str) -> Option<TaggableResourceKind> {
+    // A configuration's ARN names it in one segment, so there is nothing further
+    // to read off it.
+    if let Some((_, id)) = resource_arn.split_once(":storage-lens/") {
+        return (!id.is_empty()).then_some(TaggableResourceKind::StorageLensConfiguration);
+    }
     let within_account = resource_arn.split_once(":bucket/")?.1;
     let mut segments = within_account.split('/');
     segments.next().filter(|name| !name.is_empty())?;
@@ -234,6 +243,9 @@ pub enum TaggableResourceRefusal {
     /// A table's ARN, and the store holds no such table — it was deleted, or it
     /// never existed.
     NoSuchTable,
+    /// A Storage Lens configuration's ARN, and this account holds no such
+    /// configuration in the Region that ARN names.
+    NoSuchStorageLensConfiguration,
 }
 
 impl TaggableResourceRefusal {
@@ -244,6 +256,9 @@ impl TaggableResourceRefusal {
             Self::NotTaggable => INVALID_RESOURCE_ARN_MESSAGE,
             Self::NoSuchTableBucket => BUCKET_NOT_FOUND_MESSAGE,
             Self::NoSuchTable => TABLE_NOT_FOUND_MESSAGE,
+            Self::NoSuchStorageLensConfiguration => {
+                STORAGE_LENS_CONFIGURATION_NOT_FOUND_MESSAGE
+            }
         }
     }
 
@@ -272,6 +287,13 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
                 .table_by_arn(resource_arn)
                 .map(|table| &table.tags)
                 .ok_or(TaggableResourceRefusal::NoSuchTable),
+            // A configuration's ARN is the key its record is held under
+            // ([`storage_lens_arn`]), so it resolves with no further lookup.
+            TaggableResourceKind::StorageLensConfiguration => self
+                .storage_lens
+                .get(resource_arn)
+                .map(|configuration| &configuration.tags)
+                .ok_or(TaggableResourceRefusal::NoSuchStorageLensConfiguration),
         }
     }
 
@@ -294,6 +316,11 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
                 .table_by_arn_mut(resource_arn)
                 .map(|table| &mut table.tags)
                 .ok_or(TaggableResourceRefusal::NoSuchTable),
+            TaggableResourceKind::StorageLensConfiguration => self
+                .storage_lens
+                .get_mut(resource_arn)
+                .map(|configuration| &mut configuration.tags)
+                .ok_or(TaggableResourceRefusal::NoSuchStorageLensConfiguration),
         }
     }
 }
