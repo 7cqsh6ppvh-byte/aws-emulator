@@ -275,7 +275,11 @@ fn putty_header(case: &str, material: &str, name: &str) -> String {
 
 /// The base64 body that follows the `<name>-Lines: <count>` header of a PuTTY file, decoded
 /// — and the count asserted against the lines actually there.
-fn putty_blob(case: &str, material: &str, name: &str) -> Vec<u8> {
+///
+/// `pub(crate)` so the suite that reads the PRIVATE half out of that file
+/// ([`super::key_pair_ed25519_derivation`]) reads the file's blocks the same way this one
+/// does rather than through a second reader.
+pub(crate) fn putty_blob(case: &str, material: &str, name: &str) -> Vec<u8> {
     let header = format!("{name}-Lines: ");
     let (_, rest) = material
         .split_once(&header)

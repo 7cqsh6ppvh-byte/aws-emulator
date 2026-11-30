@@ -245,7 +245,15 @@ ring = "0.17"
 # services among its users), which is why no capability class arrives with this
 # declaration. Not the pure-Rust `rsa` crate, whose two timing advisories this
 # repository's dependency audit blocks.
+# `ssh_ed25519`: the same library derives an Ed25519 key pair's public half from its seed —
+# the one Edwards25519 implementation the services that hold OpenSSH key material share,
+# rather than a second one beside it.
 aws-lc-rs = "1"
+# `ssh_ed25519`: the OpenSSH key TYPES that derivation is expressed in, so the services
+# that hold Ed25519 key material keep writing the key files, public-key lines and
+# fingerprints of this crate. `ed25519` is deliberately NOT enabled: the curve arithmetic
+# behind that feature is `aws-lc-rs`'s here.
+ssh-key = { version = "0.6", default-features = false, features = ["alloc"] }
 # ... and the PKCS#8 / PKCS#1 structures that library encodes a generated RSA key pair as,
 # which the PUBLIC modulus and exponent a JWK publishes are read out of (RFC 5958 §2),
 # rather than keeping a second copy of them beside the key.

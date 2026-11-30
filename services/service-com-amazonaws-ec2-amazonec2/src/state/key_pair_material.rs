@@ -175,9 +175,12 @@ fn generate_rsa_key_pair(key_format: &str, comment: &str) -> Option<GeneratedKey
 /// An Ed25519 private key has no PKCS#1 form, so the PEM private key is the OpenSSH one —
 /// the `OPENSSH PRIVATE KEY` block `ssh-keygen` itself writes for an Ed25519 key, which is
 /// PEM encoded and unencrypted.
+///
+/// The key's own 32 secret bytes and the public half they determine come from the shared
+/// Ed25519 derivation ([`service_common::ssh_ed25519`]), so the public key this service
+/// stores is the public half OF the private key the caller is handed.
 fn generate_ed25519_key_pair(key_format: &str, comment: &str) -> Option<GeneratedKeyPair> {
-    let keypair =
-        ::ssh_key::private::Ed25519Keypair::random(&mut ::ssh_key::rand_core::OsRng);
+    let keypair = ::service_common::ssh_ed25519::generate_keypair()?;
     let private_scalar = keypair.private.to_bytes();
     let private_key = ::ssh_key::PrivateKey::from(keypair);
     let public_key = private_key.public_key().clone();

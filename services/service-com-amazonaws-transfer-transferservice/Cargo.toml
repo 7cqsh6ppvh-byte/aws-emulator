@@ -25,8 +25,11 @@ tracing = { workspace = true }
 hex = { workspace = true }
 # OpenSSH key formats: generates a server's host key and computes the Base64 SHA256
 # fingerprint `DescribedServer.HostKeyFingerprint` reports (see `src/state.rs`). The
-# `ecdsa` feature is what lets it read the ECDSA keys `ImportHostKey` documents.
-ssh-key = { version = "0.6", default-features = false, features = ["alloc", "ecdsa", "ed25519", "getrandom"] }
+# `ecdsa` feature is what lets it read the ECDSA keys `ImportHostKey` documents;
+# `ed25519` is deliberately NOT enabled — the curve arithmetic behind that feature is
+# `aws-lc-rs`'s here, through the shared derivation in `service_common::ssh_ed25519`,
+# so this workspace builds ONE Edwards25519 implementation.
+ssh-key = { version = "0.6", default-features = false, features = ["alloc", "ecdsa", "getrandom"] }
 # Reads the SEC1 DER of an EC private key — the form `ssh-keygen -t ecdsa -m PEM` writes
 # (see `src/state/host_key_material.rs`).
 sec1 = { version = "0.7", default-features = false, features = ["der", "alloc"] }
@@ -91,7 +94,7 @@ hex = { workspace = true }
 base64 = "0.22"
 # Generates the OpenSSH host key the HostKey round-trip test supplies, and computes the
 # fingerprint it expects back, independently of the handler under test.
-ssh-key = { version = "0.6", default-features = false, features = ["alloc", "ecdsa", "ed25519", "getrandom"] }
+ssh-key = { version = "0.6", default-features = false, features = ["alloc", "ecdsa", "getrandom"] }
 # `time` for the clock-due start-transition test's `tokio::time::sleep`.
 tokio = { workspace = true, features = ["time"] }
 # Generates the real certificates and key pairs the certificate suite imports, so the

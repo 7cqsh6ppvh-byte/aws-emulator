@@ -127,7 +127,7 @@ impl TemporarySshKeys {
     /// `None` only when the key material does not encode, which is what a caller
     /// reports no key material for rather than inventing one.
     pub fn grant(now_ms: i64, principal: Option<&str>) -> Option<Self> {
-        let key = fresh_ed25519_key();
+        let key = fresh_ed25519_key()?;
         let expires_at_ms = now_ms.saturating_add(TEMPORARY_SSH_KEY_VALID_MILLIS);
         let cert_key = match principal {
             Some(principal) => {
@@ -211,7 +211,7 @@ pub const PASSWORD_NOT_AVAILABLE: &str = "";
 /// `notValidBefore`/`notValidAfter` are absent: "This value is listed only for
 /// RDP certificates" (`HostKeyAttributes$notValidBefore`).
 pub fn witness_ssh_host_key(now_ms: i64) -> Option<HostKeyAttributes> {
-    let key = fresh_ed25519_key();
+    let key = fresh_ed25519_key()?;
     let public = key.public_key();
     let openssh = public.to_openssh().ok()?;
     let body = openssh_key_body(&openssh)?;
@@ -269,12 +269,26 @@ pub fn witness_rdp_certificate(instance_name: &str, now_ms: i64) -> Option<HostK
     })
 }
 
+/// How many bytes the NONCE of an OpenSSH certificate is: 32, the length
+/// `ssh-keygen` writes and the length the key-format crate draws for one.
+const CERTIFICATE_NONCE_BYTES: usize = 32;
+
 /// A fresh Ed25519 key, the one kind of key material this module generates: the
 /// algorithm OpenSSH generates by default, and the one `ssh-key` implements
 /// without a native dependency.
-fn fresh_ed25519_key() -> ::ssh_key::PrivateKey {
-    ::ssh_key::PrivateKey::from(::ssh_key::private::Ed25519Keypair::random(
-        &mut ::ssh_key::rand_core::OsRng,
+///
+/// The 32 secret bytes come from the operating system's own entropy and the public
+/// half is the one those bytes determine, so the key pair is a key pair rather than
+/// two unrelated halves.
+///
+/// `None` only when the key does not draw, which a caller reports no key material
+/// for rather than inventing one.
+fn fresh_ed25519_key() -> Option<::ssh_key::PrivateKey> {
+    let mut seed = [0u8; ::ssh_key::private::Ed25519PrivateKey::BYTE_SIZE];
+    ::getrandom::fill(&mut seed).ok()?;
+    let private = ::ssh_key::private::Ed25519PrivateKey::from_bytes(&seed);
+    Some(::ssh_key::PrivateKey::from(
+        ::ssh_key::private::Ed25519Keypair::from(private),
     ))
 }
 
@@ -284,9 +298,9 @@ fn fresh_ed25519_key() -> ::ssh_key::PrivateKey {
 /// resource, so it is drawn once per process — like [`process_seed`] — and never
 /// held in a store an operation can read it back out of. Nothing here can present
 /// it: the emulator serves no SSH transport.
-fn access_certificate_authority() -> &'static ::ssh_key::PrivateKey {
-    static AUTHORITY: OnceLock<::ssh_key::PrivateKey> = OnceLock::new();
-    AUTHORITY.get_or_init(fresh_ed25519_key)
+fn access_certificate_authority() -> Option<&'static ::ssh_key::PrivateKey> {
+    static AUTHORITY: OnceLock<Option<::ssh_key::PrivateKey>> = OnceLock::new();
+    AUTHORITY.get_or_init(fresh_ed25519_key).as_ref()
 }
 
 /// The OpenSSH certificate over `key`'s public half, valid from `valid_after_ms`
@@ -302,8 +316,10 @@ fn temporary_access_certificate(
 ) -> Option<String> {
     let valid_after = u64::try_from(valid_after_ms.div_euclid(1_000)).ok()?;
     let valid_before = u64::try_from(valid_before_ms.div_euclid(1_000)).ok()?;
-    let mut builder = ::ssh_key::certificate::Builder::new_with_random_nonce(
-        &mut ::ssh_key::rand_core::OsRng,
+    let mut nonce = [0u8; CERTIFICATE_NONCE_BYTES];
+    ::getrandom::fill(&mut nonce).ok()?;
+    let mut builder = ::ssh_key::certificate::Builder::new(
+        nonce,
         key.public_key(),
         valid_after,
         valid_before,
@@ -314,7 +330,7 @@ fn temporary_access_certificate(
     // blueprint signs in as.
     builder.valid_principal(principal).ok()?;
     builder
-        .sign(access_certificate_authority())
+        .sign(access_certificate_authority()?)
         .ok()?
         .to_openssh()
         .ok()

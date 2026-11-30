@@ -227,8 +227,8 @@ fn rsa_public_key_der(public: &::ssh_key::public::RsaPublicKey) -> Option<Vec<u8
     use ::der::Encode;
 
     let pkcs1 = ::pkcs1::RsaPublicKey {
-        modulus: ::der::asn1::UintRef::new(public.n.as_positive_bytes()?).ok()?,
-        public_exponent: ::der::asn1::UintRef::new(public.e.as_positive_bytes()?).ok()?,
+        modulus: ::der::asn1::UintRef::new(public.n().as_positive_bytes()?).ok()?,
+        public_exponent: ::der::asn1::UintRef::new(public.e().as_positive_bytes()?).ok()?,
     }
     .to_der()
     .ok()?;
@@ -341,10 +341,13 @@ const KEY_PAIR_MODULUS_BITS: ::aws_lc_rs::rsa::KeySize = ::aws_lc_rs::rsa::KeySi
 /// ([`imported_public_key_fingerprint`]), so a pair this service minted can be
 /// imported again exactly as it was reported.
 fn ssh_rsa_public_key(private: &::pkcs1::RsaPrivateKey<'_>) -> Option<String> {
-    let key = ::ssh_key::public::KeyData::Rsa(::ssh_key::public::RsaPublicKey {
-        e: ::ssh_key::Mpint::from_positive_bytes(private.public_exponent.as_bytes()).ok()?,
-        n: ::ssh_key::Mpint::from_positive_bytes(private.modulus.as_bytes()).ok()?,
-    });
+    let key = ::ssh_key::public::KeyData::Rsa(
+        ::ssh_key::public::RsaPublicKey::new(
+            ::ssh_key::Mpint::from_positive_bytes(private.public_exponent.as_bytes()),
+            ::ssh_key::Mpint::from_positive_bytes(private.modulus.as_bytes()),
+        )
+        .ok()?,
+    );
     let openssh = ::ssh_key::PublicKey::new(key, "").to_openssh().ok()?;
     Some(openssh_key_body(&openssh)?.to_string())
 }

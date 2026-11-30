@@ -292,11 +292,11 @@ pub(crate) fn public_key_der(case: &str, public: &::ssh_key::public::KeyData) ->
         .rsa()
         .unwrap_or_else(|| panic!("case {case}: expected an RSA public key, got {public:?}"));
     let modulus = rsa
-        .n
+        .n()
         .as_positive_bytes()
         .unwrap_or_else(|| panic!("case {case}: expected a positive modulus"));
     let exponent = rsa
-        .e
+        .e()
         .as_positive_bytes()
         .unwrap_or_else(|| panic!("case {case}: expected a positive exponent"));
     assert_eq!(
@@ -369,7 +369,7 @@ fn assert_real_key_material(case: &str, body: &Value) -> String {
         .unwrap_or_else(|| panic!("case {case}: expected an RSA public key"));
     assert_eq!(
         parsed.modulus.as_bytes(),
-        reported.n.as_positive_bytes().unwrap_or_default(),
+        reported.n().as_positive_bytes().unwrap_or_default(),
         "case {case}: expected the private half to carry the public half's modulus"
     );
 
@@ -1211,10 +1211,13 @@ mod importing {
     /// so the refusal below is about the key's TYPE and not about a malformed
     /// value.
     fn other_algorithm_openssh_line() -> String {
-        let key = ::ssh_key::PrivateKey::from(::ssh_key::private::Ed25519Keypair::random(
-            &mut ::ssh_key::rand_core::OsRng,
-        ));
-        key.public_key()
+        let mut seed = [0u8; ::ssh_key::private::Ed25519PrivateKey::BYTE_SIZE];
+        ::getrandom::fill(&mut seed).expect("the operating system's entropy");
+        let keypair = ::ssh_key::private::Ed25519Keypair::from(
+            ::ssh_key::private::Ed25519PrivateKey::from_bytes(&seed),
+        );
+        ::ssh_key::PrivateKey::from(keypair)
+            .public_key()
             .to_openssh()
             .expect("the public key writes an OpenSSH line")
     }

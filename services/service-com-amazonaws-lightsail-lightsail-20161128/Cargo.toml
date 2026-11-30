@@ -33,8 +33,11 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # `GetInstanceAccessDetails` grants, and the SSH host key it records for an
 # instance, are real Ed25519 key material described by this crate, and the
 # base64-encoded `ssh-rsa` public key `CreateKeyPair` answers is written with it
-# too.
-ssh-key = { version = "0.6", default-features = false, features = ["alloc", "ed25519", "getrandom"] }
+# too. `ed25519` carries the Edwards25519 implementation the temporary access
+# CERTIFICATE is signed and verified with. The 0.7 line is the one whose Ed25519
+# support builds on `curve25519-dalek` 5 — the release line without the AVX-512
+# scalar-multiplication defect the 1.x–5.0 range carries.
+ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
 # The RSA key pair `CreateKeyPair` mints; already in this workspace's lock file,
 # where another service generates its RSA key pairs with it.
 aws-lc-rs = "1"
@@ -56,6 +59,11 @@ md-5 = "0.10"
 rcgen = "0.13"
 # The SHA-1 half of a host key's two published fingerprints.
 sha1 = "0.10"
+# The operating system's own entropy, which the 32 secret bytes of a granted
+# Ed25519 key and the nonce of the certificate over it are drawn from — the
+# maintained reader of the OS CSPRNG this workspace already draws per-connection
+# secrets with.
+getrandom = "0.3"
 # The base64 body of an OpenSSH public key line, and the encoding OpenSSH
 # publishes a key fingerprint in.
 base64 = "0.22"
@@ -80,7 +88,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 # The granted temporary key material is read back with the SAME OpenSSH key crate
 # the service writes it with, so a test asserts a real key rather than a shape.
-ssh-key = { version = "0.6", default-features = false, features = ["alloc", "ed25519", "getrandom"] }
+ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
 # A created key pair's two halves are re-read, and the DER its published
 # fingerprint is the digest of is rebuilt from the public half the call reported,
 # so the fingerprint rule is checked rather than re-stated.

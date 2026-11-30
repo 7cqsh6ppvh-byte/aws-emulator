@@ -23,9 +23,9 @@
 //! 3. the message type each Edwards25519 algorithm takes, and the wording of the refusal
 //!    of a request that names the other one, over both operations.
 
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::ed25519::signature::digest::Digest;
+use ed25519_dalek::{Sha512, Signature, VerifyingKey};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha512};
 
 use super::harness::{
     b64, call, create_key, error_code, error_message, ok, router, text, unb64, REGION,

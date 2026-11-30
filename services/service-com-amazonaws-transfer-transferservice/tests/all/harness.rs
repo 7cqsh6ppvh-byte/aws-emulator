@@ -870,8 +870,8 @@ fn is_prefixed_lower_hex_id(id: &str, prefix: &str, digits: usize) -> bool {
 /// it, both produced here from the key's own bytes — so the expectation comes from the
 /// key, not from the handler under test.
 pub(crate) fn generated_host_key() -> (String, String) {
-    let keypair = ssh_key::private::Ed25519Keypair::random(&mut ssh_key::rand_core::OsRng);
-    let key = ssh_key::PrivateKey::from(keypair);
+    let key = service_common::ssh_ed25519::generate_private_key()
+        .expect("an Ed25519 key generates");
     let material = key
         .to_openssh(ssh_key::LineEnding::LF)
         .expect("the generated key encodes as an OpenSSH private key")
@@ -932,8 +932,8 @@ pub(crate) fn pem_armour(label: &str, der: &[u8]) -> String {
 /// `ssh-keygen` writes, generated here by the OpenSSH key-format crate — so a suite
 /// that needs a real trusted host key does not paste one in.
 pub(crate) fn generated_public_key() -> String {
-    let keypair = ssh_key::private::Ed25519Keypair::random(&mut ssh_key::rand_core::OsRng);
-    ssh_key::PrivateKey::from(keypair)
+    service_common::ssh_ed25519::generate_private_key()
+        .expect("an Ed25519 key generates")
         .public_key()
         .to_openssh()
         .expect("the generated key encodes as an OpenSSH public key")

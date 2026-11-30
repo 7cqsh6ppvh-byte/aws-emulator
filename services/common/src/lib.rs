@@ -974,6 +974,10 @@ pub mod service_principal_calls;
 /// service's resources and so can only ask it for the rotation of a credential it manages.
 pub mod managed_secret_rotations;
 pub mod shared_path;
+/// The ONE derivation of an OpenSSH Ed25519 key pair's PUBLIC half from its private seed,
+/// for every service that hands out, records or re-reads Ed25519 key material in the
+/// OpenSSH key formats.
+pub mod ssh_ed25519;
 /// The ONE reading of the payload hash a SigV4-signed request declares, and of whether that
 /// hash covers the body that arrived — for every data plane whose own front end is handed a
 /// streamed push and has to judge what the signature it carries covers.

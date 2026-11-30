@@ -226,7 +226,7 @@ fn assert_real_key_pair(case: &str, body: &Value) -> String {
         .unwrap_or_else(|| panic!("case {case}: expected an RSA public key"));
     assert_eq!(
         parsed.modulus.as_bytes(),
-        reported.n.as_positive_bytes().unwrap_or_default(),
+        reported.n().as_positive_bytes().unwrap_or_default(),
         "case {case}: expected the private half to carry the public half's modulus"
     );
 

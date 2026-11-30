@@ -178,14 +178,15 @@ fn read_sec1_ec(der: &[u8]) -> Option<HostKeyMaterial> {
 }
 
 /// The properties of an Ed25519 key, read off the seed the container holds: the SSH
-/// public key of an Ed25519 key is derived from that seed.
+/// public key of an Ed25519 key is derived from that seed, through the shared derivation
+/// ([`service_common::ssh_ed25519`]).
 fn read_ed25519_seed(der: &[u8]) -> Option<HostKeyMaterial> {
     use ::pkcs8::der::Decode;
 
     let seed = ::pkcs8::der::asn1::OctetStringRef::from_der(der).ok()?;
-    let seed: [u8; 32] = seed.as_bytes().try_into().ok()?;
-    let private = ::ssh_key::private::Ed25519PrivateKey::from_bytes(&seed);
-    let keypair = ::ssh_key::private::Ed25519Keypair::from(private);
+    let seed: [u8; ::service_common::ssh_ed25519::SEED_BYTES] =
+        seed.as_bytes().try_into().ok()?;
+    let keypair = ::service_common::ssh_ed25519::keypair_from_seed(&seed)?;
     let key = ::ssh_key::PublicKey::new(::ssh_key::public::KeyData::Ed25519(keypair.public), "");
     Some(public_key_material(&key))
 }

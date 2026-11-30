@@ -16,12 +16,13 @@
 //! challenge of RFC 8032 — stays SHA-512, exactly as it is when the library hashes the
 //! message itself. Nothing cryptographic is composed here.
 
+use ::ed25519_dalek::ed25519::signature::digest::consts::U64;
+use ::ed25519_dalek::ed25519::signature::digest::{
+    FixedOutput, HashMarker, Output, OutputSizeUser, Update,
+};
 use ::ed25519_dalek::hazmat::{raw_sign_prehashed, raw_verify_prehashed, ExpandedSecretKey};
 use ::ed25519_dalek::pkcs8::DecodePrivateKey;
-use ::ed25519_dalek::{Signature, SigningKey};
-use ::sha2::digest::consts::U64;
-use ::sha2::digest::{FixedOutput, HashMarker, Output, OutputSizeUser, Update};
-use ::sha2::Sha512;
+use ::ed25519_dalek::{Sha512, Signature, SigningKey};
 
 /// How many bytes the prehash of this scheme is: SHA-512 produces 64.
 pub(super) const PREHASH_LEN: usize = 64;

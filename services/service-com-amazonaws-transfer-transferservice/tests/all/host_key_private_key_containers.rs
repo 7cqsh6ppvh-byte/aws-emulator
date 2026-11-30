@@ -139,7 +139,8 @@ fn ecdsa_key() -> (String, String, String) {
 fn ed25519_pkcs8_key() -> (String, String) {
     use pkcs8::der::Encode;
 
-    let keypair = ssh_key::private::Ed25519Keypair::random(&mut ssh_key::rand_core::OsRng);
+    let keypair = service_common::ssh_ed25519::generate_keypair()
+        .expect("an Ed25519 key pair generates");
     let seed = keypair.private.to_bytes();
     let inner = pkcs8::der::asn1::OctetStringRef::new(&seed)
         .expect("the seed")

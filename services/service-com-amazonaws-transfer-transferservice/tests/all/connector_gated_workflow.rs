@@ -110,8 +110,8 @@ pub(crate) struct KeyPair {
 /// A real Ed25519 key pair, produced by the OpenSSH key-format crate — so what the
 /// server admits is a key the test generated, not a string either side pasted.
 fn key_pair() -> KeyPair {
-    let keypair = ssh_key::private::Ed25519Keypair::random(&mut ssh_key::rand_core::OsRng);
-    let key = ssh_key::PrivateKey::from(keypair);
+    let key = service_common::ssh_ed25519::generate_private_key()
+        .expect("an Ed25519 key generates");
     KeyPair {
         private: key
             .to_openssh(ssh_key::LineEnding::LF)
