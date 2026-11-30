@@ -76,6 +76,18 @@
 //! under no limit of its own, and a container that states MORE memory than this emulator gives
 //! one program ([`MAX_DECLARED_MEMORY_SESSION_BYTES`]) is held to that ceiling instead.
 //!
+//! # The TIME the request allows the attempt
+//!
+//! `JobTimeout$attemptDurationSeconds` bounds the run the same way: "after this time passes,
+//! Batch terminates your jobs if they aren't finished", so the duration the request allows one
+//! attempt ([`super::attempt_work`]) is the time the program performed here is allowed to take,
+//! measured against the duration that program's own waits STATE. A program that passes it is
+//! STOPPED where it stands ([`ContainerRun::StoppedForItsDeadline`]): it never finishes, so no
+//! exit code is reported for it and the job ends `FAILED` with the attempt-timeout reason
+//! ([`super::attempt_timeout`] owns that ending) — while the lines it had already written are
+//! delivered to its log stream, because those are what the container produced before the
+//! deadline, and the ones its program would only have reached after it are delivered nowhere.
+//!
 //! # When it is performed
 //!
 //! `STARTING` is where "the relevant container initiation operations are underway", so the
@@ -209,6 +221,20 @@ pub enum ContainerRun {
         /// [`MAX_CONTAINER_OUTPUT_LINES`] as [`Self::Performed`]'s are.
         output: Vec<String>,
     },
+    /// The declared program WAS performed and the SERVICE stopped the container part of the way
+    /// through it: the attempt ran out of the time the job's `timeout` allowed it
+    /// ([`super::attempt_timeout`]), so the container was stopped at that deadline rather than
+    /// left to finish.
+    ///
+    /// No status of the PROGRAM is carried, because the program did not end: nothing exited, so
+    /// no `ContainerDetail$exitCode` is reported for it. What it had already written IS carried:
+    /// those lines are what the container produced before the deadline, and its log stream holds
+    /// exactly them — never what the program would only have written after it.
+    StoppedForItsDeadline {
+        /// The lines the program wrote before the deadline, under
+        /// [`MAX_CONTAINER_OUTPUT_LINES`] as [`Self::Performed`]'s are.
+        output: Vec<String>,
+    },
 }
 
 impl ContainerRun {
@@ -216,7 +242,12 @@ impl ContainerRun {
     /// reaches `RUNNING` and reports an instant its work started.
     #[must_use]
     pub fn performed(&self) -> bool {
-        matches!(self, Self::Performed { .. } | Self::KilledForMemory { .. })
+        matches!(
+            self,
+            Self::Performed { .. }
+                | Self::KilledForMemory { .. }
+                | Self::StoppedForItsDeadline { .. }
+        )
     }
 
     /// The lines the program wrote, which are the container's own output and so what its log
@@ -225,7 +256,9 @@ impl ContainerRun {
     #[must_use]
     pub fn output(&self) -> &[String] {
         match self {
-            Self::Performed { output, .. } | Self::KilledForMemory { output } => output,
+            Self::Performed { output, .. }
+            | Self::KilledForMemory { output }
+            | Self::StoppedForItsDeadline { output } => output,
             Self::NotPerformed { .. } => &[],
         }
     }
@@ -249,17 +282,25 @@ impl ContainerRun {
             ),
             Self::Performed { .. } => (JOB_FAILED, ESSENTIAL_CONTAINER_EXITED_REASON.to_string()),
             Self::KilledForMemory { .. } => (JOB_FAILED, OUT_OF_MEMORY_KILLED_REASON.to_string()),
+            // The attempt ran out of its allowance, which is the ONE reason such a job ends on
+            // ([`super::attempt_timeout::ATTEMPT_TIMEOUT_REASON`]) — read from there rather than
+            // restated, so the reason this run carries and the reason the service's own timeout
+            // writes cannot drift.
+            Self::StoppedForItsDeadline { .. } => {
+                (JOB_FAILED, ATTEMPT_TIMEOUT_REASON.to_string())
+            }
             Self::NotPerformed { reason } => (JOB_FAILED, reason.clone()),
         }
     }
 
-    /// The exit status this run reports, and `None` for a run nothing performed.
+    /// The exit status this run reports, and `None` for a run nothing performed — and for one
+    /// the service stopped at the attempt's deadline, whose container never exited.
     #[must_use]
     pub fn exit_code(&self) -> Option<i32> {
         match self {
             Self::Performed { status, .. } => Some(*status),
             Self::KilledForMemory { .. } => Some(OUT_OF_MEMORY_KILL_STATUS),
-            Self::NotPerformed { .. } => None,
+            Self::NotPerformed { .. } | Self::StoppedForItsDeadline { .. } => None,
         }
     }
 }
@@ -402,17 +443,25 @@ fn container_memory_bounds(
 /// no program at all names. `memory_limit_bytes` is the memory hard limit the container runs
 /// under ([`container_memory_limit_bytes`]): a program that goes past it is KILLED, exactly as
 /// the runtime kills a container that attempts to exceed it, and what it had written before
-/// the kill is what the run reports.
+/// the kill is what the run reports. `allowance_millis` is the time the job's `timeout` allows
+/// this attempt ([`super::attempt_work`]): a program whose own account of its duration passes
+/// that deadline is STOPPED there — "Batch terminates your jobs if they aren't finished" — so
+/// the run reports the lines it had written by then and no status at all, never the output the
+/// program would only have reached afterwards.
 ///
 /// Pure computation over the caller's own words: the session starts no process, opens no host
 /// file and reaches no network, and the work it performs is bounded by that session's own
-/// bounds.
+/// bounds. How much EVALUATION one program may cost is the session's command budget
+/// (`::service_common::posix_shell_session::Bounds::commands`, latched): every command the walk
+/// visits spends one, and a loop with no end of its own ends when the budget does — so a
+/// program that neither allocates nor writes is bounded too, whatever its words.
 #[must_use]
 pub fn run_container_program(
     program: &[String],
     image: &str,
     environment: &[(String, String)],
     memory_limit_bytes: Option<u64>,
+    allowance_millis: Option<i64>,
 ) -> ContainerRun {
     if program.is_empty() {
         return ContainerRun::NotPerformed {
@@ -429,7 +478,12 @@ pub fn run_container_program(
     words.extend(program.iter().skip(1).map(String::as_str));
     let line = ::shell_words::join(words);
     let variables: BTreeMap<String, String> = environment.iter().cloned().collect();
-    let (bounds, memory) = container_memory_bounds(memory_limit_bytes);
+    let (mut bounds, memory) = container_memory_bounds(memory_limit_bytes);
+    // How long a program may STATE it took is the one ceiling this service reads such a
+    // duration under ([`super::attempt_work::MAX_STATED_WORK_SECONDS`]) — the same one the
+    // reading that decides whether an attempt outlasted its allowance uses, so the run and that
+    // reading cannot disagree about how long the program says it takes.
+    bounds.sleep_seconds = MAX_STATED_WORK_SECONDS;
     let config = ::service_common::posix_shell_session::SessionConfig {
         output: Some(::service_common::posix_shell_session::OutputLimits {
             lines: MAX_CONTAINER_OUTPUT_LINES,
@@ -445,12 +499,30 @@ pub fn run_container_program(
     let mut session =
         ::service_common::posix_shell_session::ShellSession::new(variables, config)
             .with_file_utilities();
+    // The attempt's own allowance is a deadline on the work this container is doing, so it is
+    // the time the environment the program runs in allows it: a program that passes it is
+    // ENDED there ([`super::attempt_timeout`]).
+    if let Some(allowed) = allowance_millis
+        .filter(|millis| *millis > 0)
+        .and_then(|millis| u64::try_from(millis).ok())
+        .map(::std::time::Duration::from_millis)
+    {
+        session = session.allowing_time(allowed);
+    }
     let status = session.run(&line);
     if session.killed_for_memory() {
         // The container went past the memory its definition gives it, so the runtime killed it:
         // the program never finished, so no status of its own is reported — only the lines it
         // had written by then.
         return ContainerRun::KilledForMemory {
+            output: session.output().to_vec(),
+        };
+    }
+    if session.ended_for_time() {
+        // The attempt ran out of the time the job's `timeout` allowed it, so the service stopped
+        // the container at that deadline: the program never finished, so no status of its own is
+        // reported — only the lines it had written by then.
+        return ContainerRun::StoppedForItsDeadline {
             output: session.output().to_vec(),
         };
     }
@@ -473,12 +545,19 @@ pub async fn run_container_program_off_worker(
     image: &str,
     environment: &[(String, String)],
     memory_limit_bytes: Option<u64>,
+    allowance_millis: Option<i64>,
 ) -> Option<ContainerRun> {
     let program = program.to_vec();
     let image = image.to_string();
     let environment = environment.to_vec();
     ::tokio::task::spawn_blocking(move || {
-        run_container_program(&program, &image, &environment, memory_limit_bytes)
+        run_container_program(
+            &program,
+            &image,
+            &environment,
+            memory_limit_bytes,
+            allowance_millis,
+        )
     })
     .await
     .ok()
@@ -502,6 +581,10 @@ pub struct JobContainerRun {
     /// ([`container_memory_limit_bytes`]) — `None` for a container whose definition states
     /// none.
     pub memory_limit_bytes: Option<u64>,
+    /// The time the job's `timeout` allows ONE attempt, in milliseconds
+    /// (`State::attempt_allowance_millis`) — `None` for a job that states none, whose work is
+    /// bounded by nothing it declared.
+    pub allowance_millis: Option<i64>,
 }
 
 impl ComAmazonawsBatchAwsbatchv20160810State {
@@ -567,6 +650,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             image: container.image.clone().unwrap_or_default(),
             environment,
             memory_limit_bytes: container_memory_limit_bytes(&container),
+            allowance_millis: Self::attempt_allowance_millis(job),
         })
     }
 
@@ -680,8 +764,11 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         let Some(job) = self.jobs.get(id) else {
             return;
         };
-        let Some(ContainerRun::Performed { output, .. } | ContainerRun::KilledForMemory { output }) =
-            job.container_run.as_ref()
+        let Some(
+            ContainerRun::Performed { output, .. }
+            | ContainerRun::KilledForMemory { output }
+            | ContainerRun::StoppedForItsDeadline { output },
+        ) = job.container_run.as_ref()
         else {
             return;
         };
@@ -741,6 +828,7 @@ pub async fn settle_job_container_runs<Eng: Send + Sync + 'static>(engine: &Eng)
             &job.image,
             &job.environment,
             job.memory_limit_bytes,
+            job.allowance_millis,
         )
         .await
         {

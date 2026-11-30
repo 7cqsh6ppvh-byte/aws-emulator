@@ -197,9 +197,9 @@
 //! is HANDED exactly as for the ones its program sets — and, for a caller that KEEPS what the
 //! program wrote ([`OutputLimits`]), how many lines and how many bytes per line it may keep.
 //!
-//! # The MEMORY the caller's environment gives the program
+//! # The MEMORY the caller's environment gives the program, and the TIME it allows it
 //!
-//! One limit is NOT one of those: the memory the environment the program runs in has
+//! Two limits are NOT ones of those: the memory the environment the program runs in has
 //! ([`SessionConfig::memory`]). That is the caller's own fact — the memory a container's
 //! declaration states for it — and it is a HARD limit the way such a declaration is: a
 //! program whose values would take what it holds past that much is KILLED where it stands
@@ -208,6 +208,17 @@
 //! it produced. The demand is weighed BEFORE the bytes are held, the way a runtime refuses an
 //! allocation past a process's limit rather than making it first. A caller whose environment
 //! states no such limit leaves it absent, and the bounds above are then the only ceilings.
+//!
+//! The other is how long that environment ALLOWS the program to take
+//! ([`ShellSession::allowing_time`]) — a deadline the caller's own API gave the work. It is
+//! measured against the time the program's own commands STATE they took
+//! ([`ShellSession::slept`]), because that is this module's account of how long a program took
+//! at all, and a program that passes it is ENDED where it stands
+//! ([`ShellSession::ended_for_time`], the status [`ENDED_FOR_TIME_STATUS`]), with the same
+//! reading as the kill above: the lines it had written are exactly what it produced, it reached
+//! neither its own end nor a status of its own, and the time it states it took is that
+//! allowance — so a caller that HONOURS the stated duration waits for the allowance and never
+//! for the wait the program asked for past it.
 //!
 //! # The services that drive it
 //!
@@ -1191,6 +1202,15 @@ pub const SIGKILL_NUMBER: i32 = 9;
 /// `SIGKILL`, so the status is [`EXIT_SIGNAL_BASE`] plus [`SIGKILL_NUMBER`].
 pub const KILLED_BY_MEMORY_STATUS: i32 = EXIT_SIGNAL_BASE + SIGKILL_NUMBER;
 
+/// The number of the signal a runtime ENDS a process with when it asks it to stop:
+/// `SIGTERM` is signal 15.
+pub const SIGTERM_NUMBER: i32 = 15;
+
+/// The status a program ends with when the environment it runs in ENDED it for taking longer
+/// than that environment allows it ([`SessionConfig::allowed_time`]): the end is a `SIGTERM`,
+/// so the status is [`EXIT_SIGNAL_BASE`] plus [`SIGTERM_NUMBER`].
+pub const ENDED_FOR_TIME_STATUS: i32 = EXIT_SIGNAL_BASE + SIGTERM_NUMBER;
+
 /// The statuses a session answers with, so a service whose API reports a status reports the
 /// one a shell answers for its own condition.
 #[derive(Debug, Clone, Copy)]
@@ -1549,6 +1569,14 @@ pub struct ShellSession {
     /// Set when the environment KILLED the program for going past that limit, after which no
     /// command of it is performed — see [`Self::killed_for_memory`].
     memory_killed: bool,
+    /// Set when the environment ENDED the program for taking longer than it allows
+    /// ([`ShellSession::allowing_time`]), after which no command of it is performed — see
+    /// [`Self::ended_for_time`].
+    ended_for_time: bool,
+    /// How long the environment this session runs in ALLOWS the program to take
+    /// ([`ShellSession::allowing_time`]) — `None` for a caller that allows it whatever time
+    /// its own words state.
+    allowed_time: Option<::std::time::Duration>,
 }
 
 /// What a `break` or a `continue` asked for: which of the two it was, and how many enclosing
@@ -1749,6 +1777,8 @@ impl ShellSession {
             unresolved_commands: 0,
             memory_limit: None,
             memory_killed: false,
+            ended_for_time: false,
+            allowed_time: None,
             config,
         };
         for (name, value) in variables {
@@ -1974,6 +2004,53 @@ impl ShellSession {
     fn kill_for_memory(&mut self) {
         self.memory_killed = true;
         self.exit_status = Some(KILLED_BY_MEMORY_STATUS);
+    }
+
+    /// Whether the environment this session runs in ENDED the program for taking longer than
+    /// that environment allows it ([`Self::allowing_time`]).
+    ///
+    /// For a caller that reports what the program DID: the lines it had written when the
+    /// allowance ran out are all it ever wrote ([`Self::output`]), and the program never
+    /// reached its own end, so the status it carries is the one the end gave it
+    /// ([`ENDED_FOR_TIME_STATUS`]) and not one of its own.
+    #[must_use]
+    pub fn ended_for_time(&self) -> bool {
+        self.ended_for_time
+    }
+
+    /// END the program: its own account of how long it has taken passed the time the
+    /// environment it runs in allows it, so that environment stops it where it stands —
+    /// nothing of it from here on is performed, and the status it ends with is the one a
+    /// process its runtime stopped carries ([`ENDED_FOR_TIME_STATUS`]).
+    ///
+    /// Like a kill, this is not a command's failure and no handler of the program sees it: the
+    /// latch is the one `exit` sets.
+    pub(super) fn end_for_time(&mut self) {
+        self.ended_for_time = true;
+        self.exit_status = Some(ENDED_FOR_TIME_STATUS);
+    }
+
+    /// How long the environment this session runs in allows the program to take
+    /// ([`Self::allowing_time`]).
+    pub(super) fn allowed_time(&self) -> Option<::std::time::Duration> {
+        self.allowed_time
+    }
+
+    /// ALLOW this session's program `allowed` of the time its own waits STATE it took
+    /// ([`Self::slept`]), which is what says how long a program took here.
+    ///
+    /// The CALLER's own fact rather than a bound of this module's — a deadline its API gave the
+    /// work, such as the duration a request allows one attempt of a job — and a HARD one, like
+    /// the memory a caller's environment gives the program ([`SessionConfig::memory`]): a
+    /// program whose stated time passes it is ENDED where it stands
+    /// ([`Self::ended_for_time`]), so nothing of it after that point is performed, what it
+    /// wrote is exactly what it had written when the allowance ran out, and the time it states
+    /// it took is that allowance — the wait it asked for beyond the deadline is time it never
+    /// reached. A session this is not called on is held to [`Bounds::sleep_seconds`] alone.
+    #[must_use]
+    pub fn allowing_time(mut self, allowed: ::std::time::Duration) -> Self {
+        self.allowed_time = Some(allowed);
+        self
     }
 
     /// How many commands of this program named something NOTHING resolved: no utility of this
@@ -3994,8 +4071,15 @@ impl ShellSession {
     /// and for a tilde prefix whichever session carries it, there is no home directory here —
     /// the word has no expansion and the command carrying it is not run. Nor has a word that
     /// expands past [`Bounds::expansion_bytes`], or one whose expansion would take the line
-    /// past [`Bounds::line_expansion_bytes`].
+    /// past [`Bounds::line_expansion_bytes`]. Nor has a word whose own text is outside the
+    /// bounds a PARSE is given ([`within_parse_bounds`]): the word parser descends once per
+    /// nested group, exactly as the program parser and the arithmetic parser do, so the same
+    /// guard those paths apply is what keeps its recursion in range — which matters for text an
+    /// earlier expansion MATERIALISED, since that text was never read when the line was.
     fn expand_word(&mut self, word: &str) -> Option<String> {
+        if !within_parse_bounds(word, &self.config.bounds) {
+            return None;
+        }
         let options = ::brush_parser::ParserOptions::default();
         let pieces = ::brush_parser::word::parse(word, &options).ok()?;
         let expanded = self.expand_pieces(&pieces, self.config.bounds.word_depth, false)?;

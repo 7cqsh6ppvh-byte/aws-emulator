@@ -700,6 +700,29 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                 self.set_job_status(job_id, JOB_RUNNING, started_at);
             }
         }
+        // The attempt's own deadline is answered WHILE THE TASK IS STILL RUNNING, not only once
+        // it has stopped: "after this time passes, Batch terminates your jobs if they aren't
+        // finished" (`JobTimeout$attemptDurationSeconds`), so an attempt whose work states more
+        // than its allowance ([`super::attempt_work`]) is ended by the service at the DEADLINE
+        // that allowance names and the task it was running as is STOPPED with the job
+        // ([`Self::take_task_steps`]'s `Stop` step, which addresses the task of a job that has
+        // gone terminal). That stop is what keeps the container from reaching the rest of its
+        // program: a container the service stopped at the deadline delivers only the lines it
+        // had written by then, and nothing its program would have written after it — the same
+        // reading as a container a caller's `TerminateJob` stopped. Waiting for the task to
+        // finish first would let it run its program to the end and deliver that output for a job
+        // reported FAILED for never having finished.
+        if let Some(deadline) = self.attempt_outlasted_its_timeout(job_id) {
+            if report.stopped() {
+                // This read already found the task over, so there is nothing left for the job's
+                // end to stop and this job owes Amazon ECS nothing more.
+                if let Some(job) = self.jobs.get_mut(job_id) {
+                    job.task_dispatch = JobTaskDispatch::Waiting;
+                }
+            }
+            self.time_out_attempt(job_id, deadline);
+            return;
+        }
         if !report.stopped() {
             // The task is still running, but its container may already have produced
             // everything it ever will. `Container$reason` is "a short human-readable string to
@@ -751,18 +774,6 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         // The task has stopped: what its container produced is final, so it is recorded on the
         // attempt the placement started before the job's own end is written.
         let ended_at = report.stopped_at.unwrap_or(now);
-        // Unless the attempt never had the time for that work: the duration its program states
-        // outlasts what the job's `timeout` allows one attempt, so the service TERMINATED the
-        // attempt — "Batch terminates your jobs if they aren't finished" — at the DEADLINE that
-        // allowance names, and the container it was running never exited, so no exit status of
-        // it is recorded ([`super::attempt_work`]).
-        if let Some(deadline) = self.attempt_outlasted_its_timeout(job_id) {
-            if let Some(job) = self.jobs.get_mut(job_id) {
-                job.task_dispatch = JobTaskDispatch::Waiting;
-            }
-            self.time_out_attempt(job_id, deadline);
-            return;
-        }
         if let Some(job) = self.jobs.get_mut(job_id) {
             job.task_dispatch = JobTaskDispatch::Waiting;
             if let Some(attempt) = job.attempts.last_mut() {

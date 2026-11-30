@@ -346,6 +346,11 @@ impl ShellSession {
     /// "The sleep utility shall suspend execution for at least the integral number of
     /// seconds specified by the time operand": a time this command cannot read is the
     /// utility's own usage failure, and so is a missing operand.
+    ///
+    /// A wait that takes the program past the time the environment it runs in ALLOWS it
+    /// ([`ShellSession::allowing_time`]) is where that environment ENDS it: the program
+    /// never comes back from this wait, so nothing after it is performed and what it had
+    /// written before it is all it ever wrote.
     pub(super) fn run_sleep(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
         let Some(operand) = arguments.iter().find(|argument| !argument.starts_with('-')) else {
             let _ = self.write_stderr("sleep: missing operand\n", redirections);
@@ -362,6 +367,16 @@ impl ShellSession {
             .unwrap_or(::std::time::Duration::ZERO);
         let ceiling = ::std::time::Duration::from_secs(self.config.bounds.sleep_seconds);
         self.slept = self.slept.saturating_add(asked).min(ceiling);
+        if let Some(allowed) = self
+            .allowed_time()
+            .filter(|allowed| self.slept > *allowed)
+        {
+            // The program got no further than this allowance, so that is the time it took:
+            // the wait it asked for beyond the deadline is time it never reached.
+            self.slept = allowed;
+            self.end_for_time();
+            return super::ENDED_FOR_TIME_STATUS;
+        }
         self.config.statuses.success
     }
 

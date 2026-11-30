@@ -3359,3 +3359,126 @@ fn a_backslash_preserves_the_character_after_it() {
     }
 }
 
+/// RULE: the time the environment a program runs in ALLOWS it
+/// ([`SessionConfig::allowed_time`]) is measured against what that program's own waits STATE it
+/// took ([`ShellSession::slept`]), and a program that passes it is ENDED where it stands — so
+/// nothing of it after that wait is performed, the lines it had written are all it ever wrote,
+/// and it carries the status such an end gives it ([`super::ENDED_FOR_TIME_STATUS`]) rather
+/// than one of its own. A program whose waits stay inside the allowance, and one the caller
+/// allows no particular time at all, runs to its own end.
+///
+/// The rows differ along what the rule generalises over: how many waits the program states and
+/// where they stand in it, whether they add up past the allowance or stay inside it, the wait
+/// that lands exactly on it, and the absence of an allowance altogether.
+#[test]
+fn a_program_past_the_time_its_environment_allows_it_is_ended_where_it_stands() {
+    /// One row: the program, the seconds the environment allows it, whether it was ended there,
+    /// and the lines it wrote.
+    struct Row {
+        case: &'static str,
+        program: &'static str,
+        allowed: Option<u64>,
+        ended: bool,
+        wrote: &'static [&'static str],
+    }
+    let rows: &[Row] = &[
+        Row {
+            case: "one wait well inside the allowance",
+            program: "echo one; sleep 30; echo two",
+            allowed: Some(60),
+            ended: false,
+            wrote: &["one", "two"],
+        },
+        Row {
+            case: "one wait past the allowance",
+            program: "echo one; sleep 90; echo two",
+            allowed: Some(60),
+            ended: true,
+            wrote: &["one"],
+        },
+        Row {
+            case: "two waits that add up past it, the second one ending the program",
+            program: "echo one; sleep 30; echo two; sleep 40; echo three",
+            allowed: Some(60),
+            ended: true,
+            wrote: &["one", "two"],
+        },
+        Row {
+            case: "a wait that lands exactly on the allowance is inside it",
+            program: "echo one; sleep 60; echo two",
+            allowed: Some(60),
+            ended: false,
+            wrote: &["one", "two"],
+        },
+        Row {
+            case: "no allowance at all leaves the program to its own words",
+            program: "echo one; sleep 600; echo two",
+            allowed: None,
+            ended: false,
+            wrote: &["one", "two"],
+        },
+        Row {
+            case: "a program that states no wait is never ended for one",
+            program: "echo one; echo two",
+            allowed: Some(60),
+            ended: false,
+            wrote: &["one", "two"],
+        },
+    ];
+    for row in rows {
+        let case = row.case;
+        // `sleep` is one of the commands a session working over a TREE provides, so the session
+        // is given its own working one — exactly as the callers that state an allowance do.
+        let mut held = ShellSession::new(
+            BTreeMap::new(),
+            SessionConfig {
+                output: Some(OutputLimits {
+                    lines: 8,
+                    line_bytes: 64,
+                }),
+                ..SessionConfig::default()
+            },
+        )
+        .with_file_utilities();
+        if let Some(allowed) = row.allowed {
+            held = held.allowing_time(std::time::Duration::from_secs(allowed));
+        }
+        let status = held.run(row.program);
+        assert_eq!(
+            held.ended_for_time(),
+            row.ended,
+            "case {case:?}: expected ended_for_time {}, got {}",
+            row.ended,
+            held.ended_for_time()
+        );
+        let written = held.output().to_vec();
+        assert_eq!(
+            written, row.wrote,
+            "case {case:?}: expected the lines {:?}, got {written:?}",
+            row.wrote
+        );
+        if row.ended {
+            assert_eq!(
+                held.exit_status(),
+                Some(super::ENDED_FOR_TIME_STATUS),
+                "case {case:?}: expected the status an ended program carries, got {status}"
+            );
+            // The program got no further than the allowance, so that is the time it states it
+            // took — a caller that honours the duration waits for that and no longer.
+            assert_eq!(
+                held.slept(),
+                row.allowed
+                    .map(std::time::Duration::from_secs)
+                    .unwrap_or_default(),
+                "case {case:?}: expected the stated time to be the allowance, got {:?}",
+                held.slept()
+            );
+        } else {
+            assert!(
+                held.exit_status().is_none() || held.exit_status() == Some(0),
+                "case {case:?}: a program left to its own end carries no such status, got {:?}",
+                held.exit_status()
+            );
+        }
+    }
+}

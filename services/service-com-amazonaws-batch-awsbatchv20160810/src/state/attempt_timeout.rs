@@ -38,6 +38,15 @@
 //! so a job whose next step is further off than its own timeout is still ended when that
 //! timeout runs out and not when its step was due.
 //!
+//! The attempt a job is RUNNING is ended as soon as the service knows its work will not finish
+//! inside that allowance, which is the instant the work's own account of its duration is read
+//! ([`super::attempt_work`]) — and not when that work happens to stop. That is what keeps the
+//! CONTAINER from producing what it would only have produced after the deadline: the end of the
+//! job stops the task it was running as ([`super::ecs_task`]), and the program this service
+//! performs itself is stopped where the deadline falls inside it
+//! ([`super::container_run::ContainerRun::StoppedForItsDeadline`]), so the lines either one
+//! delivered are exactly the ones its container wrote before the attempt ran out of time.
+//!
 //! That deadline is the instant THIS job reports for its own work, and nothing else is
 //! scheduled from it: the duration an attempt was allowed is compared against the work's own
 //! account of its duration ([`super::attempt_work`]), so the deadline can still be ahead of
