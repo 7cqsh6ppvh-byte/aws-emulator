@@ -3498,3 +3498,467 @@ async fn a_completed_job_reports_one_warning_group_per_class_its_run_raised() {
     }
 }
 
+/// The algorithm an output file this service writes is checksummed with, as every Amazon S3
+/// read of the object reports it: the `ChecksumAlgorithm` the listing carries for the entry
+/// ("The algorithm that was used to create a checksum of the object"), spelled as the
+/// `ChecksumAlgorithm` enum spells it.
+const OUTPUT_CHECKSUM_ALGORITHM: &str = "SHA256";
+
+/// One row of [`a_run_stores_its_outputs_under_the_composed_key_and_checksum`]: the input the
+/// job reads, where its one output group writes, and the key the produced object must be
+/// stored under.
+struct StoredOutputCase {
+    case: &'static str,
+    /// The key the input media is written at.
+    input_key: &'static str,
+    /// `FileGroupSettings$Destination`, under this suite's bucket.
+    destination: &'static str,
+    /// `Output$NameModifier`, where the output states one.
+    name_modifier: Option<&'static str>,
+    /// `Output$Extension`, where the output states one.
+    extension: Option<&'static str>,
+    /// The key, inside the bucket, the run must have written its output at.
+    written: &'static str,
+}
+
+/// RULE (`FileGroupSettings$Destination`: "Use Destination to specify the S3 output location
+/// and the output filename base… If you do not specify the base filename in the URI, the
+/// service will use the filename of the input file"): a run stores each output under the
+/// destination's own prefix, named from the base name — the one the destination states, else
+/// the name of the file the input IS, without its extension — followed by the output's
+/// `NameModifier` and the extension. So jobs reading different inputs through the same output
+/// settings land side by side instead of on top of one another, and a client can address the
+/// result by the key the rule composes. The object is stored with the checksum algorithm this
+/// writer computes, which is what every read of it reports.
+///
+/// The rows span what the rule generalises over: whether the destination names a place or a
+/// base name, how deep its prefix is, what the input file's own name and extension are
+/// (including a name carrying several dots and one carrying none), whether the output states a
+/// `NameModifier` or an `Extension` of its own, and two jobs writing into ONE destination from
+/// different inputs. The input a job does not READ at all is the sibling case, and has its own
+/// suite ([`a_generated_input_is_named_from_the_video_the_service_created`]).
+#[tokio::test]
+async fn a_run_stores_its_outputs_under_the_composed_key_and_checksum() {
+    use super::media_probe::{create_bucket, iso_bmff, put_object, s3_uri, VideoTrack, BUCKET};
+
+    /// The media every row that reads a file is given: one short video track, so a row costs
+    /// the transcode rather than the size of what it carries.
+    fn media() -> Vec<u8> {
+        iso_bmff(
+            b"isom",
+            Some(VideoTrack {
+                width: 320,
+                height: 240,
+                timescale: 30_000,
+                frames: 6,
+                sample_duration: 1_000,
+            }),
+            None,
+        )
+    }
+
+    let cases = vec![
+        StoredOutputCase {
+            case: "a destination naming a place takes the input file's own name",
+            input_key: "stored/black_clip.mp4",
+            destination: "landing/",
+            name_modifier: Some("-out"),
+            extension: None,
+            written: "landing/black_clip-out.mp4",
+        },
+        StoredOutputCase {
+            case: "another input through the same output settings lands beside the first",
+            input_key: "stored/second_clip.mp4",
+            destination: "landing/",
+            name_modifier: Some("-out"),
+            extension: None,
+            written: "landing/second_clip-out.mp4",
+        },
+        StoredOutputCase {
+            case: "a deeper destination prefix keeps the whole prefix",
+            input_key: "stored/holiday.cut.mp4",
+            destination: "renders/2026/day/",
+            name_modifier: Some("_hd"),
+            extension: None,
+            written: "renders/2026/day/holiday.cut_hd.mp4",
+        },
+        StoredOutputCase {
+            case: "an input file carrying no extension is its own base name",
+            input_key: "stored/stemless",
+            destination: "stem/",
+            name_modifier: Some("-out"),
+            extension: None,
+            written: "stem/stemless-out.mp4",
+        },
+        StoredOutputCase {
+            case: "an output stating no name modifier is the base name alone",
+            input_key: "stored/bare.mp4",
+            destination: "bare/",
+            name_modifier: None,
+            extension: None,
+            written: "bare/bare.mp4",
+        },
+        StoredOutputCase {
+            case: "an output stating its own extension is written with it",
+            input_key: "stored/extended.mp4",
+            destination: "extended/",
+            name_modifier: Some("-x"),
+            extension: Some("m4v"),
+            written: "extended/extended-x.m4v",
+        },
+        StoredOutputCase {
+            case: "a destination naming a base name states the base name itself",
+            input_key: "stored/source.mp4",
+            destination: "named/movie",
+            name_modifier: Some("-out"),
+            extension: None,
+            written: "named/movie-out.mp4",
+        },
+    ];
+
+    let emulator = Emulator::with_settle_span(SHORT_SETTLE)
+        .mount(service_com_amazonaws_s3_amazons3::EmulatedService::new);
+    create_bucket(&emulator).await;
+
+    // Every input is written and every job submitted first, so the jobs run beside one
+    // another rather than one row at a time.
+    let mut ids = Vec::new();
+    for case in &cases {
+        put_object(&emulator, case.input_key, &media()).await;
+        let input = json!({ "fileInput": s3_uri(case.input_key), "timecodeSource": "EMBEDDED" });
+        let mut output = json!({ "containerSettings": { "container": "MP4" } });
+        if let Some(modifier) = case.name_modifier {
+            output["nameModifier"] = json!(modifier);
+        }
+        if let Some(extension) = case.extension {
+            output["extension"] = json!(extension);
+        }
+        let created = emulator
+            .create_job(json!({
+                "role": ROLE,
+                "settings": {
+                    "inputs": [input],
+                    "outputGroups": [{
+                        "name": "File Group",
+                        "outputs": [output],
+                        "outputGroupSettings": {
+                            "type": "FILE_GROUP_SETTINGS",
+                            "fileGroupSettings": {
+                                "destination": format!("s3://{BUCKET}/{}", case.destination)
+                            }
+                        }
+                    }]
+                }
+            }))
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {:?}: CreateJob must succeed, got {} with body {}",
+            case.case, created.status, created.body
+        );
+        ids.push(created.string("/job/id"));
+    }
+
+    for (case, id) in cases.iter().zip(&ids) {
+        // The CONDITION, not a span: each row reads the job again until its run has ended.
+        let started = std::time::Instant::now();
+        let read = loop {
+            let read = emulator.get_job(id).await;
+            let status = read.string("/job/status");
+            if matches!(status.as_str(), "COMPLETE" | "ERROR" | "CANCELED") {
+                break read;
+            }
+            assert!(
+                started.elapsed() < RUN_DEADLINE,
+                "case {:?}: the clock never ran the job to a terminal status; it is \
+                 {status:?}",
+                case.case
+            );
+            tokio::time::sleep(RUN_POLL_PAUSE).await;
+        };
+        assert_eq!(
+            read.string("/job/status"),
+            "COMPLETE",
+            "case {:?}: a job whose transcode this service can perform must reach COMPLETE, \
+             got {}",
+            case.case,
+            read.body
+        );
+    }
+
+    // What the destination HOLDS, read the way a client enumerating a job's results reads it.
+    let entries = listed_objects(&emulator).await;
+    for case in &cases {
+        let listed = entries
+            .iter()
+            .find(|(key, _)| key == case.written)
+            .map(|(_, algorithm)| algorithm.clone());
+        let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
+        assert!(
+            listed.is_some(),
+            "case {:?}: expected the run to have stored its output at {:?}, got {keys:?}",
+            case.case,
+            case.written
+        );
+        assert_eq!(
+            listed.flatten().as_deref(),
+            Some(OUTPUT_CHECKSUM_ALGORITHM),
+            "case {:?}: the listing of {:?} must report the algorithm the output was \
+             checksummed with, got {:?}",
+            case.case,
+            case.written,
+            entries.iter().find(|(key, _)| key == case.written)
+        );
+        // And the key the rule composes is the one a client can address the result by.
+        let (status, _, body) = emulator
+            .rest("s3", "GET", &format!("/{BUCKET}/{}", case.written), Vec::new())
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: a GetObject of {:?} must serve the produced file, got {status} {}",
+            case.case,
+            case.written,
+            String::from_utf8_lossy(&body)
+        );
+        assert_eq!(
+            body.get(4..8),
+            Some(b"ftyp".as_slice()),
+            "case {:?}: the output at {:?} must be an ISO base media file, got {} bytes \
+             starting {:?}",
+            case.case,
+            case.written,
+            body.len(),
+            body.get(..8)
+        );
+    }
+    // Nothing else was written: an output named from an empty base name would be an extra
+    // entry here, under the destination of the row it belongs to.
+    let produced: Vec<&str> = entries
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .filter(|key| !key.starts_with("stored/"))
+        .collect();
+    assert_eq!(
+        produced.len(),
+        cases.len(),
+        "the bucket must hold exactly one produced output per row, got {produced:?}"
+    );
+}
+
+/// RULE, for the input a job does not READ: `FileGroupSettings$Destination` states the output
+/// filename base, and "if you do not specify the base filename in the URI, the service will
+/// use the filename of the input file" — an input whose video this service GENERATES
+/// (`Input$VideoGenerator`) reads no file, and `InputVideoGenerator` carries no name of its
+/// own, so the base name such an output takes is the one the service gives the video it
+/// created: the SAME name for every such job, carrying nothing of the request, and overridden
+/// by the destination's own base name where the destination states one.
+///
+/// What this pins, beyond the name itself: the base-name component carries characters (the
+/// defect was an empty one, which collapsed every generated output to `<NameModifier><ext>`),
+/// it is the same whatever the output's `NameModifier` and whatever destination the job writes
+/// to (so nothing per-job or per-output leaks into it), and two such jobs through one place
+/// destination therefore address ONE object — the same consequence two jobs share when their
+/// destination states a base name, because neither job carries a base name of its own. The
+/// object is checksummed like any other output this service writes.
+#[tokio::test]
+async fn a_generated_input_is_named_from_the_video_the_service_created() {
+    use super::media_probe::{create_bucket, BUCKET};
+
+    /// The name the service gives the video it generates for an input that reads no file, as
+    /// the produced object's key carries it. Fixed text of this class: it is not composed
+    /// from anything the job states.
+    const GENERATED_BASE_NAME: &str = "black_video";
+
+    /// One job: where its one output group writes, and the `NameModifier` its output states.
+    struct Job {
+        case: &'static str,
+        destination: &'static str,
+        name_modifier: &'static str,
+    }
+    let jobs = [
+        Job {
+            case: "a place destination",
+            destination: "gen-a/",
+            name_modifier: "-out",
+        },
+        Job {
+            case: "a second job through the same place destination",
+            destination: "gen-a/",
+            name_modifier: "-out",
+        },
+        Job {
+            case: "another place destination, under another modifier",
+            destination: "gen-b/deep/",
+            name_modifier: "_z",
+        },
+        Job {
+            case: "a destination stating a base name of its own",
+            destination: "gen-named/movie",
+            name_modifier: "-out",
+        },
+    ];
+
+    let emulator = Emulator::with_settle_span(SHORT_SETTLE)
+        .mount(service_com_amazonaws_s3_amazons3::EmulatedService::new);
+    create_bucket(&emulator).await;
+
+    let mut ids = Vec::new();
+    for job in &jobs {
+        // The smallest generated video a job can ask for, so a case costs the naming it is
+        // about rather than the frames it codes.
+        let created = emulator
+            .create_job(json!({
+                "role": ROLE,
+                "settings": {
+                    "inputs": [{
+                        "videoGenerator": { "duration": 200, "width": 160, "height": 120 }
+                    }],
+                    "outputGroups": [{
+                        "name": "File Group",
+                        "outputs": [{
+                            "nameModifier": job.name_modifier,
+                            "containerSettings": { "container": "MP4" }
+                        }],
+                        "outputGroupSettings": {
+                            "type": "FILE_GROUP_SETTINGS",
+                            "fileGroupSettings": {
+                                "destination": format!("s3://{BUCKET}/{}", job.destination)
+                            }
+                        }
+                    }]
+                }
+            }))
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {:?}: CreateJob must succeed, got {} with body {}",
+            job.case, created.status, created.body
+        );
+        ids.push(created.string("/job/id"));
+    }
+
+    for (job, id) in jobs.iter().zip(&ids) {
+        // The CONDITION, not a span: each job is read again until its run has ended.
+        let started = std::time::Instant::now();
+        let status = loop {
+            let read = emulator.get_job(id).await;
+            let status = read.string("/job/status");
+            if matches!(status.as_str(), "COMPLETE" | "ERROR" | "CANCELED") {
+                break status;
+            }
+            assert!(
+                started.elapsed() < RUN_DEADLINE,
+                "case {:?}: the clock never ran the job to a terminal status; it is \
+                 {status:?}",
+                job.case
+            );
+            tokio::time::sleep(RUN_POLL_PAUSE).await;
+        };
+        assert_eq!(
+            status, "COMPLETE",
+            "case {:?}: a job whose input this service generates must reach COMPLETE",
+            job.case
+        );
+    }
+
+    let entries = listed_objects(&emulator).await;
+    // The base name each place destination's object carries, read back OUT of the key rather
+    // than assumed: the key is the destination, then the base name, then the modifier and the
+    // container's extension.
+    let base_name_under = |destination: &str, modifier: &str| -> String {
+        let under: Vec<&str> = entries
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .filter(|key| key.starts_with(destination))
+            .collect();
+        assert_eq!(
+            under.len(),
+            1,
+            "destination {destination:?} must hold exactly one produced output, got {under:?}"
+        );
+        let suffix = format!("{modifier}.mp4");
+        let key = under[0];
+        key.strip_prefix(destination)
+            .and_then(|name| name.strip_suffix(&suffix))
+            .unwrap_or_else(|| {
+                panic!("the object at {key:?} must be named <base>{suffix} under {destination:?}")
+            })
+            .to_string()
+    };
+
+    let first = base_name_under("gen-a/", "-out");
+    assert!(
+        !first.is_empty() && !first.contains('/'),
+        "a generated output's base name must carry characters and no separator, got {first:?}"
+    );
+    let second = base_name_under("gen-b/deep/", "_z");
+    assert_eq!(
+        second, first,
+        "every generated input is named alike, whatever the destination and the modifier: \
+         expected {first:?}, got {second:?}"
+    );
+    assert_eq!(
+        first, GENERATED_BASE_NAME,
+        "the base name must be the one the service gives the video it created, got {first:?}"
+    );
+    // The two jobs through one place destination carry no base name of their own, so they
+    // address ONE object — which is what `base_name_under` has already asserted for `gen-a/`.
+    // A destination that states a base name states it for the output as well.
+    assert_eq!(
+        base_name_under("gen-named/", "-out"),
+        "movie",
+        "a destination stating a base name names the output, not the generated video"
+    );
+
+    for (key, algorithm) in &entries {
+        assert_eq!(
+            algorithm.as_deref(),
+            Some(OUTPUT_CHECKSUM_ALGORITHM),
+            "the listing of {key:?} must report the algorithm the output was checksummed \
+             with, got {algorithm:?}"
+        );
+        let (status, _, body) = emulator
+            .rest("s3", "GET", &format!("/{BUCKET}/{key}"), Vec::new())
+            .await;
+        assert_eq!(
+            status, 200,
+            "a GetObject of {key:?} must serve the produced file, got {status} {}",
+            String::from_utf8_lossy(&body)
+        );
+        assert_eq!(
+            body.get(4..8),
+            Some(b"ftyp".as_slice()),
+            "the output at {key:?} must be an ISO base media file, got {} bytes starting {:?}",
+            body.len(),
+            body.get(..8)
+        );
+    }
+}
+
+/// Every object this suite's bucket holds, as `ListObjectsV2` reports it: the key, and the
+/// `ChecksumAlgorithm` the entry carries (absent where it carries none).
+async fn listed_objects(emulator: &Emulator) -> Vec<(String, Option<String>)> {
+    use super::media_probe::BUCKET;
+
+    let (status, _, body) = emulator
+        .rest("s3", "GET", &format!("/{BUCKET}?list-type=2"), Vec::new())
+        .await;
+    let xml = String::from_utf8_lossy(&body).to_string();
+    assert_eq!(status, 200, "ListObjectsV2 must succeed, got {status} {xml}");
+    xml.split("<Contents>")
+        .skip(1)
+        .map(|entry| {
+            let member = |name: &str| {
+                entry
+                    .split_once(&format!("<{name}>"))
+                    .and_then(|(_, rest)| rest.split_once(&format!("</{name}>")))
+                    .map(|(value, _)| value.to_string())
+            };
+            (
+                member("Key").unwrap_or_default(),
+                member("ChecksumAlgorithm"),
+            )
+        })
+        .collect()
+}
+

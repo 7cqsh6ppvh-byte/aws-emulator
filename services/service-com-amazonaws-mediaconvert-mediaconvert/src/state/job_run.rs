@@ -974,9 +974,10 @@ async fn produce_from_generator(
                     "an output group names no destination to write its outputs to".to_string(),
                 ));
             };
-            // A generated input names no file, so the output is named after the base name
-            // its destination states (an empty one where the destination names a place).
-            let name = output_file_name(destination, "", output, container);
+            // A generated input reads no file of the caller's, so the file name the output
+            // takes where its destination states no base name is the one the service gives
+            // the video it created for the job ([`GENERATED_INPUT_NAME`]).
+            let name = output_file_name(destination, GENERATED_INPUT_NAME, output, container);
             let Some(address) = object_address(destination, &name) else {
                 return failed(JobRunFailure::OutputNotWritten(destination.to_string()));
             };
@@ -1459,6 +1460,20 @@ fn measure(media: &[u8]) -> Option<MeasuredMedia> {
 /// object it writes, as the object's own `x-amz-meta-` header carries it.
 const JOB_ID_METADATA: &str = "mediaconvert-jobid";
 
+/// The integrity checksum the write of an output file DECLARES, which is the algorithm the
+/// object store records the object under and reports back on every later read of it — the
+/// listing's `Object$ChecksumAlgorithm` ("The algorithm that was used to create a checksum of
+/// the object") and the object's own `x-amz-checksum-` header.
+///
+/// This is the SERVICE stating what its own write carries, as the other services that deliver
+/// into a caller's bucket do: the in-process hop they share computes a checksum only where
+/// one is asked for (`service_common::s3_client`), so a write that named none would leave the
+/// store applying its own default to a file this service produced. The algorithm MediaConvert
+/// checksums a transcode output with is SHA-256, which is what a client reading the listing
+/// to pick the checksum header to verify asks for.
+const OUTPUT_CHECKSUM_ALGORITHM: ::aws_sdk_s3::types::ChecksumAlgorithm =
+    ::aws_sdk_s3::types::ChecksumAlgorithm::Sha256;
+
 /// The media type of the container one output is written in, from the IANA media type
 /// registry (`video/mp4`) and, for the container IANA registers no type for, the type its
 /// vendor publishes (`video/quicktime`) — the same reading `Probe` reports a file's own
@@ -1471,31 +1486,51 @@ fn output_media_type(container: &str) -> Option<&'static str> {
     }
 }
 
-/// The file name one output is written under, as MediaConvert builds it: the base name the
-/// group's destination states, the output's `NameModifier`, and the extension.
+/// The name of the video this service GENERATES for an input that reads no file of the
+/// caller's (`Input$VideoGenerator`, "When you include Video generator, MediaConvert creates a
+/// video input with black frames").
 ///
-/// `FileGroupSettings$Destination` is "the S3 bucket and path where you want MediaConvert to
-/// write your outputs", and a destination that ends in `/` names a PLACE rather than a base
-/// name — in which case the base name is the input file's own, without its extension. The
-/// extension is the output's own `Extension` when it states one, and the container's
-/// otherwise.
+/// `FileGroupSettings$Destination` names "the S3 output location and the output filename
+/// base", and "if you do not specify the base filename in the URI, the service will use the
+/// filename of the input file". A generated input reads no file, so there is no caller value
+/// to take that name from: `InputVideoGenerator` states a duration, a frame size, a frame
+/// rate, an audio layout and an image to overlay, and none of them is the video's name. What
+/// the service uses is therefore the name it gives the video it created itself, and the
+/// recorded behaviour of that path is this one — the model states no naming rule for it, which
+/// puts it on the same footing as the other values this service supplies for a class rather
+/// than from a request (the published warning codes in [`super::job_warnings`] among them).
+///
+/// FIXED for every such job, which is what keeps it out of the per-job values: nothing of the
+/// request reaches it. Two jobs that read DIFFERENT input files keep their own base names and
+/// land side by side; two jobs that read NO file write the same name into one destination,
+/// exactly as two jobs whose destination states a base name of its own do — the base name is
+/// what decides the key, and neither of those jobs carries one of its own.
+const GENERATED_INPUT_NAME: &str = "black_video";
+
+/// The file name one output is written under, as MediaConvert builds it: the base name, the
+/// output's `NameModifier`, and the extension.
+///
+/// `FileGroupSettings$Destination` is "the S3 output location and the output filename base…
+/// If you do not specify the base filename in the URI, the service will use the filename of
+/// the input file", so a destination that ends in `/` names a PLACE rather than a base name,
+/// and the base name is then `input_name`'s own file name without its extension —
+/// the key of the file this run READ, or the name of the video it was GENERATED from
+/// ([`GENERATED_INPUT_NAME`]). The extension is the output's own `Extension` when it states
+/// one, and the container's otherwise.
 fn output_file_name(
     destination: &str,
-    input_key: &str,
+    input_name: &str,
     output: &PlannedOutput,
     container: &str,
 ) -> String {
     let base = match destination.rsplit('/').next().unwrap_or_default() {
         // The destination names a place, so the output is named after the input file.
-        "" => input_key
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .rsplit_once('.')
-            .map_or_else(
-                || input_key.rsplit('/').next().unwrap_or_default().to_string(),
-                |(stem, _)| stem.to_string(),
-            ),
+        "" => {
+            let file_name = input_name.rsplit('/').next().unwrap_or_default();
+            file_name
+                .rsplit_once('.')
+                .map_or_else(|| file_name.to_string(), |(stem, _)| stem.to_string())
+        }
         stated => stated.to_string(),
     };
     let modifier = output.name_modifier.as_deref().unwrap_or_default();
@@ -1555,8 +1590,9 @@ async fn read_object(
 /// Write one produced output file into the destination its group names.
 ///
 /// The object carries what MediaConvert states about an output it wrote: the media type of
-/// the container it is in, and the id of the JOB that produced it, which the service records
-/// as the object's own user metadata ([`JOB_ID_METADATA`]) so a consumer reading the
+/// the container it is in, the integrity checksum the write declares
+/// ([`OUTPUT_CHECKSUM_ALGORITHM`]), and the id of the JOB that produced it, which the service
+/// records as the object's own user metadata ([`JOB_ID_METADATA`]) so a consumer reading the
 /// destination can tell which job each file came from.
 ///
 /// `false` when the object store did not take it, which is a job with no output rather than
@@ -1575,6 +1611,7 @@ async fn write_object(
         .bucket(bucket)
         .key(key)
         .metadata(JOB_ID_METADATA, job_id)
+        .checksum_algorithm(OUTPUT_CHECKSUM_ALGORITHM)
         .body(::aws_sdk_s3::primitives::ByteStream::from(bytes.to_vec()));
     if let Some(media_type) = output_media_type(container) {
         written = written.content_type(media_type);
@@ -1708,8 +1745,10 @@ mod tests {
     }
 
     /// RULE: a destination ending in `/` names a place, so the output is named after the
-    /// input file; one that ends in a base name uses that base name. The `NameModifier` is
-    /// appended to the base name, and the extension is the output's own or the container's.
+    /// input file — the file the run read, or the video it GENERATED
+    /// ([`GENERATED_INPUT_NAME`]) for an input that reads none; one that ends in a base name
+    /// uses that base name. The `NameModifier` is appended to the base name, and the
+    /// extension is the output's own or the container's.
     #[test]
     fn an_output_is_named_from_its_destination_modifier_and_container() {
         let output = |modifier: Option<&str>, extension: Option<&str>| PlannedOutput {
@@ -1738,6 +1777,22 @@ mod tests {
                 "movie-hd.m4v",
             ),
             ("s3://b/out/", "clip", None, Some("mp4"), "clip.mp4"),
+            // A job whose input this service GENERATES is named after that video where the
+            // destination states no base name, and after the destination's own where it does.
+            (
+                "s3://b/out/",
+                GENERATED_INPUT_NAME,
+                Some("-out"),
+                None,
+                "black_video-out.mp4",
+            ),
+            (
+                "s3://b/out/movie",
+                GENERATED_INPUT_NAME,
+                Some("-out"),
+                None,
+                "movie-out.mp4",
+            ),
         ];
         for (destination, key, modifier, extension, expected) in cases {
             let planned = output(modifier, extension);
