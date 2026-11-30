@@ -791,6 +791,9 @@ async fn a_tag_operation_on_an_unregistered_target_answers_in_its_own_terms() {
          0123456789abcdef0123456789abcdef0123"
     );
     let no_identifier = format!(
+        "arn:aws:application-autoscaling:{REGION}:000000000000:scalable-target/0123-4567-89ab-cdef"
+    );
+    let shorter_identifier = format!(
         "arn:aws:application-autoscaling:{REGION}:000000000000:scalable-target/0123456789abcdef"
     );
     for (case, resource_arn, served_here) in [
@@ -798,6 +801,11 @@ async fn a_tag_operation_on_an_unregistered_target_answers_in_its_own_terms() {
         ("an identifier this emulator never minted", never_minted, true),
         ("an ARN of another account", another_account, false),
         ("an id in no form an identifier takes", no_identifier, false),
+        (
+            "an identifier shorter than the one this emulator mints",
+            shorter_identifier,
+            true,
+        ),
     ] {
         let (expected_code, expected_message) = if served_here {
             // `ResourceNotFoundException` ("the specified resource doesn't exist"), answered at

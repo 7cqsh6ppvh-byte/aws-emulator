@@ -124,9 +124,16 @@ fn unresolvable(live: &str) -> Vec<(String, String, bool)> {
             false,
         ),
         (
-            "the shortest id the pattern admits".to_string(),
+            "the shortest identifier the service's alphabet admits".to_string(),
             format!("arn:aws:application-autoscaling:{REGION}:{ACCOUNT}:scalable-target/a"),
-            false,
+            true,
+        ),
+        (
+            "an identifier shorter than the one this service mints".to_string(),
+            format!(
+                "arn:aws:application-autoscaling:{REGION}:{ACCOUNT}:scalable-target/0123456789ab"
+            ),
+            true,
         ),
         (
             "an ARN of another account".to_string(),
@@ -495,24 +502,27 @@ async fn an_arn_is_served_only_by_the_region_it_names() {
     }
 }
 
-/// The identifier a scalable-target ARN carries, as the modelled `ResourceARN` publishes one:
+/// How wide the identifier this service's own mint draws is, which is the width the modelled
+/// `ResourceARN` publishes:
 /// `arn:aws:application-autoscaling:us-east-1:123456789012:scalable-target/1234abcd56ab78cd901ef1234567890ab123`
-/// (`smithy_query(query="doc",shape="com.amazonaws.applicationautoscaling#TagResourceRequest",member="ResourceARN")`)
-/// — 36 hexadecimal characters, which is also what this service's own mint hands back.
-const TARGET_ID_CHARS: usize = 36;
+/// (`smithy_query(query="doc",shape="com.amazonaws.applicationautoscaling#TagResourceRequest",member="ResourceARN")`).
+/// It is what the service ISSUES; it is not what the rule below turns on, because the
+/// identifiers addressed to the tagging family are not all of one width.
+const MINTED_ID_CHARS: usize = 36;
 
-/// RULE: a `ResourceARN` names the scalable target the call acts on by its identifier, so an id
-/// of this account and Region that IS an identifier of a scalable target
-/// ([`TARGET_ID_CHARS`] hexadecimal characters) and that no registered target answers to is the
-/// resource reported absent — whoever wrote it — while an id the identifier space does not
-/// contain names no scalable target at all, and the tagging call is refused without the service
-/// reporting on a resource.
+/// RULE: a `ResourceARN` names the scalable target the call acts on by its identifier, and an
+/// identifier is written in HEXADECIMAL digits and nothing else — the alphabet is the whole
+/// form, the width is not part of it — so an id of this account and Region drawn from that
+/// alphabet that no registered target answers to is the resource reported absent, whoever wrote
+/// it and however wide it is, while an id carrying a character the alphabet does not admit names
+/// no scalable target at all and the tagging call is refused without the service reporting on a
+/// resource.
 ///
-/// The rows differ along the id's FORM, which is what the rule turns on: identifiers of the
-/// published length drawn from the published alphabet in several spellings, against ids outside
-/// it — one character short of the length and one past it, a canonical UUID of exactly 36
-/// characters whose separators the alphabet does not admit, the shortest id the modelled
-/// `@pattern` admits, and a long hyphenated name.
+/// The rows differ along the id's FORM, which is what the rule turns on: ids drawn from the
+/// alphabet in several spellings and several widths — the minted width, one character shorter
+/// and one longer, a much shorter one, and the shortest the `@pattern` admits — against ids
+/// outside it: a canonical UUID of exactly the minted width whose separators the alphabet does
+/// not admit, and a long hyphenated name.
 #[tokio::test]
 async fn which_refusal_an_unregistered_id_earns_follows_the_identifier_form() {
     let emulator = Emulator::empty();
@@ -548,33 +558,38 @@ async fn which_refusal_an_unregistered_id_earns_follows_the_identifier_form() {
         ),
         (
             "an identifier of digits only".to_string(),
-            "0".repeat(TARGET_ID_CHARS),
+            "0".repeat(MINTED_ID_CHARS),
             true,
         ),
         (
             "an identifier of letters only".to_string(),
-            "abcdef".repeat(TARGET_ID_CHARS / 6),
+            "abcdef".repeat(MINTED_ID_CHARS / 6),
             true,
         ),
         (
-            "one character short of an identifier".to_string(),
-            hex[..TARGET_ID_CHARS - 1].to_string(),
-            false,
+            "one character short of the minted width".to_string(),
+            hex[..MINTED_ID_CHARS - 1].to_string(),
+            true,
         ),
         (
-            "one character past an identifier".to_string(),
+            "one character past the minted width".to_string(),
             format!("{hex}a"),
-            false,
+            true,
         ),
         (
-            "a UUID of exactly as many characters".to_string(),
+            "an identifier much shorter than the minted width".to_string(),
+            hex[..12].to_string(),
+            true,
+        ),
+        (
+            "a UUID of exactly the minted width".to_string(),
             "00000000-0000-0000-0000-000000000000".to_string(),
             false,
         ),
         (
             "the shortest id the pattern admits".to_string(),
             "a".to_string(),
-            false,
+            true,
         ),
         (
             "a long hyphenated name".to_string(),

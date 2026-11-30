@@ -855,26 +855,34 @@ pub fn request_region(parts: &http::request::Parts) -> String {
 // ARNs
 // ---------------------------------------------------------------------------
 
-/// How many characters the identifier at the end of a scalable-target ARN carries.
+/// How many characters the identifier this service's own mint draws for a scalable target
+/// carries ([`scalable_target_arn`]).
 ///
-/// The modelled `ResourceARN` publishes one:
+/// The modelled `ResourceARN` publishes an identifier of this width:
 /// `arn:aws:application-autoscaling:us-east-1:123456789012:scalable-target/1234abcd56ab78cd901ef1234567890ab123`
 /// (`smithy_query(query="doc",shape="com.amazonaws.applicationautoscaling#TagResourceRequest",member="ResourceARN")`),
-/// whose last segment is 36 hexadecimal characters. Read by the mint below and by
-/// [`is_scalable_target_id`], so what this service ISSUES and what it RECOGNISES cannot drift
-/// apart.
+/// so that is the width the mint draws. It is what this service ISSUES, and NOT what it
+/// recognises: the identifiers addressed to this service are not all of one width — shorter ones
+/// name scalable targets too — so [`is_scalable_target_id`] reads the ALPHABET an identifier is
+/// written in rather than how wide it is.
 const SCALABLE_TARGET_ID_CHARS: usize = 36;
 
-/// Whether `id` is an identifier of the form every scalable-target ARN carries: the
-/// [`SCALABLE_TARGET_ID_CHARS`] hexadecimal characters of the identifier the service's own mint
-/// draws ([`scalable_target_arn`]) and the modelled example publishes.
+/// Whether `id` is an identifier of the form a scalable target's own takes: a non-empty
+/// HEXADECIMAL string.
+///
+/// The alphabet is the whole form. Every identifier of this space — the one the modelled
+/// example publishes, the one this service's own mint draws ([`SCALABLE_TARGET_ID_CHARS`] of
+/// them) and the shorter ones this service is asked about — is written in hexadecimal digits and
+/// nothing else, while the `ResourceARN` `@pattern` admits a wider alphabet (`[a-zA-Z0-9-]+`),
+/// so a last segment carrying a hyphen or any other character outside those digits is a string
+/// the identifier space does not contain, whatever its width.
 ///
 /// What this decides is whether a `ResourceARN` names a scalable-target IDENTITY at all —
 /// separately from whether a target answers to it, which only the store knows
 /// (`tag_target_arns::TaggedTargetArn`). A string the identifier space does not contain names
 /// no scalable target of any account, so there is no resource for the service to report on.
 pub fn is_scalable_target_id(id: &str) -> bool {
-    id.len() == SCALABLE_TARGET_ID_CHARS && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// A scalable target's ARN: `arn:aws:application-autoscaling:<region>:<account>:scalable-target/<id>`.

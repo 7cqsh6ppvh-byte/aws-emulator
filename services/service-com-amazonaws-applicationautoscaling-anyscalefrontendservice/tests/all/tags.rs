@@ -269,8 +269,16 @@ async fn list_tags_refuses_an_arn_no_registered_target_carries() {
         ),
         (
             "an id in no form an identifier takes",
-            format!("arn:aws:application-autoscaling:{REGION}:{ACCOUNT}:scalable-target/0123456789abcdef"),
+            format!(
+                "arn:aws:application-autoscaling:{REGION}:{ACCOUNT}:scalable-target/\
+                 0123-4567-89ab-cdef"
+            ),
             false,
+        ),
+        (
+            "an identifier shorter than the one this emulator mints",
+            format!("arn:aws:application-autoscaling:{REGION}:{ACCOUNT}:scalable-target/0123456789abcdef"),
+            true,
         ),
         ("a deregistered target's ARN", removed, true),
         (

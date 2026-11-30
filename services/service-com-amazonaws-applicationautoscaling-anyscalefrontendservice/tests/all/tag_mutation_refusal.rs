@@ -5,8 +5,9 @@
 //! The rule under test, one sentence: `ResourceARN` "identifies the Application Auto Scaling
 //! scalable target" the call addresses, and which refusal a well-formed ARN identifying no
 //! registered target earns is decided by whether that ARN names a scalable-target IDENTITY of
-//! the endpoint serving the request — its account and Region, and a last segment of the form a
-//! scalable target's identifier takes. An ARN naming such an identity is the resource reported
+//! the endpoint serving the request — its account and Region, and a last segment written in the
+//! alphabet a scalable target's identifier is written in, whatever its width. An ARN naming such
+//! an identity is the resource reported
 //! ABSENT by every operation of the family (`ResourceNotFoundException`, which
 //! `smithy_query(query="operation",operation="TagResource,UntagResource,ListTagsForResource")`
 //! declares on all three, with the fixed sentence "Scalable Target not found" and the ARN asked
@@ -98,9 +99,16 @@ fn unresolvable_arns(deregistered: &str) -> Vec<ArnRow> {
             served_here: false,
         },
         ArnRow {
-            case: "an id of a single character",
+            case: "an identifier of a single hexadecimal character",
             arn: format!("arn:aws:application-autoscaling:{REGION}:{ACCOUNT}:scalable-target/a"),
-            served_here: false,
+            served_here: true,
+        },
+        ArnRow {
+            case: "an identifier shorter than the one this service mints",
+            arn: format!(
+                "arn:aws:application-autoscaling:{REGION}:{ACCOUNT}:scalable-target/0123456789ab"
+            ),
+            served_here: true,
         },
         ArnRow {
             case: "an ARN of another account",
