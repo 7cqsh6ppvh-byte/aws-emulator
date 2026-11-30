@@ -54,13 +54,13 @@ use super::software_token_setup::{
 };
 
 /// The user every fixture signs in as.
-const USERNAME: &str = "ada";
+pub(crate) const USERNAME: &str = "ada";
 
 /// The `ChallengeNameType` members of this exchange, and the one a user with an
 /// activated software token owes when no device stands in for it
 /// (`smithy_query(query="shape",shape="ChallengeNameType")`).
-const DEVICE_SRP_AUTH: &str = "DEVICE_SRP_AUTH";
-const DEVICE_PASSWORD_VERIFIER: &str = "DEVICE_PASSWORD_VERIFIER";
+pub(crate) const DEVICE_SRP_AUTH: &str = "DEVICE_SRP_AUTH";
+pub(crate) const DEVICE_PASSWORD_VERIFIER: &str = "DEVICE_PASSWORD_VERIFIER";
 const SOFTWARE_TOKEN_MFA: &str = "SOFTWARE_TOKEN_MFA";
 
 /// The refusal a claim that does not verify earns: `NotAuthorizedException` in
@@ -70,9 +70,9 @@ const SOFTWARE_TOKEN_MFA: &str = "SOFTWARE_TOKEN_MFA";
 /// `@httpError`, which [`super::error_wire`] states and asserts: every refusal is
 /// answered 400 and names its class in the body and in the `x-amzn-errortype`
 /// header.
-const REFUSED: u16 = 400;
-const NOT_AUTHORIZED: &str = "NotAuthorizedException";
-const INCORRECT_CREDENTIALS_MESSAGE: &str = "Incorrect username or password.";
+pub(crate) const REFUSED: u16 = 400;
+pub(crate) const NOT_AUTHORIZED: &str = "NotAuthorizedException";
+pub(crate) const INCORRECT_CREDENTIALS_MESSAGE: &str = "Incorrect username or password.";
 
 /// The refusal for a response answering for a device the pool holds no
 /// credentials of.
@@ -100,7 +100,7 @@ pub(crate) const SESSION_KEY_BYTES: usize = 16;
 
 /// The device configuration that asks a remembered device to authenticate
 /// itself, and leaves the remembering to the user's own prompt.
-fn asks_for_device_authentication() -> Value {
+pub(crate) fn asks_for_device_authentication() -> Value {
     json!({ "ChallengeRequiredOnNewDevice": true, "DeviceOnlyRememberedOnUserPrompt": true })
 }
 
@@ -108,14 +108,14 @@ fn asks_for_device_authentication() -> Value {
 /// the app client alone, and the administrative pair, authorized by IAM
 /// credentials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Driver {
+pub(crate) enum Driver {
     Client,
     Admin,
 }
 
 impl Driver {
     /// The operation that STARTS the sign-in.
-    fn initiate(self) -> &'static str {
+    pub(crate) fn initiate(self) -> &'static str {
         match self {
             Self::Client => "InitiateAuth",
             Self::Admin => "AdminInitiateAuth",
@@ -123,7 +123,7 @@ impl Driver {
     }
 
     /// The operation that ANSWERS an outstanding challenge.
-    fn respond(self) -> &'static str {
+    pub(crate) fn respond(self) -> &'static str {
         match self {
             Self::Client => "RespondToAuthChallenge",
             Self::Admin => "AdminRespondToAuthChallenge",
@@ -132,7 +132,7 @@ impl Driver {
 
     /// Whether this pair is addressed with a credential scope, as the SDK sends
     /// every administrative operation.
-    fn signed(self) -> bool {
+    pub(crate) fn signed(self) -> bool {
         self == Self::Admin
     }
 
@@ -146,7 +146,7 @@ impl Driver {
 
     /// The request body of a password sign-in through this pair, with
     /// `parameters` merged into its `AuthParameters`.
-    fn sign_in_body(self, fixture: &Fixture, parameters: Value) -> Value {
+    pub(crate) fn sign_in_body(self, fixture: &Fixture, parameters: Value) -> Value {
         let mut auth_parameters = Map::new();
         auth_parameters.insert("USERNAME".to_string(), json!(USERNAME));
         auth_parameters.insert("PASSWORD".to_string(), json!(GOOD_PASSWORD));
@@ -165,7 +165,7 @@ impl Driver {
     }
 
     /// The request body of a challenge response through this pair.
-    fn respond_body(
+    pub(crate) fn respond_body(
         self,
         fixture: &Fixture,
         challenge_name: &str,
@@ -201,12 +201,12 @@ fn merge(target: &mut Map<String, Value>, extra: &Value) {
 
 /// A pool with one app client, one user holding an activated software token, and
 /// one device of that user, as the fixture's operations left them.
-struct Fixture {
-    user_pool_id: String,
-    client_id: String,
+pub(crate) struct Fixture {
+    pub(crate) user_pool_id: String,
+    pub(crate) client_id: String,
     /// The device's own credentials, as this suite generated them and
     /// `ConfirmDevice` registered them.
-    credentials: DeviceCredentials,
+    pub(crate) credentials: DeviceCredentials,
 }
 
 /// What the device's confirmation REGISTERS as its credentials: the ones this
@@ -214,7 +214,7 @@ struct Fixture {
 /// verifier of the exchange's group at all — zero modulo its prime, which no
 /// `g^x` ever is — which is what a device that cannot give the proof holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Registered {
+pub(crate) enum Registered {
     Derived,
     Unusable,
 }
@@ -228,7 +228,7 @@ enum Registered {
 /// `label` seeds the device's salt and the suite's ephemerals, so two fixtures
 /// run different exchanges.
 #[allow(clippy::too_many_arguments)]
-async fn fixture(
+pub(crate) async fn fixture(
     emulator: &Emulator,
     name: &str,
     device_configuration: Value,
@@ -847,14 +847,14 @@ async fn a_device_response_that_answers_for_nothing_is_refused() {
         ),
     )
     .await;
-    let next = challenge_session(case, DEVICE_PASSWORD_VERIFIER, &served);
+    continued_challenge(case, DEVICE_PASSWORD_VERIFIER, &served);
     let (status, payload) = dispatch(
         &emulator,
         "RespondToAuthChallenge",
         &Driver::Client.respond_body(
             &fixture,
             DEVICE_PASSWORD_VERIFIER,
-            &next,
+            &session,
             json!({
                 "DEVICE_KEY": device_key,
                 "TIMESTAMP": CLAIM_TIMESTAMP,
@@ -916,7 +916,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Start a password sign-in through `driver`, presenting `device_key` where one
 /// is given, and return the response body of a served call.
-async fn sign_in(
+pub(crate) async fn sign_in(
     emulator: &Emulator,
     driver: Driver,
     fixture: &Fixture,
@@ -956,7 +956,7 @@ async fn attempt_sign_in(
 
 /// Assert that `payload` is an outstanding challenge for `challenge_name` and
 /// return its session.
-fn challenge_session(case: &str, challenge_name: &str, payload: &Value) -> String {
+pub(crate) fn challenge_session(case: &str, challenge_name: &str, payload: &Value) -> String {
     assert_eq!(
         payload["ChallengeName"].as_str(),
         Some(challenge_name),
@@ -970,6 +970,27 @@ fn challenge_session(case: &str, challenge_name: &str, payload: &Value) -> Strin
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a Session, got {payload}"))
         .to_string()
+}
+
+/// Assert that `payload` is the CONTINUATION of the exchange it answered: the
+/// challenge `challenge_name` that follows, served with its parameters alone —
+/// no tokens, and no `Session` of its own, so the caller answers it on the
+/// session it already holds.
+pub(crate) fn continued_challenge(case: &str, challenge_name: &str, payload: &Value) {
+    assert_eq!(
+        payload["ChallengeName"].as_str(),
+        Some(challenge_name),
+        "case {case:?}: expected ChallengeName={challenge_name}, got {payload}"
+    );
+    assert!(
+        payload.get("AuthenticationResult").is_none(),
+        "case {case:?}: an outstanding challenge withholds the tokens, got {payload}"
+    );
+    assert_eq!(
+        payload.get("Session"),
+        None,
+        "case {case:?}: the continuation carries no Session of its own, got {payload}"
+    );
 }
 
 /// Assert that `answered` is the refusal a claim that proves nothing earns, with
@@ -1046,7 +1067,7 @@ async fn device_exchange(
         "case {case:?}: the device's public value is answered with the password challenge, got \
          {status} with {served}"
     );
-    let next = challenge_session(case, DEVICE_PASSWORD_VERIFIER, &served);
+    continued_challenge(case, DEVICE_PASSWORD_VERIFIER, &served);
     let parameters = served["ChallengeParameters"].clone();
     let server_public = parameters["SRP_B"]
         .as_str()
@@ -1089,7 +1110,7 @@ async fn device_exchange(
         &driver.respond_body(
             fixture,
             DEVICE_PASSWORD_VERIFIER,
-            &next,
+            session,
             json!({
                 "DEVICE_KEY": credentials.device_key,
                 "TIMESTAMP": sent_timestamp,

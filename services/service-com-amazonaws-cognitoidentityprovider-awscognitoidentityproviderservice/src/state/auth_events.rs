@@ -398,8 +398,28 @@ pub struct Logged<'a> {
     /// instead of logging a new one.
     pub answered_session: Option<String>,
     /// The challenge session the attempt is left WAITING ON, for an answer that
-    /// left a challenge outstanding.
+    /// left a challenge outstanding ([`continuation_of`]).
     pub outstanding_session: Option<String>,
+}
+
+/// The challenge session an answered attempt is left WAITING ON: the session the
+/// response HANDED OUT (`handed_out`), or — where it left a further challenge
+/// outstanding and handed none out — the value it was answered on
+/// (`answered_session`), which is the continuation the caller still holds.
+///
+/// The ONE rule both challenge-response operations log a continued attempt by, so
+/// neither can leave an attempt waiting on a session the other would not: a
+/// chain that runs over one session finishes its own event rather than opening a
+/// second one ([`Logged::answered_session`]).
+#[must_use]
+pub fn continuation_of(
+    handed_out: Option<&str>,
+    answered_session: Option<&str>,
+    challenge_outstanding: bool,
+) -> Option<String> {
+    handed_out
+        .or_else(|| answered_session.filter(|_| challenge_outstanding))
+        .map(str::to_string)
 }
 
 /// What one logged call left in the history: the event as the log now holds it,

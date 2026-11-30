@@ -14,7 +14,7 @@
 //! A live session of a DIFFERENT exchange maintains state this call is not part
 //! of, so it names no session of this request.
 
-use super::{AuthSession, SessionLookup, SystemTime};
+use super::{AuthSession, SessionLookup, SystemTime, VerificationCode};
 
 /// Which call issued a stored session
 /// ([`super::AuthSession::issued_by`]).
@@ -81,8 +81,8 @@ pub enum ChallengeSessionRefusal {
     /// It was issued for a user that may no longer sign in at all, so the
     /// challenge it maintains the state of is answerable by nobody.
     UserCannotSignIn,
-    /// An earlier response of this request already answered the challenge the
-    /// session maintained the state of.
+    /// The sign-in the session maintained the state of is already over: it was
+    /// completed on this session, or continued on a session of its own.
     AlreadyAnswered,
     /// The session's validity window has closed.
     Expired,
@@ -122,6 +122,39 @@ impl super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderservice
             return Err(ChallengeSessionRefusal::UserCannotSignIn);
         }
         Ok(session)
+    }
+
+    /// Advance the stored session `token` to the challenge `challenge_name` that
+    /// follows the one it was just answered on — answered with `code` where that
+    /// challenge DELIVERS one — and report the session as it now stands, or
+    /// `None` when this service holds no session for the value.
+    ///
+    /// A sign-in that owes several challenges in a row is ONE exchange: the
+    /// response that answers an intermediate leg and serves the next challenge
+    /// WITHOUT handing out a session of its own leaves the sign-in waiting on the
+    /// value it already minted, so the stored session keeps its token and its
+    /// validity window and only the challenge it is waiting on moves. It stays
+    /// OUTSTANDING: the one-use refusal
+    /// ([`super::SESSION_ALREADY_USED_MESSAGE`]) is due to a session a sign-in
+    /// has already been completed on, which is what [`Self::end_session`] marks,
+    /// so a leg that leaves the next challenge answerable does not spend it.
+    pub fn continue_session(
+        &mut self,
+        token: &str,
+        challenge_name: &str,
+        code: Option<VerificationCode>,
+    ) -> Option<AuthSession> {
+        // A session whose sign-in is already over advances to nothing: the
+        // callers resolve the session before answering on it
+        // ([`Self::challenge_session`]), and the invariant stays here so the one
+        // place that owns advancement cannot revive a spent record.
+        let stored = self
+            .auth_sessions
+            .get_mut(token)
+            .filter(|stored| !stored.spent)?;
+        stored.challenge_name = challenge_name.to_string();
+        stored.code = code;
+        Some(stored.clone())
     }
 }
 

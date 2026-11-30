@@ -19,7 +19,11 @@
 //! A sign-in a remembered DEVICE has to authenticate for is answered here too, by the same
 //! exchange the client-side challenge response serves: `DEVICE_SRP_AUTH` starts it and
 //! `DEVICE_PASSWORD_VERIFIER` carries the claim the credentials `ConfirmDevice` registered
-//! check ([`crate::state::device_auth`]).
+//! check ([`crate::state::device_auth`]). That second leg is served with its challenge
+//! parameters alone and no `Session` of its own, so the device answers it on the session
+//! the sign-in minted: the stored session ADVANCES to it
+//! ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::continue_session`])
+//! and is spent only once a response has completed the sign-in on it.
 //!
 //! A sign-in that named the secure-remote-password flow is answered here as well: the
 //! `PASSWORD_VERIFIER` response carries the claim the exchange that sign-in served
@@ -385,6 +389,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A challenge this emulator has not written yet is refused by the EMULATOR
         // rather than evaluated by the pool, so the pool logged nothing about it.
         let served = !matches!(answered, Err(crate::scaffolded::Scaffolded::NotImplemented(_)));
+        // Which session the attempt this call continues is now waiting on, by the
+        // one rule both challenge-response operations log a continued attempt by
+        // ([`crate::state::auth_events::continuation_of`]).
+        let outstanding_session = answered.as_ref().ok().and_then(|output| {
+            crate::state::auth_events::continuation_of(
+                output.session.as_deref(),
+                answered_session.as_deref(),
+                output.challenge_name.is_some(),
+            )
+        });
         if let Some(username) = attempted_for.as_deref().filter(|_| served) {
             crate::state::auth_events::log_export::record_and_export(
                 ctx,
@@ -403,10 +417,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // logging a second one, and leaves it waiting on the next
                     // challenge's session where the answer carried one.
                     answered_session,
-                    outstanding_session: answered
-                        .as_ref()
-                        .ok()
-                        .and_then(|output| output.session.clone()),
+                    outstanding_session,
                 },
                 ::std::time::SystemTime::now(),
             )
@@ -823,49 +834,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 // deleted since the challenge was started, so the sign-in is
                 // refused on the stored user's own state before the response
                 // decides anything.
-                let username = usable_session_user(guard, &session)?;
+                // Read for its refusal: the challenge of a user that may no
+                // longer sign in is answerable by nobody.
+                usable_session_user(guard, &session)?;
                 let served = guard
                     .answer_device_srp_auth(&session, &responses)
                     .map_err(device_auth_refused)?;
-                let validity = guard
-                    .pool(&input.user_pool_id)
-                    .and_then(|pool| pool.clients.get(&input.client_id))
-                    .map_or(session.expires_at, |client| {
-                        now + client.auth_session_validity()
-                    });
-                let next = guard.start_session(
-                    now,
-                    crate::state::AuthSession {
-                        user_pool_id: input.user_pool_id.clone(),
-                        client_id: input.client_id.clone(),
-                        username: username.clone(),
-                        challenge_name: crate::state::DEVICE_PASSWORD_VERIFIER_CHALLENGE
-                            .to_string(),
-                        expires_at: validity,
-                        // Outstanding: this session has answered nothing yet.
-                        spent: false,
+                // The device's claim is the NEXT leg of the same exchange, and
+                // the challenge that asks for it is served with its
+                // `ChallengeParameters` alone — no `Session` of its own — so the
+                // sign-in stays on the value it was minted with: the stored
+                // session advances to that challenge and remains outstanding.
+                guard
+                    .continue_session(
+                        &session_token,
+                        crate::state::DEVICE_PASSWORD_VERIFIER_CHALLENGE,
                         // This challenge is answered with a claim the device
                         // signs, not with a code anything delivered.
-                        code: None,
-                        // A response to one of the sign-in's challenges is what
-                        // handed it out.
-                        issued_by: crate::state::SessionIssuer::SignIn,
-                    },
-                );
+                        None,
+                    )
+                    .ok_or_else(internal_error)?;
                 // The exchange this answer served is bound to the session that
                 // carries the challenge it is answered on, so the claim is
                 // checked against the values THIS exchange served.
-                guard.start_device_auth_exchange(&next, served.exchange);
-                // The response answered the challenge it was outstanding for, so
-                // that session is spent and the device's claim is outstanding on
-                // a session of its own.
-                guard.end_session(&session_token);
+                guard.start_device_auth_exchange(&session_token, served.exchange);
                 break 'answered Answered::Next {
                     output: Box::new(AdminRespondToAuthChallengeOutput {
                         challenge_name: Some(
                             crate::state::DEVICE_PASSWORD_VERIFIER_CHALLENGE.to_string(),
                         ),
-                        session: Some(next),
+                        // The continuation is the session the caller already
+                        // holds, so this challenge hands out none.
+                        session: None,
                         challenge_parameters: Some(served.challenge_parameters),
                         authentication_result: None,
                         available_challenges: None,

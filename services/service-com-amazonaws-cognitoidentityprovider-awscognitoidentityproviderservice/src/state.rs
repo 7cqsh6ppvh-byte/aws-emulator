@@ -618,18 +618,22 @@ pub const SESSION_NOT_FOR_THIS_REQUEST_MESSAGE: &str = "Invalid session for the 
 /// ([`SESSION_EXPIRED_MESSAGE`]).
 pub const CHALLENGE_SESSION_MISMATCH_MESSAGE: &str = "Invalid code/session provided";
 
-/// The message a challenge response owes a `Session` this emulator handed out
-/// and an earlier response ALREADY answered.
+/// The message a challenge response owes a `Session` a sign-in this emulator
+/// handed it out for has ALREADY been completed on.
 ///
 /// A `Session` is "the session identifier that maintains the state of
 /// authentication requests and challenge responses" (`RespondToAuthChallenge` in
-/// this service's model): answering its challenge is what spends it, so the
-/// state it maintained is gone and the same session cannot carry a second
-/// sign-in. The refusal says exactly that, which is a different answer from the
-/// one a session that resolves no outstanding challenge gets
-/// ([`SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]) and from the one a session whose
-/// validity window closed gets ([`SESSION_EXPIRED_MESSAGE`]). It names no value
-/// from the request, so every such refusal carries this one sentence.
+/// this service's model): it maintains that state across every challenge of ONE
+/// sign-in, so what spends it is the sign-in COMPLETING on it — the response
+/// that produced an `AuthenticationResult` — after which the state it maintained
+/// is gone and the same session cannot carry a second sign-in. A response that
+/// answers an intermediate leg and leaves a further challenge outstanding on the
+/// same value has not spent it. The refusal says exactly that, which is a
+/// different answer from the one a session that resolves no outstanding
+/// challenge gets ([`SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]) and from the one a
+/// session whose validity window closed gets ([`SESSION_EXPIRED_MESSAGE`]). It
+/// names no value from the request, so every such refusal carries this one
+/// sentence.
 pub const SESSION_ALREADY_USED_MESSAGE: &str =
     "Invalid session for the user, session can only be used once.";
 
@@ -1914,8 +1918,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         }
     }
 
-    /// Spend the challenge session `token` names: a session answers its
-    /// challenge once.
+    /// Spend the challenge session `token` names: a sign-in completes on its
+    /// session once.
+    ///
+    /// Called where the response this session carried COMPLETED the sign-in, or
+    /// retired the exchange by handing the next challenge a session of its own;
+    /// a leg that leaves the next challenge answerable on this same value
+    /// advances it instead ([`Self::continue_session`]).
     ///
     /// The record STAYS stored, marked spent, until the clock expires it — the
     /// sweeps in [`Self::session`] and [`Self::start_session`] are what drop it
@@ -2948,7 +2957,8 @@ pub struct AuthSession {
     /// (`CreateUserPoolClient.AuthSessionValidity` is "the duration, in minutes,
     /// of that session token"), so the code's window is the session's window.
     pub code: Option<VerificationCode>,
-    /// Whether a response has already ANSWERED this session's challenge
+    /// Whether this session's sign-in has already been COMPLETED, or retired
+    /// in favour of a session of its own
     /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::end_session`]).
     ///
     /// A spent session stays stored until the clock expires it, which is what
@@ -2977,8 +2987,8 @@ pub enum SessionLookup {
     /// A stored session whose validity window had already closed, as it was
     /// stored: which challenge it was waiting on decides the refusal it owes.
     Expired(AuthSession),
-    /// A stored session an earlier response already ANSWERED: the challenge it
-    /// maintained the state of is over, so this one is a replay.
+    /// A stored session whose sign-in is already OVER — completed on it, or
+    /// continued on a session of its own — so this one is a replay.
     Spent(AuthSession),
     /// No session of that token: this emulator never handed it out.
     Unknown,

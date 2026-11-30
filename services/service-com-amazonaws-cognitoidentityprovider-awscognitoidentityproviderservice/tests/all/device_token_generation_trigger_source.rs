@@ -41,7 +41,9 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::device_authentication::{claim_signature, DeviceCredentials, CLAIM_TIMESTAMP};
+use super::device_authentication::{
+    claim_signature, continued_challenge, DeviceCredentials, CLAIM_TIMESTAMP,
+};
 use super::pre_token_generation_overrides::claims;
 use super::software_token_setup::{current_step, one_time_password};
 use super::trigger_source_branching::{
@@ -422,7 +424,9 @@ async fn device_exchange(
         ),
     )
     .await;
-    let next = challenge_session(case, DEVICE_PASSWORD_VERIFIER, &served);
+    // The claim is the next leg of the SAME exchange, served with no session of its
+    // own, so it is answered on the session the sign-in minted.
+    continued_challenge(case, DEVICE_PASSWORD_VERIFIER, &served);
     let parameters = served["ChallengeParameters"].clone();
     let server_public = parameter(case, &parameters, "SRP_B");
     let salt = parameter(case, &parameters, "SALT");
@@ -437,7 +441,7 @@ async fn device_exchange(
             user_pool_id,
             client_id,
             DEVICE_PASSWORD_VERIFIER,
-            &next,
+            &session,
             json!({
                 "DEVICE_KEY": credentials.device_key,
                 "TIMESTAMP": CLAIM_TIMESTAMP,
