@@ -26,15 +26,16 @@
 //! endpoints' manifests — is rooted on that one value, so a group's whole data plane is
 //! announced at one address and a later read reports what the create did.
 //!
-//! A group's `EgressDomain` is NOT that choice. The member is the DNS name AWS publishes a
-//! channel group's egress under, so it is minted in this service's OWN regional zone
-//! ([`super::egress_domain`]) by every create, whatever address the creating request arrived
-//! on: a domain a client resolves, or hands to a CDN as an origin domain name, carrying
-//! dotted labels and nothing else — no scheme, no path and, unlike a URL's authority, no
-//! port. This plane claims that name host-style ([`addressed_data_plane`]), so a request
-//! addressed to the name the member announces is served here; the address this emulator is
-//! reached on stays on the group's data-plane authority, which is what roots the URLs that
-//! may carry a port.
+//! A group's `EgressDomain` is the SAME choice, read as a NAME rather than as an authority
+//! ([`announced_egress_domain`]): the member is an address a client resolves and then fetches
+//! from — a CDN origin domain, a player's base host — so it names the host this emulator
+//! answers the group's egress on, which is the host half of the very authority every URL
+//! beneath the group is rooted on. Both halves of one group's data plane therefore share one
+//! DNS, exactly as a channel group guarantees. It carries dotted labels and nothing else —
+//! no scheme, no path and, unlike a URL's authority, no port, which is why the port this
+//! emulator is reached on stays on the group's data-plane authority. A hostname of AWS's own
+//! is announced only where that authority is one ([`super::egress_domain`]), which this plane
+//! claims host-style ([`addressed_data_plane`]) so a request addressed to it is served here.
 //!
 //! [`addressed_data_plane`] is the inverse, and the only reader of either addressing: it
 //! answers which plane a request addresses, in which Region, at which of AWS's own
@@ -61,8 +62,7 @@ const INGEST_PATH_SEGMENT: &str = "in";
 /// group is created and stored as the group's data-plane authority.
 ///
 /// A URL may carry the port this emulator is reached on; the group's `EgressDomain` member may
-/// not, and is a different value altogether — the name AWS publishes the group's egress under
-/// ([`super::egress_domain`]).
+/// not, so that member carries the HOST half of this value ([`announced_egress_domain`]).
 ///
 /// See the module docs for the three cases. `parts` is the request that created the group
 /// and `served_base` the base URL [`::smithy_server_runtime::OperationContext::endpoint`]
@@ -96,6 +96,28 @@ fn reached_emulator_endpoint(parts: &::http::request::Parts) -> Option<String> {
 /// (`service_common::data_plane_addressing::served_endpoint_authority`).
 fn served_endpoint_authority(served_base: &str) -> Option<String> {
     ::service_common::data_plane_addressing::served_endpoint_authority(served_base)
+}
+
+/// The DNS name a channel group ANNOUNCES its egress under: the HOST half of the group's
+/// announced data-plane authority ([`announced_data_plane_domain`]), which is what the
+/// group's `EgressDomain` member carries.
+///
+/// The member is "the output domain where the source stream should be sent. Integrate the
+/// egress domain with a downstream CDN (such as Amazon CloudFront) or playback device", so
+/// the value is a host a client RESOLVES and then fetches from. It therefore has to name a
+/// host this emulator answers the group's egress on — the same host its manifest URLs are
+/// rooted on, so a group's whole data plane stays one DNS name — and a name in a zone AWS
+/// serves resolves nowhere near this process. A hostname of AWS's own is announced only when
+/// the group's authority is one, which is the caller that resolves them on an emulator served
+/// at no address at all (see the module docs).
+///
+/// A DOMAIN and nothing else: the authority's `:port` is dropped — the tree's one reading of
+/// the name an authority publishes
+/// (`service_common::data_plane_addressing::host_only`), which keeps a bracketed IPv6
+/// literal's brackets, where its own colons live — because the port belongs to the URLs the
+/// group's data plane publishes and not to a name handed to a resolver or a CDN origin.
+pub fn announced_egress_domain(data_plane_authority: &str) -> String {
+    ::service_common::data_plane_addressing::host_only(data_plane_authority).to_string()
 }
 
 /// One URL this service publishes: `domain` plus `path`, which is AWS's own data-plane

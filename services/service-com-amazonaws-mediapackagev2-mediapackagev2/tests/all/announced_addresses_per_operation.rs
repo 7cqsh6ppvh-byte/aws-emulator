@@ -9,13 +9,12 @@
 //! those names, this emulator serves nothing on them, and a client that dials one leaves the
 //! emulated environment (or fails to resolve it at all).
 //!
-//! A channel group's `EgressDomain` is a DOMAIN rather than a URL, and the rule for it is a
-//! different one: the member is the DNS name AWS publishes a group's egress under, so it is
-//! minted in this service's OWN regional zone (`<labels>.egress.<labels>.mediapackagev2.
-//! <region>.amazonaws.com`) for every create, whatever address the creating request arrived
-//! on — dotted DNS labels and nothing else, no scheme, no path and no `:port`. The tests at
-//! the end of this file own that half, over the same address table, and the sweep above
-//! excepts that one member from the zone rule it applies to everything a client DIALS.
+//! A channel group's `EgressDomain` is a DOMAIN rather than a URL, so it is judged the one
+//! way a NAME can be: it carries the HOST half of that same announced address — dotted labels
+//! and nothing else, no scheme, no path and no `:port`, which is the half of an authority a
+//! resolver and a CDN origin accept, and the half that makes a group's egress name and its
+//! manifest URLs one DNS name. The tests at the end of this file own that half, over the same
+//! address table; no member of any response is excepted from the zone rule above.
 //!
 //! The zones are the tree's one catalog of them, called rather than copied
 //! (`service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`: `.amazonaws.com`,
@@ -294,21 +293,12 @@ async fn every_operation_announces_the_address_the_create_reached() {
             announced_addresses(&answer.json, None, &mut addresses);
 
             // No string of any response may name a host in a zone AWS publishes its own
-            // endpoints in: such a host is AWS's, not this emulator's. The DOMAIN member is
-            // the one exception, because it is the name AWS publishes a group's egress under
-            // rather than an address a client dials this emulator at — the tests below own
-            // it.
-            let announced_domains: Vec<&String> = addresses
-                .iter()
-                .filter(|(member, _)| member == "EgressDomain")
-                .map(|(_, value)| value)
-                .collect();
+            // endpoints in: such a host is AWS's, not this emulator's. That holds for the
+            // DOMAIN member too — it names the host this emulator answers the group's egress
+            // on — so nothing here is excepted from the rule.
             let mut every_string = Vec::new();
             strings(&answer.json, &mut every_string);
             for text in &every_string {
-                if announced_domains.contains(&text) {
-                    continue;
-                }
                 assert!(
                     !::service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES
                         .iter()
@@ -325,11 +315,11 @@ async fn every_operation_announces_the_address_the_create_reached() {
                 call.announces
             );
             for (member, value) in &addresses {
-                // The DOMAIN member carries a name, not an authority: it is judged on its
-                // form and its zone, since a name may not carry the port a URL does. The
-                // tests below own that half of the rule.
+                // The DOMAIN member carries a name, not an authority: it is the host half of
+                // the address the create reached, since a name may not carry the port a URL
+                // does. The tests below own that half of the rule.
                 if member == "EgressDomain" {
-                    assert_announced_domain(&case, REGION, value);
+                    assert_announced_domain(&case, row.authority, value);
                     continue;
                 }
                 let host = announced_host(value);
@@ -345,20 +335,23 @@ async fn every_operation_announces_the_address_the_create_reached() {
 }
 
 // ---------------------------------------------------------------------------
-// The DOMAIN half of the rule: a channel group's `EgressDomain` is the DNS name AWS publishes
-// that group's egress under, never a URL authority and never a name in a zone of this
-// emulator's own.
+// The DOMAIN half of the rule: a channel group's `EgressDomain` names the host this emulator
+// answers that group's egress on — the HOST half of the address the create reached — never a
+// name in a zone AWS publishes its own endpoints in.
 //
 // The model documents the member as the domain to integrate "with a downstream CDN (such as
 // Amazon CloudFront) or playback device"
-// (`smithy_query(query="shape",shape="CreateChannelGroupResponse")`), so the value is a host
-// NAME and nothing else: dotted DNS labels, no scheme, no path and no `:port`. AWS mints it in
-// this service's own regional zone — two opaque labels, the `egress` plane label, the signing
-// name, the Region and `amazonaws.com` — and the name is a function of the resource rather than
-// of the request that created it, so the same group is announced under the same name whichever
-// address the create arrived on. The port this emulator may be reached on belongs to the full
-// URLs the group's data plane publishes, which are the members allowed to carry one and the
-// ones the sweep above holds to the reached address.
+// (`smithy_query(query="shape",shape="CreateChannelGroupResponse")`), so the value is an
+// address a client RESOLVES and then fetches from, and a host NAME and nothing else: dotted
+// labels, no scheme, no path and no `:port`. Those two facts together are the whole rule: the
+// host is the one the group's own data plane is announced on, so the group's egress name and
+// its manifest URLs are one DNS name, and the port the URLs may carry is the one thing the
+// name drops.
+//
+// AWS's own per-group hostname — two opaque labels, the `egress` plane label, the signing name,
+// the Region and `amazonaws.com` — is announced in exactly one case: the caller that resolves
+// AWS's own hosts on an emulator served at no address at all, which is the case the group's
+// whole data plane is announced host-style in, so the name and the URLs still agree.
 //
 // Every path that reports the member (`CreateChannelGroup`, `GetChannelGroup`,
 // `UpdateChannelGroup`) reports the one name the create resolved; `ListChannelGroups` is not
@@ -367,87 +360,134 @@ async fn every_operation_announces_the_address_the_create_reached() {
 // above pins with `announces: false`.
 // ---------------------------------------------------------------------------
 
-/// One row of the domain table: the address the creating request reached this emulator at, the
-/// Region it was served in, and the name the group is created under.
+/// One row of the domain table: the address the creating request carried, the address a
+/// forwarding front end states the client dialled (the only statement of it that survives that
+/// hop), the Region the group was served in, the name it is created under, and whether the
+/// address announced is one of this emulator's own or one of AWS's hosts.
 #[derive(Debug, Clone, Copy)]
 struct DomainRow {
     label: &'static str,
     authority: &'static str,
+    forwarded: Option<&'static str>,
     region: &'static str,
     group: &'static str,
+    emulators_own: bool,
 }
 
-/// The rows. The ADDRESS is the axis the rule generalises over; the Region and the shape of the
-/// group's own name vary with it, so no case can pass by accident of one Region or one name
-/// being special. The last row is the caller that addressed one of AWS's own hosts, which is
-/// announced the same name as every other row.
+impl DomainRow {
+    /// The address a group created through this row is announced at: what a front end stated,
+    /// else the host the request itself carried.
+    fn announced_at(&self) -> &'static str {
+        self.forwarded.unwrap_or(self.authority)
+    }
+
+    /// The extra request headers a request of this row carries.
+    fn headers(&self) -> Vec<(&'static str, &'static str)> {
+        self.forwarded
+            .map(|stated| vec![(FORWARDED_HOST, stated)])
+            .unwrap_or_default()
+    }
+}
+
+/// The header a forwarding front end states the host a client dialled it at in — the tree's one
+/// name for it, called rather than copied.
+const FORWARDED_HOST: &str = ::service_common::data_plane_addressing::FORWARDED_HOST_HEADER;
+
+/// The rows. The ADDRESS is the axis the rule generalises over — its shape, and where the
+/// request carries it; the Region and the shape of the group's own name vary with it, so no
+/// case can pass by accident of one Region or one name being special. The last row is the
+/// caller that addressed one of AWS's own hosts on an emulator served at no address at all,
+/// which is the one row announced AWS's own per-group hostname.
 const DOMAIN_ROWS: &[DomainRow] = &[
     DomainRow {
         label: "an IPv4 loopback address with a port",
         authority: "127.0.0.1:9297",
+        forwarded: None,
         region: "us-west-2",
         group: "grp",
+        emulators_own: true,
     },
     DomainRow {
         label: "a loopback name with a port, and a group name no DNS label may carry",
         authority: "localhost:41235",
+        forwarded: None,
         region: "eu-west-1",
         group: "Group_1",
+        emulators_own: true,
     },
     DomainRow {
         label: "a bracketed IPv6 literal with a port, and the shortest group name",
         authority: "[::1]:9297",
+        forwarded: None,
         region: "ap-southeast-2",
         group: "a",
+        emulators_own: true,
     },
     DomainRow {
         label: "a loopback name with no port, and a long group name",
         authority: "localhost",
+        forwarded: None,
         region: "us-east-1",
         group: "a-very-long-channel-group-name-that-still-has-to-fit-in-one-dns-label",
+        emulators_own: true,
+    },
+    DomainRow {
+        label: "a request re-addressed by a front end, which states the address the client \
+                dialled",
+        authority: "127.0.0.1:9297",
+        forwarded: Some("localhost:8443"),
+        region: "us-west-2",
+        group: "fronted-grp",
+        emulators_own: true,
     },
     DomainRow {
         label: "one of AWS's own hostnames, which is a caller that resolves them",
         authority: "mediapackagev2.eu-central-1.amazonaws.com",
+        forwarded: None,
         region: "eu-central-1",
         group: "grp",
+        emulators_own: false,
     },
 ];
 
-/// That `value` is a DNS domain name and nothing else, naming the case and the value it read.
+/// That `value` is a bare HOST and nothing else — no scheme, no path and no port — naming the
+/// case and the value it read.
 ///
 /// `pub(crate)` because it is this crate's ONE reading of the form a domain member must carry:
 /// `published_data_plane_addressing`, whose rows report the same member while asserting where
 /// the group's URLs are rooted, judges it through here rather than re-stating the rule.
-pub(crate) fn assert_is_a_dns_domain(case: &str, value: &str) {
+pub(crate) fn assert_is_a_bare_host(case: &str, value: &str) {
     assert!(
         !value.is_empty(),
-        "case {case:?}: EgressDomain must carry a domain name, got {value:?}"
+        "case {case:?}: EgressDomain must carry a host, got {value:?}"
     );
     assert!(
         !value.contains("://") && !value.contains('/'),
         "case {case:?}: EgressDomain must carry no scheme and no path, got {value:?}"
     );
+    // The port is read through the tree's one reading of the port an address names, so a
+    // bracketed IPv6 literal's own colons are not mistaken for one.
     assert!(
-        !value.contains(':'),
+        ::service_common::data_plane_addressing::addressed_port(Some(value)).is_none(),
         "case {case:?}: EgressDomain must carry no port component, got {value:?}"
     );
-    assert!(
-        value.parse::<std::net::IpAddr>().is_err() && !value.starts_with('['),
-        "case {case:?}: EgressDomain must be a NAME rather than an IP literal, got {value:?}"
-    );
     // A DNS name is at most 253 characters of dot-separated labels, each 1..=63 characters of
-    // letters, digits and inner hyphens — the alphabet a resolver and a CDN origin accept.
+    // letters, digits and inner hyphens — the alphabet a resolver and a CDN origin accept. An
+    // address LITERAL is the one host not spelled that way, and this emulator is reached at one
+    // whenever a client dials it by address.
     assert!(
         value.len() <= 253,
         "case {case:?}: EgressDomain must be no longer than a DNS name may be, got {value:?}"
     );
-    let labels: Vec<&str> = value.split('.').collect();
-    assert!(
-        labels.len() >= 2,
-        "case {case:?}: EgressDomain must be a dotted domain name, got {value:?}"
-    );
-    for label in &labels {
+    if value
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .is_ok()
+    {
+        return;
+    }
+    for label in value.split('.') {
         assert!(
             !label.is_empty() && label.len() <= 63,
             "case {case:?}: every label of EgressDomain must be 1..=63 characters, got \
@@ -465,17 +505,42 @@ pub(crate) fn assert_is_a_dns_domain(case: &str, value: &str) {
     }
 }
 
+/// That `value` is the host this emulator answers a group's egress on, for a group whose data
+/// plane is announced at `announced_at`: the HOST half of that authority, and nothing else.
+///
+/// The host half is read through the tree's one reading of the name an authority publishes
+/// (`service_common::data_plane_addressing::host_only`), so the expectation is not a second
+/// spelling of the rule.
+///
+/// `pub(crate)` for the same reason [`assert_is_a_bare_host`] is.
+pub(crate) fn assert_announced_domain(case: &str, announced_at: &str, value: &str) {
+    assert_is_a_bare_host(case, value);
+    let expected = ::service_common::data_plane_addressing::host_only(announced_at);
+    assert_eq!(
+        value, expected,
+        "case {case:?}: EgressDomain must name the host this emulator answers the group's \
+         egress on ({expected:?}), got {value:?}"
+    );
+    assert!(
+        !::service_common::data_plane_addressing::addresses_an_aws_endpoint(value),
+        "case {case:?}: EgressDomain must name no host AWS publishes its own endpoints at, \
+         got {value:?}"
+    );
+}
+
 /// That `value` is the DNS name AWS publishes a channel group's egress under in `region`: this
 /// service's own regional zone, with the `egress` plane label in front of it and the two opaque
 /// per-account/per-group labels in front of that.
 ///
+/// What a caller that resolves AWS's own hosts is announced on an emulator served at no address
+/// at all: there is no address of this process to announce in its place, and that caller
+/// resolves this name — which is also where the group's own URLs are rooted then.
+///
 /// The zone is the tree's one catalog of the zones AWS publishes its endpoints in, called
 /// rather than copied (`AWS_ENDPOINT_DNS_SUFFIXES`' first entry is the commercial partition's
 /// DNS suffix, the partition every ARN this emulator mints names).
-///
-/// `pub(crate)` for the same reason [`assert_is_a_dns_domain`] is.
-pub(crate) fn assert_announced_domain(case: &str, region: &str, value: &str) {
-    assert_is_a_dns_domain(case, value);
+pub(crate) fn assert_published_aws_domain(case: &str, region: &str, value: &str) {
+    assert_is_a_bare_host(case, value);
     let aws_zone = ::service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES
         .first()
         .copied()
@@ -501,6 +566,16 @@ pub(crate) fn assert_announced_domain(case: &str, region: &str, value: &str) {
         Some(PLANE_LABEL),
         "case {case:?}: EgressDomain must name the EGRESS half of the plane, got {value:?}"
     );
+}
+
+/// That the host `value` announces for a group created through `row` is the one that row is
+/// owed: the host this emulator answers on for a caller that resolves nothing else, and AWS's
+/// own per-group hostname for one that resolves AWS's hosts on an emulator served nowhere.
+fn assert_domain_of_row(case: &str, row: &DomainRow, value: &str) {
+    match row.emulators_own {
+        true => assert_announced_domain(case, row.announced_at(), value),
+        false => assert_published_aws_domain(case, row.region, value),
+    }
 }
 
 /// This service's signing name, which is the first label of the regional zone every hostname
@@ -539,7 +614,14 @@ async fn reported_domains(
         ),
     ] {
         let (status, answered) = emulator
-            .send_in_region(method, &path, body, row.authority, row.region, &[])
+            .send_in_region(
+                method,
+                &path,
+                body,
+                row.authority,
+                row.region,
+                &row.headers(),
+            )
             .await;
         assert_eq!(
             status, 200,
@@ -559,22 +641,14 @@ async fn reported_domains(
 }
 
 #[tokio::test]
-async fn every_path_reports_the_egress_domain_as_a_port_less_dns_name() {
+async fn every_path_reports_the_egress_domain_as_a_port_less_host() {
     for row in DOMAIN_ROWS {
         let emulator = RegionalEmulator::new();
         let reported = reported_domains(&emulator, row).await;
         let (_, announced) = &reported[0];
         for (operation, domain) in &reported {
             let case = format!("{} / {operation}", row.label);
-            assert_announced_domain(&case, row.region, domain);
-            // The name carries the Region whose resources it serves, exactly as this
-            // service's own regional hostnames do.
-            assert!(
-                domain.split('.').any(|label| label == row.region),
-                "case {case:?}: EgressDomain must carry the Region {:?} it serves, got \
-                 {domain:?}",
-                row.region
-            );
+            assert_domain_of_row(&case, row, domain);
             assert_eq!(
                 domain, announced,
                 "case {case:?}: every path must report the one name the create resolved \
@@ -585,47 +659,59 @@ async fn every_path_reports_the_egress_domain_as_a_port_less_dns_name() {
 }
 
 #[tokio::test]
-async fn two_groups_of_one_account_are_announced_under_different_names() {
-    // The domain is a function of the resource, so one group's name names that group: a
-    // client that configures a CDN origin per group must not be handed one host for two.
-    let row = DOMAIN_ROWS[0];
-    let emulator = RegionalEmulator::new();
-    let mut announced: Vec<String> = Vec::new();
-    for group in ["first", "second", "third"] {
-        let (status, created) = emulator
-            .send_in_region(
-                "POST",
-                "/channelGroup",
-                Some(json!({"ChannelGroupName": group})),
-                row.authority,
-                row.region,
-                &[],
-            )
-            .await;
-        assert_eq!(
-            status, 200,
-            "case {group:?}: CreateChannelGroup expected HTTP 200, got {status} with body \
-             {created}"
-        );
-        let domain = created
-            .get("EgressDomain")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        assert_announced_domain(group, row.region, &domain);
-        assert!(
-            !announced.contains(&domain),
-            "case {group:?}: a second group must be announced under a name of its own, got \
-             {domain:?} again among {announced:?}"
-        );
-        announced.push(domain);
+async fn the_groups_of_one_account_are_announced_where_their_data_planes_are() {
+    // The host is the one the group's own egress is SERVED on, so every group an emulator
+    // serves at one address is announced that address — and the groups stay apart in the PATHS
+    // their published URLs carry, which is where their identity moved. The caller that resolves
+    // AWS's own hosts is the row announced AWS's per-group names, which differ per group
+    // because such a name carries the group's own label.
+    for row in DOMAIN_ROWS {
+        let emulator = RegionalEmulator::new();
+        let mut announced: Vec<String> = Vec::new();
+        for group in ["first", "second", "third"] {
+            let case = format!("{} / {group}", row.label);
+            let (status, created) = emulator
+                .send_in_region(
+                    "POST",
+                    "/channelGroup",
+                    Some(json!({"ChannelGroupName": group})),
+                    row.authority,
+                    row.region,
+                    &row.headers(),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: CreateChannelGroup expected HTTP 200, got {status} with body \
+                 {created}"
+            );
+            let domain = created
+                .get("EgressDomain")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            assert_domain_of_row(&case, row, &domain);
+            match row.emulators_own {
+                true => assert!(
+                    announced.iter().all(|first| first == &domain),
+                    "case {case:?}: every group this emulator serves at one address is \
+                     announced there, got {domain:?} beside {announced:?}"
+                ),
+                false => assert!(
+                    !announced.contains(&domain),
+                    "case {case:?}: a caller that resolves AWS's own hosts is owed a name per \
+                     group, got {domain:?} again among {announced:?}"
+                ),
+            }
+            announced.push(domain);
+        }
     }
 }
 
-/// The addresses a creating request can arrive on, which is the axis the announcement must NOT
-/// depend on: every shape of this emulator's own endpoint (an IPv4 loopback address and a
-/// bracketed IPv6 literal, each with a port, a loopback name with a port and one with none),
-/// plus one of AWS's own hostnames for the Region the group is served in.
+/// The addresses a creating request can arrive on, which is the axis the announcement follows:
+/// every shape of this emulator's own endpoint (an IPv4 loopback address and a bracketed IPv6
+/// literal, each with a port, a loopback name with a port and one with none), plus one of AWS's
+/// own hostnames for the Region the group is served in.
 fn create_addresses(region: &str) -> Vec<String> {
     vec![
         "127.0.0.1:9297".to_string(),
@@ -637,11 +723,13 @@ fn create_addresses(region: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_announced_domain_does_not_depend_on_the_address_the_create_reached() {
-    // The member names the group's egress in AWS's DNS, so it is a function of the resource:
-    // the Region and the group, never the address the create happened to arrive on. The rows
-    // cross that address axis with the Region the group is served in and the shape of its own
-    // name, so no case can pass by accident of one Region or one name being special.
+async fn the_announced_domain_follows_the_address_the_create_reached() {
+    // The member is an address a client RESOLVES and then fetches from, so it follows the
+    // address the create arrived on: a caller that reaches this emulator is announced the host
+    // it is already talking to, and only a caller that resolves AWS's own hosts — on an
+    // emulator served at no address at all — is announced the name AWS publishes there. The
+    // rows cross that address axis with the Region the group is served in and the shape of its
+    // own name, so no case can pass by accident of one Region or one name being special.
     for (region, group) in [
         ("us-west-2", "grp"),
         ("eu-west-1", "Group_1"),
@@ -651,7 +739,6 @@ async fn the_announced_domain_does_not_depend_on_the_address_the_create_reached(
             "a-very-long-channel-group-name-that-still-has-to-fit-in-one-dns-label",
         ),
     ] {
-        let mut announced: Vec<(String, String)> = Vec::new();
         for authority in create_addresses(region) {
             // One emulator per address: the same group name is created in each, so what is
             // compared is the name announced for one resource, not two.
@@ -677,26 +764,55 @@ async fn the_announced_domain_does_not_depend_on_the_address_the_create_reached(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            assert_announced_domain(&case, region, &domain);
-            // A name in a zone this emulator announces addresses of its own in is exactly
-            // what the member may not carry: it is neither AWS's egress name nor an address a
-            // client reaches this emulator at.
-            assert!(
-                !::service_common::data_plane_addressing::names_the_loopback_interface(&domain),
-                "case {case:?}: EgressDomain must not be announced in a loopback zone, got \
-                 {domain:?}"
-            );
-            announced.push((case, domain));
+            // A caller that reached one of AWS's own hostnames resolves them; every other
+            // address is one of this emulator's own.
+            match ::service_common::data_plane_addressing::names_a_service(&authority) {
+                true => assert_published_aws_domain(&case, region, &domain),
+                false => assert_announced_domain(&case, &authority, &domain),
+            }
         }
-        let (first_case, first) = announced
-            .first()
-            .expect("every row sweeps at least one address")
-            .clone();
-        for (case, domain) in &announced {
+    }
+}
+
+#[tokio::test]
+async fn the_announced_domain_is_resolved_once_by_the_create_and_only_read_afterwards() {
+    // The choice is the create's and is stored: a later read reports what the create resolved,
+    // whatever address that read itself arrives on, so two clients of one group are never
+    // pointed at two hosts. Each row's group is created through its own address and then read
+    // through every row's address in turn.
+    for created_through in DOMAIN_ROWS {
+        let emulator = RegionalEmulator::new();
+        let reported = reported_domains(&emulator, created_through).await;
+        let (_, announced) = reported.first().expect("the create reports a domain").clone();
+
+        for read_through in DOMAIN_ROWS {
+            let case = format!(
+                "{} / read through {}",
+                created_through.label, read_through.label
+            );
+            let (status, answered) = emulator
+                .send_in_region(
+                    "GET",
+                    &format!("/channelGroup/{}", created_through.group),
+                    None,
+                    read_through.authority,
+                    created_through.region,
+                    &read_through.headers(),
+                )
+                .await;
             assert_eq!(
-                domain, &first,
-                "case {case:?}: one group is announced under one name, the same as \
-                 {first_case:?} reported ({first:?}), got {domain:?}"
+                status, 200,
+                "case {case:?}: GetChannelGroup expected HTTP 200, got {status} with body \
+                 {answered}"
+            );
+            let domain = answered
+                .get("EgressDomain")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert_eq!(
+                domain, announced,
+                "case {case:?}: the read must report the host the create resolved \
+                 ({announced:?}), got {domain:?}"
             );
         }
     }
@@ -704,9 +820,10 @@ async fn the_announced_domain_does_not_depend_on_the_address_the_create_reached(
 
 #[tokio::test]
 async fn the_announced_domain_is_a_host_this_service_answers_on() {
-    // The name is only usable if a request addressed to it reaches this service: the
-    // emulator's front door resolves no service from the opaque first label, so a name this
-    // service did not claim would be answered `404 UnknownService` instead.
+    // The name is only usable if what is fetched at it reaches this service: what answers
+    // there is the group's own egress, which this service serves at the URLs it publishes
+    // beneath the group — so the fetch below is addressed to the published URL, whose host is
+    // the announced name plus the port a name may not carry.
     let authority = DOMAIN_ROWS[0].authority;
     let emulator = Emulator::new();
     let created = emulator
@@ -725,7 +842,7 @@ async fn the_announced_domain_is_a_host_this_service_answers_on() {
         created.status, created.body
     );
     let domain = created.string("EgressDomain").to_string();
-    assert_announced_domain("the announced domain", REGION, &domain);
+    assert_announced_domain("the announced domain", authority, &domain);
 
     let channel = emulator
         .send(
@@ -763,21 +880,34 @@ async fn the_announced_domain_is_a_host_this_service_answers_on() {
     );
 
     // The port the emulator is reached on lives in the published URL, which is the member
-    // allowed to carry one — never in the domain asserted above.
+    // allowed to carry one; the announced name is that URL's host without it, so a group's
+    // egress name and its manifest URLs are one DNS name.
     let published = endpoint.json["HlsManifests"][0]["Url"]
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let (url_host, _) = split_url(&published);
+    let (url_host, path) = split_url(&published);
     assert_eq!(
         url_host, authority,
         "a published URL carries the authority the create reached, got {published:?}"
     );
+    assert_eq!(
+        ::service_common::data_plane_addressing::host_only(&url_host),
+        domain,
+        "the announced domain must be the host the group's manifests are served on, got \
+         {published:?}"
+    );
+    assert!(
+        path.contains(&format!("/{REGION}/")),
+        "the published URL must carry the Region its host does not, got {published:?}"
+    );
 
-    // A fetch addressed to the ANNOUNCED DOMAIN, over this service's own egress path, is
-    // answered by this service: refused for want of a grant, and served once one is in place.
-    let path = format!("/out/v1/{GROUP}/{CHANNEL}/{ENDPOINT}/{MANIFEST}.m3u8");
-    let denied = emulator.send("GET", &path, None, &domain, false, &[]).await;
+    // A fetch of the published URL — the announced host, with the port a name may not carry —
+    // is answered by this service: refused for want of a grant, and served once one is in
+    // place.
+    let denied = emulator
+        .send("GET", &path, None, &url_host, false, &[])
+        .await;
     assert_eq!(
         denied.status, 403,
         "a fetch at the announced domain with no read grant expected HTTP 403, got {} with \
@@ -804,11 +934,90 @@ async fn the_announced_domain_is_a_host_this_service_answers_on() {
         "setup: PutOriginEndpointPolicy expected HTTP 200, got {} with body {}",
         granted.status, granted.body
     );
-    let authorized = emulator.send("GET", &path, None, &domain, false, &[]).await;
+    let authorized = emulator
+        .send("GET", &path, None, &url_host, false, &[])
+        .await;
     assert_eq!(
         authorized.status, 404,
         "an authorized fetch at the announced domain with nothing packaged expected HTTP 404, \
          got {} with body {}",
         authorized.status, authorized.body
     );
+}
+
+#[tokio::test]
+async fn the_announced_domain_is_the_host_the_groups_manifests_are_served_on() {
+    // What the member is FOR: a client resolves it and fetches the group's egress there. So the
+    // host it announces is the host the group's own manifest URLs are rooted on — the URL keeps
+    // the port the name drops, and nothing else differs. Driven over the whole address table,
+    // so the agreement holds for every addressing. (A channel's INGEST endpoints are the other
+    // half of the plane and are published on hosts of their own; `ingest_endpoint_hosts` owns
+    // that half.)
+    for row in DOMAIN_ROWS {
+        let emulator = RegionalEmulator::new();
+        let group = row.group;
+        let reported = reported_domains(&emulator, row).await;
+        let (_, announced) = reported.first().expect("the create reports a domain").clone();
+
+        let (status, channel) = emulator
+            .send_in_region(
+                "POST",
+                &format!("/channelGroup/{group}/channel"),
+                Some(json!({"ChannelName": CHANNEL, "InputType": "CMAF"})),
+                row.authority,
+                row.region,
+                &row.headers(),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: CreateChannel expected HTTP 200, got {status} with body {channel}",
+            row.label
+        );
+        let (status, endpoint) = emulator
+            .send_in_region(
+                "POST",
+                &format!("/channelGroup/{group}/channel/{CHANNEL}/originEndpoint"),
+                Some(json!({
+                    "OriginEndpointName": ENDPOINT,
+                    "ContainerType": "TS",
+                    "HlsManifests": [{"ManifestName": MANIFEST}],
+                })),
+                row.authority,
+                row.region,
+                &row.headers(),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: CreateOriginEndpoint expected HTTP 200, got {status} with body \
+             {endpoint}",
+            row.label
+        );
+
+        // Every manifest URL the endpoint published, whichever family member it travels in, is
+        // rooted on the host the group announced.
+        let mut addresses = Vec::new();
+        announced_addresses(&endpoint, None, &mut addresses);
+        let urls: Vec<&(String, String)> = addresses
+            .iter()
+            .filter(|(member, _)| member == "Url")
+            .collect();
+        assert!(
+            !urls.is_empty(),
+            "case {:?}: the endpoint must publish at least one manifest URL, got {endpoint}",
+            row.label
+        );
+        for (member, url) in urls {
+            let served_on =
+                ::service_common::data_plane_addressing::host_only(&announced_host(url))
+                    .to_string();
+            assert_eq!(
+                served_on, announced,
+                "case {:?}: the group's {member} must be served on the host it announced \
+                 ({announced:?}), got {url:?}",
+                row.label
+            );
+        }
+    }
 }

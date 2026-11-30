@@ -953,17 +953,16 @@ pub struct ChannelGroup {
     pub arn: String,
     /// The DNS domain this group's egress is announced under — the value its `EgressDomain`
     /// member carries, which is a domain NAME and nothing else: no scheme, no port, no path.
-    /// Minted once by the create, in the zone AWS publishes this service's per-group egress
-    /// in ([`egress_domain`]), and stored, so every later read of this group reports the same
-    /// name.
+    /// Resolved once by the create, from the same address the group's data plane is announced
+    /// on ([`announced_egress_domain`]), and stored, so every later read of this group reports
+    /// the same name.
     pub egress_domain: String,
     /// The `host[:port]` every URL beneath this group is rooted on — its channels' ingest
     /// endpoints and its endpoints' manifests ([`announced_data_plane_domain`]).
     ///
     /// SEPARATE from [`ChannelGroup::egress_domain`] because a URL's authority may carry the
-    /// port this emulator is reached on, which a domain name may not: the two differ whenever
-    /// the group's plane is announced on one of the emulator's own addresses, and are the same
-    /// published hostname when it is announced in AWS's own DNS.
+    /// port this emulator is reached on, which a domain name may not: the group's egress
+    /// domain is this value's HOST half, so the two differ only by that port.
     pub data_plane_authority: String,
     pub description: Option<String>,
     pub created_at: ::aws_smithy_types::DateTime,
@@ -2446,17 +2445,17 @@ fn statement_names_anonymous_principal(statement: &::serde_json::Value) -> bool 
     }
 }
 
-/// The egress domain a channel group is given: a DOMAIN NAME and nothing else — dotted
-/// labels, no scheme, no port and no path — so it can be resolved, or handed to a CDN as an
-/// origin domain name, as it stands.
+/// The egress domain AWS ITSELF publishes a channel group under: a DOMAIN NAME and nothing
+/// else — dotted labels, no scheme, no port and no path — so it can be resolved, or handed to
+/// a CDN as an origin domain name, as it stands.
 ///
 /// It is the host every manifest URL beneath the group is served from in AWS, so all of the
-/// group's channels and endpoints share one DNS name, and it is the value the group's
-/// `EgressDomain` member carries for EVERY create: the name AWS publishes this service's
-/// per-group egress under, in the service's own regional zone ([`AWS_DNS_ZONE`]), whatever
-/// address the creating request arrived on. The address a caller reaches this emulator at is
-/// a different value, carried by the full URLs rooted on the group's data-plane authority
-/// ([`announced_data_plane_domain`]), which is where a port may travel.
+/// group's channels and endpoints share one DNS name. What this service ANNOUNCES for a group
+/// is the host it really answers that group's egress on ([`announced_egress_domain`]); this
+/// name is announced only where there is no own address to announce in its place — the caller
+/// that resolves AWS's own hosts on an emulator served at no address at all, which is also
+/// the case the group's whole data plane is announced host-style in
+/// ([`announced_data_plane_domain`]).
 ///
 /// The two opaque labels are derived from the account and from the group's identity, so
 /// the domain is a function of the resource (stable across reads, distinct per group)
@@ -2494,9 +2493,11 @@ const INGEST_HOST_LABEL: &str = ".ingest.";
 /// The control plane is reached at `mediapackagev2.<region>.amazonaws.com`, whose first
 /// label names the service; the data plane is reached at the per-group hostnames
 /// [`egress_domain`] and [`ingest_domain`] build, whose first label is opaque. Those
-/// hostnames are the ones this service PUBLISHES in `EgressDomain` and in a channel's
-/// `IngestEndpoints[].Url`, so recognising them is how a request to a published URL
-/// reaches the service that published it instead of the control-plane resolver.
+/// hostnames are the ones AWS's own addressing publishes a group's `EgressDomain` and its
+/// channels' `IngestEndpoints[].Url` on, which is what this service announces for a caller
+/// that resolves them ([`announced_data_plane_domain`]) — so recognising them is how a
+/// request to such a published URL reaches the service that published it instead of the
+/// control-plane resolver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataPlane {
     /// A contributing encoder pushing content to a channel.
